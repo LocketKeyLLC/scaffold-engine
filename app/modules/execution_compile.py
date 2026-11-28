@@ -36,6 +36,20 @@ from app.providers.base import Tool
 
 logger = logging.getLogger("scaffold.execution_compile")
 
+#: §17.2069b — where a job's PARTIAL deliverable records the finished work it was compiled from (`jobs.metadata`).
+PARTIAL_COMPILE_OF_KEY = "partial_compile_of"
+
+#: §17.1179 / §17.2069b — "this job has a compiled deliverable" is ONE fact held by these columns: the text, the
+#: synthesized flag, the kind, the grounding score and compile evidence the compile recorded, and the record of what
+#: a cached partial was compiled from. Every writer that takes a deliverable back -- a retry, an edit that reopens a
+#: finished job, a skip that readies a blocked one, a completion with nothing to compile -- SETs all of it with this
+#: one fragment, so no copy retracts the text and leaves a kind, a score or a stale cache key behind.
+DELIVERABLE_RETRACT_SET = (
+    "compiled_output = NULL, compiled_output_synthesized = FALSE, deliverable_kind = NULL, "
+    "metadata = (COALESCE(metadata, '{}'::jsonb) - 'grounding' - 'compile_evidence' - '"
+    + PARTIAL_COMPILE_OF_KEY + "')"
+)
+
 
 SYNTHESIS_TOOL = Tool(
     name="render_summary",

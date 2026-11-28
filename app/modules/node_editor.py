@@ -351,9 +351,12 @@ async def _reopen_job(db: AsyncSession, job_id: str) -> None:
     statuses still reopen, because there the status would otherwise outrank the
     work that has just been invalidated.
     """
+    # §17.2069b — the reopened job's deliverable is retracted whole (`DELIVERABLE_RETRACT_SET`, shared with a retry,
+    # a skip and a completion with nothing to compile): the text alone left its kind and grounding score behind.
+    from app.modules.execution_compile import DELIVERABLE_RETRACT_SET
     res = await db.execute(
         text(
-            "UPDATE jobs SET status = 'executing', compiled_output = NULL, "
+            f"UPDATE jobs SET status = 'executing', {DELIVERABLE_RETRACT_SET}, "
             "updated_at = now() "
             "WHERE id = :j AND status IN ('completed', 'failed', 'cancelled') "
             "RETURNING id"

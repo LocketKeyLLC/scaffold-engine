@@ -233,8 +233,12 @@ class TestCompileOutputCache:
         """When jobs.compiled_output is populated, _compile_output is NOT called."""
         from app.modules.execution_agent import execute_next_node
 
+        # §17.2069b — the cache holds while the finished steps are the ones it was compiled from
         cached_result = MagicMock()
-        cached_result.scalar.return_value = "CACHED COMPILED OUTPUT"
+        cached_result.mappings.return_value.first.return_value = {
+            "compiled_output": "CACHED COMPILED OUTPUT", "fp": "fp-1"}
+        fp_result = MagicMock()
+        fp_result.scalar.return_value = "fp-1"
         status_update_result = MagicMock()
         blocked_query_result = MagicMock()
         blocked_query_result.fetchall.return_value = []
@@ -248,6 +252,7 @@ class TestCompileOutputCache:
         db.execute = AsyncMock(side_effect=[
             peek_result,           # the §17.1223 peek
             cached_result,         # SELECT compiled_output -> cache hit
+            fp_result,             # §17.2069b — same finished steps
             status_update_result,  # UPDATE status = 'blocked' (idempotent guard)
             blocked_query_result,  # SELECT for blocked_nodes detail
         ])
@@ -278,7 +283,9 @@ class TestCompileOutputCache:
         from app.modules.execution_agent import execute_next_node
 
         cached_result = MagicMock()
-        cached_result.scalar.return_value = None  # cache miss
+        cached_result.mappings.return_value.first.return_value = {"compiled_output": None, "fp": None}  # cache miss
+        fp_result = MagicMock()
+        fp_result.scalar.return_value = "fp-1"
         status_update_result = MagicMock()
         blocked_query_result = MagicMock()
         blocked_query_result.fetchall.return_value = []
@@ -290,6 +297,7 @@ class TestCompileOutputCache:
         db.execute = AsyncMock(side_effect=[
             peek_result,           # the §17.1223 peek
             cached_result,         # SELECT compiled_output -> None
+            fp_result,             # §17.2069b — the finished steps' fingerprint
             status_update_result,  # UPDATE compiled_output + status
             blocked_query_result,  # SELECT for blocked_nodes detail
         ])
@@ -300,7 +308,7 @@ class TestCompileOutputCache:
         })
         mock_get_next = AsyncMock(return_value=None)
         mock_all_done = AsyncMock(return_value=False)
-        mock_compile = AsyncMock(return_value="FRESHLY COMPILED")
+        mock_compile = AsyncMock(return_value=(None, False))   # X.2 tuple; nothing to compile keeps the sequence short
 
         mock_session_factory = MagicMock()
         mock_session_factory.return_value.__aenter__ = AsyncMock(return_value=db)
