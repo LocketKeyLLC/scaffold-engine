@@ -125,7 +125,7 @@ async def every_attempt(db, job_id: str, node_key: str, limit: int = 6) -> list:
             text("SELECT before->>'output_text' FROM dag_node_edits "
                  " WHERE job_id = :j AND node_key = :k AND op = 'reset' "
                  "   AND length(coalesce(before->>'output_text','')) > 200 "
-                 " ORDER BY created_at DESC LIMIT :n"),
+                 " ORDER BY created_at DESC, id DESC LIMIT :n"),   # §17.2078 — a tie: the later row
             {"j": job_id, "k": node_key, "n": max(1, limit)})).scalars().all()
         for pre in pres:
             if str(pre or "").strip():

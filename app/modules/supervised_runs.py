@@ -4263,7 +4263,7 @@ async def recover_prior_attempt(db: AsyncSession, job_id: str, node: dict) -> di
             text("SELECT before FROM dag_node_edits "
                  " WHERE job_id = :j AND node_key = :nk AND op = 'reset' "
                  "   AND before ? 'output_text' "
-                 " ORDER BY created_at DESC LIMIT 1"),
+                 " ORDER BY created_at DESC, id DESC LIMIT 1"),   # §17.2078 — a tie: the later row
             {"j": job_id, "nk": out.get("node_key")})).scalar()
     except Exception as exc:
         logger.warning("prior_attempt_unreadable job=%s node=%s err=%r",
