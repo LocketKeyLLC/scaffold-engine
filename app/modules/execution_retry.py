@@ -357,22 +357,20 @@ async def retry_failed_node(job_id: str, node_key: str, db: AsyncSession) -> dic
                 job_id, node_key, missed,
             )
 
+    # §17.1179 (audit M9) — clearing the TEXT and keeping every other compile
+    # artifact left the job advertising a `deliverable_kind` and a grounding
+    # score for a deliverable that no longer exists. `metadata->'grounding'` is
+    # not cosmetic: observability_rollups AVG/MIN it into the quality metrics,
+    # so a retried job kept contributing a score for output it had just
+    # discarded. They are one fact — "this job has a compiled deliverable" — and
+    # retract together: §17.2069b moved the column set to ONE fragment
+    # (`DELIVERABLE_RETRACT_SET`) shared with node edits, skips and completions.
+    from app.modules.execution_compile import DELIVERABLE_RETRACT_SET
     await db.execute(
-        text("""
+        text(f"""
             UPDATE jobs
             SET status = 'executing',
-                compiled_output = NULL,
-                -- §17.1179 (audit M9) — clearing the TEXT and keeping every
-                -- other compile artifact left the job advertising a
-                -- `deliverable_kind` and a grounding score for a deliverable
-                -- that no longer exists. `metadata->'grounding'` is not
-                -- cosmetic: observability_rollups AVG/MIN it into the quality
-                -- metrics, so a retried job kept contributing a score for
-                -- output it had just discarded. All four are one fact — "this
-                -- job has a compiled deliverable" — and they retract together.
-                compiled_output_synthesized = FALSE,
-                deliverable_kind = NULL,
-                metadata = (COALESCE(metadata, '{}'::jsonb) - 'grounding' - 'compile_evidence'),
+                {DELIVERABLE_RETRACT_SET},
                 updated_at = now()
             WHERE id = :jid AND status IN ('failed', 'blocked')
         """),

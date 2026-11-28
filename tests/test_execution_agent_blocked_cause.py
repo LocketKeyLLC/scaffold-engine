@@ -66,7 +66,10 @@ def _make_blocked_branch_db(rows: list) -> AsyncMock:
     blocked_rows_result.fetchall.return_value = rows
     # Partial-compile cache: scalar() returns None → falls to recompute path
     cached_result = MagicMock()
-    cached_result.scalar.return_value = None
+    cached_result.mappings.return_value.first.return_value = {"compiled_output": None, "fp": None}
+    # §17.2069b — the cache check also reads the fingerprint of the finished steps
+    fp_result = MagicMock()
+    fp_result.scalar.return_value = "fp-of-the-finished-steps"
     update_result = MagicMock()
 
     # §17.1223 — execute_next_node now PEEKS the next node before claiming, so
@@ -79,7 +82,8 @@ def _make_blocked_branch_db(rows: list) -> AsyncMock:
     db = AsyncMock()
     db.execute = AsyncMock(side_effect=[
         peek_result,           # SELECT ... (the §17.1223 peek)
-        cached_result,         # SELECT compiled_output
+        cached_result,         # SELECT compiled_output + the fingerprint it was compiled from
+        fp_result,             # §17.2069b — the finished steps' fingerprint now
         update_result,         # UPDATE jobs SET ... status='blocked'
         blocked_rows_result,   # SELECT dag_nodes for blocked-node detail
     ])

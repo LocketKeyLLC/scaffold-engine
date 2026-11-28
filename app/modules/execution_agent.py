@@ -41,6 +41,7 @@ from app import model_router
 from app.config import settings, get_model
 from app.utils.progress import EmitThrottle, ProgressTracker
 from app.modules.execution_compile import _compile_output, compute_deliverable_kind  # re-exported for test patches
+from app.modules.execution_compile import DELIVERABLE_RETRACT_SET, PARTIAL_COMPILE_OF_KEY  # §17.2069b
 from app.modules.execution_verify import (
     VERIFY_SYSTEM, _verify_output,  # re-exported for test patches
     _verify_codegen_output,  # §17.429 — stricter CodeGen verifier
@@ -286,6 +287,10 @@ async def _cleanup_stuck_running_job(job_id: str, exit_reason: str | None) -> No
                 "execute_all_nodes_cleanup: job=%s running->%s (reason=%s)",
                 job_id, terminal, exit_reason,
             )
+            if terminal == "completed":
+                # §17.2069 — the backstop completes the job the way every completion does: before, it flipped the
+                # status and the job kept whatever deliverable it had (none, or a stale partial).
+                await _job_became_completed(db, job_id, reason=f"execute_all_nodes_cleanup:{exit_reason}")
     except Exception as exc:
         logger.error(
             "execute_all_nodes_cleanup_failed: job=%s error=%s", job_id, exc,
@@ -386,6 +391,8 @@ async def _park_job_awaiting_assist(
         text(
             "UPDATE jobs SET compiled_output = :co, "
             "compiled_output_synthesized = FALSE, "
+            # §17.2069b — the plan is not a cached partial: drop any partial's record of what it was compiled from
+            f"metadata = COALESCE(metadata, '{{}}'::jsonb) - '{PARTIAL_COMPILE_OF_KEY}', "
             "deliverable_kind = 'plan_only', updated_at = now() WHERE id = :jid"
         ),
         {"co": plan, "jid": job_id},
@@ -845,13 +852,34 @@ async def _complete_finished_job(db: AsyncSession, job_id: str, *, reason: str) 
     restarts the run) whose step the approval already settled claims nothing and runs no worker, so nobody completed
     the job — the cleanup's safety default did (``running->completed (reason=None)`` at WARNING, twice on job
     0fb4ea7f on 2026-11-28), without the deliverable compile and without §17.1639's frame strip. Both terminals call
-    this now, and the flip names its reason."""
+    this now, and the flip names its reason.
+
+    §17.2069 — and so does the per-step autocomplete (the step that verified was the last one,
+    ``reason="last_step_verified"``), which kept its own copy: no flywheel hook, and a different rule for a job with
+    nothing to compile."""
     flipped = await _flip_job_completed(db, job_id)  # §17.854 (A1)
     await db.commit()
     if flipped:
-        logger.info("job_finished: job=%s reason=%s", job_id, reason)
-        await _store_completion_deliverable(db, job_id)  # §17.2065 — the one completion, shared with skip_node
+        await _job_became_completed(db, job_id, reason=reason)
     return flipped
+
+
+async def _job_became_completed(db: AsyncSession, job_id: str, *, reason: str) -> None:
+    """§17.2069 — what follows EVERY flip to ``completed`` the engine's run makes, whoever won it (the guarded flip
+    above, `skip_node`'s transition, the run cleanup's backstop): the INFO ``job_finished`` line naming why, then the
+    deliverable (`_store_completion_deliverable`). The caller has won the flip and committed it."""
+    logger.info("job_finished: job=%s reason=%s", job_id, reason)
+    await _store_completion_deliverable(db, job_id)  # §17.2065 — the one completion
+
+
+async def _finished_work_fingerprint(db: AsyncSession, job_id: str) -> str:
+    """§17.2069b — what a job's partial deliverable is compiled FROM: each finished (`done`/`skipped`) step, its status
+    and its output. Equal fingerprints mean a recompile would read the same steps; the blocked branch serves its
+    cached partial only then."""
+    return (await db.execute(text(
+        "SELECT md5(COALESCE(string_agg(node_key || ':' || status || ':' || md5(COALESCE(output_text, '')), ',' "
+        "ORDER BY node_key), '')) FROM dag_nodes WHERE job_id = :jid AND status IN ('done', 'skipped')"),
+        {"jid": job_id})).scalar() or ""
 
 
 async def _withdraw_stale_frame(db: AsyncSession, job_id: str) -> None:
@@ -874,51 +902,63 @@ async def _store_completion_deliverable(db: AsyncSession, job_id: str) -> None:
 
     §17.2065 — lifted out of `execute_next_node`'s "nothing left to claim, every step finished" branch so a skip that
     finishes the last open step (`skip_node`) completes the job the same way a run does, not by a bare status flip
-    that leaves no deliverable. The caller has already won the `completed` flip and committed it."""
+    that leaves no deliverable. The caller has already won the `completed` flip and committed it.
+
+    §17.2069b — the rule for a completion with NOTHING to compile (no finished step produced output -- every step
+    skipped, say): the job has no deliverable, so it stores none -- `DELIVERABLE_RETRACT_SET`, the same NULLs a retry
+    writes (`_compile_output` returns None precisely "so callers can store compiled_output=NULL"). Before, this helper
+    wrote nothing in that case, so a PARTIAL deliverable cached while the job was blocked became its final one; the
+    per-step autocomplete wrote NULL. A compiled deliverable also drops the partial's cache key: it is not a partial."""
     # X.2: _compile_output now returns (text, was_synthesized).
     compiled, was_synthesized = await _compile_output(job_id, db)
-    if compiled:
-        kind = await compute_deliverable_kind(job_id, db)  # §17.519
-        await db.execute(
-            text(
-                "UPDATE jobs SET compiled_output = :co, "
-                "compiled_output_synthesized = :syn, "
-                "deliverable_kind = :dk WHERE id = :jid"
-            ),
-            {"co": compiled, "syn": was_synthesized,
-             "dk": kind, "jid": job_id},
-        )
-        # §17.598 — commit the deliverable BEFORE persisting
-        # artifacts, and run artifacts in their OWN session. The
-        # artifact INSERT shares the deliverable's transaction
-        # otherwise, so a DBAPI error there (e.g. a NUL byte in
-        # node output) aborts the tx and the trailing commit
-        # silently loses compiled_output on an already-'completed'
-        # job. Best-effort: never let an artifact write break it.
+    if not compiled:
+        await db.execute(text(f"UPDATE jobs SET {DELIVERABLE_RETRACT_SET} WHERE id = :jid"), {"jid": job_id})
         await db.commit()
-        try:
-            async with async_session() as _adb:
-                await persist_job_artifacts(job_id, _adb, deliverable_kind=kind)
-                await _adb.commit()
-        except Exception:
-            logger.exception("persist_job_artifacts failed (complete) job=%s", job_id)
-        # §17.576 — learning flywheel (opt-in): a high-grounding
-        # deliverable becomes a retrievable exemplar. No-op when
-        # the valve is off or grounding is below threshold.
-        try:
-            _grow = await db.execute(
-                text("SELECT metadata->'grounding'->>'score' FROM jobs WHERE id = :jid"),
-                {"jid": job_id},
-            )
-            _gscore = _grow.scalar()
-            from app.modules.flywheel import maybe_ingest_exemplar
-            await maybe_ingest_exemplar(
-                job_id=job_id, compiled_output=compiled,
-                deliverable_kind=kind,
-                grounding_score=float(_gscore) if _gscore is not None else None,
-            )
-        except Exception:
-            logger.exception("exemplar_ingest hook failed job=%s", job_id)
+        logger.info("compiled_output_stored: chars=0 synthesized=False job=%s (nothing to compile)", job_id)
+        return
+    kind = await compute_deliverable_kind(job_id, db)  # §17.519
+    await db.execute(
+        text(
+            "UPDATE jobs SET compiled_output = :co, "
+            "compiled_output_synthesized = :syn, "
+            "deliverable_kind = :dk, "
+            f"metadata = COALESCE(metadata, '{{}}'::jsonb) - '{PARTIAL_COMPILE_OF_KEY}' WHERE id = :jid"
+        ),
+        {"co": compiled, "syn": was_synthesized,
+         "dk": kind, "jid": job_id},
+    )
+    logger.info("compiled_output_stored: chars=%s synthesized=%s job=%s", len(compiled), was_synthesized, job_id)
+    # §17.598 — commit the deliverable BEFORE persisting
+    # artifacts, and run artifacts in their OWN session. The
+    # artifact INSERT shares the deliverable's transaction
+    # otherwise, so a DBAPI error there (e.g. a NUL byte in
+    # node output) aborts the tx and the trailing commit
+    # silently loses compiled_output on an already-'completed'
+    # job. Best-effort: never let an artifact write break it.
+    await db.commit()
+    try:
+        async with async_session() as _adb:
+            await persist_job_artifacts(job_id, _adb, deliverable_kind=kind)
+            await _adb.commit()
+    except Exception:
+        logger.exception("persist_job_artifacts failed (complete) job=%s", job_id)
+    # §17.576 — learning flywheel (opt-in): a high-grounding
+    # deliverable becomes a retrievable exemplar. No-op when
+    # the valve is off or grounding is below threshold.
+    try:
+        _grow = await db.execute(
+            text("SELECT metadata->'grounding'->>'score' FROM jobs WHERE id = :jid"),
+            {"jid": job_id},
+        )
+        _gscore = _grow.scalar()
+        from app.modules.flywheel import maybe_ingest_exemplar
+        await maybe_ingest_exemplar(
+            job_id=job_id, compiled_output=compiled,
+            deliverable_kind=kind,
+            grounding_score=float(_gscore) if _gscore is not None else None,
+        )
+    except Exception:
+        logger.exception("exemplar_ingest hook failed job=%s", job_id)
 
 
 async def _flip_job_blocked(db: AsyncSession, job_id: str) -> bool:
@@ -2060,14 +2100,22 @@ async def execute_next_node(
                 return {"status": "complete", "message": "All nodes done. Job complete."}
 
             # Partial compile for blocked jobs (#22, cached)
+            # §17.2069b — the cache holds only while the finished work it was compiled from is unchanged: the partial
+            # records a fingerprint of the finished steps (`_finished_work_fingerprint`) and a block whose finished
+            # steps differ -- a step finished, was skipped or re-run since -- recompiles instead of serving the older
+            # text. A cached text with no fingerprint (written before §17.2069b, or the hands-on gate's plan) is
+            # recompiled too, and left as it is only when nothing compiles.
             partial_result = None
             try:
-                cached_row = await db.execute(
-                    text("SELECT compiled_output FROM jobs WHERE id = :jid"),
+                cached_row = (await db.execute(
+                    text(f"SELECT compiled_output, metadata->>'{PARTIAL_COMPILE_OF_KEY}' AS fp "
+                         "FROM jobs WHERE id = :jid"),
                     {"jid": job_id},
-                )
-                cached_output = cached_row.scalar()
-                if cached_output:
+                )).mappings().first() or {}
+                cached_output = cached_row.get("compiled_output")
+                cached_fp = cached_row.get("fp")
+                current_fp = await _finished_work_fingerprint(db, job_id)
+                if cached_output and cached_fp == current_fp:
                     partial_result = cached_output
                     await _flip_job_blocked(db, job_id)  # §17.854 (A5)
                     await db.commit()
@@ -2084,10 +2132,13 @@ async def execute_next_node(
                             text(
                                 "UPDATE jobs SET compiled_output = :co, "
                                 "compiled_output_synthesized = :syn, "
-                                "deliverable_kind = :dk WHERE id = :jid"
+                                "deliverable_kind = :dk, "
+                                "metadata = COALESCE(metadata, '{}'::jsonb) || "
+                                f"jsonb_build_object('{PARTIAL_COMPILE_OF_KEY}', CAST(:fp AS text)) "
+                                "WHERE id = :jid"
                             ),
                             {"co": partial_result, "syn": partial_synthesized,
-                             "dk": kind, "jid": job_id},
+                             "dk": kind, "fp": current_fp, "jid": job_id},
                         )
                         await _flip_job_blocked(db, job_id)
                         # §17.598 — commit the partial deliverable first, then
@@ -2101,9 +2152,16 @@ async def execute_next_node(
                         except Exception:
                             logger.exception("persist_job_artifacts failed (blocked) job=%s", job_id)
                     else:
+                        if cached_fp is not None:
+                            # §17.2069b — the cached partial no longer describes the finished work, and that work
+                            # compiles to nothing now: no partial, rather than the stale one.
+                            await db.execute(text(f"UPDATE jobs SET {DELIVERABLE_RETRACT_SET} WHERE id = :jid"),
+                                             {"jid": job_id})
                         await _flip_job_blocked(db, job_id)  # §17.854 (A5)
                     await db.commit()
-                    logger.info("partial_compiled: job=%s chars=%s", job_id, len(partial_result) if partial_result else 0)
+                    logger.info("partial_compiled: job=%s chars=%s%s", job_id,
+                                len(partial_result) if partial_result else 0,
+                                " (the cached partial was stale)" if cached_output else "")
             except Exception as exc:
                 await db.rollback()  # §17.1132 — a failed commit leaves the session unusable until rolled back
                 logger.warning("partial_compile_failed: job=%s error=%s", job_id, str(exc))
@@ -3502,39 +3560,14 @@ async def execute_next_node(
         # surviving failure would still flip the job to 'completed'. Path #2
         # at L644 already uses this helper; sharing semantics across the two
         # autocomplete paths.
+        #
+        # §17.2069 — the step that verified was the last one: the job completes through the one finisher
+        # (`_complete_finished_job`), not a copy of it. The copy never ran the flywheel hook and had its own rule for a
+        # job with nothing to compile.
         if await _all_nodes_done(db, job_id):
-            flipped = await _flip_job_completed(db, job_id)  # §17.854 (A1)
-            await db.commit()
-            if flipped:
+            if await _complete_finished_job(db, job_id, reason="last_step_verified"):  # §17.854 (A1) guarded flip
                 job_complete = True
                 logger.info("job_autocompleted: job=%s", job_id)
-                # X.2: _compile_output returns (text, was_synthesized).
-                # Returns None text when no done node contributed (e.g.,
-                # every node was skipped). Store NULL in that case.
-                compiled, was_synthesized = await _compile_output(job_id, db)
-                kind = await compute_deliverable_kind(job_id, db) if compiled else None  # §17.519
-                await db.execute(
-                    text(
-                        "UPDATE jobs SET compiled_output = :out, "
-                        "compiled_output_synthesized = :syn, "
-                        "deliverable_kind = :dk WHERE id = :jid"
-                    ),
-                    {"out": compiled, "syn": was_synthesized, "dk": kind, "jid": job_id},
-                )
-                # §17.598 — persist the deliverable first, then artifacts in
-                # their own session (see the 'complete' path for the rationale).
-                await db.commit()
-                if compiled:
-                    try:
-                        async with async_session() as _adb:
-                            await persist_job_artifacts(job_id, _adb, deliverable_kind=kind)
-                            await _adb.commit()
-                    except Exception:
-                        logger.exception("persist_job_artifacts failed (autocomplete) job=%s", job_id)
-                logger.info(
-                    "compiled_output_stored: chars=%s synthesized=%s job=%s",
-                    len(compiled) if compiled else 0, was_synthesized, job_id,
-                )
 
     return {
         "status": final_status,
@@ -3628,7 +3661,7 @@ async def _settle_after_skip(db: AsyncSession, job_id: str, node_key: str, *, sk
         await db.commit()
         if prior is None:
             return ""
-        await _store_completion_deliverable(db, job_id)
+        await _job_became_completed(db, job_id, reason=f"skip_node:{node_key}")  # §17.2069 — the one completion
         await db.commit()
         logger.info("job_autocompleted: job=%s (skip of %s)", job_id, node_key)
         return f"{prior} -> completed: every step finished"
@@ -3642,6 +3675,11 @@ async def _settle_after_skip(db: AsyncSession, job_id: str, node_key: str, *, sk
     prior = await transition(db, job_id, to="executing", expected_from=("blocked", "failed"),
                              reason=f"skip_node:{node_key}:failed_step_cleared",
                              refusal_expected_when=_SKIP_LEAVES | {"executing"})
+    if prior:
+        # §17.2069b — what a retry does when it readies the job, the skip does too: the PARTIAL deliverable cached
+        # while the job was blocked is withdrawn (the same column set), so the next block compiles the steps that
+        # finish from here instead of serving the old text.
+        await db.execute(text(f"UPDATE jobs SET {DELIVERABLE_RETRACT_SET} WHERE id = :jid"), {"jid": job_id})
     await db.commit()
     return f"{prior} -> executing: the failed step is out of the way" if prior else ""
 

@@ -140,6 +140,9 @@ async def test_a_job_a_worker_already_completed_is_not_completed_twice(monkeypat
 
 def _cleanup(monkeypatch, caplog, job: _Job, exit_reason):
     monkeypatch.setattr(ea, "async_session", lambda: _Session(job))
+    # §17.2069 — a backstop completion compiles the deliverable like every completion; the compile is faked at its
+    # edge (nothing to compile: the finisher's retraction runs against the fake session).
+    monkeypatch.setattr(ea, "_compile_output", AsyncMock(return_value=(None, False)))
     caplog.clear()
     with caplog.at_level(logging.DEBUG):
         asyncio.run(ea._cleanup_stuck_running_job(JID, exit_reason))
@@ -153,6 +156,10 @@ def test_a_finished_run_still_running_is_completed_at_info_with_its_reason(monke
     assert logs == [(logging.INFO, f"execute_all_nodes_cleanup: job={JID} running->completed (reason=finished)")], logs
     assert _warnings(caplog) == []
     assert any("reason=execute_all_nodes_cleanup:finished" in r.getMessage() for r in caplog.records)
+    # §17.2069 — the backstop is a completion like any other: job_finished with its reason, then the deliverable
+    assert (logging.INFO, f"job_finished: job={JID} reason=execute_all_nodes_cleanup:finished") in \
+        [(r.levelno, r.getMessage()) for r in caplog.records]
+    ea._compile_output.assert_awaited_once()
 
 
 @pytest.mark.parametrize("exit_reason, open_steps, terminal", [
