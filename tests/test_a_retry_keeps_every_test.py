@@ -117,15 +117,18 @@ async def test_prior_tests_are_read_from_the_run_log_over_the_same_window_as_ref
             nid = (await db.execute(text(
                 "INSERT INTO dag_nodes (job_id, node_key, title, status, execution_order) "
                 "VALUES (:j, 'T5', 'Write tests', 'pending', 0) RETURNING id"), {"j": jid})).scalar()
-            for msg, details in [
+            # §17.2073 — one transaction, one now(): each attempt's row gets its own earlier-to-later time, or
+            # `ORDER BY created_at` may hand r2's names back before r1's
+            for ago, (msg, details) in zip(range(4, 0, -1), [
                     ("Node 'Write tests' -> failed", {"reason": "r1", "tests": {"tests/test_a.py": ["test_x", "test_y"]}}),
                     ("Node 'Write tests' evidence: unsupported=0", {"tests": {"tests/test_a.py": ["test_not_counted"]}}),
                     ("Node 'Write tests' -> failed", {"reason": "r2", "tests": {"tests/test_a.py": ["test_y", "test_z"],
                                                                               "tests/test_b.py": ["test_q"]}}),
-                    ("Node 'Write tests' -> failed", {"reason": "r3"})]:
-                await db.execute(text("INSERT INTO execution_logs (job_id, node_id, log_level, message, details) "
-                                      "VALUES (:j, :n, 'warning', :m, CAST(:d AS jsonb))"),
-                                 {"j": jid, "n": nid, "m": msg, "d": json.dumps(details)})
+                    ("Node 'Write tests' -> failed", {"reason": "r3"})], strict=True):
+                await db.execute(text("INSERT INTO execution_logs (job_id, node_id, log_level, message, details, "
+                                      "created_at) VALUES (:j, :n, 'warning', :m, CAST(:d AS jsonb), "
+                                      "now() - make_interval(secs => :ago))"),
+                                 {"j": jid, "n": nid, "m": msg, "d": json.dumps(details), "ago": ago})
             await db.commit()
         async with async_session() as db:
             got = await xa.prior_tests(db, jid, str(nid))
