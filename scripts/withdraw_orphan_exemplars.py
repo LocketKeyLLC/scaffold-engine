@@ -8,6 +8,9 @@ left the Milvus row, and a withdrawn deliverable kept its exemplar. Ordinary
 retrieval filters only on ``domain``, so those rows stayed retrievable sources.
 The engine now withdraws an exemplar with its job; this script clears the rows
 left behind before it (or by a withdraw that failed while Milvus was down).
+§17.2076 — the engine's cleanup cycle now deletes the ``job_missing`` ones on
+its own (``EXEMPLAR_ORPHAN_SWEEP_ENABLED``, hourly); this script stays the
+manual path for the rest (``no_job_id``, ``--include-not-completed``).
 
 Usage (inside the orchestrator container, or any shell with its env):
     python scripts/withdraw_orphan_exemplars.py                  # dry-run

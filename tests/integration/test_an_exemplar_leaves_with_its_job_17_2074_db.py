@@ -120,3 +120,94 @@ async def test_the_production_filter_reads_the_real_schema():
     assert await flywheel.withdraw_exemplar(str(uuid.uuid4()), reason="schema_check", created_before=0) == 0
     rows = await flywheel.list_exemplars()
     assert all(r["entry_id"] for r in rows)
+
+
+# ---- §17.2077: a withdrawal belongs to its savepoint (real SAVEPOINTs on Postgres) ----
+
+class _OptionalWorkFailed(Exception):
+    pass
+
+
+async def _status(db, job_id) -> str:
+    return (await db.execute(text("SELECT status FROM jobs WHERE id = :j"), {"j": job_id})).scalar()
+
+
+async def test_a_retract_in_a_rolled_back_savepoint_withdraws_nothing_after_the_outer_commit(
+        db_session, insert_job, corpus_for):
+    from app.modules.execution_compile import retract_deliverable
+    from app.utils.savepoint import savepoint
+    job_id = await insert_job(status="failed")
+    fake = corpus_for(job_id)
+    await db_session.execute(text("SELECT 1"))  # the outer transaction is open
+    with pytest.raises(_OptionalWorkFailed):
+        async with savepoint(db_session):
+            assert await retract_deliverable(db_session, job_id, to="executing",
+                                             expected_from=("failed", "blocked")) is True
+            raise _OptionalWorkFailed
+    await db_session.commit()
+    await flywheel.drain_exemplar_withdrawals()
+    assert len(fake.rows) == 2 and fake.queries == []
+    assert await _status(db_session, job_id) == "failed"  # the retract really rolled back with its savepoint
+
+
+async def test_a_retract_in_a_released_savepoint_withdraws_at_the_outer_commit(db_session, insert_job, corpus_for):
+    from app.modules.execution_compile import retract_deliverable
+    from app.utils.savepoint import savepoint
+    job_id = await insert_job(status="failed")
+    fake = corpus_for(job_id)
+    await db_session.execute(text("SELECT 1"))
+    async with savepoint(db_session):
+        assert await retract_deliverable(db_session, job_id, to="executing",
+                                         expected_from=("failed", "blocked")) is True
+    await flywheel.drain_exemplar_withdrawals()
+    assert len(fake.rows) == 2 and fake.queries == [], "the RELEASE is not the commit"
+    await db_session.commit()
+    await flywheel.drain_exemplar_withdrawals()
+    assert _left(fake) == ["exemplar-other"]
+    assert await _status(db_session, job_id) == "executing"
+
+
+async def test_a_released_savepoint_whose_outer_transaction_rolls_back_withdraws_nothing(
+        db_session, insert_job, corpus_for):
+    from app.modules.execution_compile import retract_deliverable
+    from app.utils.savepoint import savepoint
+    job_id = await insert_job(status="failed")
+    fake = corpus_for(job_id)
+    await db_session.execute(text("SELECT 1"))
+    async with savepoint(db_session):
+        assert await retract_deliverable(db_session, job_id, to="executing",
+                                         expected_from=("failed", "blocked")) is True
+    await db_session.rollback()
+    await flywheel.drain_exemplar_withdrawals()
+    assert len(fake.rows) == 2 and fake.queries == []
+    assert await _status(db_session, job_id) == "failed"
+
+
+async def test_an_unrelated_savepoint_rollback_keeps_the_outer_retracts_withdrawal(
+        db_session, insert_job, corpus_for):
+    from app.modules.execution_compile import retract_deliverable
+    from app.utils.savepoint import savepoint
+    job_id = await insert_job(status="failed")
+    fake = corpus_for(job_id)
+    assert await retract_deliverable(db_session, job_id, to="executing", expected_from=("failed", "blocked")) is True
+    with pytest.raises(_OptionalWorkFailed):
+        async with savepoint(db_session):  # optional work after it fails (§17.1132)
+            await db_session.execute(text("SELECT 1"))
+            raise _OptionalWorkFailed
+    await db_session.commit()
+    await flywheel.drain_exemplar_withdrawals()
+    assert _left(fake) == ["exemplar-other"]
+
+
+# ---- §17.2076: the scheduled sweep against the real jobs table ----
+
+async def test_the_sweep_removes_only_exemplars_whose_job_is_gone(insert_job, monkeypatch):
+    live = await insert_job(status="completed")
+    failed = await insert_job(status="failed")
+    gone = str(uuid.uuid4())  # never inserted
+    fake = FakeMilvus([_row("exemplar-live", live), _row("exemplar-failed", failed), _row("exemplar-gone", gone)])
+    monkeypatch.setattr(rp, "_get_client", lambda: fake)
+    monkeypatch.setattr(settings, "cache_rag_results", False)
+    monkeypatch.setattr(settings, "exemplar_orphan_sweep_enabled", True)
+    assert await flywheel.sweep_orphan_exemplars(force=True) == {"removed": 1, "exemplars": 3}
+    assert _left(fake) == ["exemplar-failed", "exemplar-live"]

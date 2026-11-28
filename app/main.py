@@ -652,6 +652,13 @@ async def lifespan(app: FastAPI):
             await _cleanup_task
         except asyncio.CancelledError:
             pass
+    # §17.2076 — let exemplar withdrawals committed just before this finish
+    # (bounded) while Milvus is still connected; the orphan sweep catches the rest.
+    try:
+        from app.modules.flywheel import drain_exemplar_withdrawals_at_shutdown
+        await drain_exemplar_withdrawals_at_shutdown()
+    except Exception as exc:
+        logger.warning('event="exemplar_withdraw_drain_failed" error=%s', exc)
     try:
         from app.scheduler import shutdown_scheduler
         await shutdown_scheduler()

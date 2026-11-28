@@ -869,6 +869,15 @@ class Settings(BaseSettings):
     exemplar_min_grounding: float = Field(default=0.85, ge=0.0, le=1.0)
     exemplar_retrieval_enabled: bool = False
     exemplar_retrieval_top_k: int = Field(default=2, ge=1, le=10)
+    # §17.2076 — the cleanup cycle deletes exemplars whose job no longer exists
+    # (`job_missing`) at most once per interval (the first cycle after start only
+    # arms the timer). ON: a withdrawal lost at shutdown or failed while Milvus
+    # was down otherwise stays a retrievable source until someone runs
+    # scripts/withdraw_orphan_exemplars.py; the pass is one Strong query of the
+    # tens of exemplar rows + one jobs lookup. Refuses when the database holds
+    # none of the corpus's exemplar jobs (a database that did not write it).
+    exemplar_orphan_sweep_enabled: bool = True
+    exemplar_orphan_sweep_interval_seconds: int = Field(default=3600, ge=60, le=7 * 86400)
     # §17.577 — adaptive escalation ladder (opt-in, default OFF). When a node
     # fails and is retried, escalate the model per retry rung: retry N uses
     # node_escalation_order[N-1] (clamped to the last rung). Implemented in
