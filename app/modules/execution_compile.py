@@ -70,7 +70,8 @@ async def retract_deliverable(
     one): the move goes through `job_state.transition` with the site's guard as `expected_from` (§17.1119 -- no raw
     status write), which locks the row; only when it moved are the columns and artifacts retracted. A refusal is the
     guard doing its job (an edit to a job that is not finished), so it logs at INFO (§17.2067). Without `to`, the
-    job's row is retracted as is. Returns True when the deliverable was retracted. Caller commits."""
+    job's row is retracted as is. Returns True when the deliverable was retracted. Caller commits; the job's exemplar
+    leaves the corpus once it does (§17.2074)."""
     from app.modules.artifacts import drop_job_artifacts
     from app.modules.job_state import JOB_STATUSES, transition
     if to is not None:
@@ -88,6 +89,10 @@ async def retract_deliverable(
     if res.fetchone() is None:
         return False
     dropped = await drop_job_artifacts(job_id, db)
+    # §17.2074 — and its corpus exemplar: a withdrawn deliverable is no longer a proven solution. The Milvus delete
+    # runs after the caller's COMMIT (never across the row lock `transition` took; never for a retract rolled back).
+    from app.modules.flywheel import withdraw_exemplar_after_commit
+    withdraw_exemplar_after_commit(db, job_id, reason=f"retract_deliverable:{reason or to or 'in_place'}")
     logger.info("deliverable_retracted job=%s to=%s artifacts_dropped=%d", job_id, to or "(status unchanged)",
                 dropped)
     return True

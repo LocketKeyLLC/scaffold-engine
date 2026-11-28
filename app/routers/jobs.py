@@ -713,6 +713,10 @@ async def delete_job(
     if r.fetchone() is None:
         raise HTTPException(status_code=404, detail=f"job not found: {job_id}")
     await db.commit()
+    # §17.2074 — Postgres cascades; the corpus does not. The job's exemplar (its deliverable, ingested by the
+    # flywheel) leaves with it -- in the background, after the commit, fail-soft: Milvus down never fails a delete.
+    from app.modules.flywheel import schedule_exemplar_withdrawal
+    schedule_exemplar_withdrawal(job_id, reason="job_deleted")
     return DeleteResponse(deleted=True, id=job_id)
 
 

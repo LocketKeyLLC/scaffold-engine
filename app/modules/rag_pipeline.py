@@ -1414,6 +1414,7 @@ async def ingest_entries(
     entries: list[dict], domain: str = "eng",
     *, session_id: str | None = None,
     progress_cb=None,
+    strong_dedup: bool = False,
 ) -> "IngestStatsDict":
     """Embed and upsert knowledge entries into toon_v2.
 
@@ -1426,6 +1427,15 @@ async def ingest_entries(
     surface ingest progress. ``total`` is the count entering Pass 3 (post
     exact-hash filter). Fail-soft: a raising callback is swallowed, never
     breaking ingest.
+
+    §17.2074 — ``strong_dedup=True`` runs the Pass 3 semantic-dedup search at
+    Strong consistency too (the exact-hash pass already does, §17.812). A caller
+    that DELETES rows and then re-ingests their replacement (the flywheel
+    replacing a job's exemplar) needs it: under the collection's Bounded default
+    the search can still see the row deleted a moment ago, score the replacement
+    ≥ ``semantic_dedup_threshold`` against that ghost and reject it, leaving the
+    job with no exemplar at all. Default off — the bulk ingest paths keep the
+    cheaper read.
     """
     stats: IngestStatsDict = {"new": 0, "versioned": 0, "rejected": 0, "skipped_hash": 0, "skipped_empty": 0}
     if not entries:
@@ -1588,6 +1598,7 @@ async def ingest_entries(
                     limit=5,
                     filter=f'domain == "{safe_domain}"',
                     output_fields=["entry_id", "content_hash", "version", "supersedes_id"],
+                    **({"consistency_level": "Strong"} if strong_dedup else {}),
                 ),
             )
             if sim_results and sim_results[0]:
