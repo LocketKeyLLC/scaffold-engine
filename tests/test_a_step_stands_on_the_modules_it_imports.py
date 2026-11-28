@@ -65,3 +65,31 @@ async def test_the_executor_adopts_after_the_gate():
         await _run(GROUNDED, LIVE_BRIEF)
     adopt.assert_awaited()
     assert adopt.await_args.args[1:3] == ("job-1", "T7")
+
+
+@pytest.mark.integration
+async def test_a_module_two_steps_name_is_stood_on_through_the_later_one():
+    """§17.2075 — a step and its fix step both name the module; the steps are read in plan order, so the later one
+    (the fix, which rewrote it) is the one stood on -- whatever order the rows were written in (heap order, on
+    origin/main, made it the one written last)."""
+    from app.database import async_session
+    jid = str(uuid.uuid4())
+    fix = "Python module `paper_spy_benchmark_tracker.py` -- step T21's module: edit it in place."
+    steps = [("T21U1", fix, 3), ("T20", "Python module `paper_walk_forward_backtester.py`.", 1),
+             ("T21", "Python module `paper_spy_benchmark_tracker.py`.", 2)]            # the fix written first
+    try:
+        async with async_session() as db:
+            await db.execute(text("INSERT INTO jobs (id, title, status) VALUES (:id, 'lab', 'running')"), {"id": jid})
+            for k, prompt, order in steps:
+                await db.execute(text(
+                    "INSERT INTO dag_nodes (job_id, node_key, title, status, depends_on, prompt_template, "
+                    "execution_order, tool) VALUES (:j, :k, :k, 'done', '{}', :p, :o, 'CodeGen')"),
+                    {"j": jid, "k": k, "p": prompt, "o": order})
+            await db.commit()
+        async with async_session() as db:
+            added = await es.adopt_imported_siblings(db, jid, "T20", T20_OUT)
+        assert added == ["T21U1"]
+    finally:
+        async with async_session() as db:
+            await db.execute(text("DELETE FROM jobs WHERE id = :j"), {"j": jid})
+            await db.commit()

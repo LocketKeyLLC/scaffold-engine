@@ -1482,7 +1482,8 @@ async def refresh_stale_research(db, job_id: str, tasks: list[dict], *, edited_b
     if deliver is None or deliver.get("status") == "done":
         return []
     rows = (await db.execute(_text_sql(
-        "SELECT node_key, status, completed_at FROM dag_nodes WHERE job_id = :j AND node_key LIKE 'API\\_%'"),
+        "SELECT node_key, status, completed_at FROM dag_nodes WHERE job_id = :j AND node_key LIKE 'API\\_%' "
+        "ORDER BY execution_order, node_key"),                         # §17.2075 — the keys reset, in plan order
         {"j": job_id})).mappings().all()
     by_key = {r["node_key"]: r for r in rows}
     cut = (now or datetime.now(timezone.utc)) - timedelta(days=RESEARCH_FRESH_DAYS)
@@ -1673,10 +1674,14 @@ async def fix_upstream_defect(db, job_id: str, node_key: str, *, edited_by: str 
     # §17.1832 — only the refusals since its last fix step finished: those before it are the defect already fixed.
     # Live (5b4880c0 T6, 2026-10-26): T6U1 fixed `write_risk_check`'s JSON bind; T6's next exhaustion re-read the
     # refusals from before it and added T6U2, then T6U3, T6U4 and T6U5 -- the same fixed frame, five times.
+    # §17.2075 — oldest first, as the attempts ran: `found` keeps each module's defects (and so the fix steps U1, U2,
+    # their frames and their first four tests) in the order it reads them; in heap order they were not repeatable.
+    # `id` (a random UUID) only breaks a tie of `created_at` -- rows logged in one transaction -- deterministically.
     reasons = (await db.execute(_t(
         "SELECT details->>'reason' FROM execution_logs WHERE job_id = :j AND node_id = :n AND message LIKE :f "
         "AND created_at > COALESCE((SELECT max(l.created_at) FROM execution_logs l JOIN dag_nodes u ON u.id = l.node_id "
-        " WHERE u.job_id = :j AND u.tool_config->>'found_by' = :k AND l.message LIKE '%-> done'), '-infinity')"),
+        " WHERE u.job_id = :j AND u.tool_config->>'found_by' = :k AND l.message LIKE '%-> done'), '-infinity') "
+        "ORDER BY created_at, id"),
         {"j": job_id, "n": row["id"], "k": node_key, "f": "%-> failed"})).scalars().all()
     own = {engine_source.step_module({"prompt_template": row["prompt_template"], "title": row["title"]})} | \
         engine_source._written_modules(str(row["output_text"] or ""))
@@ -1868,7 +1873,7 @@ async def extend_converging_step(db, job_id: str, node_key: str, *, asked_by: st
         return None
     reasons = (await db.execute(_t(
         "SELECT details->>'reason' FROM execution_logs WHERE job_id = :j AND node_id = :n AND message LIKE :f "
-        "ORDER BY created_at DESC LIMIT :m"),
+        "ORDER BY created_at DESC, id DESC LIMIT :m"),                 # §17.2075 — a tie at the cut-off, repeatable
         {"j": job_id, "n": row["id"], "f": "%-> failed", "m": int(row["max_retries"] or 3) + 1})).scalars().all()
     runs = [c for r in reversed(reasons) if (c := sandbox_counts(r or ""))]          # oldest first
     if len(runs) < 2:
@@ -1914,7 +1919,7 @@ async def switch_code_model(db, job_id: str, node_key: str, *, asked_by: str = "
         return None
     reasons = (await db.execute(_t(
         "SELECT details->>'reason' FROM execution_logs WHERE job_id = :j AND node_id = :n AND message LIKE :f "
-        "ORDER BY created_at DESC LIMIT :m"),
+        "ORDER BY created_at DESC, id DESC LIMIT :m"),                 # §17.2075 — a tie at the cut-off, repeatable
         {"j": job_id, "n": row["id"], "f": "%-> failed", "m": int(row["max_retries"] or 3) + 1})).scalars().all()
     counts: dict[str, int] = {}
     for r in reasons:

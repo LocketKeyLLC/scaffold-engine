@@ -62,12 +62,18 @@ BATCH = "Python module `paper_daily_signal_proposal_batch.py`. The batch."
 BRIEF = {"title": "Paper-trading lab", "description": "Add a paper-trading research lab to the scaffold engine's own codebase."}
 
 
-async def _job(db, reasons: list[str]) -> str:
+STORE = "```python\n# app/modules/paper_signal_store.py\nasync def write_signal(*, signal):\n    ...\n```"
+
+
+async def _job(db, reasons: list[str], *, logs: list[tuple[str, int, str | None]] | None = None) -> str:
+    """The lab job; T6's refusals one second apart, oldest first (§17.2075: the engine reads them in that order).
+    `logs` instead: (reason, seconds ago, id or None) in the order they are INSERTED -- any physical order."""
     jid = str(uuid.uuid4())
     await db.execute(text("INSERT INTO jobs (id, title, status, refined_brief) VALUES (:id, 'lab', 'running', "
                           "CAST(:b AS jsonb))"), {"id": jid, "b": json.dumps(BRIEF)})
     for i, (k, st, deps, prompt, out) in enumerate([
             ("T4", "done", [], "Python module `paper_audit_trail_writer.py`.", WRITER),
+            ("T5", "done", [], "Python module `paper_signal_store.py`.", STORE),
             ("T6", "failed", ["T4"], BATCH, "```python\n# app/modules/paper_daily_signal_proposal_batch.py\nx = 1\n```"),
             ("T7", "failed", ["T6"], "Python module `t7.py`.", WRITER)]):    # a failed draft owns nothing
         nid = (await db.execute(text(
@@ -76,10 +82,13 @@ async def _job(db, reasons: list[str]) -> str:
             "RETURNING id"),
             {"j": jid, "k": k, "s": st, "d": deps, "p": prompt, "o": out, "n": i, "rc": 3 if k == "T6" else 0})).scalar()
         if k == "T6":
-            for r in reasons:
-                await db.execute(text("INSERT INTO execution_logs (job_id, node_id, log_level, message, details) "
-                                      "VALUES (:j, :n, 'warning', 'Node T6 -> failed', CAST(:d AS jsonb))"),
-                                 {"j": jid, "n": nid, "d": json.dumps({"reason": r})})
+            for r, ago, lid in (logs if logs is not None else
+                                [(r, len(reasons) - n, None) for n, r in enumerate(reasons)]):
+                await db.execute(text(
+                    "INSERT INTO execution_logs (id, job_id, node_id, log_level, message, details, created_at) "
+                    "VALUES (COALESCE(CAST(:id AS uuid), uuid_generate_v4()), :j, :n, 'warning', 'Node T6 -> failed', "
+                    "CAST(:d AS jsonb), now() - make_interval(secs => :ago))"),
+                    {"id": lid, "j": jid, "n": nid, "d": json.dumps({"reason": r}), "ago": ago})
     await db.commit()
     return jid
 
@@ -227,6 +236,61 @@ async def test_this_jobs_own_steps_come_back_in_plan_order():
     try:
         async with async_session() as db:
             keys = [r["node_key"] for r in await es.code_rows(db, jid)]
-        assert keys == ["T6", "T7", "T6U4", "T6U5", "T4"]
+        assert keys == ["T5", "T6", "T7", "T6U4", "T6U5", "T4"]
     finally:
         await _drop(jid)
+
+
+# ── §17.2075 — the refusals are read in the order the attempts ran; a tie of times breaks the same way every time ──
+
+OTHER_TEST = LIVE.replace("test_real_db_writes_proposal_and_risk_check", "test_valid_long_signal_writes_proposal")
+IN_STORE = LIVE.replace("paper_audit_trail_writer.py:131: in write_risk_check",
+                        "paper_signal_store.py:57: in write_signal").replace(
+    "test_real_db_writes_proposal_and_risk_check", "test_signal_is_stored")
+
+
+async def _fix_steps(jid: str) -> dict[str, tuple[str, str]]:
+    from app.database import async_session
+    async with async_session() as db:
+        out = await retry_failed_node(jid, "T6", db)
+        rows = (await db.execute(text("SELECT node_key, tool_config->>'fixes_module' AS m, prompt_template FROM "
+                                      "dag_nodes WHERE job_id = :j AND node_key LIKE 'T6U%'"), {"j": jid})).all()
+    assert out["status"] == "reset", out
+    return {k: (m, p) for k, m, p in rows}
+
+
+@pytest.mark.integration
+async def test_the_upstream_defects_are_found_in_the_order_the_attempts_ran():
+    """Inserted newest first: the oldest refusal's module is fixed by U1 and its test is named first -- the order the
+    attempts ran, not the rows' physical order (heap order on origin/main named them the other way round)."""
+    from app.database import async_session
+    async with async_session() as db:                  # newest first: the physical order is the reverse of time
+        jid = await _job(db, [], logs=[(IN_STORE, 1, None), (OTHER_TEST, 2, None), (LIVE, 3, None)])
+    try:
+        steps = await _fix_steps(jid)
+        assert {k: m for k, (m, _p) in steps.items()} == {"T6U1": "paper_audit_trail_writer",
+                                                         "T6U2": "paper_signal_store"}
+        assert "`test_real_db_writes_proposal_and_risk_check`, `test_valid_long_signal_writes_proposal`" \
+            in steps["T6U1"][1]
+    finally:
+        await _drop(jid)
+
+
+@pytest.mark.integration
+async def test_refusals_logged_at_one_time_are_read_in_one_order():
+    """Two refusals with one `created_at` (logged in one transaction): the tie is broken by the row's id, whatever
+    order the rows were written in -- the same fix steps, the same text, every time."""
+    from app.database import async_session
+    low, high = "00000000-0000-4000-8000-000000000001", "ffffffff-ffff-4fff-bfff-ffffffffffff"
+    got = []
+    for logs in ([(IN_STORE, 5, high), (LIVE, 5, low)], [(LIVE, 5, low), (IN_STORE, 5, high)]):
+        async with async_session() as db:
+            await db.execute(text("DELETE FROM execution_logs WHERE id IN (CAST(:a AS uuid), CAST(:b AS uuid))"),
+                             {"a": low, "b": high})                  # a run of this test cut short left them
+            await db.commit()
+            jid = await _job(db, [], logs=logs)
+        try:
+            got.append({k: m for k, (m, _p) in (await _fix_steps(jid)).items()})
+        finally:
+            await _drop(jid)
+    assert got == [{"T6U1": "paper_audit_trail_writer", "T6U2": "paper_signal_store"}] * 2

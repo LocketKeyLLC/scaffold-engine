@@ -3670,10 +3670,12 @@ async def adopt_imported_siblings(db, job_id: str, node_key: str, output: str) -
     from sqlalchemy import text as _t
     rows = [dict(r) for r in (await db.execute(_t(
         "SELECT node_key, title, description, prompt_template, output_text, depends_on FROM dag_nodes "
-        "WHERE job_id = :j"), {"j": job_id})).mappings().all()]
+        "WHERE job_id = :j ORDER BY execution_order, node_key"), {"j": job_id})).mappings().all()]
     me = next((r for r in rows if r["node_key"] == node_key), None)
     if not me:
         return []
+    # §17.2075 — in plan order: a module two steps name (a step and its fix step, `T4` / `T4U1`) is owned by the
+    # later one, as `code_rows` keeps the last writer -- in heap order the owner, and the dependency added, was either
     owner = {step_module(r): r["node_key"] for r in rows if r["node_key"] != node_key and step_module(r)}
     deps = {r["node_key"]: [str(d) for d in (r["depends_on"] or [])] for r in rows}
     wanted: list[str] = []
