@@ -9,6 +9,9 @@ deliverable is persisted as first-class artifact rows:
   - ONE per-node ``code`` row for each completed CodeGen node with output,
     and the node's ``dag_nodes.output_artifact_id`` is set to point at it.
 
+A deliverable that is WITHDRAWN takes its rows with it (§17.2071, ``drop_job_artifacts`` via
+``execution_compile.retract_deliverable``).
+
 This module is the SOLE writer of the ``artifacts`` table and the SOLE
 setter of ``dag_nodes.output_artifact_id``. The table has no unique
 constraint, so idempotency (safe re-compile / retry) is achieved by an
@@ -39,6 +42,22 @@ def _job_artifact_type(deliverable_kind: str | None) -> str:
     return "plan" if deliverable_kind == "plan_only" else "report"
 
 
+async def drop_job_artifacts(job_id: str, db: AsyncSession) -> int:
+    """Drop every artifact row of a job and the step back-pointers to them. Returns the rows dropped. Caller commits.
+
+    §17.2071 — the artifacts ARE the job's deliverable in typed form, so they leave when it does: this is the reset
+    `persist_job_artifacts` starts with, and what `execution_compile.retract_deliverable` runs when a deliverable is
+    withdrawn (a retry, an edit that reopens a finished job, a skip that readies it, a completion or a block with
+    nothing to compile). `dag_nodes.output_artifact_id` has no foreign key, so it is nulled here, not by the DELETE.
+    """
+    await db.execute(
+        text("UPDATE dag_nodes SET output_artifact_id = NULL WHERE job_id = :jid AND output_artifact_id IS NOT NULL"),
+        {"jid": job_id},
+    )
+    res = await db.execute(text("DELETE FROM artifacts WHERE job_id = :jid"), {"jid": job_id})
+    return res.rowcount or 0
+
+
 async def persist_job_artifacts(
     job_id: str,
     db: AsyncSession,
@@ -53,14 +72,7 @@ async def persist_job_artifacts(
     the job has no ``compiled_output`` yet. Caller commits.
     """
     # 1. Idempotent reset — null the back-pointers first, then drop rows.
-    await db.execute(
-        text("UPDATE dag_nodes SET output_artifact_id = NULL WHERE job_id = :jid"),
-        {"jid": job_id},
-    )
-    await db.execute(
-        text("DELETE FROM artifacts WHERE job_id = :jid"),
-        {"jid": job_id},
-    )
+    await drop_job_artifacts(job_id, db)
 
     # 2. Read the finalized deliverable.
     row = (await db.execute(

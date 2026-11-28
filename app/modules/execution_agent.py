@@ -41,7 +41,7 @@ from app import model_router
 from app.config import settings, get_model
 from app.utils.progress import EmitThrottle, ProgressTracker
 from app.modules.execution_compile import _compile_output, compute_deliverable_kind  # re-exported for test patches
-from app.modules.execution_compile import DELIVERABLE_RETRACT_SET, PARTIAL_COMPILE_OF_KEY  # §17.2069b
+from app.modules.execution_compile import PARTIAL_COMPILE_OF_KEY, retract_deliverable  # §17.2069b / §17.2071
 from app.modules.execution_verify import (
     VERIFY_SYSTEM, _verify_output,  # re-exported for test patches
     _verify_codegen_output,  # §17.429 — stricter CodeGen verifier
@@ -905,14 +905,14 @@ async def _store_completion_deliverable(db: AsyncSession, job_id: str) -> None:
     that leaves no deliverable. The caller has already won the `completed` flip and committed it.
 
     §17.2069b — the rule for a completion with NOTHING to compile (no finished step produced output -- every step
-    skipped, say): the job has no deliverable, so it stores none -- `DELIVERABLE_RETRACT_SET`, the same NULLs a retry
+    skipped, say): the job has no deliverable, so it stores none -- `retract_deliverable`, the same NULLs a retry
     writes (`_compile_output` returns None precisely "so callers can store compiled_output=NULL"). Before, this helper
     wrote nothing in that case, so a PARTIAL deliverable cached while the job was blocked became its final one; the
     per-step autocomplete wrote NULL. A compiled deliverable also drops the partial's cache key: it is not a partial."""
     # X.2: _compile_output now returns (text, was_synthesized).
     compiled, was_synthesized = await _compile_output(job_id, db)
     if not compiled:
-        await db.execute(text(f"UPDATE jobs SET {DELIVERABLE_RETRACT_SET} WHERE id = :jid"), {"jid": job_id})
+        await retract_deliverable(db, job_id)  # §17.2071 — and the partial's artifact rows with it
         await db.commit()
         logger.info("compiled_output_stored: chars=0 synthesized=False job=%s (nothing to compile)", job_id)
         return
@@ -2155,8 +2155,8 @@ async def execute_next_node(
                         if cached_fp is not None:
                             # §17.2069b — the cached partial no longer describes the finished work, and that work
                             # compiles to nothing now: no partial, rather than the stale one.
-                            await db.execute(text(f"UPDATE jobs SET {DELIVERABLE_RETRACT_SET} WHERE id = :jid"),
-                                             {"jid": job_id})
+                            # §17.2071 — its artifact rows go with it.
+                            await retract_deliverable(db, job_id)
                         await _flip_job_blocked(db, job_id)  # §17.854 (A5)
                     await db.commit()
                     logger.info("partial_compiled: job=%s chars=%s%s", job_id,
@@ -3679,7 +3679,7 @@ async def _settle_after_skip(db: AsyncSession, job_id: str, node_key: str, *, sk
         # §17.2069b — what a retry does when it readies the job, the skip does too: the PARTIAL deliverable cached
         # while the job was blocked is withdrawn (the same column set), so the next block compiles the steps that
         # finish from here instead of serving the old text.
-        await db.execute(text(f"UPDATE jobs SET {DELIVERABLE_RETRACT_SET} WHERE id = :jid"), {"jid": job_id})
+        await retract_deliverable(db, job_id)  # §17.2071 — and its artifact rows
     await db.commit()
     return f"{prior} -> executing: the failed step is out of the way" if prior else ""
 

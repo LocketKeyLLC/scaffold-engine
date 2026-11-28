@@ -287,10 +287,11 @@ async def test_insert_node_reopens_terminal_job():
             db=db,
         )
     assert r.get("status") == "ok"
-    sqls = [str(c.args[0]) for c in db.execute.call_args_list]
+    # §17.2071 — the reopen is `retract_deliverable(status='executing')`: the status is a bound parameter
+    calls = [(str(c.args[0]), c.args[1] if len(c.args) > 1 else {}) for c in db.execute.call_args_list]
     assert any(
-        "SET status = 'executing'" in s and "compiled_output = NULL" in s
-        for s in sqls
+        "status = :st" in s and p.get("st") == "executing" and "compiled_output = NULL" in s
+        for s, p in calls
     ), "insert_node did not call _reopen_job"
 
 
