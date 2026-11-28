@@ -102,6 +102,8 @@ def _refused_for_now(exc: BaseException) -> tuple[type[DatabaseUnavailable], Bas
     asyncpg class is the ``__cause__``; a dialect that passes it through bare
     is matched on the exception itself."""
     for candidate in (exc, exc.__cause__):
+        if candidate is None:                   # §17.2072b — no cause: nothing to match (and pyright narrows)
+            continue
         for pg_cls, typed in _REFUSED_FOR_NOW:
             if isinstance(candidate, pg_cls):
                 return typed, candidate
