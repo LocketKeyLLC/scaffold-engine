@@ -1384,6 +1384,11 @@ _SINCE_THE_STEP_CHANGED_OR_RESET = _SINCE_THE_STEP_CHANGED.replace(
     "e.op IN ('replan', 'restore') OR (e.op = 'reset' AND COALESCE(e.edited_by, '') NOT LIKE '%engine%')")
 
 
+# §17.2078 — every reader below orders by `l.created_at, l.id` (newest-first: `DESC, l.id DESC`), as §17.2075's
+# upstream-fix query does: two attempts logged in one transaction share `created_at` and the order between them was
+# undefined -- the refusal list, the "latest verdict wins" of passing tests and the newest draft could change between
+# two reads of the same rows. `id` is a random UUID (the table has no sequence column), so it only makes a tie
+# repeatable, not chronological.
 async def prior_refusals(db, job_id: str, node_id: str, limit: int = 8) -> list[str]:
     """§17.1779 — the distinct reasons this step's earlier attempts were refused, oldest first (from the run log).
     §17.1815 — only since the step itself last CHANGED (its prompt, tool or tool config edited, or a replan/restore):
@@ -1394,7 +1399,7 @@ async def prior_refusals(db, job_id: str, node_id: str, limit: int = 8) -> list[
     rows = (await db.execute(text(
         "SELECT l.details->>'reason' FROM execution_logs l WHERE l.job_id = :j AND l.node_id = :n "
         "AND l.message LIKE :failed AND l.details->>'reason' IS NOT NULL "
-        + _SINCE_THE_STEP_CHANGED + " ORDER BY l.created_at"),
+        + _SINCE_THE_STEP_CHANGED + " ORDER BY l.created_at, l.id"),
         {"j": job_id, "n": node_id, "failed": "%-> failed"})).scalars().all()
     seen: list[str] = []
     keys: set[str] = set()
@@ -1421,7 +1426,7 @@ async def prior_draft(db, job_id: str, node_id: str) -> str:
     row = (await db.execute(text(
         "SELECT l.details->>'draft' FROM execution_logs l WHERE l.job_id = :j AND l.node_id = :n "
         "AND l.message LIKE :failed AND l.details->>'reason' IS NOT NULL "
-        + _SINCE_THE_STEP_CHANGED + " ORDER BY l.created_at DESC LIMIT 1"),
+        + _SINCE_THE_STEP_CHANGED + " ORDER BY l.created_at DESC, l.id DESC LIMIT 1"),
         {"j": job_id, "n": node_id, "failed": "%-> failed"})).scalars().first()
     out = str(row or "").strip()
     if len(out) <= _PRIOR_DRAFT_KEEP:
@@ -1437,7 +1442,7 @@ async def newest_refusal(db, job_id: str, node_id: str) -> str:
     row = (await db.execute(text(
         "SELECT l.details->>'reason' FROM execution_logs l WHERE l.job_id = :j AND l.node_id = :n "
         "AND l.message LIKE :failed AND l.details->>'reason' IS NOT NULL "
-        + _SINCE_THE_STEP_CHANGED + " ORDER BY l.created_at DESC LIMIT 1"),
+        + _SINCE_THE_STEP_CHANGED + " ORDER BY l.created_at DESC, l.id DESC LIMIT 1"),
         {"j": job_id, "n": node_id, "failed": "%-> failed"})).scalars().first()
     return str(row or "").strip()
 
@@ -1511,7 +1516,7 @@ async def prior_tests(db, job_id: str, node_id: str) -> dict[str, list[str]]:
     rows = (await db.execute(text(
         "SELECT l.details->>'tests' FROM execution_logs l WHERE l.job_id = :j AND l.node_id = :n "
         "AND l.message LIKE :failed AND l.details->>'tests' IS NOT NULL "
-        + _SINCE_THE_STEP_CHANGED_OR_RESET + " ORDER BY l.created_at"),
+        + _SINCE_THE_STEP_CHANGED_OR_RESET + " ORDER BY l.created_at, l.id"),
         {"j": job_id, "n": node_id, "failed": "%-> failed"})).scalars().all()
     out: dict[str, list[str]] = {}
     for r in rows:
@@ -1541,7 +1546,7 @@ async def prior_passing_tests(db, job_id: str, node_id: str) -> dict[str, dict[s
         "SELECT l.details->>'passed_tests', l.details->>'tests', l.details->>'reason' FROM execution_logs l "
         "WHERE l.job_id = :j AND l.node_id = :n AND l.message LIKE :failed "
         "AND (l.details->>'passed_tests' IS NOT NULL OR l.details->>'tests' IS NOT NULL) "
-        + _SINCE_THE_STEP_CHANGED + " ORDER BY l.created_at"),
+        + _SINCE_THE_STEP_CHANGED + " ORDER BY l.created_at, l.id"),
         {"j": job_id, "n": node_id, "failed": "%-> failed"})).all()
     from app.modules.engine_plan import sandbox_counts
     out: dict[str, dict[str, str]] = {}
@@ -1621,7 +1626,7 @@ async def prior_imports(db, job_id: str, node_id: str) -> list[str]:
     rows = (await db.execute(text(
         "SELECT l.details->>'imports' FROM execution_logs l WHERE l.job_id = :j AND l.node_id = :n "
         "AND l.message LIKE :failed AND l.details->>'imports' IS NOT NULL "
-        + _SINCE_THE_STEP_CHANGED + " ORDER BY l.created_at"),
+        + _SINCE_THE_STEP_CHANGED + " ORDER BY l.created_at, l.id"),
         {"j": job_id, "n": node_id, "failed": "%-> failed"})).scalars().all()
     out: set[str] = set()
     for r in rows:
