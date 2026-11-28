@@ -54,7 +54,10 @@ async def cleanup_sweep(timestamp: int) -> dict:
     except Exception:
         logger.warning("staleness_sweep_failed", exc_info=True)
         swept = {"error": True}
-    out = {"reaped": reaped, "swept": swept, "ts": timestamp}
+    # §17.2076 — the in-process loop's sibling pass (self-throttled, fail-soft).
+    from app.modules.flywheel import sweep_orphan_exemplars
+    orphans = await sweep_orphan_exemplars()
+    out = {"reaped": reaped, "swept": swept, "exemplar_orphans": orphans, "ts": timestamp}
     logger.info("queue_cleanup_sweep: %s", out)
     return out
 

@@ -399,6 +399,13 @@ async def _run_once() -> None:
         # persistently-broken Milvus TTL sweep failed silently. WARNING +
         # exc_info surfaces it without aborting the reaper cycle.
         logger.warning("staleness_sweep_failed", exc_info=True)
+    # §17.2076 — exemplars whose job is gone (self-throttled to its own interval;
+    # fail-soft inside, logs its own INFO/WARNING line).
+    try:
+        from app.modules.flywheel import sweep_orphan_exemplars
+        await sweep_orphan_exemplars()
+    except Exception:
+        logger.warning("exemplar_orphan_sweep_failed", exc_info=True)
     # §17.1624 — re-probe the cloud role tags (self-throttled to hourly; the
     # eager first sweep is the startup check). A retired model stays LISTED.
     try:

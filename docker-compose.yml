@@ -490,6 +490,9 @@ services:
       # both are overridable from .env.
       EXEMPLAR_INGEST_ENABLED: "${EXEMPLAR_INGEST_ENABLED:-true}"
       EXEMPLAR_MIN_GROUNDING: "${EXEMPLAR_MIN_GROUNDING:-0.85}"
+      # §17.2076 — the cleanup cycle deletes exemplars whose job is gone, hourly.
+      EXEMPLAR_ORPHAN_SWEEP_ENABLED: "${EXEMPLAR_ORPHAN_SWEEP_ENABLED:-true}"
+      EXEMPLAR_ORPHAN_SWEEP_INTERVAL_SECONDS: "${EXEMPLAR_ORPHAN_SWEEP_INTERVAL_SECONDS:-3600}"
       # §17.799 — citation-faithfulness: generate the research summary with
       # inline [n] citations over numbered sources, then score whether each
       # citation's cited source actually supports the sentence. Adds one LLM
