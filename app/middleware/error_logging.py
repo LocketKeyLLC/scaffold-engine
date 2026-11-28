@@ -238,7 +238,8 @@ def _classify_upstream(exc: Exception) -> tuple[str, str] | None:
         chose to return an error, which is a different operator concern.
 
       * ``app.database.DatabaseUnavailable`` (raised only by the engine's
-        connect hook: asyncpg connect timed out / refused / reset / DNS) or
+        connect hook: asyncpg connect timed out / refused / reset / DNS;
+        §17.2072 also Postgres starting up (57P03) or full (53300)) or
         ``sqlalchemy.exc.TimeoutError`` (raised only by a pool checkout that
         waited ``pool_timeout``; the app has one engine) → ("postgres", …).
         §17.2070 — a bare ``TimeoutError`` from any other code is NOT one.

@@ -46,14 +46,18 @@ async def test_prior_refusals_are_read_from_the_run_log():
             nid = (await db.execute(text(
                 "INSERT INTO dag_nodes (job_id, node_key, title, status, execution_order) "
                 "VALUES (:j, 'T7', 'Implement EDGAR Form 4 ingestion', 'pending', 0) RETURNING id"), {"j": jid})).scalar()
-            for msg, reason in [("Node 'Implement EDGAR Form 4 ingestion' -> failed", SAMPLE),
-                                ("Node 'Implement EDGAR Form 4 ingestion' evidence: unsupported=0", None),
-                                ("Node 'Implement EDGAR Form 4 ingestion' -> failed", INVENTED),
-                                ("Node 'Implement EDGAR Form 4 ingestion' -> failed", SAMPLE + "  "),   # a repeat
-                                ("Node 'Implement EDGAR Form 4 ingestion' -> failed", LAST)]:
-                await db.execute(text("INSERT INTO execution_logs (job_id, node_id, log_level, message, details) "
-                                      "VALUES (:j, :n, 'warning', :m, CAST(:d AS jsonb))"),
-                                 {"j": jid, "n": nid, "m": msg,
+            # §17.2073 — live, each attempt logs in its own transaction; here all five share one, where now() is one
+            # instant and `ORDER BY created_at` is a tie in any order. Each row gets its own earlier-to-later time.
+            for ago, (msg, reason) in zip(range(5, 0, -1), [
+                    ("Node 'Implement EDGAR Form 4 ingestion' -> failed", SAMPLE),
+                    ("Node 'Implement EDGAR Form 4 ingestion' evidence: unsupported=0", None),
+                    ("Node 'Implement EDGAR Form 4 ingestion' -> failed", INVENTED),
+                    ("Node 'Implement EDGAR Form 4 ingestion' -> failed", SAMPLE + "  "),   # a repeat
+                    ("Node 'Implement EDGAR Form 4 ingestion' -> failed", LAST)], strict=True):
+                await db.execute(text("INSERT INTO execution_logs (job_id, node_id, log_level, message, details, "
+                                      "created_at) VALUES (:j, :n, 'warning', :m, CAST(:d AS jsonb), "
+                                      "now() - make_interval(secs => :ago))"),
+                                 {"j": jid, "n": nid, "m": msg, "ago": ago,
                                   "d": json.dumps({"reason": reason} if reason else {"x": 1})})
             await db.commit()
         async with async_session() as db:

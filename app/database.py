@@ -2,6 +2,7 @@
 import sys
 from typing import AsyncGenerator
 
+from asyncpg.exceptions import CannotConnectNowError, TooManyConnectionsError
 from sqlalchemy import event
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
@@ -56,7 +57,10 @@ class DatabaseUnavailable(OSError):
     classes stay a ``TimeoutError`` / ``ConnectionError``) so every existing
     ``except (TimeoutError, OSError, ...)`` around a database call — e.g. the
     §17.1874 frontier-claim retry — still catches it, and §17.2068's
-    error_type (``timeout`` / ``transient``) is unchanged.
+    error_type (``timeout`` / ``transient``) is unchanged. §17.2072's
+    ``DatabaseStarting`` / ``DatabaseFull`` are ``ConnectionError``s too
+    (``transient``); before, they reached callers as a ``DBAPIError``, which
+    the same retry also caught.
     """
 
 
@@ -66,6 +70,42 @@ class DatabaseConnectTimeout(DatabaseUnavailable, TimeoutError):
 
 class DatabaseUnreachable(DatabaseUnavailable, ConnectionError):
     """The connect was refused / reset, or the host did not resolve."""
+
+
+class DatabaseStarting(DatabaseUnavailable, ConnectionError):
+    """§17.2072 — Postgres answered the connect with SQLSTATE 57P03 ("the
+    database system is starting up" / recovering / shutting down): asyncpg's
+    ``CannotConnectNowError``. Every host or container restart opens this
+    window; it closes by itself."""
+
+
+class DatabaseFull(DatabaseUnavailable, ConnectionError):
+    """§17.2072 — Postgres refused the connect with SQLSTATE 53300 ("sorry,
+    too many clients already" / slots reserved): asyncpg's
+    ``TooManyConnectionsError``. Every slot is taken; it clears when one is
+    released."""
+
+
+# §17.2072 — the server-side refusals of a connect that mean "not now", not
+# "never" (an auth or protocol error is the second kind and stays untyped).
+_REFUSED_FOR_NOW = (
+    (CannotConnectNowError, DatabaseStarting),
+    (TooManyConnectionsError, DatabaseFull),
+)
+
+
+def _refused_for_now(exc: BaseException) -> tuple[type[DatabaseUnavailable], BaseException] | None:
+    """(typed class, asyncpg error) for a connect Postgres refused for now, or None.
+
+    SQLAlchemy's asyncpg dialect (2.1) re-raises asyncpg's error from its
+    connect as ``AsyncAdapt_asyncpg_dbapi.Error`` *from* the original, so the
+    asyncpg class is the ``__cause__``; a dialect that passes it through bare
+    is matched on the exception itself."""
+    for candidate in (exc, exc.__cause__):
+        for pg_cls, typed in _REFUSED_FOR_NOW:
+            if isinstance(candidate, pg_cls):
+                return typed, candidate
+    return None
 
 
 @event.listens_for(engine.sync_engine, "do_connect")
@@ -78,8 +118,10 @@ def _connect_or_unavailable(dialect, _conn_rec, cargs, cparams):
     raised by any other code in a handler. This hook runs for every new pool
     connection and nowhere else, so what it re-raises is a failure to OBTAIN a
     connection and nothing more. A ``CancelledError`` (an outer timeout, a
-    client disconnect) is a BaseException and passes through untouched; an
-    auth or protocol error is not an OSError and stays as it is.
+    client disconnect) is a BaseException and passes through untouched.
+    §17.2072 — Postgres refusing the connect FOR NOW (57P03 starting up,
+    53300 too many clients) is typed too; an auth or protocol error is not,
+    and stays as it is (a wrong password is not "unavailable").
     """
     try:
         return dialect.connect(*cargs, **cparams)
@@ -91,6 +133,15 @@ def _connect_or_unavailable(dialect, _conn_rec, cargs, cparams):
         ) from exc
     except OSError as exc:
         raise DatabaseUnreachable("postgres could not be reached") from exc
+    except Exception as exc:
+        refused = _refused_for_now(exc)
+        if refused is None:
+            raise
+        typed, pg = refused
+        raise typed(
+            f"postgres refused the connection for now "
+            f"({type(pg).__name__} {getattr(pg, 'sqlstate', '?')}): {pg}"
+        ) from exc
 
 async_session = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
 
