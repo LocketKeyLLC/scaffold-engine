@@ -8,6 +8,7 @@ Step 8 of 23-step build plan.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 import traceback
@@ -30,9 +31,17 @@ except ImportError:  # pragma: no cover — pymilvus is required, but keep the
         pass
 
 from app.config import settings
-from app.database import async_session
+from app.database import DatabaseUnavailable, async_session
 
 logger = logging.getLogger("scaffold.errors")
+
+# §17.2070 — when the failure itself was Postgres not giving a connection, the
+# error_logs row is still attempted (a database that is slow rather than dead
+# usually takes it — the live rows were written), but within this budget: a
+# pool-checkout timeout would otherwise hold the client another pool_timeout
+# (30 s) before the §17.263 fallback log ran. Just above the 2 s connect cap
+# so a connect that succeeds near the cap still lands the row.
+_DB_DOWN_ROW_BUDGET_S = 2.5
 
 
 # §17.162 — secret-shape redaction for wire 500 + log emission.
@@ -137,27 +146,33 @@ class ErrorLoggingMiddleware(BaseHTTPMiddleware):
 
             # Classify error type
             error_type = _classify_error(exc)
+            upstream = _classify_upstream(exc)
+            row_budget = (
+                _DB_DOWN_ROW_BUDGET_S
+                if upstream is not None and upstream[0] == "postgres" else None
+            )
 
             # Persist to error_logs (fire-and-forget, don't let logging fail
             # the response). DB record keeps the raw message + raw traceback —
             # /observability/errors is auth-gated, so operator debugging
             # retains full fidelity while wire + journald see redacted form.
             try:
-                async with async_session() as session:
-                    await session.execute(
-                        text("""
-                            INSERT INTO error_logs
-                                (error_type, error_message, stack_trace)
-                            VALUES
-                                (:error_type, :error_message, :stack_trace)
-                        """),
-                        {
-                            "error_type": error_type,
-                            "error_message": error_msg_raw,
-                            "stack_trace": tb,
-                        },
-                    )
-                    await session.commit()
+                async with asyncio.timeout(row_budget):
+                    async with async_session() as session:
+                        await session.execute(
+                            text("""
+                                INSERT INTO error_logs
+                                    (error_type, error_message, stack_trace)
+                                VALUES
+                                    (:error_type, :error_message, :stack_trace)
+                            """),
+                            {
+                                "error_type": error_type,
+                                "error_message": error_msg_raw,
+                                "stack_trace": tb,
+                            },
+                        )
+                        await session.commit()
             except Exception as db_err:
                 # §17.263 — DB write failure is exactly when we most need
                 # the trace; pre-fix this branch logged only db_err and
@@ -169,7 +184,7 @@ class ErrorLoggingMiddleware(BaseHTTPMiddleware):
                 logger.error(
                     "error_log_db_write_failed: db_error=%s | "
                     "original_error_type=%s method=%s path=%s original_error=%s",
-                    db_err, error_type, request.method, request.url.path,
+                    _redact_secrets(_describe_exception(db_err)), error_type, request.method, request.url.path,
                     error_msg_safe,
                 )
                 logger.error(
@@ -185,7 +200,6 @@ class ErrorLoggingMiddleware(BaseHTTPMiddleware):
             # known upstream URLs surface as 503 with {service, hint} so the
             # category is on the wire. Stack traces stay redacted; the
             # error_logs row is unchanged.
-            upstream = _classify_upstream(exc)
             if upstream is not None:
                 service, hint = upstream
                 return JSONResponse(
@@ -223,9 +237,18 @@ def _classify_upstream(exc: Exception) -> tuple[str, str] | None:
         classified — a 5xx response means the upstream IS reachable and
         chose to return an error, which is a different operator concern.
 
+      * ``app.database.DatabaseUnavailable`` (raised only by the engine's
+        connect hook: asyncpg connect timed out / refused / reset / DNS) or
+        ``sqlalchemy.exc.TimeoutError`` (raised only by a pool checkout that
+        waited ``pool_timeout``; the app has one engine) → ("postgres", …).
+        §17.2070 — a bare ``TimeoutError`` from any other code is NOT one.
+
     Returns None for anything else; the middleware then falls back to a
     generic 500.
     """
+    if isinstance(exc, (DatabaseUnavailable, sa_exc.TimeoutError)):
+        return ("postgres", "GET /health or check the scaffold-postgres container")
+
     if isinstance(exc, MilvusException):
         return ("milvus", "GET /health or check the scaffold-milvus container")
 

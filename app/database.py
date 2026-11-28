@@ -2,6 +2,7 @@
 import sys
 from typing import AsyncGenerator
 
+from sqlalchemy import event
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 
@@ -43,6 +44,54 @@ else:
     _engine_kwargs["pool_pre_ping"] = True
 
 engine = create_async_engine(settings.database_url, **_engine_kwargs)
+
+
+class DatabaseUnavailable(OSError):
+    """§17.2070 — Postgres did not give the engine a connection.
+
+    Raised ONLY from the engine's connect hook below, so the type alone says
+    "the connect to Postgres failed" — no traceback text is read to know it.
+    The HTTP error middleware maps it to 503 ``upstream_unreachable`` with
+    ``service: postgres``. It stays an ``OSError`` (and the two concrete
+    classes stay a ``TimeoutError`` / ``ConnectionError``) so every existing
+    ``except (TimeoutError, OSError, ...)`` around a database call — e.g. the
+    §17.1874 frontier-claim retry — still catches it, and §17.2068's
+    error_type (``timeout`` / ``transient``) is unchanged.
+    """
+
+
+class DatabaseConnectTimeout(DatabaseUnavailable, TimeoutError):
+    """The asyncpg connect handshake hit the ``connect_args`` timeout."""
+
+
+class DatabaseUnreachable(DatabaseUnavailable, ConnectionError):
+    """The connect was refused / reset, or the host did not resolve."""
+
+
+@event.listens_for(engine.sync_engine, "do_connect")
+def _connect_or_unavailable(dialect, _conn_rec, cargs, cparams):
+    """§17.2070 — make the dialect's connect, typing a failure to reach Postgres.
+
+    asyncpg's connect raises a bare ``TimeoutError`` (``asyncio.timeout``'s,
+    ``from CancelledError``) or a raw ``OSError`` (refused, reset, DNS), and
+    SQLAlchemy passes both through unwrapped — identical to a ``TimeoutError``
+    raised by any other code in a handler. This hook runs for every new pool
+    connection and nowhere else, so what it re-raises is a failure to OBTAIN a
+    connection and nothing more. A ``CancelledError`` (an outer timeout, a
+    client disconnect) is a BaseException and passes through untouched; an
+    auth or protocol error is not an OSError and stays as it is.
+    """
+    try:
+        return dialect.connect(*cargs, **cparams)
+    except DatabaseUnavailable:
+        raise
+    except TimeoutError as exc:
+        raise DatabaseConnectTimeout(
+            f"postgres did not accept a connection within {cparams.get('timeout')}s"
+        ) from exc
+    except OSError as exc:
+        raise DatabaseUnreachable("postgres could not be reached") from exc
+
 async_session = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
 
 

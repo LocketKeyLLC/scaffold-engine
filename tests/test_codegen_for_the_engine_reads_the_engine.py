@@ -300,7 +300,10 @@ def test_the_block_shows_the_real_engine():
     assert "def get_searxng_client()" in b
     assert "app.modules: " in b and "runner_secrets" in b                 # the package layout
     assert "alpaca_client" in b and "risk_controls" in b                  # the job's own modules
-    assert len(b) <= 9000
+    # §17.2070 — 9000 → 9500: app.database gained its typed connect failure
+    # (DatabaseUnavailable + 2 subclasses, 3 listed lines). Still well inside
+    # block_for's 15000 budget; the bound keeps the block from creeping.
+    assert len(b) <= 9500
 
 
 def test_settings_are_offered_only_for_a_rare_word_in_the_title():
