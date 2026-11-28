@@ -368,7 +368,8 @@ async def retry_failed_node(job_id: str, node_key: str, db: AsyncSession) -> dic
     # §17.2071 — through `retract_deliverable`, which drops the job's artifact rows with the columns, and only when this
     # guarded UPDATE matched (a live run's auto-retry leaves an `executing` job's deliverable and artifacts alone).
     from app.modules.execution_compile import retract_deliverable
-    await retract_deliverable(db, job_id, status="executing", expected_from=("failed", "blocked"))
+    await retract_deliverable(db, job_id, to="executing", expected_from=("failed", "blocked"),
+                              reason=f"retry_failed_node:{node_key}")
 
     await db.commit()
 

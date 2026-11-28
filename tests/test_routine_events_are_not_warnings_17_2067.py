@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import ast
 import logging
+import re
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -40,7 +41,12 @@ def _warnings(caplog):
 # ── node_edit_reopened_terminal_job ──────────────────────────────────────────
 
 class _EditSession:
-    """A completed two-step job; the reopen UPDATE moves it when it is terminal."""
+    """A completed two-step job; the reopen moves it when it is terminal.
+
+    §17.2071 — the reopen is `retract_deliverable(to='executing', expected_from=terminal)`: a `job_state.transition`
+    (`UPDATE jobs SET status = :to ... WHERE ... jobs.status IN (...) RETURNING prior.prior_status`), then the column
+    retract and the artifact drop. The fake applies the transition's own guard list and answers `.first()`/`.scalar()`
+    the way the real Result does."""
 
     def __init__(self, status):
         self.status, self.sql = status, []
@@ -49,13 +55,25 @@ class _EditSession:
         sql = " ".join(str(stmt).split())
         self.sql.append(sql)
         outer = self
-        moved = None
-        if sql.startswith("UPDATE jobs SET status = 'executing'") and self.status in ("completed", "failed", "cancelled"):
-            self.status, moved = "executing", ("id",)
+        moved = ("id",) if sql.startswith("UPDATE jobs SET compiled_output = NULL") else None
+        first = None
+        if sql.startswith("UPDATE jobs SET status = :to"):
+            guard = re.search(r"jobs\.status IN \(([^)]*)\)", sql)
+            allowed = {x.strip().strip("'") for x in guard.group(1).split(",")} if guard else set()
+            if self.status in allowed:
+                first, self.status = (self.status,), (params or {})["to"]
 
         class R:
+            rowcount = 0
+
             def fetchone(self_inner):
                 return moved
+
+            def first(self_inner):
+                return first
+
+            def scalar(self_inner):
+                return outer.status
 
             def mappings(self_inner):
                 class M:
@@ -89,6 +107,7 @@ async def test_a_job_still_open_is_not_reopened_and_logs_nothing(caplog):
     with caplog.at_level(logging.DEBUG):
         await ne.insert_node(JID, {"node_key": "RD83", "title": "x", "depends_on": ["RD82"]}, db=db)
     assert db.status == "blocked" and _records(caplog, "node_edit_reopened_terminal_job") == []
+    assert _warnings(caplog) == []        # §17.2071 — the transition's refusal is the guard doing its job: INFO
 
 
 # ── supervised_run_already_met_blind: split by reason ────────────────────────

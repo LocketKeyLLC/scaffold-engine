@@ -144,6 +144,25 @@ async def test_reopening_a_finished_job_withdraws_its_artifacts(db_session, inse
     assert job["status"] == "executing"
 
 
+async def test_adding_a_step_to_a_completed_job_reopens_it_and_withdraws_its_artifacts(db_session, insert_job, caplog):
+    """The operator's path (every redeploy adds its step to the completed job): `insert_node` -> `_reopen_job` ->
+    `retract_deliverable` -> `job_state.transition`, on the real schema."""
+    from app.modules import node_editor as ne
+    job_id = await insert_job(status="completed")
+    await _seed(db_session, job_id, [
+        ("T1", "done", [], CODE, "CodeGen"),
+        ("T2", "done", ["T1"], "beta findings", "LLM"),
+    ])
+    await _cache_partial_with_artifacts(db_session, job_id, compiled="the final deliverable")
+    with caplog.at_level(logging.INFO):
+        out = await ne.insert_node(job_id, {"node_key": "T3", "title": "redeploy", "depends_on": ["T2"]},
+                                   db=db_session)
+    assert out.get("status") == "ok", out
+    job = await _assert_withdrawn(db_session, job_id)
+    assert job["status"] == "executing"
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING and "transition" in r.getMessage()]
+
+
 async def test_an_edit_to_a_blocked_job_does_not_reopen_it_or_drop_its_artifacts(db_session, insert_job):
     """The correct miss (§17.1211): `blocked` is not terminal; `_reopen_job` matches nothing and retracts nothing."""
     from app.modules import node_editor as ne

@@ -66,9 +66,10 @@ def _build_db(*, target_row, all_rows):
       2. SELECT all topology rows
       3. UPDATE target node
       4. UPDATE downstream nodes (only if downstream_to_reset non-empty)
-      5. UPDATE jobs row (always fires)
-      6-7. §17.2071 — the job's artifact drop (back-pointers, DELETE), because the
-           mocked jobs UPDATE reports a match (a real one matches only failed/blocked)
+      5. job_state.transition to executing (always fires)
+      6-8. §17.2071 — the deliverable retract + the artifact drop (back-pointers,
+           DELETE), because the mocked transition reports a move (a real one moves
+           only a failed/blocked job)
     Any extra UPDATEs hit the default _result_update().
     """
     db = AsyncMock()
@@ -161,10 +162,10 @@ class TestRetryFailedNodeLeafCase:
             "retry_count": 1,
             "downstream_reset": [],
         }
-        # SELECT (target) + SELECT (all) + UPDATE (target node) + UPDATE (jobs)
-        # + the matched retract's artifact drop (2, §17.2071) = 6 calls. No
+        # SELECT (target) + SELECT (all) + UPDATE (target node) + transition (jobs)
+        # + the retract and its artifact drop (3, §17.2071) = 7 calls. No
         # downstream UPDATE because downstream_reset is empty.
-        assert db.execute.call_count == 6
+        assert db.execute.call_count == 7
         db.commit.assert_called_once()
 
 
@@ -194,9 +195,9 @@ class TestRetryFailedNodeDownstreamReset:
         assert result["status"] == "reset"
         assert result["retry_count"] == 1
         assert sorted(result["downstream_reset"]) == ["T2", "T3"]
-        # SELECT × 2 + UPDATE target + UPDATE downstream + UPDATE jobs
-        # + artifact drop × 2 (§17.2071) = 7
-        assert db.execute.call_count == 7
+        # SELECT × 2 + UPDATE target + UPDATE downstream + transition (jobs)
+        # + retract + artifact drop × 2 (§17.2071) = 8
+        assert db.execute.call_count == 8
 
     async def test_skipped_downstream_preserved(self):
         """`skipped` is a terminal-by-choice state. Retrying an upstream
@@ -212,8 +213,8 @@ class TestRetryFailedNodeDownstreamReset:
 
         assert result["downstream_reset"] == []
         # No downstream UPDATE — skipped excluded; SELECT×2 + UPDATE target
-        # + UPDATE jobs + artifact drop × 2 (§17.2071) = 6
-        assert db.execute.call_count == 6
+        # + transition (jobs) + retract + artifact drop × 2 (§17.2071) = 7
+        assert db.execute.call_count == 7
 
     async def test_transitive_dependents_reached_via_bfs(self):
         """Diamond: T1 → {T2, T3}; both → T4.

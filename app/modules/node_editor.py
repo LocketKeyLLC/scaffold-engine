@@ -355,7 +355,8 @@ async def _reopen_job(db: AsyncSession, job_id: str) -> None:
     # a skip and a completion with nothing to compile): the text alone left its kind and grounding score behind.
     # §17.2071 — `retract_deliverable` drops the job's artifact rows too, in this transaction, only when it reopened.
     from app.modules.execution_compile import retract_deliverable
-    if await retract_deliverable(db, job_id, status="executing", expected_from=("completed", "failed", "cancelled")):
+    if await retract_deliverable(db, job_id, to="executing", expected_from=("completed", "failed", "cancelled"),
+                                 reason="node_edit_reopen"):
         # §17.2067 — reopening a finished job is what an edit to it MEANS (every redeploy adds its step to a completed
         # job): routine, INFO. Refusals of an edit still warn where they happen.
         logger.info("node_edit_reopened_terminal_job job=%s -> executing", job_id)
