@@ -365,17 +365,11 @@ async def retry_failed_node(job_id: str, node_key: str, db: AsyncSession) -> dic
     # discarded. They are one fact — "this job has a compiled deliverable" — and
     # retract together: §17.2069b moved the column set to ONE fragment
     # (`DELIVERABLE_RETRACT_SET`) shared with node edits, skips and completions.
-    from app.modules.execution_compile import DELIVERABLE_RETRACT_SET
-    await db.execute(
-        text(f"""
-            UPDATE jobs
-            SET status = 'executing',
-                {DELIVERABLE_RETRACT_SET},
-                updated_at = now()
-            WHERE id = :jid AND status IN ('failed', 'blocked')
-        """),
-        {"jid": job_id},
-    )
+    # §17.2071 — through `retract_deliverable`, which drops the job's artifact rows with the columns, and only when this
+    # guarded UPDATE matched (a live run's auto-retry leaves an `executing` job's deliverable and artifacts alone).
+    from app.modules.execution_compile import retract_deliverable
+    await retract_deliverable(db, job_id, to="executing", expected_from=("failed", "blocked"),
+                              reason=f"retry_failed_node:{node_key}")
 
     await db.commit()
 

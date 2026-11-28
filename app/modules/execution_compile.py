@@ -43,12 +43,54 @@ PARTIAL_COMPILE_OF_KEY = "partial_compile_of"
 #: synthesized flag, the kind, the grounding score and compile evidence the compile recorded, and the record of what
 #: a cached partial was compiled from. Every writer that takes a deliverable back -- a retry, an edit that reopens a
 #: finished job, a skip that readies a blocked one, a completion with nothing to compile -- SETs all of it with this
-#: one fragment, so no copy retracts the text and leaves a kind, a score or a stale cache key behind.
+#: one fragment, so no copy retracts the text and leaves a kind, a score or a stale cache key behind. §17.2071 — the
+#: fragment is used ONLY by `retract_deliverable` below, which also drops the job's artifact rows (a gate holds it).
 DELIVERABLE_RETRACT_SET = (
     "compiled_output = NULL, compiled_output_synthesized = FALSE, deliverable_kind = NULL, "
     "metadata = (COALESCE(metadata, '{}'::jsonb) - 'grounding' - 'compile_evidence' - '"
     + PARTIAL_COMPILE_OF_KEY + "')"
 )
+
+
+async def retract_deliverable(
+    db,
+    job_id: str,
+    *,
+    to: str | None = None,
+    expected_from: tuple[str, ...] | None = None,
+    reason: str = "",
+) -> bool:
+    """§17.2071 — withdraw a job's deliverable: its columns (`DELIVERABLE_RETRACT_SET`) AND its artifact rows.
+
+    The one way a deliverable is taken back. `persist_job_artifacts` writes the deliverable as `artifacts` rows only
+    when one compiles, so every withdraw that cleared the columns alone left `GET /jobs/{id}/artifacts` serving the
+    partial the job no longer had. Here the artifacts go in the same transaction, and ONLY when the retract happens.
+
+    With `to`, the withdraw rides a status move (a retry readies a `failed`/`blocked` job; an edit reopens a terminal
+    one): the move goes through `job_state.transition` with the site's guard as `expected_from` (§17.1119 -- no raw
+    status write), which locks the row; only when it moved are the columns and artifacts retracted. A refusal is the
+    guard doing its job (an edit to a job that is not finished), so it logs at INFO (§17.2067). Without `to`, the
+    job's row is retracted as is. Returns True when the deliverable was retracted. Caller commits."""
+    from app.modules.artifacts import drop_job_artifacts
+    from app.modules.job_state import JOB_STATUSES, transition
+    if to is not None:
+        guard = tuple(expected_from) if expected_from is not None else None
+        prior = await transition(db, job_id, to=to, expected_from=guard, reason=reason or "retract_deliverable",
+                                 refusal_expected_when=(JOB_STATUSES - set(guard)) if guard else None)
+        if prior is None:
+            return False
+    elif expected_from is not None:
+        raise ValueError("retract_deliverable: expected_from guards a status move; pass `to`")
+    res = await db.execute(
+        text(f"UPDATE jobs SET {DELIVERABLE_RETRACT_SET}, updated_at = now() WHERE id = :jid RETURNING id"),
+        {"jid": job_id},
+    )
+    if res.fetchone() is None:
+        return False
+    dropped = await drop_job_artifacts(job_id, db)
+    logger.info("deliverable_retracted job=%s to=%s artifacts_dropped=%d", job_id, to or "(status unchanged)",
+                dropped)
+    return True
 
 
 SYNTHESIS_TOOL = Tool(

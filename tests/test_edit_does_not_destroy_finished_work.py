@@ -73,15 +73,21 @@ def test_a_node_already_pending_is_not_audited():
 
 # ── 3. blocked is not terminal ───────────────────────────────────────────
 
+def _reopen_body() -> str:
+    """The code after the docstring, quote style normalised: §17.2071 moved the guard from SQL text into
+    `retract_deliverable(..., expected_from=(...))`, and which quote a tuple of statuses uses is formatting."""
+    return inspect.getsource(ne._reopen_job).split('"""', 2)[-1].replace('"', "'")
+
+
 def test_reopen_leaves_a_blocked_job_alone():
-    src = inspect.getsource(ne._reopen_job)
+    src = _reopen_body()
     assert "'completed', 'failed', 'cancelled'" in src
-    assert "'blocked'" not in src.split('"""', 2)[-1], \
+    assert "'blocked'" not in src, \
         "blocked is re-enterable already; rewriting it to executing is a false claim"
 
 
 def test_reopen_still_revives_the_three_terminal_statuses():
-    src = inspect.getsource(ne._reopen_job)
+    src = _reopen_body()
     for s in ("completed", "failed", "cancelled"):
         assert f"'{s}'" in src, s
 

@@ -287,11 +287,12 @@ async def test_insert_node_reopens_terminal_job():
             db=db,
         )
     assert r.get("status") == "ok"
-    sqls = [str(c.args[0]) for c in db.execute.call_args_list]
-    assert any(
-        "SET status = 'executing'" in s and "compiled_output = NULL" in s
-        for s in sqls
-    ), "insert_node did not call _reopen_job"
+    # §17.2071 — the reopen is `retract_deliverable(to='executing')`: a job_state.transition (status bound as :to),
+    # then the deliverable retract
+    calls = [(str(c.args[0]), c.args[1] if len(c.args) > 1 else {}) for c in db.execute.call_args_list]
+    assert any("status = :to" in s and p.get("to") == "executing" for s, p in calls), \
+        "insert_node did not call _reopen_job"
+    assert any("compiled_output = NULL" in s for s, _ in calls), "the reopen did not retract the deliverable"
 
 
 # ───── §17.1284 — the cascade is opt-in
