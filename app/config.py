@@ -1,5 +1,6 @@
 """Scaffold Engine configuration — loaded from environment variables."""
 import logging
+import re
 from typing import Literal
 
 from pydantic import Field, SecretStr, model_validator
@@ -180,6 +181,128 @@ TTL_POLICY = {
 DEFAULT_TTL_SECONDS = 180 * 86400
 
 
+# ---------------------------------------------------------------------------
+# §17.2079 — Settings never prints a secret
+# ---------------------------------------------------------------------------
+# The ONE masking layer for every place a Settings value is shown: repr/str of
+# the object (pytest's rendering of a failed assertion is a repr), /config, the
+# engine's own field listing, and the log lines that name a URL setting.
+# Token/key fields are SecretStr (their repr is already masked); a URL may carry
+# credentials in its userinfo (``postgresql+asyncpg://user:pw@host/db``,
+# ``redis://:pw@host``) or in a secret-named query parameter; a webhook URL
+# carries its credential in the PATH (Slack/Discord/ntfy tokens); the MCP seed
+# carries Authorization headers. Masked forms keep scheme, user and host so
+# they stay useful for debugging.
+
+#: a field NAME that names a credential (string values only — `*_max_tokens` is an int)
+SECRET_NAME_RE = re.compile(r"key|secret|token|password|passwd|credential", re.I)
+#: ``scheme://userinfo@`` — userinfo runs to the last ``@`` before the host; a
+#: comma ends it so a comma-separated URL list is masked URL by URL
+_URL_USERINFO_RE = re.compile(
+    r"(?P<scheme>\b[a-z][a-z0-9+.\-]*://)(?P<userinfo>[^/\s?#,@]*(?:@[^/\s?#,@]*)*)@", re.I,
+)
+#: a secret-named query parameter: ``?password=…`` / ``&token=…`` / ``api_key=…``
+_URL_SECRET_QUERY_RE = re.compile(
+    r"(?P<k>[?&;][\w.\-]*(?:key|secret|token|password|passwd|pass|pwd|sig|signature|auth)[\w.\-]*)=(?P<v>[^&#\s,]*)",
+    re.I,
+)
+_URL_BASE_RE = re.compile(r"^(?P<base>[a-z][a-z0-9+.\-]*://[^/\s?#]+)(?P<rest>[/?#].*)?$", re.I)
+MASK = "***"
+SECRET_MASK = "**********"
+
+
+def _mask_userinfo(m: re.Match[str]) -> str:
+    userinfo = m.group("userinfo")
+    if ":" in userinfo:
+        return f"{m.group('scheme')}{userinfo.split(':', 1)[0]}:{MASK}@"
+    # a lone userinfo is a token-as-username (``https://<token>@host``)
+    return f"{m.group('scheme')}{MASK}@"
+
+
+def mask_url_credentials(text: str) -> str:
+    """Every URL in ``text`` with its userinfo password (or lone token user) and
+    secret-named query values replaced by ``***``; scheme, user, host, port and
+    path are kept. Text without a credential comes back unchanged."""
+    if not isinstance(text, str) or "://" not in text:
+        return text
+    out = _URL_USERINFO_RE.sub(_mask_userinfo, text)
+    return _URL_SECRET_QUERY_RE.sub(lambda m: f"{m.group('k')}={MASK}", out)
+
+
+def url_has_credentials(text: object) -> bool:
+    """True when ``text`` holds a URL carrying a credential (a password, a
+    token user, or a secret query value)."""
+    return isinstance(text, str) and mask_url_credentials(text) != text
+
+
+def mask_webhook_url(url: str) -> str:
+    """A webhook URL's credential is its path: keep ``scheme://host`` only."""
+    if not url:
+        return url
+    m = _URL_BASE_RE.match(mask_url_credentials(url.strip()))
+    if not m:
+        return MASK
+    return m.group("base") + (f"/{MASK}" if m.group("rest") else "")
+
+
+def _mask_mcp_servers_config(raw: str) -> str:
+    """The MCP seed with every header / env VALUE masked (names, transports and
+    endpoints kept, endpoint credentials masked)."""
+    import json
+    try:
+        servers = json.loads(raw or "[]")
+    except (ValueError, TypeError):
+        return MASK
+    if not isinstance(servers, list):
+        return MASK
+
+    def _one(spec: object) -> object:
+        if not isinstance(spec, dict):
+            return MASK
+        out: dict[str, object] = {}
+        for k, v in spec.items():
+            if k in ("headers", "env") and isinstance(v, dict):
+                out[k] = {hk: MASK for hk in v}
+            elif isinstance(v, str):
+                out[k] = MASK if SECRET_NAME_RE.search(str(k)) else mask_url_credentials(v)
+            elif isinstance(v, list):
+                out[k] = [mask_url_credentials(x) if isinstance(x, str) else x for x in v]
+            else:
+                out[k] = v
+        return out
+
+    return json.dumps([_one(s) for s in servers])
+
+
+def masked_setting(name: str, value: object) -> object:
+    """``value`` of the Settings field ``name`` as it may be shown anywhere —
+    a repr, a log line, an API response. Never the credential itself."""
+    if isinstance(value, SecretStr):
+        return SECRET_MASK if value.get_secret_value() else ""
+    if isinstance(value, str):
+        if not value:
+            return value
+        if SECRET_NAME_RE.search(name):
+            return MASK
+        if "webhook" in name.lower():
+            return mask_webhook_url(value)
+        if name == "mcp_servers_config":
+            return _mask_mcp_servers_config(value)
+        return mask_url_credentials(value)
+    if isinstance(value, list):
+        return [masked_setting(name, v) for v in value]
+    if isinstance(value, tuple):
+        return tuple(masked_setting(name, v) for v in value)
+    if isinstance(value, dict):
+        return {k: masked_setting(f"{name}.{k}", v) for k, v in value.items()}
+    return value
+
+
+def masked_settings(s: BaseSettings) -> dict[str, object]:
+    """Every field of ``s`` through ``masked_setting`` — the dump to log or return."""
+    return {name: masked_setting(name, getattr(s, name, None)) for name in type(s).model_fields}
+
+
 class Settings(BaseSettings):
     """All config sourced from env vars set in docker-compose.yml."""
 
@@ -222,7 +345,7 @@ class Settings(BaseSettings):
         """Sync DSN for APScheduler's SQLAlchemyJobStore (no asyncpg)."""
         prefix = "postgresql+asyncpg://"
         assert self.database_url.startswith(prefix), (
-            f"database_url must start with {prefix!r}, got: {self.database_url!r}"
+            f"database_url must start with {prefix!r}, got: {mask_url_credentials(self.database_url)!r}"
         )
         return self.database_url.replace(prefix, "postgresql+psycopg2://", 1)
 
@@ -350,7 +473,7 @@ class Settings(BaseSettings):
 
     searxng_url: str = "http://searxng:8080"
     # §17.1438 — Ollama web search (ollama.com/settings/keys). Supplements a THIN SearXNG answer; empty = off.
-    ollama_web_search_key: str = ""
+    ollama_web_search_key: SecretStr = SecretStr("")
     web_search_supplement_min_useful: int = 3
     redis_url: str = "redis://scaffold-redis:6379/0"
 
@@ -756,7 +879,7 @@ class Settings(BaseSettings):
     research_searxng_concurrency: int = Field(default=3, ge=1, le=8)
     research_chunk_size: int = Field(default=1500, ge=100, le=50000)
     research_timeout: int = Field(default=3600, ge=1, le=86400)
-    github_token: str = ""
+    github_token: SecretStr = SecretStr("")
     github_max_files: int = Field(default=50, ge=1, le=1000)
     github_max_issues: int = Field(default=25, ge=0, le=200)
     github_max_releases: int = Field(default=10, ge=0, le=100)
@@ -768,7 +891,7 @@ class Settings(BaseSettings):
 
     # Hugging Face Hub. Token optional — public model/dataset/paper/space
     # access works unauthenticated; token raises the rate limit ceiling.
-    huggingface_token: str = ""
+    huggingface_token: SecretStr = SecretStr("")
     huggingface_timeout: int = Field(default=30, ge=1, le=300)
     huggingface_api_base: str = "https://huggingface.co"
     # Audit M6 — Redis cache for /repos/{o}/{r}/git/trees/{b} responses.
@@ -2249,6 +2372,12 @@ class Settings(BaseSettings):
     )
 
     model_config = {"env_file": ".env", "extra": "ignore"}
+
+    def __repr_args__(self):
+        """§17.2079 — repr(), str(), f"{settings}" and pytest's rendering of a
+        failed assertion all go through here: every value is masked."""
+        for name, value in super().__repr_args__():
+            yield name, (masked_setting(name, value) if name else value)
 
     @model_validator(mode="after")
     def _validate_alert_kind_cooldowns(self) -> "Settings":

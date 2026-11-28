@@ -8,7 +8,7 @@ and raise if called before init or after close — no lazy creation path.
 import httpx
 import logging
 
-from app.config import settings
+from app.config import mask_url_credentials, settings
 
 logger = logging.getLogger(__name__)
 
@@ -39,7 +39,7 @@ def _build_searxng() -> httpx.AsyncClient:
         # §17.1438 — a thin SearXNG answer is supplemented by an API-keyed backend (no key → pass-through).
         transport=SupplementedSearchTransport(httpx.AsyncHTTPTransport(limits=limits)),
     )
-    logger.info("SearXNG client initialized: %s", settings.searxng_url)
+    logger.info("SearXNG client initialized: %s", mask_url_credentials(settings.searxng_url))
     return client
 
 
@@ -49,8 +49,9 @@ def _build_github() -> httpx.AsyncClient:
         "X-GitHub-Api-Version": "2022-11-28",
         "User-Agent": "scaffold-engine",
     }
-    if settings.github_token:
-        headers["Authorization"] = f"Bearer {settings.github_token}"
+    gh_token = settings.github_token.get_secret_value()
+    if gh_token:
+        headers["Authorization"] = f"Bearer {gh_token}"
     client = httpx.AsyncClient(
         base_url=settings.github_api_base,
         timeout=float(settings.github_timeout),
@@ -62,7 +63,7 @@ def _build_github() -> httpx.AsyncClient:
             keepalive_expiry=30,
         ),
     )
-    token_status = "authenticated" if settings.github_token else "unauthenticated (60/hr limit)"
+    token_status = "authenticated" if gh_token else "unauthenticated (60/hr limit)"
     logger.info("GitHub client initialized: %s (%s)", settings.github_api_base, token_status)
     return client
 
@@ -72,8 +73,9 @@ def _build_huggingface() -> httpx.AsyncClient:
         "Accept": "application/json",
         "User-Agent": "scaffold-engine",
     }
-    if settings.huggingface_token:
-        headers["Authorization"] = f"Bearer {settings.huggingface_token}"
+    hf_token = settings.huggingface_token.get_secret_value()
+    if hf_token:
+        headers["Authorization"] = f"Bearer {hf_token}"
     client = httpx.AsyncClient(
         base_url=settings.huggingface_api_base,
         timeout=float(settings.huggingface_timeout),
@@ -85,7 +87,7 @@ def _build_huggingface() -> httpx.AsyncClient:
             keepalive_expiry=30,
         ),
     )
-    token_status = "authenticated" if settings.huggingface_token else "unauthenticated"
+    token_status = "authenticated" if hf_token else "unauthenticated"
     logger.info("HuggingFace client initialized: %s (%s)", settings.huggingface_api_base, token_status)
     return client
 

@@ -34,7 +34,7 @@ from typing import Any
 
 from sqlalchemy import text
 
-from app.config import settings
+from app.config import mask_webhook_url, settings
 
 logger = logging.getLogger("scaffold.alerts")
 
@@ -142,12 +142,15 @@ async def _post_webhook(record: dict[str, Any], alert_id: str | None) -> None:
         if resp.status_code >= 400:
             logger.warning(
                 "alert_webhook_rejected: status=%d kind=%s url=%s",
-                resp.status_code, record["kind"], settings.alert_webhook_url,
+                resp.status_code, record["kind"], mask_webhook_url(settings.alert_webhook_url),
             )
     except Exception as exc:
         logger.warning(
             "alert_webhook_failed: kind=%s err=%s (other sinks still fired)",
-            record["kind"], exc,
+            record["kind"],
+            # §17.2079 — an httpx error names the URL, and the hook's token is its path
+            str(exc).replace(settings.alert_webhook_url, mask_webhook_url(settings.alert_webhook_url))
+            if settings.alert_webhook_url else exc,
         )
 
 
