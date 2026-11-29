@@ -121,13 +121,18 @@ async def open_decision_job(db: AsyncSession, *, title: str, decisions: list[dic
         "INSERT INTO jobs (title, input_text, status, owner, metadata) "
         "VALUES (:t, :i, 'executing', :o, CAST(:m AS jsonb)) RETURNING id"),
         {"t": title[:200], "i": title, "o": owner, "m": json.dumps(meta)})).scalar_one())
+    # §17.2081 — the job's deliverable is the answers it records: every question is `is_deliverable` (compile's
+    # strategy 0 reads that first and takes the marked nodes verbatim, in order), and a question no other depends on
+    # is a topological leaf (`is_output_node`), as `dag_generator` marks its own. Unmarked, completion fell through to
+    # the strategy-3 concat and logged `compile_strategy3_fallback`, the diagnostic for a planner that missed a leaf.
+    depended_on = {k for d in decisions for k in d["depends_on"]}
     for i, d in enumerate(decisions):
         await db.execute(text(
             "INSERT INTO dag_nodes (job_id, node_key, title, description, node_type, status, depends_on, tool, "
-            " prompt_template, execution_order, tool_config) "
-            "VALUES (:j, :k, :t, :d, 'decision', 'pending', :deps, 'LLM', :p, :o, CAST(:c AS jsonb))"),
+            " prompt_template, execution_order, tool_config, is_deliverable, is_output_node) "
+            "VALUES (:j, :k, :t, :d, 'decision', 'pending', :deps, 'LLM', :p, :o, CAST(:c AS jsonb), TRUE, :leaf)"),
             {"j": job_id, "k": d["key"], "t": d["question"][:300], "d": d["detail"][:2000], "deps": d["depends_on"],
-             "p": d["detail"], "o": i,
+             "p": d["detail"], "o": i, "leaf": d["key"] not in depended_on,
              "c": json.dumps({"decision": {"options": d["options"]}, "payload": d["payload"]})})
     await db.commit()
     logger.info("operator_ask_opened job=%s decisions=%d handler=%s", job_id, len(decisions), on_answer or "-")
