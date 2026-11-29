@@ -210,6 +210,35 @@ async def _pre_migration_sweep() -> dict:
             }
 
 
+async def _startup_cloud_role_tags() -> None:
+    """§17.1623 — the startup pull of the cloud role tags (fail-soft; a refusal
+    is kept for /health). §17.2086 — awaited inline when Ollama answered the
+    inline probe, else by the background dependency wait once it does."""
+    try:
+        from app.modules.cloud_role_tags import ensure_cloud_role_tags
+        _crt = await ensure_cloud_role_tags(force=True)
+        if _crt["pulled"] or _crt["failed"]:
+            logger.info("cloud_role_tags_at_startup: pulled=%s failed=%s",
+                        _crt["pulled"], sorted(_crt["failed"]))
+    except Exception as exc:
+        logger.warning("cloud_role_tags_hook_failed: err=%s", describe_exc(exc))
+
+
+async def _ollama_late_ready() -> None:
+    """§17.2086 — Ollama answered the background wait (it missed the inline
+    probe): close its startup window, run the startup pull, then the §17.1624
+    cloud-tag check the reaper's eager first sweep could not (throttled — a no-op
+    if that sweep already got through)."""
+    from app.startup_deps import OLLAMA_WINDOW
+    OLLAMA_WINDOW.close()
+    await _startup_cloud_role_tags()
+    try:
+        from app.modules.cloud_role_tags import check_cloud_role_tags
+        await check_cloud_role_tags()
+    except Exception as exc:
+        logger.warning("cloud_role_tags_check_failed: err=%s", describe_exc(exc))
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Startup: verify Ollama, Milvus, PostgreSQL connectivity.
@@ -235,36 +264,79 @@ async def lifespan(app: FastAPI):
     from app.utils.http_clients import init_clients
     init_clients()
 
-    # Verify Ollama — explicit 5 s cap overrides the client's default
-    # local_timeout (1800 s, sized for actual LLM calls).
-    try:
+    # §17.2086 — a dependency that is late at boot is not a warning. The host
+    # reboots three times a day and this process comes up before a CPU-only
+    # Ollama answers /api/tags and before milvus-standalone has etcd + minio;
+    # every boot used to log ollama_connection_failed / milvus_connection_failed
+    # / "cloud_role_tags: ollama unreachable" / ERROR "Failed to get Milvus
+    # client" and then recover on its own. The inline probes below stay short
+    # (_STARTUP_PROBE_TIMEOUT_S) so /health is served promptly; a dependency that
+    # misses one is handed to a background wait (app/startup_deps.py) started
+    # after the overrides replay — one INFO line when it answers, ONE WARNING if
+    # it is still down when settings.startup_dependency_wait_s runs out. The
+    # window counts from here. Postgres/Redis have no startup probe (the first
+    # request / the cache's lazy client reach them), so there is nothing to wait for.
+    from app.startup_deps import MILVUS_WINDOW, OLLAMA_WINDOW, Dependency, executor_probe, first_probe
+    _deps_t0 = time.monotonic()
+    _dep_window = float(settings.startup_dependency_wait_s)
+    _dep_wait_task = None
+
+    async def _ollama_tags(timeout: float) -> str:
         from app.model_router import _get_client
-        resp = await _get_client().get(
-            f"{settings.ollama_base_url}/api/tags",
-            timeout=_STARTUP_PROBE_TIMEOUT_S,
-        )
-        models = [m["name"] for m in resp.json().get("models", [])]
-        logger.info("ollama_connected: models_available=%d", len(models))
-    except Exception as e:
-        logger.warning("ollama_connection_failed: url=%s error=%s", settings.ollama_base_url, describe_exc(e))
+        resp = await _get_client().get(f"{settings.ollama_base_url}/api/tags", timeout=timeout)
+        resp.raise_for_status()
+        return f"models_available={len(resp.json().get('models', []))}"
+
+    # Verify Ollama — the explicit cap overrides the client's default
+    # local_timeout (1800 s, sized for actual LLM calls); a background attempt
+    # gets ATTEMPT_TIMEOUT_S (its wait_for bounds it; it blocks nobody).
+    from app.startup_deps import ATTEMPT_TIMEOUT_S as _attempt_s
+    _ollama_dep = Dependency(
+        name="ollama",
+        probe=lambda: _ollama_tags(_attempt_s),
+        ready_event="ollama_connected",
+        failed_event="ollama_connection_failed",
+        target=f"url={mask_url_credentials(settings.ollama_base_url)}",
+        on_ready=_ollama_late_ready,  # §17.1623 pull + §17.1624 check, once Ollama answers
+    )
+    _ollama_inline = Dependency(
+        name="ollama", probe=lambda: _ollama_tags(_STARTUP_PROBE_TIMEOUT_S),
+        ready_event=_ollama_dep.ready_event, failed_event=_ollama_dep.failed_event,
+        target=_ollama_dep.target)
+    _ollama_ok = await first_probe(_ollama_inline, started_at=_deps_t0,
+                                   timeout_s=_STARTUP_PROBE_TIMEOUT_S, window_s=_dep_window)
+    _ollama_dep.last_error = _ollama_inline.last_error  # the warning's error if no later attempt finishes
+    if not _ollama_ok and _dep_window > 0:
+        # The reaper's eager first sweep (§17.1624 check) and early callers that
+        # find Ollama down log at INFO until it answers or the window ends.
+        OLLAMA_WINDOW.open(_dep_window - (time.monotonic() - _deps_t0))
 
     # Verify Milvus — MilvusClient construction + collection load is sync
-    # (§17.591); wrap so the event loop is not blocked during the
-    # (potentially slow) initial connect handshake. asyncio.wait_for caps
-    # the await; the underlying thread may still be running after timeout
-    # but that's acceptable for a one-shot lifespan call (orchestrator is
-    # starting up — a zombie thread is harmless until process exit).
-    # get_milvus_client() warms + caches the shared client so the first
-    # real request doesn't pay the cold-load cost.
-    try:
-        loop = asyncio.get_running_loop()
-        await asyncio.wait_for(
-            loop.run_in_executor(None, get_milvus_client),
-            timeout=_STARTUP_PROBE_TIMEOUT_S,
-        )
-        logger.info("milvus_connected: uri=%s", mask_url_credentials(settings.milvus_uri))
-    except Exception as e:
-        logger.warning("milvus_connection_failed: uri=%s error=%s", mask_url_credentials(settings.milvus_uri), describe_exc(e))
+    # (§17.591); run in the executor so the event loop is not blocked during
+    # the (potentially slow) initial connect handshake. The inline wait_for
+    # caps the await; executor_probe keeps the call in flight past it, and the
+    # background wait picks up the SAME call rather than starting another
+    # thread. get_milvus_client() warms + caches the shared client so the first
+    # real request doesn't pay the cold-load cost. raise_on_missing=True: a
+    # failure reaches the probe as an exception instead of an ERROR line from
+    # the executor thread (that line was the boot race's fourth message).
+    _milvus_dep = Dependency(
+        name="milvus",
+        probe=executor_probe(lambda: get_milvus_client(raise_on_missing=True)),
+        ready_event="milvus_connected",
+        failed_event="milvus_connection_failed",
+        target=f"uri={mask_url_credentials(settings.milvus_uri)}",
+    )
+    _milvus_ok = await first_probe(_milvus_dep, started_at=_deps_t0,
+                                   timeout_s=_STARTUP_PROBE_TIMEOUT_S, window_s=_dep_window)
+    if not _milvus_ok and _dep_window > 0:
+        # Other first users (crash-resumed drains, early requests) hitting the
+        # same boot race log at INFO until it answers or the window ends.
+        MILVUS_WINDOW.open(_dep_window - (time.monotonic() - _deps_t0))
+
+        async def _milvus_ready() -> None:
+            MILVUS_WINDOW.close()
+        _milvus_dep.on_ready = _milvus_ready
 
     # Database connectivity is verified by first request via get_db()
 
@@ -420,14 +492,17 @@ async def lifespan(app: FastAPI):
     # §17.1623 — register the cloud role tags on the daemon (a cloud tag serves
     # nothing until pulled). AFTER the overrides + profile replay so it sees the
     # effective roles. Fail-soft; a refusal is kept for /health.
-    try:
-        from app.modules.cloud_role_tags import ensure_cloud_role_tags
-        _crt = await ensure_cloud_role_tags(force=True)
-        if _crt["pulled"] or _crt["failed"]:
-            logger.info("cloud_role_tags_at_startup: pulled=%s failed=%s",
-                        _crt["pulled"], sorted(_crt["failed"]))
-    except Exception as exc:
-        logger.warning("cloud_role_tags_hook_failed: err=%s", exc)
+    # §17.2086 — only when Ollama answered the inline probe; otherwise the pull
+    # is the background wait's on_ready, run once Ollama answers (it was skipped
+    # with "ollama unreachable" on every boot). The wait starts HERE, after the
+    # replay, so that pull too sees the effective roles.
+    if _ollama_ok:
+        await _startup_cloud_role_tags()
+    if _dep_window > 0:
+        from app.startup_deps import start_dependency_wait
+        _dep_wait_task = start_dependency_wait(
+            [d for d, ok in ((_ollama_dep, _ollama_ok), (_milvus_dep, _milvus_ok)) if not ok],
+            started_at=_deps_t0, window_s=_dep_window)
 
     # §17.812 (audit C6) — the shared HTTP clients must be initialized BEFORE
     # crash-resume: resume_orphaned_executions() spawns detached
@@ -635,6 +710,12 @@ async def lifespan(app: FastAPI):
     yield
 
     # Shutdown
+    # §17.2086 — stop the startup dependency wait first (it may be mid-probe on
+    # the HTTP client or Milvus that are closed below); close both startup windows.
+    from app.startup_deps import stop_dependency_wait
+    await stop_dependency_wait(_dep_wait_task)
+    OLLAMA_WINDOW.close()
+    MILVUS_WINDOW.close()
     if _mcp_ctx is not None:
         try:
             await _mcp_ctx.__aexit__(None, None, None)

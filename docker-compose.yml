@@ -375,6 +375,8 @@ services:
       OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://172.18.0.1:11434}
       # §17.1727 — extra Ollama servers (cluster workers), comma-separated; empty = only OLLAMA_BASE_URL.
       OLLAMA_POOL_URLS: ${OLLAMA_POOL_URLS:-}
+      # §17.2086 — seconds the startup checks wait for a late Ollama / Milvus before one warning (0 = warn at once).
+      STARTUP_DEPENDENCY_WAIT_S: ${STARTUP_DEPENDENCY_WAIT_S:-300}
       MILVUS_URI: http://milvus-standalone:19530
       SEARXNG_URL: http://searxng:8080
       LOG_LEVEL: ${LOG_LEVEL:-info}
