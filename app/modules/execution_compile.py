@@ -980,6 +980,17 @@ async def _compile_output(
                     [n["node_key"] for n in explicit],
                     dropped,
                 )
+    if explicit and all(n.get("node_type") == "decision" for n in explicit):
+        # §17.2081 — the deliverable is the operator's own answer(s): a question-only job
+        # (`operator_ask.open_decision_job`) marks its decision nodes the deliverable. Each
+        # `output_text` is already the readable record (`Decision (operator): <choice>` /
+        # `Note:` / `Options considered:`), so it is kept verbatim -- a model rewrite of the
+        # operator's words could only change what they decided (the §17.360 verbatim rule).
+        logger.info("compile_synthesis_skip_decision: job=%s decisions=%s",
+                    job_id, [n["node_key"] for n in explicit])
+        heuristic = (explicit[0]["output_text"] if len(explicit) == 1
+                     else _join_sections([_format_section(n) for n in explicit]))
+        return await _finish(heuristic, False)
     if explicit:
         if len(explicit) == 1:
             heuristic = explicit[0]["output_text"]
