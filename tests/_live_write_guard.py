@@ -47,7 +47,8 @@ that whole class from "flakes five runs later" into "fails here, by name".
 
 Exemptions:
   * `tests/integration/` legitimately drives live services — the conftest hook
-    skips anything marked `integration`.
+    skips anything marked `integration`, except that the LIVE ORCHESTRATOR
+    stays blocked for them too (`install_engine_guard`, §17.2085).
   * `SCAFFOLD_ALLOW_LIVE_TEST_WRITES=1` disables the guard wholesale, for
     deliberately driving the live engine from a throwaway box.
 """
@@ -340,6 +341,8 @@ def install() -> None:
     """
     global _installed, _original_request, _original_httpx_transport
     global _original_milvus_init, _saved_api_key
+    if _engine_guard_installed:
+        uninstall_engine_guard()  # §17.2085 — never stack on the engine-only guard
     if _installed or guard_disabled():
         return
 
@@ -425,6 +428,114 @@ def uninstall() -> None:
 
         pymilvus.MilvusClient.__init__ = _original_milvus_init
     _installed = False
+
+
+# ---------------------------------------------------------------------------
+# §17.2085 — the integration lane never asks the LIVE engine either.
+# ---------------------------------------------------------------------------
+# `uninstall()` lifts the whole network guard for `integration`-marked tests:
+# they reach Ollama, SearXNG and (read-only) Milvus on purpose. That also lifted
+# the one block no test needs: the operator's orchestrator. Every integration
+# test asks an engine on ITS OWN database — in process (`client` /
+# `engine_client`, `httpx.ASGITransport`) or a subprocess it starts on its own
+# port (8001-8003) — because this process is pinned to the *_test database
+# (§17.1108) and the running engine reads production (§17.2053).
+# tests/test_integration.py::test_job_submission did not: it POSTed /ideas to
+# http://localhost:8000. In the throwaway lane nothing listens there and it
+# failed every run (ConnectError); inside the orchestrator container it created
+# a real job in the production database. So the integration lane keeps an
+# ENGINE-ONLY guard: `targets_live_engine` (the suite's one definition, shared
+# with the §17.2053 static gate) over `requests`, sync and async httpx.
+# ASGITransport/MockTransport are other classes and pass through.
+_engine_guard_installed = False
+_eg_original_request = None
+_eg_original_async_transport = None
+_eg_original_sync_transport = None
+
+
+def _explain_integration(method: str, url: str) -> str:
+    return (
+        f"\n\n§17.2085 BLOCKED: an integration test tried to call the LIVE orchestrator.\n"
+        f"    {method} {url}\n\n"
+        "This process is pinned to the *_test database (§17.1108); the running "
+        "orchestrator reads PRODUCTION. Run from a throwaway lane, nothing listens "
+        "there and the test fails on ConnectError; run inside the orchestrator "
+        "container, it writes the operator's real data.\n\n"
+        "Ask an engine on this process's database instead: the in-process `client` / "
+        "`engine_client` fixture (httpx.ASGITransport(app=app)), or an engine "
+        "subprocess the test starts on its own port (tests/integration/"
+        "test_runner_loop_live.py).\n"
+        f"To bypass deliberately on a throwaway box: {_ENV_ESCAPE}=1\n"
+    )
+
+
+def install_engine_guard() -> None:
+    """Block requests to the live orchestrator only (the integration lane's
+    guard). Idempotent; a no-op under SCAFFOLD_ALLOW_LIVE_TEST_WRITES=1. Never
+    stacked on the full guard: that one is lifted first, so each restores the
+    originals it saved."""
+    global _engine_guard_installed, _eg_original_request
+    global _eg_original_async_transport, _eg_original_sync_transport
+    if _installed:
+        uninstall()
+    if _engine_guard_installed or guard_disabled():
+        return
+    import httpx
+    import requests
+
+    _eg_original_request = requests.Session.request
+    _eg_original_async_transport = httpx.AsyncHTTPTransport.handle_async_request
+    _eg_original_sync_transport = httpx.HTTPTransport.handle_request
+
+    def _guarded(self, method, url, *args, **kwargs):
+        if targets_live_engine(str(url)):
+            raise LiveEngineWriteBlocked(_explain_integration(str(method).upper(), str(url)))
+        return _eg_original_request(self, method, url, *args, **kwargs)
+
+    async def _guarded_async(self, request, *a, **kw):
+        if targets_live_engine(str(request.url)):
+            raise LiveEngineWriteBlocked(
+                _explain_integration(str(request.method).upper(), str(request.url)))
+        return await _eg_original_async_transport(self, request, *a, **kw)
+
+    def _guarded_sync(self, request, *a, **kw):
+        if targets_live_engine(str(request.url)):
+            raise LiveEngineWriteBlocked(
+                _explain_integration(str(request.method).upper(), str(request.url)))
+        return _eg_original_sync_transport(self, request, *a, **kw)
+
+    requests.Session.request = _guarded
+    httpx.AsyncHTTPTransport.handle_async_request = _guarded_async
+    httpx.HTTPTransport.handle_request = _guarded_sync
+    _engine_guard_installed = True
+
+
+def uninstall_engine_guard() -> None:
+    global _engine_guard_installed
+    if not _engine_guard_installed:
+        return
+    import httpx
+    import requests
+
+    requests.Session.request = _eg_original_request
+    httpx.AsyncHTTPTransport.handle_async_request = _eg_original_async_transport
+    httpx.HTTPTransport.handle_request = _eg_original_sync_transport
+    _engine_guard_installed = False
+
+
+def engine_guard_installed() -> bool:
+    return _engine_guard_installed
+
+
+def guard_for_test(*, integration: bool) -> None:
+    """The guard a test runs under (tests/conftest.py calls this per test): the
+    full network guard for a unit test; for an `integration`-marked one, the
+    key restored and live services open — except the live orchestrator."""
+    if integration:
+        uninstall()
+        install_engine_guard()
+    else:
+        install()
 
 
 # ---------------------------------------------------------------------------

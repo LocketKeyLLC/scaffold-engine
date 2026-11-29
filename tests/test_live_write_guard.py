@@ -284,3 +284,135 @@ def test_uninstall_restores_pymilvus():
     _live_write_guard.uninstall()
     assert pymilvus.MilvusClient.__init__ is not guarded
     _live_write_guard.install()  # leave the process guarded
+
+
+# ── §17.2085 — the integration lane keeps an ENGINE-ONLY guard ────────────
+#
+# `integration`-marked tests reach live services on purpose, so the conftest
+# lifts the full guard for them — and with it, until §17.2085, the block on the
+# operator's orchestrator. tests/test_integration.py::test_job_submission
+# POSTed /ideas to http://localhost:8000: ConnectError in every throwaway lane,
+# a real production job inside the orchestrator container. These drive
+# `guard_for_test`, the function the conftest fixture calls.
+
+_LIVE_ENGINE_URLS = [
+    "http://localhost:8000/ideas",
+    "http://127.0.0.1:8000/jobs/x/cancel",
+    "http://scaffold-orchestrator:8000/work",
+    "http://0.0.0.0:8000/health",
+]
+#: Nothing listens on port 1: a request that gets PAST the guard fails to
+#: connect, which proves it was dispatched without leaving the box.
+_CLOSED_LOOPBACK = "http://127.0.0.1:1/health"
+
+
+@pytest.fixture
+def _integration_guard():
+    _live_write_guard.guard_for_test(integration=True)
+    yield
+    _live_write_guard.guard_for_test(integration=False)  # leave the process unit-guarded
+
+
+def _send(kind: str, url: str):
+    import asyncio
+
+    import httpx
+
+    if kind == "requests":
+        return requests.post(url, json={}, timeout=2)
+    if kind == "httpx-sync":
+        with httpx.Client(timeout=2) as c:
+            return c.post(url, json={})
+
+    async def _go():
+        async with httpx.AsyncClient(timeout=2) as c:
+            return await c.post(url, json={})
+    return asyncio.run(_go())
+
+
+@pytest.mark.parametrize("kind", ["requests", "httpx-sync", "httpx-async"])
+def test_an_integration_test_cannot_reach_the_live_engine(kind, _integration_guard):
+    assert _live_write_guard.engine_guard_installed()
+    assert not _live_write_guard._installed          # the full guard IS lifted
+    blocked, dispatched = [], []
+    for url in _LIVE_ENGINE_URLS + [_CLOSED_LOOPBACK]:
+        try:
+            _send(kind, url)
+        except LiveEngineWriteBlocked as exc:
+            assert "§17.2085" in str(exc) and url in str(exc)
+            blocked.append(url)
+        except Exception:  # noqa: BLE001 — a real connect failure: it went through
+            dispatched.append(url)
+    # every live-engine URL refused, by name; the other loopback port dispatched
+    assert blocked == _LIVE_ENGINE_URLS
+    assert dispatched == [_CLOSED_LOOPBACK]
+
+
+async def test_an_integration_test_keeps_its_live_services(_integration_guard):
+    """Engine-only: inference and search stay open to the integration lane
+    (they are what it exists to reach) — only the orchestrator is refused. The
+    real transport is stubbed, so nothing leaves the box."""
+    import httpx
+
+    from app.config import settings
+
+    reached = []
+
+    async def _stub(self, request, *a, **kw):
+        reached.append(str(request.url))
+        return httpx.Response(200, request=request)
+
+    urls = [settings.ollama_base_url + "/api/chat", settings.searxng_url + "/search",
+            "http://localhost:8000/ideas"]
+    with patch.object(_live_write_guard, "_eg_original_async_transport", _stub):
+        async with httpx.AsyncClient() as c:
+            for url in urls:
+                try:
+                    await c.post(url, json={})
+                except LiveEngineWriteBlocked:
+                    pass
+    assert reached == urls[:2]
+
+
+async def test_an_in_process_engine_at_a_live_looking_url_is_not_blocked(_integration_guard):
+    """`client` / `engine_client` use ASGITransport — never real egress — so the
+    guard must not care what base_url they carry."""
+    import httpx
+
+    async def _app(scope, receive, send):
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b"ok"})
+
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=_app),
+                                 base_url="http://localhost:8000") as c:
+        r = await c.post("/ideas", json={})
+    assert r.status_code == 200
+
+
+def test_the_two_guards_never_stack():
+    """Each guard restores the originals it saved, so switching unit and
+    integration in any order must end on the real transports."""
+    import httpx
+
+    _live_write_guard.uninstall()
+    _live_write_guard.uninstall_engine_guard()
+    real = (requests.Session.request, httpx.AsyncHTTPTransport.handle_async_request,
+            httpx.HTTPTransport.handle_request)
+    try:
+        for integration in (False, True, True, False, True):
+            _live_write_guard.guard_for_test(integration=integration)
+            assert _live_write_guard.engine_guard_installed() is integration
+            assert _live_write_guard._installed is (not integration)
+        _live_write_guard.uninstall()
+        _live_write_guard.uninstall_engine_guard()
+        assert (requests.Session.request, httpx.AsyncHTTPTransport.handle_async_request,
+                httpx.HTTPTransport.handle_request) == real
+    finally:
+        _live_write_guard.guard_for_test(integration=False)
+
+
+def test_the_escape_hatch_lifts_the_engine_guard_too(monkeypatch):
+    monkeypatch.setenv("SCAFFOLD_ALLOW_LIVE_TEST_WRITES", "1")
+    _live_write_guard.uninstall_engine_guard()
+    _live_write_guard.guard_for_test(integration=True)
+    assert _live_write_guard.engine_guard_installed() is False

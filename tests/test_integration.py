@@ -1,14 +1,16 @@
 """
 Integration tests for Scaffold Engine live services.
 
-Marker: @pytest.mark.validate
-Run:    docker exec scaffold-orchestrator make -C /app validate
+Marker: @pytest.mark.validate (and `integration`, module-wide)
+
+The engine is called IN PROCESS through the `client` fixture
+(`httpx.ASGITransport(app=app)`), on the test database tests/conftest.py pins
+(§17.1108) — never the running orchestrator (§17.2085).
 
 Requirements:
-  - FastAPI app running (scaffold-orchestrator container)
-  - Ollama reachable at 172.18.0.1:11434
-  - Milvus loaded with technical_knowledge collection (83 entries)
-  - PostgreSQL scaffold_engine DB accessible
+  - Ollama reachable at the configured `ollama_base_url`
+  - Milvus with the technical_knowledge collection (read only)
+  - PostgreSQL with the *_test database
 """
 
 import pytest
@@ -202,57 +204,56 @@ async def test_reranker_direct():
 #
 # 1. THE TIMEOUT WAS SHORTER THAN THE WORK. `/ideas` runs Phase 1 SYNCHRONOUSLY
 #    — refinement plus a feasibility pass, two LLM calls — and the console's own
-#    copy tells operators to expect 1-9 minutes for it. The client was capped at
-#    120s inside a 180s pytest budget. Alone on an idle box a trivial idea
-#    squeaks under; inside the full suite, competing for the same CPU
-#    inference, it does not. Nothing was wrong with the engine: the assertion
-#    was just being made before the work could finish. Both budgets now match
+#    copy tells operators to expect 1-9 minutes for it. The budget now matches
 #    the documented window (`timeout(900)` is the convention for live tests
 #    here).
 #
-# 2. IT LEFT ITS JOB BEHIND. Every full-suite run created a real job and never
-#    cleaned it up — 14 of them had accumulated in this database, each having
-#    burned a real Phase 1. A live test may spend inference; it should not
-#    quietly grow the operator's job list forever. It now cancels what it
-#    created, in a finally so a failed assertion still cleans up.
+# 2. IT LEFT ITS JOB BEHIND. It now cancels what it created, in a finally so a
+#    failed assertion still cleans up.
+#
+# §17.2085 — it also asked the WRONG ENGINE. Until here it built its own
+# `httpx.AsyncClient(base_url="http://localhost:8000")` — the operator's live
+# orchestrator — while every other test in this file uses the in-process
+# `client` fixture. So its outcome depended on where it ran, not on the code:
+# in a throwaway test container nothing listens on :8000 and it failed every
+# time with ConnectError; inside the orchestrator container it created (then
+# cancelled) a real job in the PRODUCTION database, past the §17.1108 test-DB
+# pin, which only governs this process's own sessions. §17.1008's "fails in the
+# full suite, passes in isolation, not root caused" is consistent with that
+# environment dependence, but it was never reproduced, so that is not proven.
+# It now runs on the `client` fixture: the app in this process, on the test
+# database tests/conftest.py pins, and the cancel goes to the same app. The
+# integration-lane engine guard (§17.2085, tests/_live_write_guard.py) fails any
+# test that reaches for the live engine again.
 @pytest.mark.validate
 @pytest.mark.timeout(900)
 @pytest.mark.asyncio
-async def test_job_submission():
+async def test_job_submission(client):
     """POST /ideas creates a job and returns job_id + status 'awaiting_confirmation'."""
     payload = {
         "idea": "List three sorting algorithms",
         "domain": "eng",
     }
     job_id = None
-    async with httpx.AsyncClient(
-        base_url="http://localhost:8000", timeout=600.0,
-        headers=AUTH_HEADERS
-    ) as live:
-        try:
-            resp = await live.post("/ideas", json=payload)
-            assert resp.status_code == 200, (
-                f"Expected 200, got {resp.status_code}: {resp.text}\n"
-                # §17.1008 — this test fails in the FULL suite and passes both
-                # in isolation and against every subset tried (all 189
-                # test_*.py files before it; the whole tests/integration/ dir
-                # before it). It has not been root caused. When it next fails,
-                # this line says whether auth was the reason.
-                f"auth diagnosis: {_auth_diagnosis()}"
-            )
+    try:
+        resp = await client.post("/ideas", json=payload, timeout=600.0)
+        assert resp.status_code == 200, (
+            f"Expected 200, got {resp.status_code}: {resp.text}\n"
+            f"auth diagnosis: {_auth_diagnosis()}"
+        )
 
-            body = resp.json()
-            assert "job_id" in body, f"Response missing job_id: {body}"
-            job_id = body["job_id"]
-            assert body.get("status") == "awaiting_confirmation", f"Expected status 'awaiting_confirmation', got {body.get('status')}"
-            assert isinstance(body["job_id"], str)
-            assert len(body["job_id"]) > 0
-        finally:
-            # Clean up regardless of outcome. Cancel is idempotent and
-            # non-destructive (the brief is preserved), so this is safe even if
-            # the assertions above never ran.
-            if job_id:
-                try:
-                    await live.post(f"/jobs/{job_id}/cancel", json={})
-                except Exception:  # never let cleanup mask the real failure
-                    pass
+        body = resp.json()
+        assert "job_id" in body, f"Response missing job_id: {body}"
+        job_id = body["job_id"]
+        assert body.get("status") == "awaiting_confirmation", f"Expected status 'awaiting_confirmation', got {body.get('status')}"
+        assert isinstance(body["job_id"], str)
+        assert len(body["job_id"]) > 0
+    finally:
+        # Clean up regardless of outcome. Cancel is idempotent and
+        # non-destructive (the brief is preserved), so this is safe even if
+        # the assertions above never ran.
+        if job_id:
+            try:
+                await client.post(f"/jobs/{job_id}/cancel", json={})
+            except Exception:  # never let cleanup mask the real failure
+                pass

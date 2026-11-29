@@ -245,7 +245,8 @@ def _init_shared_http_clients():
 #
 # tests/integration/ drives live services ON PURPOSE, so it is exempt — the
 # marker check is the whole reason this is a fixture rather than an
-# import-time install like the one in _scaffold_router_setup.py.
+# import-time install like the one in _scaffold_router_setup.py. The live
+# ORCHESTRATOR stays off-limits to it as well (§17.2085).
 @pytest.fixture(autouse=True)
 def _block_live_engine_writes(request):
     from tests import _live_write_guard
@@ -257,10 +258,11 @@ def _block_live_engine_writes(request):
     # ingest/withdraw/sweeps) are recorded and fail the test that made them.
     _live_write_guard.install_corpus_guard()
     _live_write_guard.take_corpus_write_attempts()
-    if request.node.get_closest_marker("integration"):
-        _live_write_guard.uninstall()
-    else:
-        _live_write_guard.install()
+    # §17.2085 — exempt from the network guard is not exempt from the ENGINE:
+    # an integration test asks an engine on its own (test) database, never the
+    # running orchestrator on :8000.
+    _live_write_guard.guard_for_test(
+        integration=bool(request.node.get_closest_marker("integration")))
     yield
     attempts = _live_write_guard.take_corpus_write_attempts()
     if attempts:
