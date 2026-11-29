@@ -104,14 +104,10 @@ def _describe_exception(exc: BaseException) -> str:
     ``str(TimeoutError())`` is ``''`` — the live rows stored nothing. The type
     name is always given; an empty message says so, and the direct cause's type
     is named (asyncio.timeout raises ``TimeoutError from CancelledError``).
+    §17.2084 — the shared ``app.utils.exc_text.describe_exc`` (probes use it too).
     """
-    msg = str(exc).strip()
-    out = f"{type(exc).__name__}: {msg}" if msg else f"{type(exc).__name__}: <no message>"
-    cause = exc.__cause__
-    if cause is not None:
-        cmsg = str(cause).strip()
-        out += f" (caused by {type(cause).__name__}" + (f": {cmsg})" if cmsg else ")")
-    return out
+    from app.utils.exc_text import describe_exc
+    return describe_exc(exc)
 
 
 class ErrorLoggingMiddleware(BaseHTTPMiddleware):

@@ -40,6 +40,7 @@ from app.providers.base import ModelResponse, Tool
 from app.utils.http_clients import get_generic_http_client
 from app.utils.llm_parsing import parse_json_array, parse_json_object, strip_think_tags
 from app.utils.tool_call_args import read_tool_args
+from app.utils.exc_text import describe_exc  # §17.2084
 
 # Re-exports for test patches and existing call sites — keeps
 # `app.modules.research_agent.X` working after the 2026-05-05 split.
@@ -1040,7 +1041,7 @@ async def _search_queries(
                 # above; a fully-dead/refusing SearXNG used to yield a silent
                 # 'no_results' iteration break with no `search_degraded` SSE
                 # warning, so the operator saw an unexplained empty run.
-                logger.warning("research_search_failed: query='%s' error=%s", query_text, e)
+                logger.warning("research_search_failed: query='%s' error=%s", query_text, describe_exc(e))
                 state.search_degraded = True
             finally:
                 await asyncio.sleep(settings.research_searxng_delay)

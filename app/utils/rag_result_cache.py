@@ -48,6 +48,7 @@ from typing import Any
 import redis.asyncio as aioredis
 
 from app.config import settings
+from app.utils.exc_text import describe_exc  # §17.2084
 
 logger = logging.getLogger("scaffold.rag_result_cache")
 
@@ -184,7 +185,7 @@ class RagResultCache:
             r = await self._get_redis()
             blob = await r.get(key)
         except Exception as e:
-            logger.warning("rag_result_cache_get_failed: key=%s err=%s", key, e)
+            logger.warning("rag_result_cache_get_failed: key=%s err=%s", key, describe_exc(e))
             return None
 
         if not blob:
@@ -196,7 +197,7 @@ class RagResultCache:
             if not isinstance(response, dict):
                 raise ValueError("payload not a dict")
         except (ValueError, TypeError) as e:
-            logger.warning("rag_result_cache_bad_payload: key=%s err=%s", key, e)
+            logger.warning("rag_result_cache_bad_payload: key=%s err=%s", key, describe_exc(e))
             try:
                 await r.delete(key)
             except Exception:
@@ -243,7 +244,7 @@ class RagResultCache:
         try:
             value = json.dumps(response, separators=(",", ":")).encode("utf-8")
         except (TypeError, ValueError) as e:
-            logger.warning("rag_result_cache_encode_failed: key=%s err=%s", key, e)
+            logger.warning("rag_result_cache_encode_failed: key=%s err=%s", key, describe_exc(e))
             return False
 
         max_bytes = settings.rag_result_cache_max_value_bytes
@@ -259,7 +260,7 @@ class RagResultCache:
             r = await self._get_redis()
             await r.set(key, value, ex=settings.rag_result_cache_ttl_s)
         except Exception as e:
-            logger.warning("rag_result_cache_put_failed: key=%s err=%s", key, e)
+            logger.warning("rag_result_cache_put_failed: key=%s err=%s", key, describe_exc(e))
             return False
         self._puts += 1
         return True
@@ -301,7 +302,7 @@ class RagResultCache:
         except Exception as exc:
             logger.warning(
                 "rag_result_cache_invalidate_failed: domain=%s err=%s",
-                domain or "all", exc,
+                domain or "all", describe_exc(exc),
             )
         return deleted
 

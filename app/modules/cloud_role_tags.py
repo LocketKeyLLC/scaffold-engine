@@ -30,6 +30,7 @@ import logging
 import time
 
 from app.config import SWITCHABLE_ROLE_FIELDS, settings
+from app.utils.exc_text import describe_exc  # §17.2084
 
 logger = logging.getLogger("scaffold")
 
@@ -126,7 +127,7 @@ async def ensure_cloud_role_tags(*, force: bool = False, tags: set[str] | None =
         client = _get_client()
         present = await _tags(client)
     except Exception as exc:
-        logger.warning("cloud_role_tags: ollama unreachable: %s", exc)
+        logger.warning("cloud_role_tags: ollama unreachable: %s", describe_exc(exc))
         return {"pulled": [], "failed": {}, "skipped": True}
 
     pulled: list[str] = []
@@ -178,7 +179,7 @@ async def check_cloud_role_tags(*, force: bool = False) -> dict | None:
         client = _get_client()
         present = await _tags(client)
     except Exception as exc:
-        logger.warning("cloud_role_tags_check: ollama unreachable: %s", exc)
+        logger.warning("cloud_role_tags_check: ollama unreachable: %s", describe_exc(exc))
         return None
     checked = sorted(cloud_role_tags() & present)
     dead: dict[str, str] = {}

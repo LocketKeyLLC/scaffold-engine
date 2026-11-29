@@ -36,6 +36,7 @@ from typing import Any, Literal
 import redis.asyncio as aioredis
 
 from app.config import settings
+from app.utils.exc_text import describe_exc  # §17.2084
 
 logger = logging.getLogger("scaffold.llm_response_cache")
 
@@ -108,7 +109,7 @@ class VerifierCache:
             r = await self._get_redis()
             blob = await r.get(key)
         except Exception as e:
-            logger.warning("llm_response_cache_get_failed: key=%s err=%s", key, e)
+            logger.warning("llm_response_cache_get_failed: key=%s err=%s", key, describe_exc(e))
             return None
 
         if not blob:
@@ -124,7 +125,7 @@ class VerifierCache:
                 raise ValueError(f"bad status {status!r}")
         except (ValueError, KeyError, TypeError) as e:
             # Stale or corrupt payload — drop the key and miss.
-            logger.warning("llm_response_cache_bad_payload: key=%s err=%s", key, e)
+            logger.warning("llm_response_cache_bad_payload: key=%s err=%s", key, describe_exc(e))
             try:
                 await r.delete(key)
             except Exception:
@@ -165,7 +166,7 @@ class VerifierCache:
             r = await self._get_redis()
             await r.set(key, value, ex=settings.llm_response_cache_ttl_s)
         except Exception as e:
-            logger.warning("llm_response_cache_put_failed: key=%s err=%s", key, e)
+            logger.warning("llm_response_cache_put_failed: key=%s err=%s", key, describe_exc(e))
             return False
         self._puts += 1
         return True

@@ -39,6 +39,7 @@ from app.config import (
     valid_provider_names,
 )
 from app.database import get_db
+from app.utils.exc_text import describe_exc  # §17.2084
 from app.modules import provider_connections as pconn
 from app.modules.model_overrides import clear_override, list_overrides, set_override
 
@@ -109,7 +110,7 @@ async def _pulled_tags() -> set[str] | None:
             r.raise_for_status()
             return {m.get("name", "") for m in (r.json().get("models") or [])}
     except Exception as exc:
-        logger.warning("models_api tag-list unreachable: %s", exc)
+        logger.warning("models_api tag-list unreachable: %s", describe_exc(exc))
         return None
 
 
