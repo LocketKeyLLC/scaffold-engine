@@ -24,6 +24,7 @@ Every part needing a secret the operator has not stored is reported ``unavailabl
 run goes on: one source never stops the others, and nothing here raises to the scheduler."""
 from __future__ import annotations
 
+import json
 import logging
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable, Optional
@@ -45,7 +46,14 @@ from app.modules.paper_p_l_calculator import calculate_pnl
 from app.modules.paper_performance_metrics_calculator import get_performance_metrics
 from app.modules.paper_reddit_ingestion import RedditSecretsMissingError, ingest_reddit_posts
 from app.modules.paper_risk_control_module import ALLOW_LIST
-from app.modules.paper_weekly_strategy_re_evaluation import re_evaluate_strategy
+from app.modules.paper_weekly_strategy_re_evaluation import (
+    BACKTEST_FAILED,
+    LOSING,
+    NO_METRICS,
+    POSITIVE,
+    SECRETS_MISSING,
+    re_evaluate_strategy,
+)
 from app.modules.runner_secrets import values_for
 
 logger = logging.getLogger("scaffold")
@@ -75,6 +83,10 @@ NEWS_RESULTS_PER_TICKER = 10
 RESUME, KEEP_PAUSED = "Resume trading", "Keep paused"
 STRATEGY_DECISION_KEY = "paper_strategy"
 STRATEGY_HANDLER = f"{SCHEDULE_MODULE}:handle_strategy_answer"
+#: §17.2080 — the lab waits on the Alpaca keys: no backtest can run, so there is no strategy question to ask. Held in
+#: `system_flags` (durable, like the engine's other one-row flags), set by the weekly run and cleared by the first
+#: weekly run whose backtest gets past the keys.
+STRATEGY_BLOCKED_FLAG = "paper_strategy_blocked_on_keys"
 
 OK, UNAVAILABLE, FAILED = "ok", "unavailable", "failed"
 
@@ -197,7 +209,7 @@ async def run_scheduled_daily_batch(*, now: Optional[datetime] = None) -> dict[s
     equity = await _guarded("day_start_equity", lambda: _record_day_start(now))
     paused = await strategy_pause()
     if paused:
-        logger.info('event="paper_daily_batch_paused" job=%s', paused["job_id"])
+        logger.info('event="paper_daily_batch_paused" job=%s', paused.get("job_id"))
         return {"day_start_equity": equity, "paused": True, "reason": paused["reason"], "proposals": 0}
     batch = await run_daily_batch(timestamp=now)
     return {"day_start_equity": equity, "paused": False, **batch}
@@ -229,13 +241,62 @@ async def _latest_strategy_question(db: Any) -> Optional[str]:
     return str(row[0]) if row else None
 
 
+async def _blocked_on_keys(db: Any) -> Optional[dict[str, Any]]:
+    """§17.2080 — ``{"missing", "since", "reason"}`` while the weekly run found the Alpaca keys not stored."""
+    row = (await db.execute(text("SELECT value FROM system_flags WHERE key = :k"),
+                            {"k": STRATEGY_BLOCKED_FLAG})).first()
+    if not row:
+        return None
+    value = row[0]
+    return json.loads(value) if isinstance(value, str) else dict(value or {})
+
+
+async def _block_on_keys(db: Any, verdict: dict[str, Any]) -> dict[str, Any]:
+    """Record that the lab waits on the keys: once (a WARNING the first time, like the fill stream's
+    ``paper_fill_tracker_unavailable``); a later run with the same keys missing writes and logs nothing new."""
+    missing = [str(n) for n in verdict.get("missing_secrets") or []]
+    held = await _blocked_on_keys(db)
+    if held is not None and held.get("missing") == missing:
+        logger.debug('event="paper_strategy_still_blocked" missing=%s', ",".join(missing))
+        return held
+    value = {"missing": missing, "since": (held or {}).get("since") or datetime.now(timezone.utc).isoformat(),
+             "reason": f"the Alpaca keys {', '.join(missing)} are not stored (Machines page -> Secrets); no "
+                       "backtest can run and trading stays paused until they are"}
+    await db.execute(text(
+        "INSERT INTO system_flags (key, value, updated_at) VALUES (:k, CAST(:v AS jsonb), now()) "
+        "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()"),
+        {"k": STRATEGY_BLOCKED_FLAG, "v": json.dumps(value)})
+    await db.commit()
+    if held is None:
+        logger.warning('event="paper_strategy_blocked" missing=%s: the weekly backtest cannot run until the Alpaca '
+                       'keys are stored; trading stays paused and no strategy question is asked',
+                       ",".join(missing))
+    else:
+        logger.info('event="paper_strategy_blocked" missing=%s (was %s)', ",".join(missing),
+                    ",".join(held.get("missing") or []))
+    return value
+
+
+async def _unblock(db: Any) -> None:
+    gone = (await db.execute(text("DELETE FROM system_flags WHERE key = :k RETURNING key"),
+                             {"k": STRATEGY_BLOCKED_FLAG})).first()
+    await db.commit()
+    if gone:
+        logger.info('event="paper_strategy_unblocked": the weekly backtest got past the Alpaca keys')
+
+
 async def strategy_pause(db: Optional[Any] = None) -> Optional[dict[str, Any]]:
-    """``{"job_id", "reason"}`` while the strategy is paused, else None. Paused = the latest strategy question is
-    still open, or the operator answered it "Keep paused"; answered "Resume trading" (or never asked) = trading."""
+    """``{"job_id", "reason"}`` while the strategy is paused, else None. Paused = the lab waits on the Alpaca keys
+    (§17.2080), or the latest strategy question is still open, or the operator answered it "Keep paused"; answered
+    "Resume trading" (or never asked) = trading."""
     if db is None:
         async with async_session() as own:
             return await strategy_pause(own)
     job_id = await _latest_strategy_question(db)
+    blocked = await _blocked_on_keys(db)
+    if blocked is not None:
+        return {"job_id": job_id, "reason": blocked.get("reason") or "the Alpaca keys are not stored",
+                "blocked_on": blocked.get("missing") or []}
     if job_id is None:
         return None
     answer = await answer_of(db, job_id, STRATEGY_DECISION_KEY)
@@ -246,33 +307,87 @@ async def strategy_pause(db: Optional[Any] = None) -> Optional[dict[str, Any]]:
     return None
 
 
-async def _ask(db: Any, verdict: dict[str, Any], question: str) -> str:
+def _cause(verdict: dict[str, Any]) -> str:
+    """The verdict's cause (§17.2080); a verdict from before it is read from its fields, never guessed losing."""
+    if verdict.get("cause"):
+        return str(verdict["cause"])
+    if not verdict.get("paused"):
+        return POSITIVE
+    return LOSING if verdict.get("total_return") is not None else NO_METRICS
+
+
+def _window(verdict: dict[str, Any]) -> str:
+    def _day(value: Any) -> str:
+        return value.date().isoformat() if isinstance(value, datetime) else str(value or "?")[:10]
+    return f"{_day(verdict.get('start_date'))}..{_day(verdict.get('end_date'))}"
+
+
+def _figure(verdict: dict[str, Any]) -> str:
+    return f"{float(verdict['total_return']):+.1%}"
+
+
+def _question(cause: str, verdict: dict[str, Any]) -> tuple[str, list[str]]:
+    """The question and its options, worded from the cause: only a backtest that ran judges the strategy."""
+    if cause == LOSING:
+        if verdict.get("total_return") is None:
+            said = "The weekly backtest loses money"
+        else:
+            verb = "loses money" if float(verdict["total_return"]) < 0 else "makes no money"
+            said = f"The weekly backtest {verb}: it returned {_figure(verdict)} over {_window(verdict)}"
+        return f"{said}. Resume trading or keep the strategy paused?", [RESUME, KEEP_PAUSED]
+    if cause == POSITIVE:
+        figure = (f" (it returned {_figure(verdict)} over {_window(verdict)})"
+                  if verdict.get("total_return") is not None else "")
+        return f"The weekly backtest is positive again{figure}: resume trading?", [RESUME, KEEP_PAUSED]
+    if cause == NO_METRICS:
+        said = "The weekly backtest ran but its result has no return figure"
+        until = "it does"
+    else:  # BACKTEST_FAILED, or a cause this code does not know: never worded as a judgement
+        error = verdict.get("error") or "an unknown error"
+        said = f"The weekly backtest could not run ({error})"
+        until = "the backtest runs"
+    return (f"{said}, so the strategy was not judged. Keep trading paused until {until}, or resume trading "
+            "without a backtest?", [KEEP_PAUSED, RESUME])
+
+
+async def _ask(db: Any, verdict: dict[str, Any], cause: str) -> str:
+    question, options = _question(cause, verdict)
     detail = (f"{verdict.get('reason', '')}\n\nBacktest window: {verdict.get('start_date')} to "
               f"{verdict.get('end_date')}. While this question is open the daily batch proposes nothing.")
     return await open_decision_job(
         db, title="Paper lab: weekly strategy re-evaluation",
-        decisions=[decision(STRATEGY_DECISION_KEY, question, detail, options=[RESUME, KEEP_PAUSED],
+        decisions=[decision(STRATEGY_DECISION_KEY, question, detail, options=options,
                             payload={"total_return": verdict.get("total_return"),
-                                     "decision": verdict.get("decision")})],
+                                     "decision": verdict.get("decision"), "cause": cause,
+                                     "error": verdict.get("error")})],
         owner="operator", on_answer=STRATEGY_HANDLER)
 
 
 async def settle_strategy(verdict: dict[str, Any], db: Optional[Any] = None) -> dict[str, Any]:
-    """Act on a weekly verdict. A losing backtest while trading pauses and asks; a winning one while the operator
-    kept it paused asks whether to resume. One question at a time: an open one is never asked again."""
+    """Act on a weekly verdict. A losing backtest while trading pauses and asks, with the figure; a backtest that
+    could not run (or returned no figure) while trading pauses and asks about THAT, never as a judgement; a winning
+    one while the operator kept it paused asks whether to resume. One question at a time: an open one is never asked
+    again. §17.2080: missing Alpaca keys ask nothing -- the lab is blocked on them (recorded once, trading paused)
+    until a weekly run gets past them; the operator's last answer then stands as it was."""
     if db is None:
         async with async_session() as own:
             return await settle_strategy(verdict, own)
+    cause = _cause(verdict)
     job_id = await _latest_strategy_question(db)
+    if cause == SECRETS_MISSING:
+        blocked = await _block_on_keys(db, verdict)
+        return {"asked": None, "blocked": blocked.get("missing") or [],
+                **({"open": job_id} if job_id and await answer_of(db, job_id, STRATEGY_DECISION_KEY) is None
+                   else {})}
+    await _unblock(db)
     answer = await answer_of(db, job_id, STRATEGY_DECISION_KEY) if job_id else {"choice": RESUME}
     if answer is None:
         return {"asked": None, "open": job_id}
     paused = answer.get("choice") == KEEP_PAUSED
-    if verdict.get("paused") and not paused:
-        return {"asked": await _ask(db, verdict, "The weekly backtest loses money: resume trading or keep the "
-                                                 "strategy paused?")}
-    if not verdict.get("paused") and paused:
-        return {"asked": await _ask(db, verdict, "The weekly backtest is positive again: resume trading?")}
+    if cause != POSITIVE and not paused:
+        return {"asked": await _ask(db, verdict, cause)}
+    if cause == POSITIVE and paused:
+        return {"asked": await _ask(db, verdict, cause)}
     return {"asked": None}
 
 
@@ -307,9 +422,12 @@ async def run_weekly(*, now: Optional[datetime] = None) -> dict[str, Any]:
 
     async def _re_evaluate() -> dict[str, Any]:
         verdict = await re_evaluate_strategy()
-        return {"decision": verdict.get("decision"), "reason": verdict.get("reason"),
+        return {"decision": verdict.get("decision"), "cause": verdict.get("cause"), "reason": verdict.get("reason"),
                 **await settle_strategy(verdict)}
     report["re_evaluation"] = await _guarded("re_evaluation", _re_evaluate)
+    if report["re_evaluation"]["status"] == OK and report["re_evaluation"]["detail"].get("blocked"):
+        # §17.2080 — like every other part needing a secret not stored: unavailable, naming it
+        report["re_evaluation"] = _status(UNAVAILABLE, report["re_evaluation"]["detail"])
     return report
 
 
