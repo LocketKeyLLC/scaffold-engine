@@ -250,12 +250,27 @@ def _init_shared_http_clients():
 def _block_live_engine_writes(request):
     from tests import _live_write_guard
 
+    # §17.2082 — exempt from the ENGINE guard is not exempt from the CORPUS
+    # guard: integration tests read the live Milvus legitimately and must never
+    # write it. Installed for every test (a unit test cannot construct a real
+    # client anyway); the writes the production code swallows (fail-soft
+    # ingest/withdraw/sweeps) are recorded and fail the test that made them.
+    _live_write_guard.install_corpus_guard()
+    _live_write_guard.take_corpus_write_attempts()
     if request.node.get_closest_marker("integration"):
         _live_write_guard.uninstall()
-        yield
-        return
-    _live_write_guard.install()
+    else:
+        _live_write_guard.install()
     yield
+    attempts = _live_write_guard.take_corpus_write_attempts()
+    if attempts:
+        pytest.fail(
+            "§17.2082: this test tried to WRITE Milvus (blocked; production code may have "
+            "swallowed the error): "
+            + "; ".join(f"{a['method']}({a['collection']})" for a in attempts)
+            + ". Give the code under test a fake client or stub the writer.",
+            pytrace=False,
+        )
 
 
 @pytest.fixture

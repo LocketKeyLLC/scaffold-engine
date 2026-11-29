@@ -425,3 +425,204 @@ def uninstall() -> None:
 
         pymilvus.MilvusClient.__init__ = _original_milvus_init
     _installed = False
+
+
+# ---------------------------------------------------------------------------
+# §17.2082 — the integration lane never writes the LIVE corpus.
+# ---------------------------------------------------------------------------
+# The engine guard above blocks MilvusClient CONSTRUCTION, but only for unit
+# tests: the conftest hook uninstalls it for `integration`-marked tests, which
+# drive live services on purpose. The integration lane runs on the TEST
+# database with the live `.env`, so `milvus_uri` is the live `toon_v2` — and
+# reads there are legitimate (schema parity, retrieval eval, the §17.2074
+# real-schema filter check), but WRITES are not: test_assist_flow.py completed
+# assist sessions, assist finalize called `flywheel.maybe_ingest_exemplar`
+# (ingest ON by default since §17.2058), and every run left "Exemplar — job
+# <id8> (assist_completed)" rows built from test fixtures in the corpus the
+# operator's retrieval reads (4 on 2026-11-28 22:08Z; 10 more removed earlier
+# that day). Their jobs exist in no database — the test teardown deleted them.
+#
+# So every lane keeps a SECOND guard: each MilvusClient method that is not on a
+# READ allow-list raises `LiveCorpusWriteBlocked`. An allow-list, not a
+# deny-list: pymilvus 3.0 exposes ~140 public methods (insert, upsert, delete,
+# flush, flush_all, compact, truncate_collection, rename_collection,
+# restore_snapshot, drop_*/create_*/alter_*/update_* …) and adds more each
+# release; a deny-list silently stops guarding the day one appears, an
+# allow-list fails closed. Attempts are also RECORDED, because the production
+# write paths are fail-soft (`ingest_entries` swallows a failed upsert,
+# `withdraw_exemplar` and the sweeps log and return None) — the raise alone
+# would vanish into a WARNING; the conftest fails the test that made it.
+#
+# The lane's own engines (uvicorn subprocesses of test_runner_loop_live /
+# test_auto_mode_live / test_detached_run_live) are separate interpreters the
+# class patch cannot reach: `corpus_guard_subprocess_env()` puts
+# tests/_corpus_guard_site on PYTHONPATH, whose `sitecustomize` installs this
+# same guard at interpreter start, and turns exemplar ingest + the orphan sweep
+# off by env.
+
+#: Escape hatch for deliberately writing a corpus from a test (a throwaway
+#: Milvus). Separate from SCAFFOLD_ALLOW_LIVE_TEST_WRITES on purpose: driving
+#: the live ENGINE deliberately is not a licence to write the shared corpus.
+_CORPUS_ESCAPE = "SCAFFOLD_ALLOW_LIVE_CORPUS_WRITES"
+#: Set in a subprocess's environment to make `sitecustomize` install the guard.
+CORPUS_GUARD_ENV = "SCAFFOLD_CORPUS_WRITE_GUARD"
+CORPUS_GUARD_SITE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_corpus_guard_site")
+
+#: Methods that only READ (or only build client-side objects). Everything else
+#: public on the client is a write as far as this guard is concerned.
+#: `load_collection` / `load_partitions` change no data — they ask the server
+#: to keep an already-built collection in memory, and `milvus_utils.get_client`
+#: calls `load_collection` on every cold load, so every read path needs it.
+MILVUS_READ_METHODS = frozenset({
+    "close",
+    "query", "query_iterator", "search", "search_iterator", "hybrid_search", "get",
+    "run_analyzer",
+    "load_collection", "load_partitions",
+    "use_database", "using_database",
+    # client-side builders (classmethods; no server call)
+    "create_schema", "create_field_schema", "create_struct_field_schema", "prepare_index_params",
+})
+MILVUS_READ_PREFIXES = ("describe_", "get_", "has_", "list_")
+
+
+class LiveCorpusWriteBlocked(LiveEngineWriteBlocked):
+    """A test (or an engine the integration lane started) tried to write Milvus."""
+
+
+def corpus_guard_disabled() -> bool:
+    return os.getenv(_CORPUS_ESCAPE, "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def is_milvus_read(name: str) -> bool:
+    return name in MILVUS_READ_METHODS or name.startswith(MILVUS_READ_PREFIXES)
+
+
+def _milvus_client_classes() -> list[type]:
+    try:
+        import pymilvus
+    except ImportError:  # pragma: no cover — pymilvus is a hard dep here
+        return []
+    return [c for c in (getattr(pymilvus, "MilvusClient", None),
+                        getattr(pymilvus, "AsyncMilvusClient", None)) if isinstance(c, type)]
+
+
+def milvus_write_methods(cls: type) -> list[str]:
+    """Every public callable on ``cls`` that is not on the read allow-list."""
+    import inspect
+
+    names = []
+    for name in dir(cls):
+        if name.startswith("_") or is_milvus_read(name):
+            continue
+        attr = inspect.getattr_static(cls, name)
+        if isinstance(attr, (staticmethod, classmethod)) or callable(attr):
+            names.append(name)
+    return sorted(names)
+
+
+_corpus_installed = False
+#: (class, name) -> the attribute that was in cls.__dict__ (or _ABSENT).
+_corpus_originals: dict[tuple[type, str], object] = {}
+_ABSENT = object()
+#: Every blocked attempt in this process: {"method", "collection", "test"}.
+_corpus_attempts: list[dict] = []
+
+
+def take_corpus_write_attempts() -> list[dict]:
+    """The blocked attempts since the last call (and forget them)."""
+    out = list(_corpus_attempts)
+    _corpus_attempts.clear()
+    return out
+
+
+def _collection_of(args: tuple, kwargs: dict) -> str:
+    name = kwargs.get("collection_name")
+    if name is None:
+        name = next((a for a in args if isinstance(a, str)), None)
+    return str(name) if name is not None else "?"
+
+
+def _explain_corpus(method: str, collection: str, test: str) -> str:
+    return (
+        f"\n\n§17.2082 BLOCKED: MilvusClient.{method}() on collection {collection!r}.\n"
+        f"    test: {test}\n\n"
+        "The integration lane runs on the TEST database but the LIVE Milvus "
+        "(`milvus_uri` from the live .env): a write here lands test fixtures in the "
+        "operator's corpus, where ordinary retrieval returns them — §17.2082 found "
+        "'Exemplar — job <id8> (assist_completed)' rows from test_assist_flow there.\n\n"
+        "Reads (query/search/get/describe_*/list_*/has_*/get_*) pass. Fix the TEST: "
+        "hand the code under test a fake client (`monkeypatch.setattr(rag_pipeline, "
+        "'_get_client', lambda: fake)`, as the §17.2074/§17.2076 tests do), or stub the "
+        "writer (`flywheel.maybe_ingest_exemplar`, `rag_pipeline.ingest_entries`). "
+        "Exemplar ingest is already OFF in this lane (tests/integration/conftest.py).\n"
+        f"To write a THROWAWAY corpus deliberately: {_CORPUS_ESCAPE}=1\n"
+    )
+
+
+def _blocked_method(method: str, original: object):
+    import functools
+
+    is_static = isinstance(original, (staticmethod, classmethod))
+
+    def _blocked(*args, **kwargs):
+        test = os.environ.get("PYTEST_CURRENT_TEST") or f"<pid {os.getpid()}, no current test>"
+        collection = _collection_of(args if is_static else args[1:], kwargs)
+        _corpus_attempts.append({"method": method, "collection": collection, "test": test})
+        raise LiveCorpusWriteBlocked(_explain_corpus(method, collection, test))
+
+    target = original.__func__ if is_static else original
+    try:
+        _blocked = functools.wraps(target)(_blocked)  # type: ignore[arg-type]
+    except Exception:  # noqa: BLE001 — the name is enough
+        pass
+    _blocked.__corpus_guard__ = True  # type: ignore[attr-defined]
+    return staticmethod(_blocked) if is_static else _blocked
+
+
+def install_corpus_guard() -> None:
+    """Block every non-read MilvusClient/AsyncMilvusClient method. Idempotent."""
+    global _corpus_installed
+    if _corpus_installed or corpus_guard_disabled():
+        return
+    import inspect
+
+    for cls in _milvus_client_classes():
+        for name in milvus_write_methods(cls):
+            original = inspect.getattr_static(cls, name)
+            _corpus_originals[(cls, name)] = cls.__dict__.get(name, _ABSENT)
+            setattr(cls, name, _blocked_method(name, original))
+    _corpus_installed = True
+
+
+def uninstall_corpus_guard() -> None:
+    global _corpus_installed
+    for (cls, name), original in list(_corpus_originals.items()):
+        if original is _ABSENT:
+            try:
+                delattr(cls, name)
+            except AttributeError:
+                pass
+        else:
+            setattr(cls, name, original)
+    _corpus_originals.clear()
+    _corpus_installed = False
+
+
+def corpus_guard_installed() -> bool:
+    return _corpus_installed
+
+
+def corpus_guard_subprocess_env(environ: dict[str, str] | None = None) -> dict[str, str]:
+    """The variables that make a child interpreter (an engine or helper the
+    integration lane starts) unable to write the corpus: the guard, via
+    sitecustomize, and exemplar ingest + the orphan sweep off by setting."""
+    environ = os.environ if environ is None else environ
+    parts = [p for p in environ.get("PYTHONPATH", "").split(os.pathsep) if p]
+    if CORPUS_GUARD_SITE_DIR not in parts:
+        parts.insert(0, CORPUS_GUARD_SITE_DIR)
+    return {
+        CORPUS_GUARD_ENV: "1",
+        "PYTHONPATH": os.pathsep.join(parts),
+        "EXEMPLAR_INGEST_ENABLED": "false",
+        "EXEMPLAR_ORPHAN_SWEEP_ENABLED": "false",
+    }
