@@ -164,16 +164,22 @@ def test_config_endpoint_never_returns_a_secret(planted, monkeypatch):
     from fastapi.testclient import TestClient
 
     import app.config as cfg
-    from app.auth import require_api_key
     from app.main import app
 
     monkeypatch.setattr(cfg, "settings", planted)
-    app.dependency_overrides[require_api_key] = lambda: "test"
+    # Override the auth dependency the app REGISTERED, not `app.auth.require_api_key` as
+    # importable now: tests/test_auth.py reloads app.auth, so after it runs the module's
+    # function is a new object the app never registered (CI: 401 on #1252).
+    auth_deps = [d.dependency for d in app.router.dependencies if d.dependency is not None]
+    assert auth_deps, "the app registers no global auth dependency"
+    for dep in auth_deps:
+        app.dependency_overrides[dep] = lambda: "test"
     try:
         resp = TestClient(app).get("/config")
     finally:
-        app.dependency_overrides.pop(require_api_key, None)
-    assert resp.status_code == 200
+        for dep in auth_deps:
+            app.dependency_overrides.pop(dep, None)
+    assert resp.status_code == 200, resp.status_code
     leaked = _leaks(resp.text)
     assert not leaked, f"/config returns the secret of {leaked}"
     fields = {f["name"]: f for f in resp.json()["fields"]}
