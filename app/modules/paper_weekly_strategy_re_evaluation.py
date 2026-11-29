@@ -4,6 +4,23 @@
 Runs a walk-forward backtest over the last 1-2 years of data and decides
 whether the strategy should continue trading or be paused pending operator
 approval.
+
+§17.2080 — the verdict says WHY it pauses, in ``cause``, not only in the
+``reason`` prose. Live (job 4bde9ae0, 2026-11-28): a backtest that could not
+run (the Alpaca keys were not stored) came back ``paused`` like a losing one,
+and the weekly question told the operator the strategy "loses money" when no
+backtest had run. Causes:
+
+  - ``positive``        -- the backtest returned more than PAUSE_THRESHOLD;
+  - ``losing``          -- it returned PAUSE_THRESHOLD or less (``total_return``
+                           holds the figure);
+  - ``secrets_missing`` -- it could not run: the operator has not stored the
+                           Alpaca keys (``missing_secrets`` names them);
+  - ``backtest_failed`` -- it could not run for another reason (``error``,
+                           secrets redacted);
+  - ``no_metrics``      -- it ran but its result carries no return figure.
+
+Only ``positive`` and ``losing`` judge the strategy.
 """
 
 from __future__ import annotations
@@ -13,6 +30,11 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any, Optional
 
+from app.modules.paper_alpaca_paper_client import (
+    ALPACA_API_KEY_SECRET_NAME,
+    ALPACA_SECRET_KEY_SECRET_NAME,
+    AlpacaSecretsMissingError,
+)
 from app.modules.paper_walk_forward_backtester import INITIAL_EQUITY, run_backtest
 
 logger = logging.getLogger("scaffold")
@@ -20,7 +42,35 @@ logger = logging.getLogger("scaffold")
 DEFAULT_LOOKBACK_YEARS = 2
 PAUSE_THRESHOLD = Decimal("0")
 
-__all__ = ["re_evaluate_strategy"]
+#: the verdict's ``cause`` (§17.2080)
+POSITIVE, LOSING = "positive", "losing"
+SECRETS_MISSING, BACKTEST_FAILED, NO_METRICS = "secrets_missing", "backtest_failed", "no_metrics"
+
+__all__ = ["re_evaluate_strategy", "POSITIVE", "LOSING", "SECRETS_MISSING", "BACKTEST_FAILED", "NO_METRICS"]
+
+
+def _secrets_missing(exc: BaseException) -> AlpacaSecretsMissingError | None:
+    """The Alpaca missing-keys error, if ``exc`` is one or was raised from one (a wrapper keeps it as its cause)."""
+    seen: set[int] = set()
+    cur: BaseException | None = exc
+    while cur is not None and id(cur) not in seen:
+        if isinstance(cur, AlpacaSecretsMissingError):
+            return cur
+        seen.add(id(cur))
+        cur = cur.__cause__ or cur.__context__
+    return None
+
+
+def _error_text(exc: BaseException) -> str:
+    """The failure in one line, with any credential value masked (the text lands in a question the UI shows)."""
+    from app.modules.redaction import redact_secrets
+
+    raw = str(exc).strip() or type(exc).__name__
+    try:
+        raw = redact_secrets(raw)[0]
+    except Exception:  # noqa: BLE001 - redaction never stops the verdict
+        logger.debug("re-evaluation error text not redacted", exc_info=True)
+    return " ".join(raw.split())[:500]
 
 
 def _extract_return_fraction(backtest_result: dict[str, Any]) -> Decimal | None:
@@ -85,17 +135,31 @@ async def re_evaluate_strategy(
     try:
         backtest_result = await run_backtest(start_date, end_date, db=db)
     except Exception as exc:
+        window = {"decision": "pause", "paused": True, "start_date": start_date, "end_date": end_date,
+                  "lookback_years": lookback_years, "total_return": None}
+        missing = _secrets_missing(exc)
+        if missing is not None:
+            names = list(missing.missing) or [ALPACA_API_KEY_SECRET_NAME, ALPACA_SECRET_KEY_SECRET_NAME]
+            logger.warning('event="paper_re_evaluation_unavailable" missing=%s', ",".join(names))
+            return {
+                **window,
+                "cause": SECRETS_MISSING,
+                "missing_secrets": names,
+                "error": _error_text(exc),
+                "reason": (
+                    f"No backtest ran: the Alpaca keys {', '.join(names)} are not stored "
+                    "(Machines page -> Secrets). The strategy was not judged; trading stays paused until they are."
+                ),
+            }
         logger.exception("Backtest failed during weekly strategy re-evaluation")
+        error = _error_text(exc)
         return {
-            "decision": "pause",
-            "paused": True,
-            "start_date": start_date,
-            "end_date": end_date,
-            "lookback_years": lookback_years,
-            "total_return": None,
+            **window,
+            "cause": BACKTEST_FAILED,
+            "error": error,
             "reason": (
-                f"Backtest error: {exc}. "
-                "Strategy paused; operator approval required to resume."
+                f"No backtest ran: it failed with {error}. The strategy was not judged; "
+                "operator approval required to resume."
             ),
         }
 
@@ -113,8 +177,9 @@ async def re_evaluate_strategy(
             "end_date": end_date,
             "lookback_years": lookback_years,
             "total_return": None,
+            "cause": NO_METRICS,
             "reason": (
-                "Backtest result missing return metrics; "
+                "The backtest ran but its result is missing return metrics, so the strategy was not judged; "
                 "operator approval required to resume."
             ),
         }
@@ -122,6 +187,7 @@ async def re_evaluate_strategy(
     if return_fraction > PAUSE_THRESHOLD:
         decision = "continue"
         paused = False
+        cause = POSITIVE
         reason = (
             f"Backtest returned {return_fraction:.4%} over the last "
             f"{lookback_years} year(s); strategy may continue."
@@ -129,6 +195,7 @@ async def re_evaluate_strategy(
     else:
         decision = "pause"
         paused = True
+        cause = LOSING
         reason = (
             f"Backtest shows the strategy would lose money "
             f"({return_fraction:.4%}) over the last {lookback_years} year(s). "
@@ -144,5 +211,6 @@ async def re_evaluate_strategy(
         "end_date": end_date,
         "lookback_years": lookback_years,
         "total_return": float(return_fraction),
+        "cause": cause,
         "reason": reason,
     }

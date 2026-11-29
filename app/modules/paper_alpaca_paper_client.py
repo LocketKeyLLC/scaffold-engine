@@ -44,7 +44,14 @@ class AlpacaPaperClientError(Exception):
 
 
 class AlpacaSecretsMissingError(AlpacaPaperClientError):
-    """Raised when the operator has not stored the Alpaca API secrets."""
+    """Raised when the operator has not stored the Alpaca API secrets.
+
+    §17.2080 — ``missing`` names the secrets not stored (never their values), so a caller can say which keys the lab
+    waits on without parsing the message; empty when the raiser did not say."""
+
+    def __init__(self, message: str = "", *, missing: tuple[str, ...] | list[str] = ()) -> None:
+        super().__init__(message)
+        self.missing: tuple[str, ...] = tuple(missing)
 
 
 @dataclass(frozen=True)
@@ -142,7 +149,8 @@ async def _get_credentials(db: object) -> AlpacaCredentials:
         ]
         raise AlpacaSecretsMissingError(
             f"Missing Alpaca paper trading secrets: {', '.join(missing)}. "
-            "Store them on the Machines page -> Secrets."
+            "Store them on the Machines page -> Secrets.",
+            missing=missing,
         )
     return AlpacaCredentials(api_key_id=api_key_id, secret_key=secret_key)
 
