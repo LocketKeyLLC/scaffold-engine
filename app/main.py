@@ -18,7 +18,7 @@ from datetime import datetime, timezone
 from fastapi import FastAPI, Request, HTTPException, Depends
 from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, SecretStr
 
 # §17.203 — response_model annotations for /health, /config, /rag/dedup
 # (AUDIT 3.7). Pinning the top-level shapes for SDK consumers.
@@ -36,7 +36,13 @@ from app.model_router import close_client
 
 from app.auth import require_api_key
 from app.authz import require_admin
-from app.config import SWITCHABLE_ROLE_FIELDS, settings
+from app.config import (
+    SWITCHABLE_ROLE_FIELDS,
+    mask_url_credentials,
+    masked_setting,
+    settings,
+    url_has_credentials,
+)
 from app.modules.cleanup import start_cleanup_task, reap_stale_jobs
 from app.database import engine, async_session
 from app.logging_config import setup_logging
@@ -255,9 +261,9 @@ async def lifespan(app: FastAPI):
             loop.run_in_executor(None, get_milvus_client),
             timeout=_STARTUP_PROBE_TIMEOUT_S,
         )
-        logger.info("milvus_connected: uri=%s", settings.milvus_uri)
+        logger.info("milvus_connected: uri=%s", mask_url_credentials(settings.milvus_uri))
     except Exception as e:
-        logger.warning("milvus_connection_failed: uri=%s error=%s", settings.milvus_uri, e)
+        logger.warning("milvus_connection_failed: uri=%s error=%s", mask_url_credentials(settings.milvus_uri), e)
 
     # Database connectivity is verified by first request via get_db()
 
@@ -969,8 +975,6 @@ async def health():
 # §17.174 — /jobs/cleanup moved to routers/jobs.py.
 
 _CONFIG_REDACT_KEYWORDS = ("key", "secret", "token", "password", "pass")
-# URL-with-embedded-credentials: scheme://user:pass@host…
-_CONFIG_URL_CREDS_RE = re.compile(r"^[a-z][a-z0-9+\-.]*://[^/@\s]+:[^/@\s]+@")
 
 
 def _is_secret_field(name: str, value: object) -> bool:
@@ -995,13 +999,14 @@ def _is_secret_field(name: str, value: object) -> bool:
     string-valued keyword fields (github_token/huggingface_token) + SecretStr get
     redacted.
     """
-    from pydantic import SecretStr
     if isinstance(value, SecretStr):
         return True
     lname = name.lower()
     if isinstance(value, str) and any(kw in lname for kw in _CONFIG_REDACT_KEYWORDS):
         return True
-    if isinstance(value, str) and _CONFIG_URL_CREDS_RE.match(value):
+    # §17.2079 — the shared URL rule (app.config.url_has_credentials): also a
+    # password with no user (``redis://:pw@host``) and a secret query value
+    if url_has_credentials(value):
         return True
     return False
 
@@ -1040,9 +1045,20 @@ async def get_config():
         default = finfo.get_default(call_default_factory=True)
         type_repr = str(finfo.annotation).replace("typing.", "")
 
-        if _is_secret_field(name, live_value):
+        # §17.2079 — a token is (set)/(unset); a URL that carries credentials
+        # shows its masked form (scheme, user, host kept) — both via the ONE
+        # masking layer in app.config, which also masks a webhook's path token
+        # and the MCP seed's headers.
+        if isinstance(live_value, SecretStr) or (
+                isinstance(live_value, str) and any(kw in name.lower() for kw in _CONFIG_REDACT_KEYWORDS)):
             display = "(set)" if live_value else "(unset)"
             display_default = "(redacted)"
+        elif masked_setting(name, live_value) != live_value or masked_setting(name, default) != default:
+            display = masked_setting(name, live_value)
+            display_default = masked_setting(name, default)
+            display = display if isinstance(display, (str, int, float, bool)) else str(display)
+            display_default = (display_default if isinstance(display_default, (str, int, float, bool, type(None)))
+                               else str(display_default))
         else:
             # Convert dicts/lists/etc to JSON-safe primitives.
             try:

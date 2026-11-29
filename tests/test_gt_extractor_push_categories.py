@@ -23,6 +23,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
 import pytest
+from pydantic import SecretStr
 
 from app.modules import gt_extractor
 from app.modules.gt_extractor import (
@@ -143,7 +144,7 @@ class TestPushFailureShape:
 def _force_token(monkeypatch):
     """The first early-return checks settings.github_token; set it for
     tests that drive deeper failure paths."""
-    monkeypatch.setattr(gt_extractor.settings, "github_token", "test-token")
+    monkeypatch.setattr(gt_extractor.settings, "github_token", SecretStr("test-token"))
     monkeypatch.setattr(gt_extractor.settings, "gt_github_owner", "o")
     monkeypatch.setattr(gt_extractor.settings, "gt_github_repo", "r")
     monkeypatch.setattr(gt_extractor.settings, "gt_github_branch", "main")
@@ -168,7 +169,7 @@ class TestPushToGithubFailureCategories:
     """§17.292 — push_to_github routes every failure through _push_failure."""
 
     async def test_missing_token_returns_config_category(self, monkeypatch):
-        monkeypatch.setattr(gt_extractor.settings, "github_token", "")
+        monkeypatch.setattr(gt_extractor.settings, "github_token", SecretStr(""))
         out = await push_to_github(rows=["row1"], file_path="k/x.toon", topic="x")
         assert out == {
             "pushed": False,

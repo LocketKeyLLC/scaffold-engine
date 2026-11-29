@@ -1593,11 +1593,11 @@ def output_uses(output: str) -> set[str]:
 @lru_cache(maxsize=1)
 def settings_fields() -> dict[str, str]:
     """Every field of the engine's `Settings`, with its default -- blank for anything secret-shaped."""
-    from app.config import settings
+    from app.config import SECRET_NAME_RE, masked_setting, settings
     out: dict[str, str] = {}
     for name, f in type(settings).model_fields.items():
-        secretish = re.search(r"key|token|secret|password|passwd|credential", name, re.I)
-        out[name] = "" if secretish else repr(f.default)[:80]
+        # §17.2079 — a URL default's password (database_url) goes through the shared mask too
+        out[name] = "" if SECRET_NAME_RE.search(name) else repr(masked_setting(name, f.default))[:80]
     for name in dir(type(settings)):
         if not name.startswith("_"):
             out.setdefault(name, "")

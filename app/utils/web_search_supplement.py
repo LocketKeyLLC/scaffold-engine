@@ -80,7 +80,7 @@ def _get_client() -> httpx.AsyncClient:
 async def ollama_web_search(query: str) -> list[dict]:
     """Results in SearXNG's shape (`title`, `url`, `content`, `engines`), or [] on any failure."""
     global _cooldown_until
-    key = settings.ollama_web_search_key
+    key = settings.ollama_web_search_key.get_secret_value()
     if not key or not query.strip() or time.monotonic() < _cooldown_until:
         return []
     try:
@@ -119,7 +119,7 @@ class SupplementedSearchTransport(httpx.AsyncBaseTransport):
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         resp = await self._inner.handle_async_request(request)
         q = request.url.params.get("q") or ""
-        if (not settings.ollama_web_search_key or request.url.path != "/search"
+        if (not settings.ollama_web_search_key.get_secret_value() or request.url.path != "/search"
                 or request.url.params.get("format") != "json" or not q or q == "healthcheck"):
             return resp
         body = await resp.aread()

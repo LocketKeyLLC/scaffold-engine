@@ -14,6 +14,7 @@ import json
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from pydantic import SecretStr
 
 
 # ---------------------------------------------------------------------------
@@ -486,7 +487,7 @@ async def test_fetch_repo_discussions_happy_path():
     ]
     mock_client = MagicMock()
     mock_client.post = AsyncMock(return_value=_gql_response(nodes))
-    with patch.object(settings, "github_token", "fake-token"), \
+    with patch.object(settings, "github_token", SecretStr("fake-token")), \
          patch("app.utils.github_ingest.get_github_client", return_value=mock_client):
         out = await github_ingest.fetch_repo_discussions("o", "r", limit=10)
 
@@ -509,7 +510,7 @@ async def test_fetch_repo_discussions_no_token_returns_empty():
     from app.config import settings
     mock_client = MagicMock()
     mock_client.post = AsyncMock()
-    with patch.object(settings, "github_token", ""), \
+    with patch.object(settings, "github_token", SecretStr("")), \
          patch("app.utils.github_ingest.get_github_client", return_value=mock_client):
         out = await github_ingest.fetch_repo_discussions("o", "r", limit=10)
     assert out == []
@@ -526,7 +527,7 @@ async def test_fetch_repo_discussions_graphql_errors_returns_empty():
         nodes=[],
         errors=[{"message": "Could not resolve to a Repository"}],
     ))
-    with patch.object(settings, "github_token", "fake"), \
+    with patch.object(settings, "github_token", SecretStr("fake")), \
          patch("app.utils.github_ingest.get_github_client", return_value=mock_client):
         out = await github_ingest.fetch_repo_discussions("nope", "nope", limit=10)
     assert out == []
@@ -538,7 +539,7 @@ async def test_fetch_repo_discussions_zero_limit_short_circuits():
     from app.config import settings
     mock_client = MagicMock()
     mock_client.post = AsyncMock()
-    with patch.object(settings, "github_token", "fake"), \
+    with patch.object(settings, "github_token", SecretStr("fake")), \
          patch("app.utils.github_ingest.get_github_client", return_value=mock_client):
         out = await github_ingest.fetch_repo_discussions("o", "r", limit=0)
     assert out == []
@@ -559,7 +560,7 @@ async def test_fetch_repo_discussions_skips_bodyless_and_answerless():
     ]
     mock_client = MagicMock()
     mock_client.post = AsyncMock(return_value=_gql_response(nodes))
-    with patch.object(settings, "github_token", "fake"), \
+    with patch.object(settings, "github_token", SecretStr("fake")), \
          patch("app.utils.github_ingest.get_github_client", return_value=mock_client):
         out = await github_ingest.fetch_repo_discussions("o", "r", limit=10)
     assert [e["source_ref"] for e in out] == ["discussion-2"]
@@ -583,7 +584,7 @@ async def test_fetch_repo_discussions_cache_hit_skips_graphql():
     mock_client = MagicMock()
     mock_client.post = AsyncMock()
 
-    with patch.object(settings, "github_token", "fake"), \
+    with patch.object(settings, "github_token", SecretStr("fake")), \
          patch("app.utils.github_ingest.get_fetch_cache", return_value=cache), \
          patch("app.utils.github_ingest.get_github_client", return_value=mock_client):
         out = await github_ingest.fetch_repo_discussions("o", "r", limit=5)

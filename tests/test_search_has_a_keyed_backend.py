@@ -8,6 +8,7 @@ import json
 
 import httpx
 import pytest
+from pydantic import SecretStr
 
 from app.utils import web_search_supplement as wss
 
@@ -28,7 +29,7 @@ def _client(payload, status=200):
 
 @pytest.fixture
 def keyed(monkeypatch):
-    monkeypatch.setattr(wss.settings, "ollama_web_search_key", "k")
+    monkeypatch.setattr(wss.settings, "ollama_web_search_key", SecretStr("k"))
     monkeypatch.setattr(wss.settings, "web_search_supplement_min_useful", 3)
     calls = []
 
@@ -68,14 +69,14 @@ async def test_no_key_and_the_health_probe_pass_through(keyed, monkeypatch):
     async with _client(HOMEPAGES) as c:
         r = await c.get("/search", params={"q": "healthcheck", "format": "json"})
         assert keyed == [] and r.json() == HOMEPAGES
-        monkeypatch.setattr(wss.settings, "ollama_web_search_key", "")
+        monkeypatch.setattr(wss.settings, "ollama_web_search_key", SecretStr(""))
         r = await c.get("/search", params={"q": "Spectrum", "format": "json"})
     assert keyed == [] and r.json() == HOMEPAGES
 
 
 @pytest.mark.asyncio
 async def test_the_api_is_called_with_the_key_and_cools_down_on_refusal(monkeypatch):
-    monkeypatch.setattr(wss.settings, "ollama_web_search_key", "secret-key")
+    monkeypatch.setattr(wss.settings, "ollama_web_search_key", SecretStr("secret-key"))
     monkeypatch.setattr(wss, "_cooldown_until", 0.0)
     seen = []
 

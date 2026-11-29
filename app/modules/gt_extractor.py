@@ -351,7 +351,7 @@ async def push_to_github(
     Kwargs default to settings.gt_github_{owner,repo,branch}, keeping the
     positional signature backward-compatible with existing callers.
     """
-    if not settings.github_token:
+    if not settings.github_token.get_secret_value():
         return _push_failure(
             _PUSH_CATEGORY_CONFIG,
             "github_token not set in settings",

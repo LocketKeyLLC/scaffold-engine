@@ -578,7 +578,7 @@ async def fetch_repo_discussions(
     """
     if limit <= 0:
         return []
-    if not settings.github_token:
+    if not settings.github_token.get_secret_value():
         logger.info(
             "github_discussions_skipped: GITHUB_TOKEN required for GraphQL"
         )
