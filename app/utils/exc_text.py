@@ -29,11 +29,17 @@ def _mask(text: str) -> str:
 
 def describe_exc(exc: BaseException) -> str:
     """``Type: message`` — ``Type: <no message>`` when ``str(exc)`` is empty —
-    plus `` (caused by CauseType: message)`` when the exception has a direct cause."""
+    plus `` (caused by CauseType: message)`` when the exception has a direct
+    cause that says something new (§17.2087)."""
     msg = str(exc).strip()
     out = f"{type(exc).__name__}: {msg or NO_MESSAGE}"
     cause = exc.__cause__
     if cause is not None and cause is not exc:
         cmsg = str(cause).strip()
-        out += f" (caused by {type(cause).__name__}" + (f": {cmsg})" if cmsg else ")")
+        # §17.2087 — a cause that adds nothing is dropped: httpx.ReadTimeout wraps
+        # httpcore.ReadTimeout (same name, same empty text), which read
+        # "ReadTimeout: <no message> (caused by ReadTimeout)". A different type
+        # name, or the same name with new text, is still named.
+        if type(cause).__name__ != type(exc).__name__ or (cmsg and cmsg != msg):
+            out += f" (caused by {type(cause).__name__}" + (f": {cmsg})" if cmsg else ")")
     return _mask(out)

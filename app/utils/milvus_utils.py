@@ -299,5 +299,12 @@ def get_client(*, raise_on_missing: bool = False) -> "MilvusClient | None":
             msg = f"Failed to get Milvus client: {e}"
             if raise_on_missing:
                 raise RuntimeError(msg) from e
-            logger.error(msg)
+            # §17.2086 — while the startup wait for Milvus is open this is the boot
+            # race: INFO, and the wait's milvus_connected / milvus_connection_failed
+            # line reports the outcome. Outside that window the ERROR stays.
+            from app.startup_deps import MILVUS_WINDOW
+            if MILVUS_WINDOW.is_open():
+                logger.info("milvus_not_ready_yet_at_startup: %s", msg)
+            else:
+                logger.error(msg)
             return None

@@ -44,6 +44,17 @@ CHECK_EVERY_S = 3600.0
 _state: dict = {"at": 0.0, "failed": {}, "checked_at": None, "dead": {}}
 
 
+def _log_unreachable(what: str, exc: BaseException) -> None:
+    """§17.2086 — while the startup wait for Ollama is open, an unreachable
+    daemon is the boot race (INFO; the wait runs the startup pull once Ollama
+    answers and logs ollama_connected / ollama_connection_failed itself)."""
+    from app.startup_deps import OLLAMA_WINDOW
+    if OLLAMA_WINDOW.is_open():
+        logger.info("%s: ollama not ready yet at startup: %s", what, describe_exc(exc))
+    else:
+        logger.warning("%s: ollama unreachable: %s", what, describe_exc(exc))
+
+
 def is_cloud_tag(model: str) -> bool:
     return bool(model) and (model.endswith(":cloud") or model.endswith("-cloud"))
 
@@ -127,7 +138,7 @@ async def ensure_cloud_role_tags(*, force: bool = False, tags: set[str] | None =
         client = _get_client()
         present = await _tags(client)
     except Exception as exc:
-        logger.warning("cloud_role_tags: ollama unreachable: %s", describe_exc(exc))
+        _log_unreachable("cloud_role_tags", exc)
         return {"pulled": [], "failed": {}, "skipped": True}
 
     pulled: list[str] = []
@@ -179,7 +190,7 @@ async def check_cloud_role_tags(*, force: bool = False) -> dict | None:
         client = _get_client()
         present = await _tags(client)
     except Exception as exc:
-        logger.warning("cloud_role_tags_check: ollama unreachable: %s", describe_exc(exc))
+        _log_unreachable("cloud_role_tags_check", exc)
         return None
     checked = sorted(cloud_role_tags() & present)
     dead: dict[str, str] = {}

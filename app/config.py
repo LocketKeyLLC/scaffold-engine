@@ -1784,6 +1784,16 @@ class Settings(BaseSettings):
     # rows); 1440-minute ceiling (24h — a long-running research session
     # is the only legitimate reason to need a value this high).
     startup_sweep_research_idle_min: int = Field(default=5, ge=1, le=1440)
+    # §17.2086 — how long the startup checks wait for a dependency that misses
+    # the 2 s inline probe (Ollama, Milvus) before ONE warning says it is down.
+    # The wait runs in a background task; the app serves /health meanwhile.
+    # 300 s: after a host reboot the CPU-only Ollama answers /api/tags slowly
+    # for the first minute or two, and milvus-standalone needs etcd + minio up
+    # first (compose start_period 60 s, interval 30 s × 5 retries ≈ 210 s
+    # before Docker itself calls it unhealthy). A dependency still down after
+    # five minutes is a real outage, not the boot race. 0 = no wait: a missed
+    # inline probe warns at once (the pre-§17.2086 behaviour).
+    startup_dependency_wait_s: int = Field(default=300, ge=0, le=3600)
 
     # Execution agent tuning
     node_timeout_seconds: int = Field(default=600, ge=1, le=86400)
