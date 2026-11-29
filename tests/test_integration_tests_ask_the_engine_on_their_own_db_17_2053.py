@@ -163,3 +163,110 @@ def test_the_gate_flags_a_test_db_write_paired_with_the_live_engine(source):
 @pytest.mark.parametrize("source", [_FIXED_SHAPE, _OWN_ENGINE_SHAPE, _NO_DB_SHAPE])
 def test_the_gate_passes_an_engine_on_the_same_db_or_no_db_at_all(source):
     assert offence(source) is None
+
+
+# -- §17.2085 — no integration-marked module names the live engine at all -----------
+#
+# The gate above needed a test-DB token, so it never looked at
+# tests/test_integration.py: that module reaches the test database through the
+# APP (`from app.main import app`), not through a session fixture, and its
+# test_job_submission POSTed /ideas to http://localhost:8000 — failing every run
+# in a throwaway lane (nothing listens there) and writing a real job when run
+# inside the orchestrator container. Every integration-marked module, wherever
+# it lives, runs on the test database (§17.1108), so none of them has a reason
+# to address the running orchestrator. The runtime half is
+# `_live_write_guard.install_engine_guard()`; this is the static half, so the
+# defect is caught by ci-tier-0 even though the integration lane runs rarely.
+
+TESTS_DIR = Path(__file__).resolve().parent
+
+
+def _is_integration_marked(source: str, in_integration_dir: bool) -> bool:
+    if in_integration_dir:
+        return True
+    tree = ast.parse(source)
+    return any(isinstance(n, ast.Attribute) and n.attr == "integration"
+               and isinstance(n.value, ast.Attribute) and n.value.attr == "mark"
+               for n in ast.walk(tree))
+
+
+def integration_live_engine_offenders(root: Path) -> list[str]:
+    out = []
+    integration_dir = root / "integration"
+    for path in sorted(root.rglob("test_*.py")):
+        source = path.read_text(encoding="utf-8")
+        if not _is_integration_marked(source, integration_dir in path.parents):
+            continue
+        urls = _live_engine_urls(source)
+        if urls:
+            out.append(f"{path.relative_to(root)}: addresses the live engine at {urls[0]}")
+    return out
+
+
+def test_no_integration_marked_module_addresses_the_live_engine():
+    found = integration_live_engine_offenders(TESTS_DIR)
+    assert not found, (
+        "these integration-marked modules run on the TEST database (§17.1108) but "
+        "address the running orchestrator, which reads PRODUCTION. Use the in-process "
+        "`client` / `engine_client` fixture (httpx.ASGITransport) or start an engine of "
+        "your own on another port (§17.2085):\n  " + "\n  ".join(found)
+    )
+
+
+_PRE_2085_SHAPE = '''
+import httpx, pytest
+pytestmark = pytest.mark.integration
+
+async def test_job_submission():
+    async with httpx.AsyncClient(base_url="http://localhost:8000") as live:
+        await live.post("/ideas", json={})
+'''
+
+_DECORATED_SHAPE = '''
+import pytest, requests
+
+@pytest.mark.integration
+def test_x():
+    requests.get("http://127.0.0.1:8000/health")
+'''
+
+_POST_2085_SHAPE = '''
+import pytest
+pytestmark = pytest.mark.integration
+
+async def test_job_submission(client):
+    await client.post("/ideas", json={})
+'''
+
+_UNIT_FIXTURE_SHAPE = '''
+def test_a_step_text_mentions_the_health_url():
+    assert "curl -s http://localhost:8000/health" in render()
+'''
+
+_OWN_PORT_SHAPE = '''
+import pytest
+pytestmark = pytest.mark.integration
+BASE = "http://127.0.0.1:8003"
+'''
+
+
+@pytest.mark.parametrize("source", [_PRE_2085_SHAPE, _DECORATED_SHAPE])
+def test_the_integration_gate_flags_a_live_engine_url(source, tmp_path):
+    (tmp_path / "test_a.py").write_text(source)
+    (tmp_path / "test_b.py").write_text(_POST_2085_SHAPE)
+    found = integration_live_engine_offenders(tmp_path)
+    assert [f.split(":", 1)[0] for f in found] == ["test_a.py"]
+
+
+@pytest.mark.parametrize("source", [_POST_2085_SHAPE, _UNIT_FIXTURE_SHAPE, _OWN_PORT_SHAPE])
+def test_the_integration_gate_passes_an_own_engine_or_a_unit_fixture_string(source, tmp_path):
+    (tmp_path / "test_a.py").write_text(source)
+    (tmp_path / "test_b.py").write_text(_POST_2085_SHAPE)
+    assert integration_live_engine_offenders(tmp_path) == []
+
+
+def test_the_integration_gate_reads_the_integration_dir_without_a_marker(tmp_path):
+    (tmp_path / "integration").mkdir()
+    (tmp_path / "integration" / "test_c.py").write_text('BASE_URL = "http://localhost:8000"\n')
+    (tmp_path / "test_d.py").write_text('BASE_URL = "http://localhost:8000"\n')  # unit: not judged
+    assert [f.split(":", 1)[0] for f in integration_live_engine_offenders(tmp_path)] == ["integration/test_c.py"]

@@ -112,7 +112,7 @@ test-db-reset: ## §17.1108 — drop and recreate the TEST database (never touch
 test: test-db ## Core suite in a THROWAWAY dev container against $(TEST_DB_NAME) (§17.1108), MINUS the pipeline lane (see test-pipelines) and MINUS integration-marked tests (see test-integration). Run test-all for both unit lanes.
 	flock -w 7200 $(TEST_DB_LOCK) $(_TEST_RUN) pytest tests/ --timeout=30 -v -m "not integration" --ignore-glob='*/test_scaffold_router_*'
 
-test-integration: _ensure_dev ## §17.1108 — the integration-marked lane. DELIBERATELY drives the LIVE engine (tests/integration + tests/test_integration.py post to localhost:8000 inside the orchestrator); swaps the live container to the dev image. Restore with `make build`.
+test-integration: _ensure_dev ## §17.1108 — the integration-marked lane. Runs INSIDE the LIVE orchestrator (tests/integration and tests/test_integration.py call engines on their own database; §17.2085 blocks the live one); swaps the live container to the dev image. Restore with `make build`.
 	@printf '\033[1;33m⚠ integration lane: runs INSIDE the live orchestrator and writes real jobs to scaffold_engine. Ctrl-C now if that is not intended.\033[0m\n'; sleep 3
 	docker exec $(CONTAINER) pytest tests/ --timeout=900 -v -m integration --ignore-glob='*/test_scaffold_router_*'
 
