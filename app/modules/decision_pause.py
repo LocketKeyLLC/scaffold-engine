@@ -116,6 +116,19 @@ async def pending_decision(db: AsyncSession, job_id: str) -> dict | None:
             logger.warning("decision_asks_for_a_readable_credential job=%s node=%s app=%s — now a task that reads "
                            "it on the machine (§17.1730)", job_id, node["node_key"], _app)
             continue
+        # §17.2083 — "are the keys stored?" is the engine's own reading of its secret store, by name: met -> done,
+        # missing -> a block naming exactly those (frame_decision), never a question the operator vouches on
+        from app.modules import secret_questions as _sq
+        _names = await _sq.names_asked(db, job_id, node)
+        if _names:
+            _read = await _sq.reading(db, _names)
+            if not _read["missing"]:
+                if await _met_on_reading(db, job_id, node["node_key"], _names):
+                    await db.commit()
+                    logger.info("decision_met_on_reading job=%s node=%s secrets=%s — stored, not asked (§17.2083)",
+                                   job_id, node["node_key"], ",".join(_names))
+                continue
+            return {**node, "secrets": _read}
         if asks_the_operator(node):
             return node
         await db.execute(
@@ -126,6 +139,27 @@ async def pending_decision(db: AsyncSession, job_id: str) -> dict | None:
         logger.warning("decision_node_is_work job=%s node=%s title=%r — asks the operator nothing; now a task (§17.1581)",
                        job_id, node["node_key"], str(node.get("title") or "")[:60])
     return None
+
+
+async def _met_on_reading(db: AsyncSession, job_id: str, node_key: str, names: list[str]) -> Optional[dict]:
+    """§17.2083 — close a stored-question on the engine's reading: the node's output names the names (never a value)
+    and `metadata.decisions` records it was the engine's reading, not the operator's word. Returns that record, or
+    None when the node is no longer pending. The caller commits."""
+    from app.modules import secret_questions as _sq
+    upd = await db.execute(
+        text("UPDATE dag_nodes SET status = 'done', output_text = :out, completed_at = NOW(), "
+             "started_at = COALESCE(started_at, NOW()), updated_at = NOW() "
+             "WHERE job_id = :jid AND node_key = :nk AND status = 'pending'"),
+        {"jid": job_id, "nk": node_key, "out": _sq.met_record(names)})
+    if not upd.rowcount:
+        return None
+    entry = {"by": "engine_reading", "at": datetime.now(timezone.utc).isoformat(), "secrets_stored": list(names),
+             "node_status": "done"}
+    await db.execute(
+        text("UPDATE jobs SET metadata = COALESCE(metadata, '{}'::jsonb) || jsonb_build_object('decisions', "
+             "COALESCE(metadata->'decisions', '{}'::jsonb) || CAST(:entry AS jsonb)) WHERE id = :jid"),
+        {"jid": job_id, "entry": json.dumps({node_key: entry})})
+    return entry
 
 
 # ── framing the question ────────────────────────────────────────────────
@@ -195,6 +229,10 @@ async def frame_decision(node: dict, *, brief: str = "", upstream: str = "") -> 
     # §17.1764 — a question engine code asked: its own words and options, nothing for the model to frame or suggest
     if operator_ask.fixed_options(node):
         return operator_ask.fixed_frame(node)
+    # §17.2083 — names missing from the secret store: what to store and where, nothing for the model to frame
+    if isinstance(node.get("secrets"), dict):
+        from app.modules import secret_questions as _sq
+        return _sq.block_frame(node, node["secrets"])
     fb = fallback_frame(node)
     prompt = (
         f"Step: {node.get('title') or ''}\n"
@@ -437,6 +475,36 @@ async def resolve_decision(
             return {"outcome": "upstream_open", "node_key": node_key, "unmet": _unmet,
                     "detail": f"{node_key} depends on {', '.join(_unmet)}, which is not done any more; "
                               f"reask so the run asks about {_unmet[0]} first"}
+    # §17.2083 — a stored-question is answered by the secret store, whatever is typed: every name stored closes it on
+    # the engine's reading; one missing is refused naming it. Never the engine's to "decide" either.
+    from app.modules import secret_questions as _sq
+    if _sq.is_secrets_wait(waiting):
+        _names = list(waiting.get("names") or []) or await _sq.names_asked(db, job_id, waiting)
+        if _names:
+            if delegate:
+                await db.rollback()
+                return {"outcome": "bad_choice", "choices": [_sq.CHECK_AGAIN], "current_status": job["status"],
+                        "waiting_on": node_key, "detail": "the engine reads this from its secret store -- store "
+                                                          "the names and it clears by itself"}
+            _read = await _sq.reading(db, _names)
+            if _read["missing"]:
+                await db.rollback()
+                verdicts = [f"secret `{n}` is not stored ({_sq.WHERE})" for n in _read["missing"]]
+                logger.warning("decision_not_yet job=%s node=%s secrets_missing=%s", job_id, node_key,
+                               ",".join(_read["missing"]))
+                return {"outcome": "not_yet", "current_status": job["status"], "waiting_on": node_key,
+                        "evidence": "; ".join(verdicts), "verdicts": verdicts, "missing": _read["missing"]}
+            _entry = await _met_on_reading(db, job_id, node_key, _names)
+            if _entry is None:
+                await db.rollback()
+                return {"outcome": "node_gone"}
+            await db.execute(
+                text("UPDATE jobs SET metadata = COALESCE(metadata, '{}'::jsonb) - 'awaiting_decision' WHERE id = :jid"),
+                {"jid": job_id})
+            await transition(db, job_id, to="executing", expected_from=(STATUS,), reason=f"decided:{node_key}")
+            await db.commit()
+            logger.info("decision_pause_resolved job=%s node=%s on the engine's reading (§17.2083)", job_id, node_key)
+            return {"outcome": "resolved", "node_key": node_key, "record": _entry}
     # §17.1907 — a question whose answer is a fact the engine holds (the code is in it, the keys are stored, the run
     # wrote its tables) is answered when the engine sees it, whatever is typed, and is never the engine's to decide
     from app.modules import engine_plan
@@ -628,3 +696,39 @@ async def reask(db: AsyncSession, job_id: str) -> dict:
     await db.commit()
     logger.warning("decision_pause_reask job=%s node=%s transitioned=%s", job_id, asked.get("node_key"), ok)
     return {"outcome": "reasked", "node_key": asked.get("node_key"), "status": "executing"}
+
+
+async def recheck_secret_waits(db: AsyncSession, stored: str) -> list[str]:
+    """§17.2083 — a secret was just stored as `stored`: re-read every job parked on a stored-question about that name.
+    A job whose names are now all stored is resolved on the engine's reading (`resolve_decision`) and its id returned
+    for the caller to restart; one still short of a name keeps waiting, its frame re-drawn to name what is left.
+    Frames parked before §17.2083 (a vouch question) are matched by their title, so a job parked on one clears too.
+    Names only -- this never reads a value."""
+    from app.modules import secret_questions as _sq
+    rows = (await db.execute(text(
+        "SELECT id, metadata->'awaiting_decision' AS asked FROM jobs WHERE status = :st"), {"st": STATUS})
+    ).mappings().all()
+    resumed: list[str] = []
+    for r in rows:
+        job_id, asked = str(r["id"]), _as_dict(r["asked"])
+        if not asked.get("node_key") or not _sq.is_secrets_wait(asked):
+            continue
+        names = list(asked.get("names") or []) or await _sq.names_asked(db, job_id, asked)
+        if stored not in names:
+            continue
+        out = await resolve_decision(db, job_id, str(asked["node_key"]), choice=_sq.CHECK_AGAIN)
+        if out.get("outcome") == "resolved":
+            resumed.append(job_id)
+        elif out.get("outcome") == "not_yet" and out.get("missing"):
+            frame = _sq.block_frame(asked, {"names": names, "missing": out["missing"],
+                                            "stored": [n for n in names if n not in out["missing"]]})
+            await db.execute(
+                text("UPDATE jobs SET metadata = jsonb_set(metadata, '{awaiting_decision}', "
+                     "(metadata->'awaiting_decision') || CAST(:patch AS jsonb)) "
+                     "WHERE id = :jid AND status = :st AND metadata->'awaiting_decision'->>'node_key' = :nk"),
+                {"jid": job_id, "st": STATUS, "nk": str(asked["node_key"]), "patch": json.dumps(
+                    {k: frame[k] for k in ("question", "detail", "options", "framed", "kind", "names", "missing")})})
+            await db.commit()
+        logger.info("secret_wait_rechecked job=%s node=%s stored=%s outcome=%s", job_id, asked["node_key"], stored,
+                    out.get("outcome"))
+    return resumed

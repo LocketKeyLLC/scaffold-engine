@@ -102,6 +102,16 @@ async def names(db: AsyncSession) -> list[str]:
     return [r["name"] for r in await list_secrets(db)]
 
 
+async def stored_names(db: AsyncSession, wanted: list[str]) -> set[str]:
+    """§17.2083 — which of `wanted` are stored, by NAME only: no value is selected, decrypted or touched (and
+    `last_used_at` is not stamped -- nothing was used). What a "are the keys stored?" step is answered by."""
+    if not wanted:
+        return set()
+    rows = (await db.execute(text("SELECT name FROM runner_secrets WHERE name = ANY(:ns)"),
+                             {"ns": list(wanted)})).all()
+    return {str(r[0]) for r in rows}
+
+
 async def delete_secret(db: AsyncSession, name: str) -> bool:
     res = await db.execute(text("DELETE FROM runner_secrets WHERE name = :n"), {"n": name})
     await db.commit()
