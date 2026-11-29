@@ -87,6 +87,42 @@ def pytest_runtest_makereport(item, call):
              itest_log_tail(log_dir / name)))
 
 
+# §17.2082 — this lane runs on the TEST database with the LIVE Milvus, so it must
+# never write the corpus. The class-level write guard (tests/conftest.py,
+# tests/_live_write_guard.py) covers this process; the two fixtures below cover
+# what it cannot. (1) Exemplar ingest + the orphan sweep are OFF, so an assist or
+# run completion does not even try (test_assist_flow's completions ingested
+# "Exemplar — job <id8> (assist_completed)" rows into the live corpus on every
+# run). A test of those paths turns the valve on itself, with a fake client.
+# (2) The engines and helpers the live tests start (`python -m uvicorn
+# app.main:app`, inheriting os.environ) get the guard through
+# tests/_corpus_guard_site/sitecustomize.py and the valves by env. Session
+# scope so it is in os.environ before any module-scoped engine fixture copies it.
+@pytest.fixture(scope="session", autouse=True)
+def _corpus_guard_for_lane_subprocesses():
+    import os
+
+    from tests._live_write_guard import corpus_guard_subprocess_env
+
+    lane_env = corpus_guard_subprocess_env()
+    saved = {k: os.environ.get(k) for k in lane_env}
+    os.environ.update(lane_env)
+    yield lane_env
+    for k, v in saved.items():
+        if v is None:
+            os.environ.pop(k, None)
+        else:
+            os.environ[k] = v
+
+
+@pytest.fixture(autouse=True)
+def _no_exemplar_writes_in_this_lane(monkeypatch):
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "exemplar_ingest_enabled", False)
+    monkeypatch.setattr(settings, "exemplar_orphan_sweep_enabled", False)
+
+
 _ORCH_REACHABLE: bool | None = None
 
 

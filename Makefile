@@ -140,6 +140,12 @@ test-diagnosis: test-db ## §17.1203 — DIAGNOSIS ACCURACY against a Proxmox-SH
 # call the composed Ollama/SearXNG read-only; Milvus is only read. Never the
 # live engine. Run it before each deploy. Engine/helper logs and junit.xml land
 # in $(INTEGRATION_LANE_LOG_DIR); a failing live test also prints its logs' tail.
+# §17.2082 — "Milvus is only read" is ENFORCED, not hoped: it is the LIVE corpus
+# (the live .env's milvus_uri), and test_assist_flow's completions once ingested
+# fixture exemplars into it. Every non-read MilvusClient method raises
+# LiveCorpusWriteBlocked in the test process and, via tests/_corpus_guard_site/
+# sitecustomize.py, in the engines/helpers it starts; exemplar ingest + the
+# orphan sweep are off (tests/integration/conftest.py).
 INTEGRATION_LANE_LOG_DIR ?= /tmp/scaffold-integration-lane
 test-integration-lane: test-db ## §17.2062 — ALL of tests/integration in a THROWAWAY dev container against $(TEST_DB_NAME) (own engines/helpers inside the container; never the live engine). Run before each deploy. ~10-15 min; needs Postgres + Ollama (+ SearXNG, Milvus read-only). Logs + junit: $(INTEGRATION_LANE_LOG_DIR)
 	@mkdir -p $(INTEGRATION_LANE_LOG_DIR) && chmod 777 $(INTEGRATION_LANE_LOG_DIR)
