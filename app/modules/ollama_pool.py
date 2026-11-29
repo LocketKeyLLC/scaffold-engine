@@ -33,6 +33,7 @@ import httpx
 
 from app.config import settings
 from app.modules.cloud_role_tags import is_cloud_tag
+from app.utils.exc_text import describe_exc  # §17.2084
 
 logger = logging.getLogger("scaffold.ollama_pool")
 
@@ -104,7 +105,7 @@ async def _refresh(m: _Member) -> None:
         except Exception as exc:  # an unreachable member holds nothing until it answers again
             m.models = frozenset()
             m.down_until = time.monotonic() + _DOWN_S
-            m.last_error = str(exc)[:200] or type(exc).__name__
+            m.last_error = describe_exc(exc)[:200]  # §17.2084
             logger.warning("ollama_pool_member_unreadable: url=%s err=%s", m.url, m.last_error)
         m.read_at = time.monotonic()
 
@@ -141,7 +142,7 @@ def on_connect_error(url: str, exc: BaseException) -> None:
     m = _member(_norm(url))
     m.down_until = time.monotonic() + _DOWN_S
     m.read_at = 0.0
-    m.last_error = str(exc)[:200] or type(exc).__name__
+    m.last_error = describe_exc(exc)[:200]  # §17.2084
     logger.warning("ollama_pool_member_down: url=%s err=%s", m.url, m.last_error)
 
 

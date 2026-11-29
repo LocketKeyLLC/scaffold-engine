@@ -40,6 +40,7 @@ from app.utils.llm_parsing import (
     parse_json_array, parse_json_object, parse_json_object_for_schema, parse_tool_call_text,
 )
 from app.utils.tool_call_args import read_tool_args
+from app.utils.exc_text import describe_exc  # §17.2084
 
 logger = logging.getLogger("scaffold.router")
 
@@ -128,7 +129,7 @@ async def _registered_cloud_tag(model: str, resp: "ModelResponse") -> bool:
     try:
         return model in (await ensure_cloud_role_tags(tags={model}))["pulled"]
     except Exception as exc:
-        logger.warning("cloud_role_tag_ensure_failed: tag=%s err=%s", model, exc)
+        logger.warning("cloud_role_tag_ensure_failed: tag=%s err=%s", model, describe_exc(exc))
         return False
 
 
@@ -1544,7 +1545,7 @@ async def list_models() -> list[str]:
         resp = await client.get(f"{settings.ollama_base_url}/api/tags")
         return [m["name"] for m in resp.json().get("models", [])]
     except Exception as e:
-        logger.error("Failed to list models: %s", e)
+        logger.error("Failed to list models: %s", describe_exc(e))
         return []
 
 
@@ -1594,7 +1595,7 @@ async def validate_models(overrides: dict | None = None) -> Optional[list[str]]:
         resp.raise_for_status()
         data = resp.json()
     except Exception as e:
-        logger.error("validate_models: Ollama unreachable: %s", e)
+        logger.error("validate_models: Ollama unreachable: %s", describe_exc(e))
         return None
 
     available = set()

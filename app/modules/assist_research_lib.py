@@ -22,6 +22,7 @@ from app import model_router
 from app.config import settings
 from app.utils.llm_retry import chat_until_nonempty
 from app.utils.tool_call_args import read_tool_args
+from app.utils.exc_text import describe_exc  # §17.2084
 from app.modules.assist_directives import (  # §17.897 — full output contract
     apply_ground_or_ask,
     apply_interactive_prompt,  # §17.958
@@ -263,7 +264,7 @@ async def _searxng_structured(query: str, max_results: int = 5) -> list[dict]:
             if r.get("url")
         ]
     except Exception as exc:
-        logger.warning("assist_searxng_structured_failed: %s", exc)
+        logger.warning("assist_searxng_structured_failed: %s", describe_exc(exc))
         return []
 
 

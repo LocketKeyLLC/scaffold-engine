@@ -15,6 +15,7 @@ from datetime import datetime, timezone
 from sqlalchemy import text
 
 from app.config import SWITCHABLE_ROLE_FIELDS, settings
+from app.utils.exc_text import describe_exc  # §17.2084
 
 logger = logging.getLogger("scaffold")
 
@@ -282,7 +283,7 @@ async def build_health_response(app, migration_state) -> dict:
             try:
                 out["pool"] = await ollama_pool.status()
             except Exception as exc:
-                out["pool"] = {"members": [], "up": 0, "total": len(ollama_pool.pool_urls()), "error": str(exc)[:120]}
+                out["pool"] = {"members": [], "up": 0, "total": len(ollama_pool.pool_urls()), "error": describe_exc(exc)[:120]}
         return out
 
     async def _check_milvus():
@@ -611,7 +612,7 @@ async def build_health_response(app, migration_state) -> dict:
     # object in place of the tuple — the pre-§17.171 code would then crash
     # on tuple-unpack and 500 the /health endpoint, defeating its purpose.
     if isinstance(redis_pair, BaseException):
-        logger.warning("health_redis_check_raised_base_exception: %s", redis_pair)
+        logger.warning("health_redis_check_raised_base_exception: %s", describe_exc(redis_pair))
         redis_info = {"status": "down", "keys": 0}
         cache_stats = verifier_cache_stats = rag_cache_stats = fetch_cache_stats = {}
     else:
@@ -620,7 +621,7 @@ async def build_health_response(app, migration_state) -> dict:
     # BaseException, surface as 'down' rather than crashing the endpoint.
     for _name, _val in [("ngspice", ngspice), ("verilator", verilator), ("symbiyosys", symbiyosys)]:
         if isinstance(_val, BaseException):
-            logger.warning("health_sidecar_check_raised: name=%s err=%s", _name, _val)
+            logger.warning("health_sidecar_check_raised: name=%s err=%s", _name, describe_exc(_val))
     if isinstance(ngspice, BaseException):
         ngspice = {"status": "down", "latency_ms": 0}
     if isinstance(verilator, BaseException):
@@ -629,15 +630,15 @@ async def build_health_response(app, migration_state) -> dict:
         symbiyosys = {"status": "down", "latency_ms": 0}
     # §17.194 — calibration probe; same fail-safe pattern as the sidecars.
     if isinstance(calibration, BaseException):
-        logger.warning("health_calibration_check_raised: %s", calibration)
+        logger.warning("health_calibration_check_raised: %s", describe_exc(calibration))
         calibration = {"status": "unknown", "last_check_at": None, "last_kind": None}
     # §17.1139 — provider-rejections probe; same fail-safe pattern.
     if isinstance(provider_rejections, BaseException):
-        logger.warning("health_provider_rejections_check_raised: %s", provider_rejections)
+        logger.warning("health_provider_rejections_check_raised: %s", describe_exc(provider_rejections))
         provider_rejections = {"window_minutes": 0, "total": 0, "models": []}
     # §17.386 — oom_alerts probe; same fail-safe pattern.
     if isinstance(oom_alerts, BaseException):
-        logger.warning("health_oom_alerts_check_raised: %s", oom_alerts)
+        logger.warning("health_oom_alerts_check_raised: %s", describe_exc(oom_alerts))
         oom_alerts = {
             "window_hours": settings.oom_alerts_health_window_hours,
             "total": 0,
@@ -646,7 +647,7 @@ async def build_health_response(app, migration_state) -> dict:
         }
     # §17.387 — host_oom_alerts probe; same fail-safe pattern.
     if isinstance(host_oom_alerts, BaseException):
-        logger.warning("health_host_oom_alerts_check_raised: %s", host_oom_alerts)
+        logger.warning("health_host_oom_alerts_check_raised: %s", describe_exc(host_oom_alerts))
         host_oom_alerts = {
             "window_hours": settings.oom_alerts_health_window_hours,
             "total": 0,
@@ -659,19 +660,19 @@ async def build_health_response(app, migration_state) -> dict:
     # unauthenticated /health — the exact failure those guards were added to
     # prevent. Normalize the same way before building the checks dict.
     if isinstance(pg, BaseException):
-        logger.warning("health_pg_check_raised: %s", pg)
+        logger.warning("health_pg_check_raised: %s", describe_exc(pg))
         pg = {"status": "down", "latency_ms": 0}
     if isinstance(ollama, BaseException):
-        logger.warning("health_ollama_check_raised: %s", ollama)
+        logger.warning("health_ollama_check_raised: %s", describe_exc(ollama))
         ollama = {"status": "down", "latency_ms": 0}
     if isinstance(milvus, BaseException):
-        logger.warning("health_milvus_check_raised: %s", milvus)
+        logger.warning("health_milvus_check_raised: %s", describe_exc(milvus))
         milvus = {"status": "down", "latency_ms": 0}
     # §17.985 — same fail-safe guard the other gathered probes get above; a
     # BaseException in place of the dict would TypeError-500 the
     # unauthenticated /health when it is dereferenced downstream (§17.603).
     if isinstance(searxng, BaseException):
-        logger.warning("health_searxng_check_raised: %s", searxng)
+        logger.warning("health_searxng_check_raised: %s", describe_exc(searxng))
         searxng = {"status": "down", "latency_ms": 0}
     reranker = _check_reranker_state(getattr(app, "state", None))
     checks = {

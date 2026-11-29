@@ -44,6 +44,7 @@ from app.config import (
     url_has_credentials,
 )
 from app.modules.cleanup import start_cleanup_task, reap_stale_jobs
+from app.utils.exc_text import describe_exc  # §17.2084
 from app.database import engine, async_session
 from app.logging_config import setup_logging
 from app.middleware.body_size_limit import BodySizeLimitMiddleware
@@ -245,7 +246,7 @@ async def lifespan(app: FastAPI):
         models = [m["name"] for m in resp.json().get("models", [])]
         logger.info("ollama_connected: models_available=%d", len(models))
     except Exception as e:
-        logger.warning("ollama_connection_failed: url=%s error=%s", settings.ollama_base_url, e)
+        logger.warning("ollama_connection_failed: url=%s error=%s", settings.ollama_base_url, describe_exc(e))
 
     # Verify Milvus — MilvusClient construction + collection load is sync
     # (§17.591); wrap so the event loop is not blocked during the
@@ -263,7 +264,7 @@ async def lifespan(app: FastAPI):
         )
         logger.info("milvus_connected: uri=%s", mask_url_credentials(settings.milvus_uri))
     except Exception as e:
-        logger.warning("milvus_connection_failed: uri=%s error=%s", mask_url_credentials(settings.milvus_uri), e)
+        logger.warning("milvus_connection_failed: uri=%s error=%s", mask_url_credentials(settings.milvus_uri), describe_exc(e))
 
     # Database connectivity is verified by first request via get_db()
 
@@ -693,7 +694,7 @@ async def lifespan(app: FastAPI):
         loop = asyncio.get_running_loop()
         await loop.run_in_executor(None, close_milvus_client)
     except Exception as exc:
-        logger.warning('event="milvus_disconnect_failed" error=%s', exc)
+        logger.warning('event="milvus_disconnect_failed" error=%s', describe_exc(exc))
     try:
         await engine.dispose()
     except Exception as exc:

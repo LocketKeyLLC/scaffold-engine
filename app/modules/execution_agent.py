@@ -36,6 +36,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.database import async_session
+from app.utils.exc_text import describe_exc  # §17.2084
 from app.modules.job_state import JOB_STATUSES, NODE_STATUSES, TERMINAL_JOB_STATUSES, sql_status_list, touch, transition
 from app import model_router
 from app.config import settings, get_model
@@ -1755,8 +1756,8 @@ async def _searxng_search(query: str, max_results: int = 5) -> str:
             lines.append(f"[{i}] {title}\n    {snippet}\n    {url}")
         return "\n\n".join(lines)
     except Exception as e:
-        logger.warning("searxng_search_failed: %s", e)
-        return f"SearXNG search failed: {e}"
+        logger.warning("searxng_search_failed: %s", describe_exc(e))
+        return f"SearXNG search failed: {describe_exc(e)}"
 
 async def _milvus_search(query: str, node_key: str = "?", domain: str | None = None,
                          *, max_candidates: int | None = None) -> str:

@@ -24,6 +24,7 @@ import redis.asyncio as aioredis
 import numpy as np
 
 from app.config import settings
+from app.utils.exc_text import describe_exc  # §17.2084
 
 logger = logging.getLogger("scaffold.embedding_cache")
 
@@ -243,7 +244,7 @@ class EmbeddingCache:
         try:
             r = await self._get_redis()
         except Exception as e:
-            logger.warning("embedding_cache_warmup_redis_init_failed: err=%s", e)
+            logger.warning("embedding_cache_warmup_redis_init_failed: err=%s", describe_exc(e))
             return {"loaded": 0, "skipped": 0, "scanned": 0}
 
         keys: list[bytes] = []
@@ -253,7 +254,7 @@ class EmbeddingCache:
                 if len(keys) >= budget:
                     break
         except Exception as e:
-            logger.warning("embedding_cache_warmup_scan_failed: err=%s", e)
+            logger.warning("embedding_cache_warmup_scan_failed: err=%s", describe_exc(e))
             return {"loaded": 0, "skipped": 0, "scanned": 0}
         scanned = len(keys)
         if scanned == 0:
@@ -262,7 +263,7 @@ class EmbeddingCache:
         try:
             values = await r.mget(keys)
         except Exception as e:
-            logger.warning("embedding_cache_warmup_mget_failed: err=%s", e)
+            logger.warning("embedding_cache_warmup_mget_failed: err=%s", describe_exc(e))
             return {"loaded": 0, "skipped": 0, "scanned": scanned}
 
         loaded = 0

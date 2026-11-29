@@ -25,6 +25,7 @@ import time
 import redis.asyncio as aioredis
 
 from app.config import settings
+from app.utils.exc_text import describe_exc  # §17.2084
 
 logger = logging.getLogger("scaffold.fetch_cache")
 
@@ -100,13 +101,13 @@ class FetchCache:
         try:
             key = make_key(source_type, ref, path)
         except ValueError as e:
-            logger.warning("fetch_cache_bad_key: %s", e)
+            logger.warning("fetch_cache_bad_key: %s", describe_exc(e))
             return None
         try:
             r = await self._get_redis()
             body = await r.get(key)
         except Exception as e:
-            logger.warning("fetch_cache_get_failed: key=%s err=%s", key, e)
+            logger.warning("fetch_cache_get_failed: key=%s err=%s", key, describe_exc(e))
             return None
         if body:
             self._hits += 1
@@ -146,7 +147,7 @@ class FetchCache:
                 self._last_count_ts = now
                 return count
             except Exception as e:
-                logger.warning("fetch_cache_count_failed: err=%s", e)
+                logger.warning("fetch_cache_count_failed: err=%s", describe_exc(e))
                 return -1
 
     async def put(
@@ -167,7 +168,7 @@ class FetchCache:
         try:
             key = make_key(source_type, ref, path)
         except ValueError as e:
-            logger.warning("fetch_cache_bad_key: %s", e)
+            logger.warning("fetch_cache_bad_key: %s", describe_exc(e))
             return False
         if not body:
             return False
@@ -198,7 +199,7 @@ class FetchCache:
             r = await self._get_redis()
             await r.set(key, body, ex=ttl_seconds)
         except Exception as e:
-            logger.warning("fetch_cache_put_failed: key=%s err=%s", key, e)
+            logger.warning("fetch_cache_put_failed: key=%s err=%s", key, describe_exc(e))
             return False
         self._puts += 1
         return True

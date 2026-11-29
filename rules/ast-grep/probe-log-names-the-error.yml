@@ -1,0 +1,50 @@
+# §17.2084 — httpx's ConnectError / ReadTimeout and asyncio.TimeoutError often
+# stringify to "": a connect/probe path that logs the bare exception with %s
+# wrote "ollama_connection_failed: ... error=" (live, server engine, 2026-11-29).
+# On these connect/probe modules a log line built from the exception passes it
+# through app.utils.exc_text.describe_exc (always names the type); %r is also
+# fine (repr names the type).
+id: probe-log-names-the-error
+language: python
+severity: error
+message: a connect/probe failure is logged as the bare exception — str() is often empty; pass describe_exc(exc) (app.utils.exc_text)
+files:
+  - app/health.py
+  - app/model_router.py
+  - app/modules/cloud_role_tags.py
+  - app/modules/ollama_pool.py
+  - app/routers/models.py
+  - app/utils/embedding_cache.py
+  - app/utils/fetch_cache.py
+  - app/utils/http_clients.py
+  - app/utils/llm_response_cache.py
+  - app/utils/milvus_utils.py
+  - app/utils/rag_result_cache.py
+rule:
+  all:
+    - pattern: logger.$LEVEL($$$)
+    - inside:
+        kind: except_clause
+        stopBy: end
+        has:
+          kind: as_pattern
+          has:
+            kind: as_pattern_target
+            has:
+              kind: identifier
+              pattern: $E
+    - has:
+        field: arguments
+        has:
+          kind: identifier
+          pattern: $E
+    - not:
+        has:
+          field: arguments
+          has:
+            kind: string
+            regex: '%r'
+            stopBy: end
+constraints:
+  LEVEL:
+    regex: '^(warning|error|info)$'

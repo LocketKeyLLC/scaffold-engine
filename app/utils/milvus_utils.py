@@ -10,6 +10,7 @@ from pymilvus import (
 )
 
 from app.config import settings
+from app.utils.exc_text import describe_exc  # §17.2084
 
 logger = logging.getLogger("scaffold.milvus_utils")
 
@@ -175,7 +176,7 @@ def collection_has_bm25(client: "MilvusClient") -> bool:
         # to the (materially worse, near-random) LIKE fallback after ONE transient
         # describe_collection hiccup. Log + raise so the caller can decline to
         # cache an error-derived answer and re-check next time.
-        logger.warning("collection_has_bm25_check_failed: err=%s", e)
+        logger.warning("collection_has_bm25_check_failed: err=%s", describe_exc(e))
         raise
 
 
