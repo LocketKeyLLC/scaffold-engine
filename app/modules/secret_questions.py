@@ -9,8 +9,10 @@ table, and the lab's fill tracker re-reads those names on a timer. A value the e
 One rule for every question of that shape (no service, no job special-cased):
 
   - the question: a decision step whose title asks whether secrets / keys / tokens / credentials are stored;
-  - the names it is about: the UPPER_SNAKE names its own text carries, and every secret the job's code reads through
-    `values_for` (`engine_plan.secrets_the_code_reads` -- what §17.1907's answer check already refuses on);
+  - the names it is about: the UPPER_SNAKE names its own text carries (§17.2093: those ARE the set -- the job's other
+    secrets are not added); only a step naming none falls back to the secrets the job's code reads through
+    `values_for` (`engine_plan.secrets_the_code_reads`), narrowed to the services the step's words name
+    (`about_the_step`) -- none of them named -> no names, and the step is asked as before;
   - the reading: which of those names `runner_secrets` holds, by NAME -- no value is read, decrypted, logged or
     returned, here or in anything this module writes.
 
@@ -18,6 +20,13 @@ All stored -> the step is met on the engine's own reading (`met_record` names th
 parks on a block naming exactly the missing names and where they go (`block_frame`); storing a secret re-reads every
 such block (`decision_pause.recheck_secret_waits`), and the step clears the moment the last name is stored. A step
 the engine cannot name any secret for is asked as before: an empty reading is not "met".
+
+§17.2093 — live (5b4880c0 T10, 2026-11-30): the step's own text names `ALPACA_API_KEY_ID`, `ALPACA_API_SECRET_KEY`;
+the old rule added every secret the JOB's code reads, so the paper trade waited on `REDDIT_CLIENT_ID`,
+`REDDIT_CLIENT_SECRET`, `REDDIT_USERNAME` (read by the Reddit ingestion, which the trade is not) and listed
+`SEC_CONTACT_EMAIL` too. A step waits on the names it is about. A parked frame's stored `names` is never trusted: the
+names are re-derived from the step's text the frame carries (`names_asked` on the frame, the engine's own block text
+excluded), so a frame parked over-wide is narrowed on the next recheck or boot.
 """
 from __future__ import annotations
 
@@ -58,10 +67,23 @@ def asks_if_stored(node: dict | None) -> bool:
     return bool(_ASKS_STORED_RE.search(title)) and not _CHOICE_RE.search(title)
 
 
+#: first segments that name no service ("API_KEY", "SECRET_TOKEN"): a step saying "API keys" is not about them
+_GENERIC_PREFIXES = frozenset({"API", "KEY", "KEYS", "SECRET", "SECRETS", "TOKEN", "AUTH", "APP", "USER", "PASSWORD",
+                               "ACCESS", "CLIENT", "PRIVATE", "PUBLIC", "DEFAULT", "THE"})
+
+
+def _step_text(node: dict | None) -> str:
+    """The step's own words. A parked secrets block's `question`/`detail` are the engine's text, not the step's --
+    reading names from them would cite the engine's last (possibly over-wide) answer back to itself (§17.2093)."""
+    n = node or {}
+    keys = ("title", "description", "prompt_template") + (() if n.get("kind") == KIND else ("detail",))
+    return " ".join(str(n.get(k) or "") for k in keys)
+
+
 def names_in_text(node: dict | None) -> list[str]:
     """The secret names the step's own words carry, in order (placeholders like `<JELLYFIN_API_KEY>` are not names)."""
     from app.modules.runner_secrets import valid_name
-    t = " ".join(str((node or {}).get(k) or "") for k in ("title", "description", "prompt_template", "detail"))
+    t = _step_text(node)
     return [n for n in dict.fromkeys(_NAME_RE.findall(t)) if valid_name(n) and n not in _NOT_NAMES]
 
 
@@ -71,17 +93,54 @@ async def names_the_code_reads(db: AsyncSession, job_id: str) -> list[str]:
     return engine_plan.secrets_the_code_reads(engine_source.job_files(await engine_source.code_rows(db, job_id)))
 
 
-async def names_asked(db: AsyncSession, job_id: str, node: dict | None) -> list[str]:
-    """The secret names a stored-question is about, or [] for any other step (or one no name can be found for)."""
+def about_the_step(node: dict | None, code_names: list[str]) -> list[str]:
+    """§17.2093 — of the secrets the job's code reads, the ones a step that names none is about: those whose service
+    (the name's first segment, `REDDIT` of `REDDIT_CLIENT_ID`) the step's words name ("Has the operator stored the
+    Reddit credentials?"). A generic first segment (`API_KEY`) names no service. Nothing matched -> [] (asked).
+    Not the code of the steps it depends on or gates: a keys question sits after the delivery step, which depends on
+    every step of the job, so that set is the whole job again."""
+    words = set(re.findall(r"[a-z0-9]+", _step_text(node).lower()))
+    out: list[str] = []
+    for n in code_names:
+        svc = n.split("_", 1)[0]
+        if svc not in _GENERIC_PREFIXES and svc.lower() in words and n not in out:
+            out.append(n)
+    return out
+
+
+def names_for(node: dict | None, code_names: list[str]) -> list[str]:
+    """§17.2093 — the names a stored-question waits on, pure: the step's own names when it names any (the code-read
+    names are not added), else the code-read names narrowed to the step (`about_the_step`); [] for any other step."""
     if not asks_if_stored(node):
         return []
-    names = names_in_text(node)
+    return names_in_text(node) or about_the_step(node, code_names)
+
+
+async def names_asked(db: AsyncSession, job_id: str, node: dict | None) -> list[str]:
+    """The secret names a stored-question is about (`names_for`), or [] for any other step (or one no name can be
+    found for). The job's code is read only for a step whose own text names no secret (§17.2093)."""
+    if not asks_if_stored(node):
+        return []
+    if names_in_text(node):
+        return names_for(node, [])
     try:
-        names += [n for n in await names_the_code_reads(db, job_id) if n not in names]
-    except Exception as exc:                        # the step's own names still stand; the miss is logged
+        return names_for(node, await names_the_code_reads(db, job_id))
+    except Exception as exc:                        # no name -> the step is asked as before; the miss is logged
         logger.error("secret_question_code_names_failed job=%s node=%s err=%r", job_id,
                      (node or {}).get("node_key"), exc)
-    return names
+        return []
+
+
+async def names_waited_on(db: AsyncSession, job_id: str, asked: dict | None) -> list[str]:
+    """§17.2093 — the names a PARKED frame waits on, re-derived from the step's text it carries (`names_asked`), never
+    its stored `names`: a frame parked when every secret the job's code reads was added keeps that over-wide list
+    until this re-derives it. Only a frame that does not carry the step's body (no description, no prompt -- nothing
+    to re-derive from) and whose title names none keeps its stored `names`."""
+    a = asked or {}
+    names = await names_asked(db, job_id, a)
+    if names or any(str(a.get(k) or "").strip() for k in ("description", "prompt_template")):
+        return names
+    return [str(n) for n in (a.get("names") or []) if n]
 
 
 async def reading(db: AsyncSession, names: list[str]) -> dict[str, list[str]]:

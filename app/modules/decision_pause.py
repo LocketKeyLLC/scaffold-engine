@@ -479,7 +479,8 @@ async def resolve_decision(
     # the engine's reading; one missing is refused naming it. Never the engine's to "decide" either.
     from app.modules import secret_questions as _sq
     if _sq.is_secrets_wait(waiting):
-        _names = list(waiting.get("names") or []) or await _sq.names_asked(db, job_id, waiting)
+        # §17.2093 — re-derived from the step's text the frame carries, never the stored (maybe over-wide) `names`
+        _names = await _sq.names_waited_on(db, job_id, waiting)
         if _names:
             if delegate:
                 await db.rollback()
@@ -717,7 +718,9 @@ async def recheck_secret_waits(db: AsyncSession, stored: Optional[str] = None) -
         job_id, asked = str(r["id"]), _as_dict(r["asked"])
         if not asked.get("node_key") or not _sq.is_secrets_wait(asked):
             continue
-        names = list(asked.get("names") or []) or await _sq.names_asked(db, job_id, asked)
+        # §17.2093 — the names are re-derived from the step's own text the frame carries: a frame parked with every
+        # secret the job's code reads (over-wide) is narrowed to the names the step is about, and redrawn below
+        names = await _sq.names_waited_on(db, job_id, asked)
         if not names or (stored is not None and stored not in names):
             continue                    # no name to read: it stays the question it was (an empty reading is not met)
         out = await resolve_decision(db, job_id, str(asked["node_key"]), choice=_sq.CHECK_AGAIN)

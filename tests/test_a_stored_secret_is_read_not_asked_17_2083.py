@@ -135,12 +135,15 @@ async def test_one_name_missing_parks_a_block_that_names_only_that_one_and_asks_
     assert [o["label"] for o in frame["options"]] == [sq.CHECK_AGAIN]
 
 
-async def test_the_names_the_jobs_code_reads_count_too():
-    node = {**_KEYS_Q, "prompt_template": "Answer when they are stored."}          # the text names nothing
+async def test_a_step_naming_none_waits_on_the_code_read_names_of_the_service_it_names():
+    # §17.2093 — the text names no secret but names its service: the job's code-read names narrowed to that service
+    node = {**_KEYS_Q, "title": "Are the Alpaca paper trade keys stored in the engine's secrets?",
+            "prompt_template": "Answer when they are stored."}
     db = _DB(nodes=[node], stored=["ALPACA_API_KEY_ID"])
-    with patch.object(sq, "names_the_code_reads", AsyncMock(return_value=["ALPACA_API_KEY_ID", "SEC_USER_AGENT"])):
+    with patch.object(sq, "names_the_code_reads", AsyncMock(
+            return_value=["ALPACA_API_KEY_ID", "ALPACA_API_SECRET_KEY", "SEC_USER_AGENT"])):
         got = await dp.pending_decision(db, _JOB)
-    assert got["secrets"]["missing"] == ["SEC_USER_AGENT"]
+    assert got["secrets"]["names"] == _NAMES and got["secrets"]["missing"] == ["ALPACA_API_SECRET_KEY"]
 
 
 async def test_a_question_not_about_secrets_is_still_asked_and_the_store_is_not_read():
