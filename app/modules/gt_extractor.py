@@ -15,7 +15,7 @@ import logging
 import re
 import secrets
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Callable, Optional
 
 from app import model_router
 from app.config import settings
@@ -128,8 +128,20 @@ RECORD_DISTILLED_ENTRIES_TOOL = Tool(
 # SearXNG search
 # ---------------------------------------------------------------------------
 
-async def search_searxng(query: str, max_results: int = 10) -> list[dict]:
+async def search_searxng(
+    query: str, max_results: int = 10, *,
+    category: str = "general",
+    keep: Optional[Callable[[dict], bool]] = None,
+) -> list[dict]:
     """Query SearXNG and return result list.
+
+    §17.2089 — ``category`` picks the engine set (``_engines_for_category``) and
+    ``keep`` is the caller's own relevance test, applied after the §17.729 gate on
+    the primary AND the fallback answer: the fallback fires when nothing the
+    CALLER would keep survives, not only when nothing came back (the §17.1435
+    rule). The paper lab's news ingest passes ``category="news"`` and a "this
+    result is about the ticker" test. ``publishedDate`` is carried when the
+    engine gives one.
 
     §17.984 — brought in line with `execution_agent._searxng_search` (§17.712)
     and `assist_research_lib` (§17.729), which is where this pattern has now
@@ -154,7 +166,7 @@ async def search_searxng(query: str, max_results: int = 10) -> list[dict]:
         resp = await client.get(
             "/search",
             params={"q": query, "format": "json",
-                    "engines": _engines_for_category("general")},
+                    "engines": _engines_for_category(category)},
         )
         if resp.status_code != 200:
             logger.warning("SearXNG returned %d for query: %s", resp.status_code, query)
@@ -163,7 +175,7 @@ async def search_searxng(query: str, max_results: int = 10) -> list[dict]:
         data = resp.json()
         # §17.1003 — feed the cooldown tracker. Recording only failures would
         # make a blip permanent, so this records which engines ANSWERED too.
-        note_engine_health(_engines_for_category("general"),
+        note_engine_health(_engines_for_category(category),
                            data.get("unresponsive_engines") or [])
         # §17.988 — the §17.729 relevance gate, which `execution_agent`,
         # `research_agent` and `assist_research_lib` all apply and this path
@@ -179,7 +191,8 @@ async def search_searxng(query: str, max_results: int = 10) -> list[dict]:
         # healthy; the content was worthless, and the distiller correctly
         # returned zero entries from it 6 times out of 6. "best" is already in
         # `_QUERY_FILLER`, so this gate drops every one of those.
-        results = relevant_search_results(query, data.get("results", []))[:max_results]
+        results = [r for r in relevant_search_results(query, data.get("results", []))
+                   if keep is None or keep(r)][:max_results]
         # §17.712 — one retry on the widest net, so a single blocked engine
         # cannot zero a planning query. Only on empty, so it is free normally.
         if not results:
@@ -191,8 +204,8 @@ async def search_searxng(query: str, max_results: int = 10) -> list[dict]:
                 )
                 if fb.status_code == 200:
                     data = fb.json()
-                    results = relevant_search_results(
-                        query, data.get("results", []))[:max_results]
+                    results = [r for r in relevant_search_results(query, data.get("results", []))
+                               if keep is None or keep(r)][:max_results]
                     if results:
                         logger.info("gt_searxng_fallback_recovered: query=%r results=%d",
                                     query[:100], len(results))
@@ -211,6 +224,7 @@ async def search_searxng(query: str, max_results: int = 10) -> list[dict]:
                 "title": r.get("title", ""),
                 "url": r.get("url", ""),
                 "content": r.get("content", ""),
+                "publishedDate": r.get("publishedDate"),
             }
             for r in results
         ]
