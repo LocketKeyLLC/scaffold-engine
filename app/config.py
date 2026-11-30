@@ -2318,6 +2318,17 @@ class Settings(BaseSettings):
     otel_enabled: bool = False
     otel_service_name: str = "scaffold-engine"
     otel_otlp_endpoint: str = ""           # http://otel-collector:4318/v1/traces
+    # §17.2092 — the BatchSpanProcessor's buffer and the exporter's retry budget. The SDK defaults (queue 2048, 10 s per
+    # batch) dropped spans on 2026-11-30 11:01 UTC: Phoenix answered 503 for ~20 s while the paper lab's daily ingest
+    # ran, the worker sat in retries, the queue filled ("Queue full, dropping Span.") and a batch was abandoned at its
+    # 10 s deadline. The queue holds one Phoenix stall of that length plus the ingest's own spans (~1-2k once the FINRA
+    # store is batched) with room left over: 16384 spans is a few tens of MB at most. 512 per POST is the SDK's batch
+    # (a larger POST only adds to the collector's backlog when it is already refusing); 5 s is the SDK's cadence.
+    # 30 s per batch lets the exporter's backoff (1, 2, 4, 8 s) outlast a 15 s stall instead of giving up after ~6 s.
+    otel_bsp_max_queue_size: int = Field(default=16384, ge=512, le=262144)
+    otel_bsp_max_export_batch_size: int = Field(default=512, ge=1, le=8192)
+    otel_bsp_schedule_delay_ms: int = Field(default=5000, ge=100, le=60000)
+    otel_export_timeout_s: float = Field(default=30.0, ge=1.0, le=300.0)
 
     # Deep-search per-mode budget caps. Each producer caps how many
     # artifacts it fetches per /research invocation. GitHub budgets live

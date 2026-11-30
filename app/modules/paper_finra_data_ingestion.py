@@ -252,56 +252,67 @@ async def ingest_finra_file(
     return await _store_records(records)
 
 
+#: §17.2092 — rows per INSERT statement. The daily short-volume file lists every symbol (12,522 rows on 2026-11-30); one
+#: INSERT per row plus one per signal was 25,044 statements, and with OTel on each is an asyncpg span: the burst filled
+#: the exporter's queue (spans dropped) and Phoenix's own (503 x10). Two statements per chunk instead: 26 for that file.
+STORE_CHUNK_ROWS: int = 1000
+
+_INSERT_ITEMS_SQL = text(
+    "INSERT INTO ingested_item (source, external_id, published_ts, fetched_ts, payload) "
+    "SELECT CAST(:source AS text), t.external_id, t.published_ts, now(), CAST(t.payload AS json) "
+    "FROM unnest(CAST(:external_ids AS text[]), CAST(:published_ts AS timestamptz[]), CAST(:payloads AS text[])) "
+    "AS t(external_id, published_ts, payload) "
+    "ON CONFLICT (source, external_id) DO NOTHING "
+    "RETURNING id, external_id"
+)
+_INSERT_SIGNALS_SQL = text(
+    "INSERT INTO signal (ingested_item_id, ticker, signal_type, direction, rationale) "
+    "SELECT t.ingested_item_id, t.ticker, 'finra_context', t.direction, t.rationale "
+    "FROM unnest(CAST(:ids AS bigint[]), CAST(:tickers AS text[]), CAST(:directions AS text[]), "
+    "CAST(:rationales AS text[])) AS t(ingested_item_id, ticker, direction, rationale)"
+)
+
+
+def _external_id(record: FinraRecord) -> str:
+    return f"{record.release_date.isoformat()}:{record.symbol}:{record.source_type}:{record.version}"
+
+
 async def _store_records(records: Sequence[FinraRecord]) -> dict[str, int]:
-    """Store each record once (keyed by its date, symbol, source and version) with its `finra_context` signal."""
+    """Store each record once (keyed by its date, symbol, source and version) with its `finra_context` signal.
+
+    §17.2092 — written STORE_CHUNK_ROWS at a time (one INSERT for the items, one for their signals), never row by row.
+    A key listed twice in ``records`` is stored once, from its first record (what the row-by-row insert did).
+    """
     counts = {"ingested_items": 0, "signals": 0}
-    if not records:
+    by_id: dict[str, FinraRecord] = {}
+    for record in records:
+        by_id.setdefault(_external_id(record), record)
+    if not by_id:
         return counts
 
+    keys = list(by_id)
     async with async_session() as db:
-        for record in records:
-            source = record.source_type
-            payload = record.payload()
-            external_id = f"{record.release_date.isoformat()}:{record.symbol}:{source}:{record.version}"
-            published_ts = datetime.combine(
-                record.release_date, datetime.min.time(), tzinfo=timezone.utc
-            )
-
-            result = await db.execute(
-                text(
-                    "INSERT INTO ingested_item "
-                    "(source, external_id, published_ts, fetched_ts, payload) "
-                    "VALUES (:source, :external_id, :published_ts, now(), CAST(:payload AS json)) "
-                    "ON CONFLICT (source, external_id) DO NOTHING "
-                    "RETURNING id"
-                ),
-                {
-                    "source": FINRA_SOURCE,
-                    "external_id": external_id,
-                    "published_ts": published_ts,
-                    "payload": json.dumps(payload),
-                },
-            )
-            inserted_id = result.scalar_one_or_none()
-            if inserted_id is None:
+        for start in range(0, len(keys), STORE_CHUNK_ROWS):
+            chunk = keys[start:start + STORE_CHUNK_ROWS]
+            result = await db.execute(_INSERT_ITEMS_SQL, {
+                "source": FINRA_SOURCE,
+                "external_ids": chunk,
+                "published_ts": [datetime.combine(by_id[k].release_date, datetime.min.time(), tzinfo=timezone.utc)
+                                 for k in chunk],
+                "payloads": [json.dumps(by_id[k].payload()) for k in chunk],
+            })
+            stored = [(int(row_id), by_id[key]) for row_id, key in result.all()]
+            if not stored:
                 continue
-
-            counts["ingested_items"] += 1
-            direction = _direction_for(record)
-            await db.execute(
-                text(
-                    "INSERT INTO signal "
-                    "(ingested_item_id, ticker, signal_type, direction, rationale) "
-                    "VALUES (:ingested_item_id, :ticker, 'finra_context', :direction, :rationale)"
-                ),
-                {
-                    "ingested_item_id": inserted_id,
-                    "ticker": record.symbol,
-                    "direction": direction,
-                    "rationale": f"FINRA {source} for {record.release_date.isoformat()}",
-                },
-            )
-            counts["signals"] += 1
+            counts["ingested_items"] += len(stored)
+            await db.execute(_INSERT_SIGNALS_SQL, {
+                "ids": [row_id for row_id, _ in stored],
+                "tickers": [record.symbol for _, record in stored],
+                "directions": [_direction_for(record) for _, record in stored],
+                "rationales": [f"FINRA {record.source_type} for {record.release_date.isoformat()}"
+                               for _, record in stored],
+            })
+            counts["signals"] += len(stored)
 
         await db.commit()
 

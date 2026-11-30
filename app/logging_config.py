@@ -132,7 +132,22 @@ def configure_logging_once(
     logging.getLogger("uvicorn.access").handlers.clear()
     logging.getLogger("uvicorn.access").propagate = False
 
+    quiet_chatty_libraries()
+
     _CONFIGURED = True
+
+
+#: §17.2091 — libraries whose INFO lines are per-tick bookkeeping, raised to WARNING. APScheduler logs "Running job …"
+#: and "… executed successfully" at INFO on every run: 384 + 386 lines in 24 h on the laptop engine (2026-11-30), most
+#: of the log. Its WARNING (a missed run, a skipped overlapping run) and ERROR (a job that raised) still come through.
+QUIET_LIBRARY_LEVELS: dict[str, int] = {"apscheduler": logging.WARNING}
+
+
+def quiet_chatty_libraries() -> None:
+    """Set each QUIET_LIBRARY_LEVELS logger's level; its child loggers (``apscheduler.executors.default``,
+    ``apscheduler.scheduler``) inherit it. Idempotent."""
+    for name, level in QUIET_LIBRARY_LEVELS.items():
+        logging.getLogger(name).setLevel(level)
 
 
 # ---------------------------------------------------------------------------

@@ -382,6 +382,12 @@ services:
       LOG_LEVEL: ${LOG_LEVEL:-info}
       LOG_JSON_FORMAT: "true"
       LOG_FILE: /var/log/scaffold/app.jsonl
+      # §17.2092 — OTel span buffer + export retry budget (only read when OTEL_ENABLED). The SDK's 2048-span queue
+      # dropped spans while Phoenix answered 503 during the paper lab's 11:00 UTC ingest; see app/config.py otel_bsp_*.
+      OTEL_BSP_MAX_QUEUE_SIZE: "${OTEL_BSP_MAX_QUEUE_SIZE:-16384}"
+      OTEL_BSP_MAX_EXPORT_BATCH_SIZE: "${OTEL_BSP_MAX_EXPORT_BATCH_SIZE:-512}"
+      OTEL_BSP_SCHEDULE_DELAY_MS: "${OTEL_BSP_SCHEDULE_DELAY_MS:-5000}"
+      OTEL_EXPORT_TIMEOUT_S: "${OTEL_EXPORT_TIMEOUT_S:-30.0}"
       # §17.348 — Tunable MODEL_* roles use ${VAR:-default} so operator
       # overrides in .env (and the scaffold model set CLI from §17.347)
       # actually take effect. Pre-§17.348 these were hardcoded literals
