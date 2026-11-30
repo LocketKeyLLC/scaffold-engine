@@ -353,13 +353,8 @@ async def put_secret(name: str, body: SecretInput, db: AsyncSession = Depends(ge
     # §17.2083 — a job parked on "is this stored?" re-reads the store now (by name), and runs on when it is met.
     # The value is stored whatever this does; a failure is logged, and the next run re-reads it anyway.
     try:
-        from app.modules import decision_pause, run_broker
-        from app.modules.execution_agent import execute_all_nodes
-        from app.modules.profiles import resolve_job_overrides
-        for job_id in await decision_pause.recheck_secret_waits(db, name):
-            overrides = await resolve_job_overrides(job_id, None)
-            run_broker.start(job_id, lambda j=job_id, o=overrides: execute_all_nodes(j, model_overrides=o))
-            logger.info("secret_wait_cleared job=%s secret=%s — the run continues (§17.2083)", job_id, name)
+        from app.modules import decision_pause
+        await decision_pause.restart_cleared(await decision_pause.recheck_secret_waits(db, name), f"stored:{name}")
     except Exception as exc:                                  # noqa: BLE001 — the secret is stored either way
         logger.error("secret_wait_recheck_failed secret=%s err=%r", name, exc)
     return out

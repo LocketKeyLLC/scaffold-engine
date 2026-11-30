@@ -219,4 +219,4 @@ def test_the_secrets_save_route_rechecks_the_waits():
 
     from app.routers import machines
     src = inspect.getsource(machines.put_secret)
-    assert "recheck_secret_waits(db, name)" in src and "run_broker.start" in src
+    assert "recheck_secret_waits(db, name)" in src and "restart_cleared(" in src
