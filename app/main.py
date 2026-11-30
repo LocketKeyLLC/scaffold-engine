@@ -550,6 +550,14 @@ async def lifespan(app: FastAPI):
         await resume_waiting_jobs_on_startup()
     except Exception as exc:
         logger.warning("runner_resume_hook_failed: err=%s", exc)
+    # §17.2090 — a job parked on "are the keys stored?" by code older than §17.2083 still shows the vouch question:
+    # boot re-reads every such wait from the secret store, by name (all stored -> resolved and run on; some missing ->
+    # the block naming them). After settle_interrupted_runs, so a run started here is not settled as interrupted.
+    try:
+        from app.modules.decision_pause import reread_secret_waits_on_startup
+        await reread_secret_waits_on_startup()
+    except Exception as exc:
+        logger.warning("secret_wait_startup_hook_failed: err=%s", exc)
 
     # §17.135 — Embedder-identity drift detection. Must run AFTER the
     # migration runner (we need the cache_metadata table) but BEFORE any

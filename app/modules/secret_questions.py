@@ -117,6 +117,11 @@ def block_frame(node: dict, read: dict[str, Any]) -> dict:
     }
 
 
+#: the keys of a parked frame a redraw replaces -- every key `block_frame` sets, so nothing of a vouch frame drawn before
+#: §17.2083 (its options, its `suggested` "Both are stored now", its `why`) survives under the block (§17.2090)
+FRAME_KEYS = ("question", "detail", "options", "suggested", "why", "framed", "kind", "names", "missing")
+
+
 def is_secrets_wait(asked: dict | None) -> bool:
     """A parked frame that is (or, parked before §17.2083, should have been) a secrets block."""
     a = asked or {}

@@ -698,11 +698,15 @@ async def reask(db: AsyncSession, job_id: str) -> dict:
     return {"outcome": "reasked", "node_key": asked.get("node_key"), "status": "executing"}
 
 
-async def recheck_secret_waits(db: AsyncSession, stored: str) -> list[str]:
+async def recheck_secret_waits(db: AsyncSession, stored: Optional[str] = None) -> list[str]:
     """§17.2083 — a secret was just stored as `stored`: re-read every job parked on a stored-question about that name.
     A job whose names are now all stored is resolved on the engine's reading (`resolve_decision`) and its id returned
     for the caller to restart; one still short of a name keeps waiting, its frame re-drawn to name what is left.
     Frames parked before §17.2083 (a vouch question) are matched by their title, so a job parked on one clears too.
+
+    §17.2090 — `stored=None` re-reads EVERY such wait, whatever was stored (`reread_secret_waits_on_startup`): a frame
+    parked before §17.2083 kept its vouch options until some name it is about happened to be stored, so the operator
+    was asked a question the engine answers. A frame already showing exactly what is missing is not rewritten.
     Names only -- this never reads a value."""
     from app.modules import secret_questions as _sq
     rows = (await db.execute(text(
@@ -714,21 +718,56 @@ async def recheck_secret_waits(db: AsyncSession, stored: str) -> list[str]:
         if not asked.get("node_key") or not _sq.is_secrets_wait(asked):
             continue
         names = list(asked.get("names") or []) or await _sq.names_asked(db, job_id, asked)
-        if stored not in names:
-            continue
+        if not names or (stored is not None and stored not in names):
+            continue                    # no name to read: it stays the question it was (an empty reading is not met)
         out = await resolve_decision(db, job_id, str(asked["node_key"]), choice=_sq.CHECK_AGAIN)
         if out.get("outcome") == "resolved":
             resumed.append(job_id)
         elif out.get("outcome") == "not_yet" and out.get("missing"):
             frame = _sq.block_frame(asked, {"names": names, "missing": out["missing"],
                                             "stored": [n for n in names if n not in out["missing"]]})
-            await db.execute(
-                text("UPDATE jobs SET metadata = jsonb_set(metadata, '{awaiting_decision}', "
-                     "(metadata->'awaiting_decision') || CAST(:patch AS jsonb)) "
-                     "WHERE id = :jid AND status = :st AND metadata->'awaiting_decision'->>'node_key' = :nk"),
-                {"jid": job_id, "st": STATUS, "nk": str(asked["node_key"]), "patch": json.dumps(
-                    {k: frame[k] for k in ("question", "detail", "options", "framed", "kind", "names", "missing")})})
-            await db.commit()
-        logger.info("secret_wait_rechecked job=%s node=%s stored=%s outcome=%s", job_id, asked["node_key"], stored,
-                    out.get("outcome"))
+            if not (asked.get("kind") == _sq.KIND and list(asked.get("missing") or []) == frame["missing"]
+                    and list(asked.get("names") or []) == frame["names"]
+                    and asked.get("question") == frame["question"]):
+                await db.execute(
+                    text("UPDATE jobs SET metadata = jsonb_set(metadata, '{awaiting_decision}', "
+                         "(metadata->'awaiting_decision') || CAST(:patch AS jsonb)) "
+                         "WHERE id = :jid AND status = :st AND metadata->'awaiting_decision'->>'node_key' = :nk"),
+                    {"jid": job_id, "st": STATUS, "nk": str(asked["node_key"]), "patch": json.dumps(
+                        {k: frame[k] for k in _sq.FRAME_KEYS})})
+                await db.commit()
+                logger.info("secret_wait_redrawn job=%s node=%s missing=%s legacy=%s", job_id, asked["node_key"],
+                            ",".join(frame["missing"]), asked.get("kind") != _sq.KIND)
+        logger.info("secret_wait_rechecked job=%s node=%s stored=%s outcome=%s", job_id, asked["node_key"],
+                    stored or "-", out.get("outcome"))
+    return resumed
+
+
+async def restart_cleared(job_ids: list[str], why: str) -> None:
+    """§17.2090 — start the run again, as Run would, for each job a secrets re-read just resolved. One copy for the
+    secrets save route and the startup pass."""
+    from app.modules import run_broker
+    from app.modules.execution_agent import execute_all_nodes
+    from app.modules.profiles import resolve_job_overrides
+
+    for job_id in job_ids:
+        overrides = await resolve_job_overrides(job_id, None)
+        run_broker.start(job_id, lambda j=job_id, o=overrides: execute_all_nodes(j, model_overrides=o))
+        logger.info("secret_wait_cleared job=%s why=%s — the run continues (§17.2083/§17.2090)", job_id, why)
+
+
+async def reread_secret_waits_on_startup() -> list[str]:
+    """§17.2090 — at boot, re-read every job parked on "are the keys stored?" against the secret store, by name: all
+    stored -> resolved on the engine's reading and the run restarted; some missing -> the frame redrawn as the block
+    naming them. Boot is where a frame parked by older code meets the code that reads it, so this is the chokepoint
+    that writes (a view must not mutate: GET /jobs/{id} serves the stored frame as it is). Fail-soft."""
+    try:
+        from app.database import async_session
+        async with async_session() as db:
+            resumed = await recheck_secret_waits(db, None)
+    except Exception as exc:                                  # noqa: BLE001 — boot never stops on it
+        logger.error("secret_wait_startup_reread_failed err=%r", exc)
+        return []
+    if resumed:
+        await restart_cleared(resumed, "startup")
     return resumed
