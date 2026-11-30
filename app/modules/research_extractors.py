@@ -129,7 +129,17 @@ CATEGORY_ENGINES: dict[str, str] = {
     "science": f"arxiv,google scholar,{_GENERAL_BACKBONE}",
     # §17.991 — "duckduckgo news" is the same blocked host and times out
     # identically; dropped with the rest of the ddg engines.
-    "news": _GENERAL_BACKBONE,
+    # §17.2089 — the NEWS engines, not the general backbone. "news" used to be
+    # the backbone itself, which carries `github`: the paper lab's "CAT stock
+    # news" filed GitHub repos ("<user>/Catalyst", ...) as Caterpillar news, 22
+    # of 187 stored items. Measured 2026-11-30 on this instance for "Dominion
+    # Energy stock": these six returned 45 results, all articles (bing news +
+    # brave.news answering; google news "access denied" and reuters "HTTP
+    # error", which §17.1003's cooldown drops on its own). Mixing the general
+    # web engines back in pushed quote pages to the top (bing outranks every
+    # news engine), so breadth here is the callers' 0-results fallback to
+    # SEARXNG_FALLBACK_ENGINES, not the backbone.
+    "news": "bing news,brave.news,startpage news,google news,reuters,wikinews",
     "general": _GENERAL_BACKBONE,
 }
 # §17.712 — the 0-results fallback set: the widest general net (adds qwant +

@@ -109,10 +109,22 @@ class TestEngineMap:
     def test_every_category_leads_with_general_backbone(self):
         # §17.712 — breadth is resilience: every set includes the general
         # backbone so a single engine's CAPTCHA can't zero the query.
+        # §17.2089 — except "news": the backbone carries a code engine (github),
+        # which filed repos as news; its breadth is the callers' 0-results
+        # fallback to SEARXNG_FALLBACK_ENGINES instead (pinned below).
         backbone = set(_GENERAL_BACKBONE.split(","))
         for cat, engines in CATEGORY_ENGINES.items():
+            if cat == "news":
+                continue
             tokens = {e.strip() for e in engines.split(",")}
             assert backbone & tokens, f"{cat} lacks any general-backbone engine"
+
+    def test_news_is_news_engines_only_and_broad(self):
+        # §17.2089 — several engines (one CAPTCHA can't zero it), no code or Q&A host.
+        tokens = [e.strip() for e in CATEGORY_ENGINES["news"].split(",")]
+        assert len(tokens) >= 3, tokens
+        assert not {"github", "stackoverflow", "superuser", "askubuntu"} & set(tokens), tokens
+        assert all("news" in t or t == "reuters" for t in tokens), tokens
 
     def test_default_falls_back_to_general_backbone(self):
         assert _engines_for_category("unknown-cat") == _GENERAL_BACKBONE
