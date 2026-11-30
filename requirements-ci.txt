@@ -10,7 +10,7 @@ sqlalchemy[asyncio]==2.1.9
 asyncpg==0.32.0
 pydantic==2.14.4
 pydantic-settings==2.16.3
-httpx==0.28.1
+httpx==0.29.0
 # §17.772 — Model Context Protocol SDK (both sides: engine-as-server + MCP DAG
 # nodes). Kept in lockstep with requirements.txt; mcp 2.0 ships its own
 # httpx2/httpcore2 transport stack alongside our httpx 0.28.1.
@@ -29,7 +29,7 @@ structlog==26.1.0
 prometheus-client==0.26.0
 redis==8.2.0
 trafilatura==2.1.0  # HELD at 2.1.x (mirror requirements.txt) — 2.2.0 heading-loss regression, audit M12
-pypdf==7.1.1  # §17.1878 CVE-2026-119203..119209; §17.585, §17.724 GHSA bump; §17.1723 CVE-2026-113792..113795; §17.1739 CVE-2026-113786; §17.1778 CVE-2026-115572/115580/115585
+pypdf==7.2.0  # §17.1878 CVE-2026-119203..119209; §17.585, §17.724 GHSA bump; §17.1723 CVE-2026-113792..113795; §17.1739 CVE-2026-113786; §17.1778 CVE-2026-115572/115580/115585
 pdfplumber==0.11.11  # §17.585 — pulls pdfminer.six 20260107 (CVE-2025-64512/70559)
 apscheduler==3.11.3
 tzlocal==5.4.5
@@ -55,7 +55,7 @@ tree-sitter-bash==0.25.1
 curl_cffi==0.17.0
 hypothesis==6.170.17  # §17.1068 — property tests in the smoke lane
 # §17.1072 — instructor-backed decide path (trial, default off)
-instructor==1.17.0
+instructor==1.18.0
 # §17.1074 — the assist step state machine (declaration + oracle)
 transitions==0.9.3
 # §17.1075 — Alembic for schema changes after db/migrations/075
