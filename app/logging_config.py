@@ -140,14 +140,46 @@ def configure_logging_once(
 #: §17.2091 — libraries whose INFO lines are per-tick bookkeeping, raised to WARNING. APScheduler logs "Running job …"
 #: and "… executed successfully" at INFO on every run: 384 + 386 lines in 24 h on the laptop engine (2026-11-30), most
 #: of the log. Its WARNING (a missed run, a skipped overlapping run) and ERROR (a job that raised) still come through.
-QUIET_LIBRARY_LEVELS: dict[str, int] = {"apscheduler": logging.WARNING}
+#: §17.2096 — httpcore (and the MCP client's httpcore2) log only per-connection DEBUG detail; pinned to WARNING so a
+#: runtime DEBUG override (PATCH /config/log-level) does not bury the log in socket traces.
+QUIET_LIBRARY_LEVELS: dict[str, int] = {"apscheduler": logging.WARNING, "httpcore": logging.WARNING,
+                                        "httpcore2": logging.WARNING}
+
+#: §17.2096 — httpx (and the MCP client's httpx2) log EVERY completed request at INFO: "HTTP Request: GET … 200 OK".
+#: On the laptop engine (2026-12-01) that was ~31,000 lines a day for /health's own probes alone — three sim sidecars
+#: and Ollama's /api/tags, each every ~10 s — half of the 61,945-line day. A blanket WARNING would also hide the one line
+#: httpx writes when an outside service answers 4xx/5xx, so only an ANSWERED request below 400 is dropped: a 4xx/5xx
+#: line still logs, a transport failure raises to the caller (httpx never logged those), and with the root logger at
+#: DEBUG (a runtime override) every line comes back.
+HTTP_CLIENT_LOGGERS: tuple[str, ...] = ("httpx", "httpx2")
+
+
+class _SuccessfulRequestFilter(logging.Filter):
+    """Drop httpx's ``HTTP Request: <method> <url> "<version> <status> <reason>"`` line for a status below 400."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if not (isinstance(record.msg, str) and record.msg.startswith("HTTP Request:")):
+            return True
+        args = record.args if isinstance(record.args, tuple) else ()
+        status = args[3] if len(args) >= 4 else None
+        if not isinstance(status, int) or status >= 400:
+            return True
+        return logging.getLogger().isEnabledFor(logging.DEBUG)
+
+
+_SUCCESSFUL_REQUEST_FILTER = _SuccessfulRequestFilter()
 
 
 def quiet_chatty_libraries() -> None:
     """Set each QUIET_LIBRARY_LEVELS logger's level; its child loggers (``apscheduler.executors.default``,
-    ``apscheduler.scheduler``) inherit it. Idempotent."""
+    ``apscheduler.scheduler``) inherit it. §17.2096 — and filter the HTTP clients' per-request success lines.
+    Idempotent."""
     for name, level in QUIET_LIBRARY_LEVELS.items():
         logging.getLogger(name).setLevel(level)
+    for name in HTTP_CLIENT_LOGGERS:
+        lg = logging.getLogger(name)
+        if _SUCCESSFUL_REQUEST_FILTER not in lg.filters:
+            lg.addFilter(_SUCCESSFUL_REQUEST_FILTER)
 
 
 # ---------------------------------------------------------------------------

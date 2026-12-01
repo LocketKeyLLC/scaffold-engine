@@ -37,6 +37,10 @@ def fast_app():
     async def work():
         return {"done": True}
 
+    @app.get("/jobs/{job_id}/dag")      # §17.2096 — not a poll path: always INFO
+    async def dag(job_id: str):
+        return {"done": True}
+
     return app
 
 
@@ -63,10 +67,10 @@ def test_health_fast_logs_debug(fast_app, caplog):
 
 
 def test_non_health_logs_info_regardless_of_speed(fast_app, caplog):
-    """A non-/health endpoint always logs INFO even when fast."""
+    """A non-poll endpoint always logs INFO even when fast (§17.2096: /work is a poll path now)."""
     caplog.set_level(logging.DEBUG, logger="scaffold.perf")
     client = TestClient(fast_app)
-    client.get("/work")
+    client.get("/jobs/j-1/dag")
 
     perf_records = [r for r in caplog.records if r.name == "scaffold.perf"]
     assert perf_records[-1].levelno == logging.INFO
@@ -77,7 +81,7 @@ def test_slow_health_logs_info(fast_app, caplog):
     Setting threshold to 0 forces 'slow' classification deterministically
     without faking time (which trips up uvicorn's internal monotonic calls)."""
     caplog.set_level(logging.DEBUG, logger="scaffold.perf")
-    with patch("app.middleware.performance._HEALTH_SLOW_MS", 0):
+    with patch("app.middleware.performance._POLL_SLOW_MS", 0):
         client = TestClient(fast_app)
         client.get("/health")
 

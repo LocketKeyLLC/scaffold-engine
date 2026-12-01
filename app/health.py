@@ -241,6 +241,81 @@ async def _check_searxng() -> dict:
     return out
 
 
+#: §17.2096 — how long a sim-sidecar reading is reused. /health is polled about
+#: every 10 s on the laptop engine (the SPA's 15 s chrome poll per open tab plus
+#: the 30 s container healthcheck): measured 2026-12-01, 60 probes of EACH sidecar
+#: per 10 min — ~8,600 a day apiece, ~23,000 httpx lines a day — for three
+#: services nothing had used that day. A sidecar's state never flips the
+#: top-level status (§17.171), so nothing restarts on it; 30 s, one container
+#: healthcheck interval, is the resolution an operator reading the dashboard
+#: needs. A sidecar going down or coming back shows within 30 s, and a reused
+#: reading carries its age (`cached_age_s`, as §17.991's SearXNG probe does) so
+#: it is never mistaken for a live one. Up and down are cached alike: a down
+#: sidecar costs a connect error, or the 5 s timeout, per probe — the probe that
+#: most needs not repeating every 10 s.
+_SIDECAR_PROBE_TTL_S = 30.0
+_sidecar_probe_cache: dict[str, tuple[float, dict]] = {}
+#: §17.2096 — the probe in flight per sidecar, so polls that arrive while it runs
+#: await that one probe instead of each starting their own (no stampede when the
+#: reading expires under two tabs + the healthcheck). The same shape as §17.2014's
+#: `assist_supervised._refreshing`: one task per key, dropped when it finishes.
+_sidecar_probe_inflight: dict[str, asyncio.Task] = {}
+
+
+def clear_sidecar_probe_cache() -> None:
+    """§17.2096 — forget every cached sidecar reading (tests)."""
+    _sidecar_probe_cache.clear()
+    _sidecar_probe_inflight.clear()
+
+
+async def _probe_sidecar(label: str) -> dict:
+    """One live GET /health against a sim sidecar via the shared httpx pool.
+    5 s read timeout so a wedged sidecar can't stall /health past its own SLO."""
+    t0 = time.monotonic()
+    try:
+        from app.utils.http_clients import (
+            get_ngspice_client, get_verilator_client, get_symbiyosys_client,
+        )
+        getters = {
+            "ngspice": get_ngspice_client,
+            "verilator": get_verilator_client,
+            "symbiyosys": get_symbiyosys_client,
+        }
+        client = getters[label]()
+        # Relative "/health" — base_url is the sidecar's URL per
+        # app/utils/http_clients.py:_build_<name>().
+        resp = await client.get("/health", timeout=5.0)
+        resp.raise_for_status()
+        return {"status": "up", "latency_ms": round((time.monotonic() - t0) * 1000)}
+    except Exception:
+        return {"status": "down", "latency_ms": round((time.monotonic() - t0) * 1000)}
+
+
+async def _check_sidecar_cached(label: str) -> dict:
+    """§17.2096 — a sim sidecar's reading, probed at most once per `_SIDECAR_PROBE_TTL_S`;
+    concurrent callers on a miss share one probe."""
+    now = time.monotonic()
+    hit = _sidecar_probe_cache.get(label)
+    if hit is not None and now - hit[0] < _SIDECAR_PROBE_TTL_S:
+        return {**hit[1], "cached_age_s": int(now - hit[0])}
+    loop = asyncio.get_running_loop()
+    task = _sidecar_probe_inflight.get(label)
+    if task is None or task.done() or task.get_loop() is not loop:
+        async def _run() -> dict:
+            try:
+                out = await _probe_sidecar(label)
+                _sidecar_probe_cache[label] = (time.monotonic(), out)
+                return out
+            finally:
+                if _sidecar_probe_inflight.get(label) is asyncio.current_task():
+                    _sidecar_probe_inflight.pop(label, None)
+        task = loop.create_task(_run())
+        _sidecar_probe_inflight[label] = task
+    # shield: one poll's cancellation (a client that hung up) must not cancel the
+    # probe the other waiting polls share.
+    return dict(await asyncio.shield(task))
+
+
 async def build_health_response(app, migration_state) -> dict:
     """Build the /health response dict. ``app`` supplies ``app.state``
     (reranker prewarm); ``migration_state`` is main.py's startup-migration
@@ -346,28 +421,11 @@ async def build_health_response(app, migration_state) -> dict:
     # §17.171 — sim sidecars. Optional surfaces (ngspice/verilator/symbiyosys);
     # absent or wedged sidecars do NOT degrade overall /health status — they
     # don't block legacy/scaffold workflows — but the operator gets
-    # per-sidecar visibility in the checks dict. Each helper does a single
-    # GET /health with a 5 s timeout via the shared httpx client pool.
+    # per-sidecar visibility in the checks dict. §17.2096 — a single
+    # GET /health (5 s timeout, shared httpx pool) per sidecar per 30 s, reused
+    # by every poll in between (`_check_sidecar_cached`, module level).
     async def _check_sidecar(label: str):
-        t0 = time.monotonic()
-        try:
-            from app.utils.http_clients import (
-                get_ngspice_client, get_verilator_client, get_symbiyosys_client,
-            )
-            getters = {
-                "ngspice": get_ngspice_client,
-                "verilator": get_verilator_client,
-                "symbiyosys": get_symbiyosys_client,
-            }
-            client = getters[label]()
-            # Relative "/health" — base_url is the sidecar's URL per
-            # app/utils/http_clients.py:_build_<name>(). 5 s read timeout
-            # so a wedged sidecar can't stall /health past its own SLO.
-            resp = await client.get("/health", timeout=5.0)
-            resp.raise_for_status()
-            return {"status": "up", "latency_ms": round((time.monotonic() - t0) * 1000)}
-        except Exception:
-            return {"status": "down", "latency_ms": round((time.monotonic() - t0) * 1000)}
+        return await _check_sidecar_cached(label)
 
     async def _check_ngspice():
         return await _check_sidecar("ngspice")

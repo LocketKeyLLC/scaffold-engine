@@ -292,7 +292,7 @@ async def get_status(
     ]
 
     total = sum(counts.values())
-    logger.info(
+    logger.debug(   # §17.2096 — every SPA poll; the access line (INFO when slow/failed) is the record
         "status_queried total_jobs=%d recent_returned=%d status_filter=%s",
         total, len(recent_jobs), status_filter,
     )
@@ -388,7 +388,7 @@ async def get_work(
         for row in sess_rows
     ]
 
-    logger.info(
+    logger.debug(   # §17.2096 — every SPA poll (~7,700 a day from one tab)
         "work_queried jobs=%d assist_sessions=%d", len(jobs), len(sessions)
     )
     return WorkResponse(
