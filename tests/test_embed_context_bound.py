@@ -54,8 +54,14 @@ def _vec_len(vec):
 
 
 @pytest.fixture(autouse=True)
-def _no_sleep():
-    with patch.object(model_router, "_sleep_for_attempt", AsyncMock()):
+def _no_sleep_no_db():
+    """No backoff sleeps, and no Postgres: the LLM-call recorder (cost bookkeeping, not the embed path) is a
+    pass-through here — where Postgres is unreachable (cloud CI) it logs its own WARNING, which is not the embed
+    failure these tests count."""
+    async def _passthrough(resp):
+        return resp
+    with patch.object(model_router, "_sleep_for_attempt", AsyncMock()), \
+         patch.object(model_router, "_record_call", _passthrough):
         yield
 
 
