@@ -312,8 +312,10 @@ def _clear_searxng_probe_cache():
         yield
         return
     health._searxng_probe_cache.update(at=0.0, result=None)
+    health.clear_sidecar_probe_cache()        # §17.2096 — the sim-sidecar readings, same reason
     yield
     health._searxng_probe_cache.update(at=0.0, result=None)
+    health.clear_sidecar_probe_cache()
 
 
 @pytest.fixture(autouse=True)

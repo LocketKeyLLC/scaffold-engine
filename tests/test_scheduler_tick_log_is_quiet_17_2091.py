@@ -16,7 +16,7 @@ from app.logging_config import QUIET_LIBRARY_LEVELS, quiet_chatty_libraries
 
 
 def test_the_engine_logging_setup_raises_apscheduler_to_warning() -> None:
-    assert QUIET_LIBRARY_LEVELS == {"apscheduler": logging.WARNING}
+    assert QUIET_LIBRARY_LEVELS["apscheduler"] == logging.WARNING   # §17.2096 added the httpcore loggers beside it
     assert logging.getLogger("apscheduler").level == logging.WARNING
     # the loggers APScheduler writes to inherit it
     for name in ("apscheduler.executors.default", "apscheduler.scheduler"):

@@ -2,8 +2,9 @@
 
 Logs the wall-clock duration of every HTTP request. Emits both
 duration_ms (int) and duration_s (float) so percentile aggregation
-across log stores stays straightforward. /health polling is gated to
-DEBUG when fast (below threshold) and INFO when slow.
+across log stores stays straightforward. Read-only SPA polls (/health,
+/work, /jobs, /status, /auth/account/status) are gated to DEBUG when 2xx and
+fast (§17.2096), INFO when slow or 4xx, WARNING on 5xx.
 
 History note: this module also used to expose ``log_model_call()``,
 which persisted per-LLM-call metrics to a ``performance_logs`` table.
@@ -24,8 +25,26 @@ from starlette.responses import StreamingResponse
 logger = logging.getLogger("scaffold.perf")
 
 # /health polling: log at DEBUG when duration is below threshold, INFO above.
-_HEALTH_PATH = "/health"
-_HEALTH_SLOW_MS = 200
+# §17.2096 — widened from /health alone to every read-only path an open SPA tab
+# polls. Measured on the laptop engine (2026-12-01, 24 h): /work and /jobs ~7,731
+# each, /status 2,577 — ~19,000 http_request_completed lines a day from one idle
+# tab. A routine poll (2xx, fast) logs at DEBUG; a slow one at INFO, a 4xx at
+# INFO and a 5xx at WARNING, so what is worth reading still is. Exact paths only:
+# /jobs/{id}/... and every write keep their INFO line.
+_POLL_PATHS = frozenset({"/health", "/work", "/jobs", "/status", "/auth/account/status"})
+# 200 ms: the polls answer in 7–16 ms warm (/health ~43 ms); 10x that is a
+# request worth a line, well under the SPA's own 4–15 s poll interval.
+_POLL_SLOW_MS = 200
+
+
+def poll_log_level(method: str, path: str, status: int, elapsed_ms: int) -> int:
+    """§17.2096 — the level an access line logs at."""
+    if status >= 500:
+        return logging.WARNING if path in _POLL_PATHS else logging.INFO
+    if (method == "GET" and path in _POLL_PATHS and 200 <= status < 300
+            and elapsed_ms < _POLL_SLOW_MS):
+        return logging.DEBUG
+    return logging.INFO
 
 
 # ---------------------------------------------------------------------------
@@ -43,11 +62,8 @@ class PerformanceMiddleware(BaseHTTPMiddleware):
         elapsed_ms = int(elapsed_s * 1000)
 
         path = request.url.path
-        # Gate noisy /health polling: DEBUG below threshold, INFO above.
-        if path == _HEALTH_PATH and elapsed_ms < _HEALTH_SLOW_MS:
-            level = logging.DEBUG
-        else:
-            level = logging.INFO
+        # §17.2096 — routine polls at DEBUG; slow / failed polls and everything else at INFO+.
+        level = poll_log_level(request.method, path, response.status_code, elapsed_ms)
 
         logger.log(
             level,
