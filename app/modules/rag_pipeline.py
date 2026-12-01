@@ -42,6 +42,7 @@ from pymilvus import MilvusClient
 if TYPE_CHECKING:
     from app.modules._rag_protocol import IngestStatsDict, RagMetadataDict, RagResponseDict
 from app.utils.milvus_utils import get_client, hit_entry_id
+from app.utils.text_overlap import shingle_jaccard
 from app.utils.rag_result_cache import get_rag_result_cache
 from app.rerankers import rerank as cross_encoder_rerank
 
@@ -1556,6 +1557,9 @@ async def ingest_entries(
 
     dedup_threshold = float(settings.semantic_dedup_threshold)
     version_threshold = float(settings.version_chain_threshold)
+    # §17.2094 — the lexical half of the match (app/utils/text_overlap.py).
+    reject_min_overlap = float(settings.semantic_dedup_min_overlap)
+    chain_min_overlap = float(settings.version_chain_min_overlap)
 
     # ---- Pass 3: semantic dedup + version chain + upsert ----
     # §17.811 — throttle progress callbacks so a large batch doesn't spam the
@@ -1597,15 +1601,33 @@ async def ingest_entries(
                     search_params={"metric_type": "COSINE", "params": {"ef": 32}},
                     limit=5,
                     filter=f'domain == "{safe_domain}"',
-                    output_fields=["entry_id", "content_hash", "version", "supersedes_id"],
+                    output_fields=["entry_id", "content_hash", "version", "supersedes_id",
+                                   "canonical_text"],
                     **({"consistency_level": "Strong"} if strong_dedup else {}),
                 ),
             )
             if sim_results and sim_results[0]:
                 top_hit = sim_results[0][0]
                 sim_score = float(top_hit["distance"])
+                # §17.2094 — cosine alone matched sibling facts about different
+                # subjects (one tracker's "Prowlarr definition" vs another's at
+                # 0.96). Reject / chain only when the texts also overlap; a
+                # cosine match that fails the overlap is stored as new.
+                overlap = 0.0
+                if sim_score >= version_threshold:
+                    _existing_text = str((top_hit.get("entity") or {}).get("canonical_text") or "")
+                    overlap = shingle_jaccard(p["content"], _existing_text)
+                    if overlap < chain_min_overlap and not (
+                        sim_score >= dedup_threshold and overlap >= reject_min_overlap
+                    ):
+                        logger.info(
+                            "dedup_overlap_low: sim=%.4f overlap=%.3f title='%s' "
+                            "existing='%s' — stored as new",
+                            sim_score, overlap, p["title"][:50], hit_entry_id(top_hit),
+                        )
+                        stats["kept_low_overlap"] = stats.get("kept_low_overlap", 0) + 1
 
-                if sim_score >= dedup_threshold:
+                if sim_score >= dedup_threshold and overlap >= reject_min_overlap:
                     # The Pass 1 exact-hash filter (search above for
                     # "Pass 1: normalize + exact-hash filter") catches identity
                     # matches in serial flow. Concurrent ingests can race past
@@ -1629,7 +1651,10 @@ async def ingest_entries(
                     dedup_log_writes.append((p["ch"], existing_eid, sim_score, "rejected"))
                     stats["rejected"] += 1
                     continue
-                elif sim_score >= version_threshold:
+                elif sim_score >= version_threshold and overlap >= chain_min_overlap:
+                    # §17.2094 — this includes a ≥ dedup-cosine match whose
+                    # texts differ too much to be the same entry but enough
+                    # to be the same fact updated.
                     # §17.269 — version-chain entries do walk + upsert
                     # inside the predecessor lock so two concurrent ingests
                     # targeting the same matched_id serialize. The re-walk

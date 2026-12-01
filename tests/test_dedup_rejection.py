@@ -17,6 +17,17 @@ import pytest
 from unittest.mock import patch, MagicMock, AsyncMock
 
 
+@pytest.fixture(autouse=True)
+def _cosine_only_dedup(monkeypatch):
+    """These tests pin the cosine bands, the dedup_log ordering and the
+    predecessor lock; their fixtures carry no canonical_text. §17.2094's word-
+    overlap gate is covered in tests/test_dedup_hit_shape_172094.py, so turn
+    it off here (cutoff 0.0 → any overlap passes)."""
+    from app.config import settings
+    monkeypatch.setattr(settings, "semantic_dedup_min_overlap", 0.0)
+    monkeypatch.setattr(settings, "version_chain_min_overlap", 0.0)
+
+
 @pytest.mark.asyncio
 async def test_near_duplicate_rejected():
     """Entry with cosine ≥ dedup threshold should be skipped, not upserted."""
