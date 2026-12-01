@@ -317,6 +317,26 @@ def _clear_searxng_probe_cache():
 
 
 @pytest.fixture(autouse=True)
+def _embed_context_unread(monkeypatch):
+    """§17.2095 — the embed chokepoint asks Ollama (/api/show) for the embedder's context once per model and keeps
+    it in module state. A unit test must neither reach a real Ollama for it nor inherit the reading another test
+    left: the reading is cleared and the network read answers "unknown" (no client-side bound) unless a test
+    patches `model_router._read_embed_context` itself."""
+    try:
+        from app import model_router
+    except Exception:  # pragma: no cover — app not importable in some lanes
+        yield
+        return
+    model_router._EMBED_CONTEXT.clear()
+
+    async def _unread(_model):
+        return None
+    monkeypatch.setattr(model_router, "_read_embed_context", _unread)
+    yield
+    model_router._EMBED_CONTEXT.clear()
+
+
+@pytest.fixture(autouse=True)
 def _clear_runner_policy_cache():
     """§17.2014 — `assist_supervised` keeps each runner's write policy, and why its newest probe failed, in
     module-level state; `channel_state` re-probes a runner whose probe failed. Without this a test that probes a
