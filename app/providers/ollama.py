@@ -178,23 +178,11 @@ class OllamaProvider(LLMProvider):
         if timeout is None:
             timeout = max(120, 30 * len(texts))
             timeout = min(timeout, 600)
-        payload: dict[str, Any] = {
-            "model": model,
-            "input": texts,
-            # §17.545 — explicitly truncate to the model's context. Ollama's
-            # /api/embed default is normally truncate=true, but a context-length
-            # 400 ("input length exceeds the context length") was seen in prod
-            # (§16.7); truncate=false reproduces that exact error. Setting it
-            # true makes over-length inputs head-truncate to the embedder's
-            # context instead of failing the embed (and dropping the entry).
-            "truncate": True,
-        }
         try:
+            # §17.2095 — the one Ollama embed chokepoint (model_router): each
+            # input bounded to the embedder's context, a failure logged once.
             resp = await asyncio.wait_for(
-                model_router._dispatch_with_retry(
-                    "/api/embed", payload, model, fallback=None,
-                ),
-                timeout=timeout,
+                model_router.dispatch_embed(model, texts), timeout=timeout,
             )
         except asyncio.TimeoutError:
             logger.error(
@@ -204,7 +192,6 @@ class OllamaProvider(LLMProvider):
             )
             return []
         if not resp.success:
-            logger.error("Embedding failed after retries: %s", resp.error)
             return []
         return resp.raw.get("embeddings", [])
 

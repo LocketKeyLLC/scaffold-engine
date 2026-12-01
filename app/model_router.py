@@ -423,10 +423,16 @@ async def _dispatch_with_retry(
             return last_resp
 
         classification = _classify_failure(last_resp)
-        logger.warning(
-            "Attempt %d/%d failed for %s [%s]: %s",
-            attempt + 1, retries, model, classification, last_resp.error,
-        )
+        # §17.2095 — an embed failure is logged ONCE, by the embed chokepoint
+        # (``dispatch_embed``), naming the error. Here an embed attempt is
+        # logged only when another attempt follows it (a retry notice); its
+        # final attempt, and the "exhausted" line below, would just repeat it.
+        if not (endpoint == "/api/embed"
+                and (classification != "retry" or attempt + 1 >= retries)):
+            logger.warning(
+                "Attempt %d/%d failed for %s [%s]: %s",
+                attempt + 1, retries, model, classification, last_resp.error,
+            )
         if classification == "fail_fast":
             # §17.1623 — an unregistered cloud tag (a cloud role, the
             # escalation rung) is pulled by the engine and tried once more.
@@ -479,7 +485,8 @@ async def _dispatch_with_retry(
 
     # All attempts exhausted
     last_resp.retries = attempts_used
-    logger.error("All attempts exhausted for %s (fallback: %s)", model, fallback)
+    if endpoint != "/api/embed":  # §17.2095 — the embed chokepoint logs its own one line
+        logger.error("All attempts exhausted for %s (fallback: %s)", model, fallback)
     return last_resp
 
 
@@ -522,6 +529,151 @@ async def _retry_provider_call(
             await _sleep_for_attempt(attempt)
     last_resp.retries = retries - 1
     return last_resp
+
+
+# ---------------------------------------------------------------------------
+# §17.2095 — the Ollama embed chokepoint: every input fits the embedder.
+# ---------------------------------------------------------------------------
+# Live 2026-12-01 06:00 UTC: the scheduled ingest of a public repo dropped five
+# `.github/workflows/*.yml` files — /api/embed answered
+# `HTTP 400 {"error":"the input length exceeds the context length"}` although
+# the payload carries `truncate: true` (§17.545). Reproduced against Ollama
+# 0.17.5 / nomic-embed-text (trained context 2048, Modelfile num_ctx 8192):
+# Ollama's own truncate holds for ASCII text but NOT once a non-ASCII character
+# (an em dash, a snowman) sits ahead of the cut — the same over-length text with
+# one "—" at its head 400s, with it at its tail it truncates to 2048 tokens.
+# Passing `options.num_ctx` changes nothing. So the bound is ours: each input
+# is head-truncated to the embedder's reported context on the client side, and
+# a context-length 400 that still comes back is answered by embedding each
+# input alone and shortening the one that does not fit — an over-length input
+# is embedded truncated, never dropped. The cut depends only on the input
+# itself, so the caller's cache (keyed on the original text) always maps a text
+# to the same embedding.
+
+#: Characters per token the client-side bound assumes. Measured on
+#: nomic-embed-text: English prose ~4.5, YAML/code ~3.5 (a public workflow
+#: file: 7,197 chars = 2,048 tokens). 3 keeps typical text under the context;
+#: denser text is caught by the overflow path below.
+_EMBED_CHARS_PER_TOKEN = 3
+#: Each retry after a context-length 400 keeps this fraction of the input.
+_EMBED_SHRINK = 0.75
+_EMBED_CONTEXT_OVERFLOW_RE = re.compile(r"exceeds the context length", re.I)
+_EMBED_CONTEXT: dict[str, int] = {}
+
+
+def _is_context_overflow(error: str | None) -> bool:
+    """A 400 for an over-length input: deterministic — the same input never fits on a retry."""
+    e = error or ""
+    return "HTTP 400" in e and bool(_EMBED_CONTEXT_OVERFLOW_RE.search(e))
+
+
+def _context_from_show(data: dict[str, Any]) -> int | None:
+    """The tokens one input may hold: the model's trained context, lowered by a num_ctx its Modelfile sets."""
+    trained = next(
+        (int(v) for k, v in (data.get("model_info") or {}).items()
+         if k.endswith(".context_length") and isinstance(v, (int, float)) and v > 0),
+        None,
+    )
+    m = re.search(r"^\s*num_ctx\s+(\d+)\s*$", str(data.get("parameters") or ""), re.M)
+    num_ctx = int(m.group(1)) if m else None
+    known = [v for v in (trained, num_ctx) if v]
+    return min(known) if known else None
+
+
+async def _read_embed_context(model: str) -> int | None:
+    """Ask Ollama (/api/show) for the embedder's context. None when it cannot be read."""
+    try:
+        resp = await post_to_pool("/api/show", {"model": model}, model, 30)
+        if resp.status_code != 200:
+            logger.info("embed_context_unread: model=%s HTTP %d", model, resp.status_code)
+            return None
+        return _context_from_show(resp.json())
+    except Exception as exc:
+        logger.info("embed_context_unread: model=%s %s", model, describe_exc(exc))
+        return None
+
+
+async def embed_context_tokens(model: str) -> int | None:
+    """The embedder's context in tokens, read once per model (a failed reading is asked again next call)."""
+    if model in _EMBED_CONTEXT:
+        return _EMBED_CONTEXT[model]
+    ctx = await _read_embed_context(model)
+    if ctx:
+        _EMBED_CONTEXT[model] = ctx
+    return ctx
+
+
+async def _post_embed(model: str, inputs: list[str]) -> ModelResponse:
+    payload: dict[str, Any] = {
+        "model": model,
+        "input": inputs,
+        # §17.545 — Ollama's own truncate is kept: it holds for most text and
+        # costs nothing; §17.2095's client-side bound covers where it does not.
+        "truncate": True,
+    }
+    return await _dispatch_with_retry("/api/embed", payload, model, fallback=None)
+
+
+def _shorter(text: str) -> str:
+    return text[: max(1, int(len(text) * _EMBED_SHRINK))]
+
+
+async def _embed_one_fitting(model: str, text: str, ctx: int | None, *, refused: bool = False) -> ModelResponse:
+    """Embed one input alone, keeping a shorter head of it after each context-length 400.
+
+    ``refused``: this exact input was just refused alone — start shorter, never resend it as-is."""
+    cur = _shorter(text) if refused and len(text) > 1 else text
+    while True:
+        resp = await _post_embed(model, [cur])
+        if resp.success:
+            if len(cur) < len(text):
+                logger.info(
+                    "embed_input_truncated: model=%s chars=%d->%d context_tokens=%s "
+                    "(the embedder refused the longer head)",
+                    model, len(text), len(cur), ctx,
+                )
+            return resp
+        if not _is_context_overflow(resp.error) or len(cur) <= 1:
+            return resp
+        cur = _shorter(cur)
+
+
+async def dispatch_embed(model: str, inputs: list[str]) -> ModelResponse:
+    """§17.2095 — embed ``inputs`` on Ollama; each input is bounded to the embedder's context.
+
+    Returns one vector per input in ``raw["embeddings"]`` on success. A failure
+    is logged here, once, as a WARNING naming the error. A context-length 400 is
+    never retried as-is (it is deterministic): the inputs are embedded one at a
+    time and the over-length one is shortened until it fits.
+    """
+    ctx = await embed_context_tokens(model)
+    cap = ctx * _EMBED_CHARS_PER_TOKEN if ctx else None
+    sent = [t[:cap] if cap is not None and len(t) > cap else t for t in inputs]
+    for orig, cut in zip(inputs, sent, strict=True):
+        if len(cut) < len(orig):
+            logger.debug("embed_input_bounded: model=%s chars=%d->%d context_tokens=%s",
+                         model, len(orig), len(cut), ctx)
+    resp = await _post_embed(model, sent)
+    if resp.success or not _is_context_overflow(resp.error):
+        if not resp.success:
+            logger.warning("embed_failed: model=%s n_texts=%d error=%s", model, len(inputs), resp.error)
+        return resp
+    vectors: list[list[float]] = []
+    total_ms = resp.total_duration_ms
+    for text in sent:
+        one = await _embed_one_fitting(model, text, ctx, refused=len(sent) == 1)
+        total_ms += one.total_duration_ms
+        got = ((one.raw or {}).get("embeddings") or []) if one.success else []
+        if not got:
+            logger.warning("embed_failed: model=%s n_texts=%d error=%s",
+                           model, len(inputs), one.error or "no embedding returned")
+            one.success = False
+            return one
+        vectors.append(got[0])
+    return ModelResponse(
+        model=model, success=True, provider="ollama",
+        total_duration_ms=total_ms, raw={"embeddings": vectors},
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -1489,17 +1641,11 @@ async def embed(
         return embeddings
 
     model = model or settings.model_embedder_pipeline
-    payload: dict[str, Any] = {
-        "model": model,
-        "input": inputs,
-        # §17.545 — see OllamaProvider.embed: truncate to context instead of
-        # 400-ing on over-length input (§16.7).
-        "truncate": True,
-    }
-    resp = await _dispatch_with_retry("/api/embed", payload, model, fallback=None)
+    # §17.2095 — the one Ollama embed chokepoint: bounds each input to the
+    # embedder's context and logs a failure once.
+    resp = await dispatch_embed(model, inputs)
     await _record_call(resp)
     if not resp.success:
-        logger.error("Embedding failed after retries: %s", resp.error)
         return []
     return resp.raw.get("embeddings", [])
 
