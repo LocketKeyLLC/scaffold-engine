@@ -142,6 +142,7 @@ class IngestStatsDict(TypedDict):
     skipped_hash: int
     skipped_empty: int
     dedup_errors: NotRequired[int]  # §17.1060 — counted when a dedup check itself fails (ingest_dedup_degraded)
+    kept_low_overlap: NotRequired[int]  # §17.2094 — cosine matched, texts did not overlap → stored as new
 
 
 # ---------------------------------------------------------------------------

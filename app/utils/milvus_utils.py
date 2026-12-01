@@ -51,6 +51,26 @@ def escape_milvus_literal(s: str) -> str:
     return s.replace("\\", "\\\\").replace('"', '\\"')
 
 
+def hit_entry_id(hit) -> str:
+    """The primary key (``entry_id``) of one MilvusClient search hit, or ``""``.
+
+    §17.2094 — a pymilvus search ``Hit`` is keyed by the collection's
+    primary-field NAME (``{"entry_id": pk, "distance": d, "entity": {...}}``);
+    there is no ``"id"`` key (``Hit.id`` is a property; ``hit["id"]`` raises
+    KeyError). The ingest dedup read ``hit["entity"].get("entry_id",
+    str(hit["id"]))`` — the default is evaluated eagerly, so every near-
+    duplicate raised and was inserted as a fresh v1. Read the pk from the hit,
+    then from its entity; never index a key that may be absent.
+    """
+    if not hasattr(hit, "get"):
+        return ""
+    v = hit.get(PRIMARY_FIELD)
+    if v in (None, ""):
+        ent = hit.get("entity")
+        v = ent.get(PRIMARY_FIELD) if hasattr(ent, "get") else None
+    return "" if v in (None, "") else str(v)
+
+
 def _close_client(client: "MilvusClient | None") -> None:
     """Best-effort close of a MilvusClient (releases its gRPC channel)."""
     if client is None:

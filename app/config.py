@@ -486,6 +486,17 @@ class Settings(BaseSettings):
     model_embedder_id: str = "nomic-embed-text-mrl512"
     semantic_dedup_threshold: float = Field(default=0.95, ge=0.0, le=1.0)
     version_chain_threshold: float = Field(default=0.90, ge=0.0, le=1.0)
+    # §17.2094 — a cosine match rejects or version-chains only when the two
+    # texts also share words in order (word 3-shingle Jaccard,
+    # app/utils/text_overlap.py); below the cutoff the entry is stored as new.
+    # Cutoffs from the 2,455 live toon_v2 pairs at cosine ≥ 0.90 (2026-12-01):
+    # ≥ 0.9 is the same text (a README chunk repeated in docs/index.md, a
+    # re-fetched fact); 0.6–0.9 is mostly the same fact reworded or updated;
+    # below 0.6 is mostly a sibling fact about a different subject (one
+    # tracker's definition vs another's). Storing a near-duplicate costs
+    # clutter; a wrong reject or chain hides a distinct fact, so both lean high.
+    semantic_dedup_min_overlap: float = Field(default=0.9, ge=0.0, le=1.0)
+    version_chain_min_overlap: float = Field(default=0.6, ge=0.0, le=1.0)
     embedding_batch_size: int = Field(default=32, ge=1, le=512)
 
     # Model assignments

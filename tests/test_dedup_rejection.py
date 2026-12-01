@@ -17,6 +17,17 @@ import pytest
 from unittest.mock import patch, MagicMock, AsyncMock
 
 
+@pytest.fixture(autouse=True)
+def _cosine_only_dedup(monkeypatch):
+    """These tests pin the cosine bands, the dedup_log ordering and the
+    predecessor lock; their fixtures carry no canonical_text. §17.2094's word-
+    overlap gate is covered in tests/test_dedup_hit_shape_172094.py, so turn
+    it off here (cutoff 0.0 → any overlap passes)."""
+    from app.config import settings
+    monkeypatch.setattr(settings, "semantic_dedup_min_overlap", 0.0)
+    monkeypatch.setattr(settings, "version_chain_min_overlap", 0.0)
+
+
 @pytest.mark.asyncio
 async def test_near_duplicate_rejected():
     """Entry with cosine ≥ dedup threshold should be skipped, not upserted."""
@@ -27,7 +38,7 @@ async def test_near_duplicate_rejected():
 
     # Semantic search — return a hit above threshold (MilvusClient shape).
     collection.search.return_value = [[
-        {"distance": 0.98, "id": "milvus-pk-42", "entity": {
+        {"distance": 0.98, "entry_id": "scaffold-existing-entry-abc12345", "entity": {
             "entry_id": "scaffold-existing-entry-abc12345",
             "content_hash": "different_hash",
             "version": 1,
@@ -82,7 +93,7 @@ def _make_collection_with_supersede_match(sim_score: float = 0.92):
     collection = MagicMock()
     collection.query.return_value = []  # no exact-hash hit → semantic path
     collection.search.return_value = [[
-        {"distance": sim_score, "id": "milvus-pk-100", "entity": {
+        {"distance": sim_score, "entry_id": "scaffold-existing-old-version-abc12345", "entity": {
             "entry_id": "scaffold-existing-old-version-abc12345",
             "content_hash": "different_hash",
             "version": 1,
@@ -204,7 +215,7 @@ async def test_rejected_dedup_log_uses_batched_commit():
     collection.query.return_value = []
     # above dedup threshold → rejection branch (MilvusClient shape)
     collection.search.return_value = [[
-        {"distance": 0.98, "id": "milvus-pk-1", "entity": {
+        {"distance": 0.98, "entry_id": "scaffold-existing-abc12345", "entity": {
             "entry_id": "scaffold-existing-abc12345",
             "content_hash": "h",
             "version": 1,
@@ -473,7 +484,7 @@ def _make_stateful_collection_with_supersede_match(sim_score: float = 0.92):
     # Semantic search — always returns existing entry A as top hit
     # (MilvusClient shape).
     collection.search.return_value = [[
-        {"distance": sim_score, "id": "milvus-pk-100", "entity": {
+        {"distance": sim_score, "entry_id": "scaffold-entry-A", "entity": {
             "entry_id": "scaffold-entry-A",
             "content_hash": "different_hash",
             "version": 1,

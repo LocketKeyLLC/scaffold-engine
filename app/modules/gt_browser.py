@@ -14,7 +14,7 @@ from pymilvus import MilvusClient
 
 from app.config import settings, VALID_DOMAINS
 from app.utils.embedding import embed_query
-from app.utils.milvus_utils import get_client
+from app.utils.milvus_utils import get_client, hit_entry_id
 
 logger = logging.getLogger(__name__)
 
@@ -274,7 +274,7 @@ async def gt_search(
             for hits in results:
                 for hit in hits:
                     entity = hit["entity"]
-                    eid = entity.get("entry_id", "")
+                    eid = hit_entry_id(hit)  # §17.2094
                     score = round(hit["distance"], 4)
                     if eid in merged and merged[eid]["score"] >= score:
                         continue
