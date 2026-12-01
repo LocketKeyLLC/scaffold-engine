@@ -41,7 +41,7 @@ from pymilvus import MilvusClient
 
 if TYPE_CHECKING:
     from app.modules._rag_protocol import IngestStatsDict, RagMetadataDict, RagResponseDict
-from app.utils.milvus_utils import get_client
+from app.utils.milvus_utils import get_client, hit_entry_id
 from app.utils.rag_result_cache import get_rag_result_cache
 from app.rerankers import rerank as cross_encoder_rerank
 
@@ -346,7 +346,7 @@ async def _vector_search(
                     title=entity.get("title", ""),
                     tags=tags_str,
                     source_url=entity.get("source_url", ""),
-                    entry_id=entity.get("entry_id", ""),
+                    entry_id=hit_entry_id(hit),  # §17.2094
                     domain=entity.get("domain", ""),
                     vector_score=float(hit["distance"]),
                     version=entity.get("version", 1),
@@ -482,7 +482,7 @@ async def _bm25_search(
                     title=entity.get("title", ""),
                     tags=tags_str,
                     source_url=entity.get("source_url", ""),
-                    entry_id=entity.get("entry_id", ""),
+                    entry_id=hit_entry_id(hit),  # §17.2094
                     domain=entity.get("domain", ""),
                     keyword_score=float(hit["distance"]),
                     version=entity.get("version", 1),
@@ -1615,7 +1615,9 @@ async def ingest_entries(
                     # unconditionally here so the racing duplicate doesn't slip
                     # into the version-chain branch. §17.265 — replaced the
                     # pre-§17.265 "L738-750" line reference; line numbers rot.
-                    existing_eid = top_hit["entity"].get("entry_id", str(top_hit["id"]))
+                    # §17.2094 — the pk through hit_entry_id: a pymilvus Hit
+                    # has no "id" key, and the old eager .get default raised.
+                    existing_eid = hit_entry_id(top_hit)
                     logger.info(
                         "dedup_rejected: sim=%.4f title='%s' existing='%s'",
                         sim_score, p["title"][:50], existing_eid,
@@ -1635,8 +1637,12 @@ async def ingest_entries(
                     # the chain stays LINEAR instead of branching.
                     # `continue` at the end of the lock block skips the
                     # common upsert path below; new-entry path falls through.
-                    candidate_eid = top_hit["entity"].get("entry_id", str(top_hit["id"]))
-                    candidate_version = int(top_hit["entity"].get("version", 1))
+                    candidate_eid = hit_entry_id(top_hit)
+                    if not candidate_eid:
+                        # §17.2094 — no predecessor to chain onto; say so and
+                        # count it rather than chaining to "".
+                        raise ValueError("version-band hit carries no entry_id")
+                    candidate_version = int((top_hit.get("entity") or {}).get("version", 1) or 1)
                     version_sim_score = sim_score
                     async with _predecessor_lock(candidate_eid):
                         # Authoritative walk happens HERE, inside the lock.
