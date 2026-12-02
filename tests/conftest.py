@@ -319,6 +319,20 @@ def _clear_searxng_probe_cache():
 
 
 @pytest.fixture(autouse=True)
+def _no_pooled_mcp_session_carries_over():
+    """§17.2098 — `mcp_client` keeps one live session per (event loop, server) for up to a minute. Async tests share
+    one session-scoped loop, so a session a test opened (on its own monkeypatched `_open_session`) would otherwise be
+    handed to the next test that calls the same server name. Retired after every test; each closes in its own task."""
+    yield
+    try:
+        from app.modules import mcp_client
+    except Exception:  # pragma: no cover — app not importable in some lanes
+        return
+    mcp_client.close_sessions()
+    mcp_client._pools.clear()
+
+
+@pytest.fixture(autouse=True)
 def _embed_context_unread(monkeypatch):
     """§17.2095 — the embed chokepoint asks Ollama (/api/show) for the embedder's context once per model and keeps
     it in module state. A unit test must neither reach a real Ollama for it nor inherit the reading another test

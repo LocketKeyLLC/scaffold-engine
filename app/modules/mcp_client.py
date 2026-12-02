@@ -4,11 +4,12 @@ introspection endpoint.
 
 Design notes
 ------------
-* **Connect-per-call.** Each ``list_tools``/``call_tool`` opens a fresh
-  transport + session and tears it down. MCP sessions are built on anyio task
-  groups whose cancel scopes are bound to the spawning task, so caching a live
-  session across unrelated asyncio tasks is a correctness hazard, not an
-  optimization. The connect handshake is cheap next to an LLM node, so we pay it.
+* **One pooled session per server (§17.2098; was connect-per-call).** MCP
+  sessions are built on anyio task groups whose cancel scopes are bound to the
+  task that entered them, so a session is never entered in one caller's task
+  and reused from another's: each pooled session is entered, held and exited by
+  its OWN task, and callers only send requests over it. A dead session is
+  replaced, an idle one closes after ``_IDLE_CLOSE_S``. See the pool block.
 * **Tool-list cache.** The *result* of ``list_tools`` (plain data) is cached per
   server for ``settings.mcp_session_ttl`` seconds — this is what makes repeated
   introspection (and DAG-generator tool discovery) cheap without holding a live
@@ -21,10 +22,12 @@ Design notes
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import json
 import logging
 import re
 import time
+import weakref
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from typing import Any, AsyncIterator
@@ -72,6 +75,7 @@ def clear_tool_cache(name: str | None = None) -> None:
         _tool_cache.clear()
     else:
         _tool_cache.pop(name, None)
+    close_sessions(name)        # §17.2098 — a re-registered/removed server's session is not reused
 
 
 # ---- session plumbing ------------------------------------------------------
@@ -139,6 +143,235 @@ async def _open_session(spec: McpServerSpec) -> AsyncIterator[Any]:
                 yield session
 
 
+# ---- §17.2098 session pool -------------------------------------------------
+#
+# Live (laptop engine, 2026-12-01, the redeploy/verify runs of job 0fb4ea7f): one
+# supervised run sent 13 commands plus a write_file, a policy read and a tool
+# listing to pve-runner and opened 18 MCP sessions to do it -- an initialize
+# handshake, an `initialized` notification, a GET stream and a DELETE per call,
+# 75 "Received session ID" lines in 85 minutes. Connect-per-call was chosen
+# (§17.772) because a session's anyio cancel scopes belong to the task that
+# entered them: a session entered in one request's task and used or closed from
+# another corrupts. The pool keeps that rule by giving each session its OWN
+# task: `_PooledSession._own` enters `_open_session` and exits it in the same
+# task, and callers only send requests over it (anyio memory streams are safe
+# across tasks of one loop). So:
+#
+# * one live session per (event loop, server spec); a changed spec (endpoint,
+#   headers, command) is a different key, so a rotated header never rides an old
+#   session;
+# * a dead session is replaced, never waited on: a caller races its request
+#   against the owner task, so a transport that dies mid-call fails the call at
+#   once instead of after `mcp_call_timeout`; a session found dead before a call
+#   is reopened; a "Session terminated" answer (the server restarted and does
+#   not know the id -- it ran nothing) retires the session and the call is sent
+#   once more on a fresh one;
+# * any failure or cancellation retires the session it used: the next call
+#   opens a fresh one, and the retired session closes once its last in-flight
+#   call is done (a failure never cuts a sibling call off);
+# * an idle session closes after `_IDLE_CLOSE_S`, so the pool holds no
+#   connection (or stdio child) between bursts.
+_IDLE_CLOSE_S = 60.0
+
+#: loop -> {spec key -> session}. Weak on the loop: a closed test loop (or an
+#: `asyncio.run` in a worker thread) takes its sessions with it.
+_pools: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, dict[tuple, _PooledSession]]" = (
+    weakref.WeakKeyDictionary()
+)
+_open_locks: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, dict[tuple, asyncio.Lock]]" = (
+    weakref.WeakKeyDictionary()
+)
+
+
+def _spec_key(spec: Any) -> tuple:
+    """Everything that decides what a session talks to. Held in memory only."""
+    def _frozen(d: Any) -> tuple:
+        return tuple(sorted((str(k), str(v)) for k, v in (d or {}).items()))
+    return (
+        getattr(spec, "name", None),
+        getattr(spec, "transport", None),
+        getattr(spec, "endpoint", None),
+        _frozen(getattr(spec, "headers", None)),
+        getattr(spec, "command", None),
+        tuple(getattr(spec, "args", None) or ()),
+        _frozen(getattr(spec, "env", None)),
+    )
+
+
+class _PooledSession:
+    """One live MCP session owned by its own task (see the block comment)."""
+
+    def __init__(self, spec: Any, key: tuple, loop: asyncio.AbstractEventLoop) -> None:
+        self.name = getattr(spec, "name", None)
+        self.key = key
+        self.loop = loop
+        self.session: Any = None
+        self.error: BaseException | None = None
+        self.in_use = 0
+        self.uses = 0
+        self.retired = False
+        self.closing = False
+        self.last_used = time.monotonic()
+        self._ready = asyncio.Event()
+        self._wake = asyncio.Event()
+        # A fresh context: the session outlives the request that opened it, so
+        # its transport's log lines must not carry that request's id.
+        self.task = loop.create_task(self._own(spec), context=contextvars.Context())
+
+    def alive(self) -> bool:
+        return (self.session is not None and not self.retired and not self.closing
+                and not self.task.done())
+
+    def retire(self) -> None:
+        """Never hand this session out again; close it when its last call ends."""
+        self.retired = True
+        pool = _pools.get(self.loop)
+        if pool is not None and pool.get(self.key) is self:
+            del pool[self.key]
+        self._wake.set()
+
+    async def _own(self, spec: Any) -> None:
+        try:
+            async with _open_session(spec) as session:
+                self.session = session
+                self._ready.set()
+                while True:
+                    self._wake.clear()
+                    if self.in_use == 0:
+                        if self.retired:
+                            break
+                        idle = time.monotonic() - self.last_used
+                        if idle >= _IDLE_CLOSE_S:
+                            break
+                        wait = _IDLE_CLOSE_S - idle
+                    else:
+                        wait = _IDLE_CLOSE_S
+                    try:
+                        await asyncio.wait_for(self._wake.wait(), timeout=wait)
+                    except asyncio.TimeoutError:
+                        pass
+                self.closing = True
+        except asyncio.CancelledError:
+            raise
+        except BaseException as exc:                         # noqa: BLE001 — an ExceptionGroup from anyio
+            if isinstance(exc, (KeyboardInterrupt, SystemExit)):
+                raise
+            self.error = exc
+        finally:
+            self.closing = True
+            self.session = None
+            self.retire()
+            self._ready.set()
+
+    def release(self) -> None:
+        self.in_use -= 1
+        self.last_used = time.monotonic()
+        self._wake.set()
+
+
+async def _acquire(spec: Any) -> tuple[_PooledSession, bool]:
+    """A live pooled session for ``spec`` with ``in_use`` already counted, and
+    whether it was opened for this call. Raises what opening raised."""
+    loop = asyncio.get_running_loop()
+    key = _spec_key(spec)
+    pool = _pools.setdefault(loop, {})
+    entry = pool.get(key)
+    if entry is not None and entry.alive():
+        entry.in_use += 1
+        return entry, False
+    lock = _open_locks.setdefault(loop, {}).setdefault(key, asyncio.Lock())
+    async with lock:
+        entry = pool.get(key)
+        if entry is not None and entry.alive():
+            entry.in_use += 1
+            return entry, False
+        if entry is not None:
+            entry.retire()
+        entry = _PooledSession(spec, key, loop)
+        pool[key] = entry
+        try:
+            await entry._ready.wait()
+        except BaseException:
+            # The caller gave up (a timeout, a cancel) while the handshake ran:
+            # stop the opener rather than leave a half-open session behind.
+            entry.retire()
+            entry.task.cancel()
+            raise
+        if entry.session is None:
+            raise entry.error or McpError(f"mcp server {entry.name!r}: session closed while opening")
+        entry.in_use += 1
+        return entry, True
+
+
+#: The server answered 404 to a known session id: it restarted (or expired the
+#: session) and ran NOTHING. "Session not found" is the server's JSON-RPC body,
+#: "Session terminated" the client's stand-in for a bare 404. Matched whole:
+#: "Session terminated before the request completed" means the request WAS
+#: running, and is never sent twice.
+_SESSION_GONE = frozenset({"Session not found", "Session terminated"})
+
+
+def _session_terminated(exc: BaseException) -> bool:
+    subs = getattr(exc, "exceptions", None)
+    if subs:
+        return any(_session_terminated(e) for e in subs)
+    return str(getattr(exc, "message", None) or exc).strip() in _SESSION_GONE
+
+
+async def _with_session(spec: Any, op: Any) -> Any:
+    """Run ``op(session)`` on the pooled session for ``spec`` (§17.2098)."""
+    for attempt in (1, 2):
+        entry, fresh = await _acquire(spec)
+        entry.uses += 1
+        call = asyncio.ensure_future(op(entry.session))
+        try:
+            done, _ = await asyncio.wait({call, entry.task}, return_when=asyncio.FIRST_COMPLETED)
+            if call not in done:
+                # The owner ended first: the transport died under the call.
+                call.cancel()
+                await asyncio.gather(call, return_exceptions=True)
+                cause = entry.error
+                raise McpError(f"mcp server {entry.name!r}: the session closed mid-call"
+                               + (f": {_describe_exc(cause)}" if cause else ""))
+            return call.result()
+        except BaseException as exc:
+            entry.retire()
+            if not call.done():
+                call.cancel()
+            if (attempt == 1 and not fresh and isinstance(exc, Exception)
+                    and _session_terminated(exc)):
+                logger.info("mcp_session_replaced server=%s why=session terminated by the server", entry.name)
+                continue
+            raise
+        finally:
+            entry.release()
+    raise AssertionError("unreachable")                    # pragma: no cover
+
+
+def close_sessions(name: str | None = None) -> None:
+    """Retire pooled sessions (all, or one server's): its spec changed or was
+    removed. Each closes in its own task once idle."""
+    for loop, pool in list(_pools.items()):
+        for entry in list(pool.values()):
+            if name is None or entry.name == name:
+                try:
+                    if loop.is_closed():
+                        continue
+                    if loop is _running_loop():
+                        entry.retire()
+                    else:
+                        loop.call_soon_threadsafe(entry.retire)
+                except RuntimeError:                         # pragma: no cover — loop closed under us
+                    pass
+
+
+def _running_loop() -> asyncio.AbstractEventLoop | None:
+    try:
+        return asyncio.get_running_loop()
+    except RuntimeError:
+        return None
+
+
 def _tool_to_dict(tool: Any) -> dict[str, Any]:
     return {
         "name": getattr(tool, "name", None),
@@ -189,10 +422,12 @@ async def list_tools(spec: McpServerSpec, *, use_cache: bool = True) -> list[dic
         if hit and hit[0] > now:
             return hit[1]
 
+    async def _list(session: Any) -> list[dict[str, Any]]:
+        resp = await session.list_tools()
+        return [_tool_to_dict(t) for t in (resp.tools or [])]
+
     async def _do() -> list[dict[str, Any]]:
-        async with _open_session(spec) as session:
-            resp = await session.list_tools()
-            return [_tool_to_dict(t) for t in (resp.tools or [])]
+        return await _with_session(spec, _list)               # §17.2098
 
     try:
         tools = await asyncio.wait_for(_do(), timeout=settings.mcp_call_timeout + 10.0)
@@ -255,16 +490,18 @@ async def call_tool(
         if _cmd != args["command"]:
             args = {**args, "command": _cmd}
 
+    async def _call(session: Any) -> McpToolResult:
+        result = await session.call_tool(tool_name, args)
+        return McpToolResult(
+            text=_result_to_text(result),
+            is_error=_is_error(result),
+            structured=getattr(result, "structured_content", None)
+            or getattr(result, "structuredContent", None),
+            raw_content=list(getattr(result, "content", None) or []),
+        )
+
     async def _do() -> McpToolResult:
-        async with _open_session(spec) as session:
-            result = await session.call_tool(tool_name, args)
-            return McpToolResult(
-                text=_result_to_text(result),
-                is_error=_is_error(result),
-                structured=getattr(result, "structured_content", None)
-                or getattr(result, "structuredContent", None),
-                raw_content=list(getattr(result, "content", None) or []),
-            )
+        return await _with_session(spec, _call)               # §17.2098
 
     # §17.1205 — the ONE place every runner command is sent, so the one place it
     # is recorded for the operator to watch. Not at the callers (`run_probes`,

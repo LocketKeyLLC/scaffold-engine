@@ -142,8 +142,14 @@ def configure_logging_once(
 #: of the log. Its WARNING (a missed run, a skipped overlapping run) and ERROR (a job that raised) still come through.
 #: §17.2096 — httpcore (and the MCP client's httpcore2) log only per-connection DEBUG detail; pinned to WARNING so a
 #: runtime DEBUG override (PATCH /config/log-level) does not bury the log in socket traces.
+#: §17.2098 — the MCP client's transport logs "Received session ID: <id>" at INFO for every session it opens, and
+#: "GET stream disconnected, reconnecting in 1000ms..." when a session's server-push stream ends — which happens as a
+#: session is CLOSED (the DELETE ends the GET stream, and the transport notes it just before it is cancelled), never as
+#: a real reconnect: 75 + 18 lines in 85 minutes on the laptop engine (2026-12-01), each a per-call session. Its WARNING
+#: (an unknown SSE event, a refused redirect, a failed session DELETE) and ERROR (an unexpected content type) still log.
 QUIET_LIBRARY_LEVELS: dict[str, int] = {"apscheduler": logging.WARNING, "httpcore": logging.WARNING,
-                                        "httpcore2": logging.WARNING}
+                                        "httpcore2": logging.WARNING,
+                                        "mcp.client.streamable_http": logging.WARNING}
 
 #: §17.2096 — httpx (and the MCP client's httpx2) log EVERY completed request at INFO: "HTTP Request: GET … 200 OK".
 #: On the laptop engine (2026-12-01) that was ~31,000 lines a day for /health's own probes alone — three sim sidecars
