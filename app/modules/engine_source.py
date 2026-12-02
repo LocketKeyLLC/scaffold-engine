@@ -3928,12 +3928,27 @@ def _words(text: str) -> set[str]:
     return {w for w in re.findall(r"[a-z][a-z0-9]{3,}", (text or "").lower()) if w not in _STOP}
 
 
+#: §17.2097 — a core module's lifecycle and runtime-override hooks: the engine calls these at startup/shutdown
+#: (`init_clients`, `close_clients`, `rebuild_client`, `close_client`) or through `app.modules.model_overrides`
+#: (`set_runtime_model`, `clear_runtime_provider`, ...), never a step's code -- a step that closes the shared HTTP
+#: clients or swaps a role's model in-process breaks the running engine. Left out of the block by name shape, so a
+#: new hook of the same shape stays out without anyone listing it.
+_HOOK_RE = re.compile(r"^(?:clear|close|init|rebuild|reset)_|^(?:set|clear)_runtime_")
+
+
+def _for_a_step(sig: str) -> bool:
+    """A listed signature (`def x(...)`, `async def x(...)`, `class X`) a step may call: not a lifecycle hook."""
+    name = re.sub(r"^(?:async\s+)?(?:def|class)\s+", "", sig).split("(", 1)[0]
+    return not _HOOK_RE.match(name)
+
+
 def _render_module(mod: str, max_defs: int = 14) -> str:
     info = module_index().get(mod)
     if not info:
         return ""
-    defs = info["public"][:max_defs]
-    more = len(info["public"]) - len(defs)
+    public = [d for d in info["public"] if _for_a_step(d)]
+    defs = public[:max_defs]
+    more = len(public) - len(defs)
     vals = info.get("values") or []
     return (f"`{mod}` -- {info['doc'] or '(no docstring)'}\n"
             + (f"    names: {', '.join(vals[:12])}{' …' if len(vals) > 12 else ''}\n" if vals else "")
@@ -4330,7 +4345,7 @@ def block_for(node: dict, siblings: set[str] = frozenset(), budget: int = 15000,
     layout: dict[str, list[str]] = {}
     for mod in index:
         head, _, leaf = mod.rpartition(".")
-        if head:
+        if head and not leaf.startswith("_"):      # §17.2097 — `_rag_entry`, `sim._measure`: private, never imported
             layout.setdefault(head, []).append(leaf)
     hit_fields = matching_settings(_words(str(node.get("title") or "")))
     # §17.1775 — which file is THIS step's. Live (job f00ea97f): T6's second attempt wrote T4's

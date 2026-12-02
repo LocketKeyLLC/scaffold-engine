@@ -303,7 +303,35 @@ def test_the_block_shows_the_real_engine():
     # §17.2070 — 9000 → 9500: app.database gained its typed connect failure
     # (DatabaseUnavailable + 2 subclasses, 3 listed lines). Still well inside
     # block_for's 15000 budget; the bound keeps the block from creeping.
+    # §17.2097 — #1265 (`text_overlap` in the layout) + #1267 (`dispatch_embed`,
+    # `embed_context_tokens`) took it to 9511. Not raised: the lifecycle and
+    # runtime-override hooks and the private `_x` modules left the block (9199).
     assert len(b) <= 9500
+
+
+def test_the_block_leaves_out_hooks_and_private_modules():
+    """§17.2097 — what the engine calls at startup/shutdown or through model_overrides, and an `_x` module, is never
+    a step's to import: not listed. What a step does call stays."""
+    b = es.block_for({"title": "Implement news signal client", "prompt_template": "Fetch news via SearXNG."},
+                     SIBLINGS)
+    for hook in ("init_clients", "close_clients", "rebuild_client", "def close_client", "set_runtime_model",
+                 "set_runtime_provider", "clear_runtime_model", "clear_runtime_provider"):
+        assert hook not in b, hook
+    assert "_rag_entry" not in b and "_rag_protocol" not in b and "_measure" not in b
+    for kept in ("def get_searxng_client()", "async def values_for(db, wanted: list)", "def get_model(",
+                 "async def embed(", "async def set_secret(", "def mask_url_credentials("):
+        assert kept in b, kept
+    # the hooks still exist in the engine -- only the block leaves them out
+    assert any(d.startswith("def init_clients") for d in es.module_index()["app.utils.http_clients"]["public"])
+
+
+def test_a_hook_is_told_by_its_name_shape():
+    keep = ["def get_model(role: str, overrides: dict | None)", "async def embed(text: list | str)",
+            "class Settings", "def initialize_thing()", "async def closest_match(x)", "def set_secret(db)"]
+    drop = ["def init_clients()", "async def close_clients()", "def rebuild_client(name: str)",
+            "def clear_runtime_model(role: str)", "def set_runtime_provider(role: str, provider: str)",
+            "def reset_cache()"]
+    assert [d for d in keep + drop if es._for_a_step(d)] == keep
 
 
 def test_settings_are_offered_only_for_a_rare_word_in_the_title():
