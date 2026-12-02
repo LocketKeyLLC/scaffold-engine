@@ -300,13 +300,75 @@ def test_the_block_shows_the_real_engine():
     assert "def get_searxng_client()" in b
     assert "app.modules: " in b and "runner_secrets" in b                 # the package layout
     assert "alpaca_client" in b and "risk_controls" in b                  # the job's own modules
-    # §17.2070 — 9000 → 9500: app.database gained its typed connect failure
-    # (DatabaseUnavailable + 2 subclasses, 3 listed lines). Still well inside
-    # block_for's 15000 budget; the bound keeps the block from creeping.
-    # §17.2097 — #1265 (`text_overlap` in the layout) + #1267 (`dispatch_embed`,
-    # `embed_context_tokens`) took it to 9511. Not raised: the lifecycle and
-    # runtime-override hooks and the private `_x` modules left the block (9199).
-    assert len(b) <= 9500
+    # §17.2099 — the bound is block_for's own: it fits itself under BLOCK_BUDGET (a fixed 9000/9500 here turned main
+    # red twice in 4 days as the engine gained public names; the enlarged-engine test below proves the fit)
+    assert len(b) <= es.BLOCK_BUDGET
+    assert "left out to fit" not in b                                     # today the whole engine listing fits
+
+
+_JOB_MODULES = {m: {"node": "T1", "names": set(), "defined": set(), "classes": {}, "returns": {},
+                    "funcs": {f"run_{m}": {"required": [], "optional": [], "kwonly": [], "varargs": False,
+                                           "varkw": False, "coroutine": True}}}
+                for m in ("alpaca_client", "risk_controls")}
+
+
+def _enlarged_index(real: dict) -> dict:
+    """The real engine, grown far past the budget: 400 new packages in the layout and every core module's 14 listed
+    signatures ~200 characters long."""
+    big = {k: dict(v) for k, v in real.items()}
+    for mod in es._CORE:
+        big[mod]["public"] = [f"def grown_{i}(" + ", ".join(f"p{j}: int" for j in range(20)) + ")" for i in range(14)]
+    for i in range(400):
+        big[f"app.grown_package_{i:03d}.grown_module_with_a_long_name"] = {
+            "doc": "grown", "names": set(), "public": [], "values": [], "funcs": {}}
+    return big
+
+
+@pytest.mark.parametrize("budget", [es.BLOCK_BUDGET, 6000])
+def test_the_block_fits_its_budget_however_large_the_engine_grows(monkeypatch, budget):
+    """§17.2099 — block_for keeps itself under its budget by leaving out the least relevant engine listings, and
+    names what it left out; the step's own module, the job's modules and the conventions are always shown."""
+    real = es.module_index()
+    node = {"title": "Implement news_signal_client.py", "prompt_template": "Fetch news via SearXNG.", "tool": "CodeGen"}
+    whole = es.block_for(node, SIBLINGS, budget=10 ** 7, modules=_JOB_MODULES)
+    monkeypatch.setattr(es, "module_index", lambda: _enlarged_index(real))
+    grown = es.block_for(node, SIBLINGS, budget=10 ** 7, modules=_JOB_MODULES)
+    assert len(grown) > 3 * es.BLOCK_BUDGET and len(grown) > len(whole)        # the enlarged engine is really over it
+    b = es.block_for(node, SIBLINGS, budget=budget, modules=_JOB_MODULES)
+    assert len(b) <= budget
+    assert "**This step writes `app/modules/news_signal_client.py`**" in b    # the step's own module
+    assert "### This job's modules" in b and "alpaca_client: " in b and "risk_controls: " in b
+    assert "### Conventions\n" + es.CONVENTIONS in b
+    assert "**web search and news (SearXNG)**" in b                           # what the step's text names
+    marker = [ln for ln in b.splitlines() if "left out to fit the block's budget" in ln]
+    assert len(marker) == 1 and "the layout of `app.utils`" in marker[0] and "more packages" in marker[0]
+    assert "`app.model_router`" in marker[0]                                 # the last core module goes first
+    if budget == es.BLOCK_BUDGET:
+        # the core module the step's text reaches and the engine's own module list outlast the rest
+        assert "`app.utils.http_clients` -- " in b and "\n    app.modules: " in b
+        assert "`app.utils.http_clients`" not in marker[0]
+
+
+def test_the_block_is_cut_last_in_first_out_and_its_floor_still_fits():
+    """§17.2099 — the last-listed layout line goes first; at every budget each core listing is either shown or named
+    as left out; and when even the never-cut pieces exceed the budget the text is still cut to it."""
+    node = {"title": "Implement news signal client", "prompt_template": "Fetch news via SearXNG."}
+    whole = es.block_for(node, SIBLINGS, budget=10 ** 7)
+    last_head = [ln for ln in whole.splitlines() if ln.startswith("    app")][-1].split(":")[0].strip()
+    first_cut = es.block_for(node, SIBLINGS, budget=len(whole) - 1)
+    assert first_cut.endswith(f"    … left out to fit the block's budget: the layout of `{last_head}`\n")
+    assert first_cut.replace(f"    … left out to fit the block's budget: the layout of `{last_head}`\n", "") \
+        == whole.replace(next(ln + "\n" for ln in whole.splitlines() if ln.startswith(f"    {last_head}: ")), "")
+    for budget in range(len(whole) - 1, 2000, -250):
+        b = es.block_for(node, SIBLINGS, budget=budget)
+        assert len(b) <= budget
+        said = next((ln for ln in b.splitlines() if "left out to fit the block's budget" in ln), "")
+        if b.endswith("\n    …\n"):                                     # below the floor: a plain cut, checked below
+            continue
+        for m in es._CORE:
+            assert (f"`{m}` -- " in b) != (f"`{m}`" in said), (budget, m)
+    for budget in (1, 5, 50, 300):
+        assert len(es.block_for(node, SIBLINGS, budget=budget)) <= budget
 
 
 def test_the_block_leaves_out_hooks_and_private_modules():
