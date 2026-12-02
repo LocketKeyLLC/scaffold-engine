@@ -617,6 +617,71 @@ def wrap_for_secrets(cmd: str) -> str:
     return "bash -c " + shlex.quote(cmd)
 
 
+#: §17.2100 — a phase of the engine's in-guest templates (`bash /tmp/in_vm_N.sh wait`, `…/in_vm_N_agent.sh last`,
+#: `…/in_ct_N.sh boot`), also inside the `bash -c '…'` the secret wrap puts around it. Group 1 is the script: the
+#: phases of ONE step share it.
+_GUEST_PHASE_RE = re.compile(r"\bbash\s+(/tmp/in_(?:vm|ct)_\d+(?:_agent)?\.sh)\s+(boot|start|wait|last)\b")
+#: the line the template's start/wait/last phase prints when the detached unit finished clean
+_UNIT_FINISHED_RE = re.compile(r"^(scaffold-\S+) finished \(exit 0\)\s*$", re.M)
+#: the line the ssh template's boot phase prints when the guest answers
+_BOOT_ANSWERED_RE = re.compile(r"^VM \d+ answers ssh at \S+\s*$", re.M)
+
+
+def phase_done_skip(cmd: str, finished: dict[str, str], booted: dict[str, str]) -> str:
+    """§17.2100 — why this in-guest phase need not run, or ''.
+
+    Live (job 0fb4ea7f RD95–RD97, 2026-12-01): the redeploy's unit finished on an early phase, and every later `wait`
+    still ran -- ~4 guest calls each -- to print "(the log was printed by the phase that saw scaffold-RD97 finish)" and
+    "scaffold-RD97 finished (exit 0)", twenty times in the record; the three `boot` phases each printed "VM 110 answers
+    ssh at …" again. A wait or last phase after the unit finished, and a boot phase after the guest answered, has
+    nothing left to wait for."""
+    m = _GUEST_PHASE_RE.search(cmd or "")
+    if not m:
+        return ""
+    script, phase = m.group(1), m.group(2)
+    if phase in ("wait", "last") and script in finished:
+        return f"{finished[script]} already ended clean on an earlier phase"
+    if phase == "boot" and script in booted:
+        return "the guest already answered ssh on an earlier boot phase"
+    return ""
+
+
+def note_phase_outcome(cmd: str, out: str, ok: bool, finished: dict[str, str], booted: dict[str, str]) -> None:
+    """§17.2100 — remember a phase that saw the unit finish clean, or the guest answer. A FAILED or STILL RUNNING /
+    STILL BOOTING phase records nothing: a failure already stops the block, and a running unit keeps being waited on."""
+    m = _GUEST_PHASE_RE.search(cmd or "")
+    if not m or not ok:
+        return
+    script, phase = m.group(1), m.group(2)
+    if phase in ("start", "wait", "last"):
+        f = _UNIT_FINISHED_RE.search(out or "")
+        if f:
+            finished[script] = f.group(1)
+    elif phase == "boot" and _BOOT_ANSWERED_RE.search(out or ""):
+        booted[script] = "yes"
+
+
+def shown_records(executed: list[dict]) -> list[tuple[str, Any]]:
+    """§17.2100 — the records as a report shows them: each run of SKIPPED phases is one line, not one per phase."""
+    out: list[tuple[str, Any]] = []
+    i = 0
+    while i < len(executed):
+        e = executed[i]
+        if not e.get("skipped"):
+            out.append(("ran", e))
+            i += 1
+            continue
+        j = i
+        while j < len(executed) and executed[j].get("skipped") and executed[j].get("skip_why") == e.get("skip_why"):
+            j += 1
+        n = j - i
+        m = _GUEST_PHASE_RE.search(str(e.get("command") or ""))
+        what = f"`{m.group(1)}`" if m else "this step"
+        out.append(("note", f"(skipped {n} later phase{'s' if n != 1 else ''} of {what}: {e.get('skip_why')})"))
+        i = j
+    return out
+
+
 async def run_block(spec, commands: list[str], *, on_progress=None,
                     env: dict[str, str] | None = None) -> list[dict]:
     """Run the approved commands in order through the runner; stop at the
@@ -632,8 +697,23 @@ async def run_block(spec, commands: list[str], *, on_progress=None,
     from app.modules import mcp_client
     token = runner_token(spec)
     done: list[dict] = []
+    finished: dict[str, str] = {}                       # §17.2100 — script -> the unit that finished clean
+    booted: dict[str, str] = {}                         # §17.2100 — script -> the guest answered ssh
     for i, cmd in enumerate(commands, 1):
         cmd = secret_prefixes_as_references(cmd)        # §17.1429 — before the approval is signed over it
+        skip = phase_done_skip(cmd, finished, booted)
+        if skip:
+            # §17.2100 — nothing is sent: the record keeps one entry per command (the block's accounting), marked
+            # skipped, and the report folds a run of them into one line.
+            done.append({"command": cmd, "output": "", "skip_why": skip, "exit": 0, "ok": True, "approval_id": "",
+                         "refused": False, "unreachable": False, "informational": False, "skipped": True})
+            logger.info("supervised_run_phase_skipped runner=%s why=%r cmd=%r", getattr(spec, "name", "?"), skip, cmd[:120])
+            if on_progress is not None:
+                try:
+                    await on_progress(i, len(commands))
+                except Exception:
+                    pass
+            continue
         needed = {n: v for n, v in (env or {}).items() if f"${n}" in cmd or "${" + n + "}" in cmd}
         # §17.1430 — a secret is expanded INSIDE the root shell, never before sudo. The runner elevates a line
         # with no shell operator as `sudo -n … <line>`, so the calling shell expands `$NAME` first and sudo
@@ -690,6 +770,7 @@ async def run_block(spec, commands: list[str], *, on_progress=None,
                     logger.warning("guard_recheck_failed cmd=%r err=%r", guard[:120], exc)
                 informational = guard_said_no
         ok = (code == 0) and not refused
+        note_phase_outcome(cmd, out, ok, finished, booted)
         done.append({"command": cmd, "output": out.rstrip(), "exit": code, "ok": ok, "approval_id": ap["id"],
                      "refused": refused, "unreachable": unreachable, "informational": informational})
         # §17.2061 — a command that ran clean (or a read / guard whose non-zero exit is an answer) is routine:
@@ -716,7 +797,10 @@ def record_text(spec_name: str, executed: list[dict], *, approved_by: str = "you
             f"{n} command{'s' if n != 1 else ''} ran ON THE TARGET MACHINE itself, as the runner's account"
             + ("; it stopped at the first failure" if executed and not executed[-1]["ok"] else "") + ":")
     parts = [head]
-    for e in executed:
+    for kind, e in shown_records(executed):           # §17.2100 — a run of skipped phases is one line
+        if kind == "note":
+            parts.append(e)
+            continue
         body = e["output"] if e["output"] else "(no output)"
         rc = f"\nrc={e['exit']}" if e["exit"] not in (None, 0) else ""
         parts.append(f"$ {e['command']}\n{body}{rc}")
@@ -725,8 +809,9 @@ def record_text(spec_name: str, executed: list[dict], *, approved_by: str = "you
 
 def render_note(spec_name: str, executed: list[dict], refused: list[dict]) -> str:
     """The bubble the operator sees while it happens."""
-    body = "\n".join(f"$ {e['command']}\n{e['output'] or '(no output)'}" + (f"\nrc={e['exit']}" if e["exit"] not in (None, 0) else "")
-                     for e in executed)
+    body = "\n".join(e if kind == "note" else
+                     f"$ {e['command']}\n{e['output'] or '(no output)'}" + (f"\nrc={e['exit']}" if e["exit"] not in (None, 0) else "")
+                     for kind, e in shown_records(executed))
     body = body if len(body) <= 6000 else body[:6000] + "\n… (truncated here; the full output is in the transcript)"
     tail = ""
     if executed and not executed[-1]["ok"]:

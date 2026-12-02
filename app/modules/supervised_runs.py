@@ -9440,11 +9440,12 @@ async def judge_a_read_only_block(waiting: dict, node_key: str, executed: list[d
             f"{str((verdicts[0] or {}).get('reason') or 'unknown')[:200]}). A read that shows nothing is not done.")}]
     return []
 
-
+#: §17.1706 — the in-guest template's own lines, which are not what a read found (§17.2100: and its skip/boot lines)
 #: §17.1706 — the in-guest template's own lines, which are not what a read found
 _TEMPLATE_CHATTER_RE = re.compile(
     r"^\s*(?:started scaffold-\S+ inside \d+|scaffold-\S+ finished \(exit \d+\)|STILL RUNNING: .*|"
-    r"\(the log was printed by the phase that saw .*\)|wrote /tmp/\S+ \(\d+ bytes.*\)|\$ .*|-- exit \d+)\s*$")
+    r"\(the log was printed by the phase that saw .*\)|\(skipped \d+ later phases? of .*\)|"
+    r"VM \d+ answers ssh at \S+|STILL BOOTING: .*|wrote /tmp/\S+ \(\d+ bytes.*\)|\$ .*|-- exit \d+)\s*$")
 READ_SUBSTANCE_MIN_LINES = 2
 
 
@@ -13610,7 +13611,11 @@ def _frame_runbook(waiting: dict, commands: list[str], verify_cmds: list[str]) -
 
 def _executed_report(runbook: str, runner: str, executed: list[dict], verify_out: str) -> str:
     lines = [runbook.rstrip(), "", f"## Executed on {runner} (supervised, operator-approved)"]
-    for e in executed:
+    from app.modules.assist_supervised import shown_records
+    for kind, e in shown_records(executed):          # §17.2100 — a run of skipped phases is one line
+        if kind == "note":
+            lines.append(e)
+            continue
         rc = f"\nrc={e['exit']}" if e["exit"] not in (None, 0) else ""
         lines.append(f"$ {e['command']}\n{e['output'] or '(no output)'}{rc}")
     if verify_out:
