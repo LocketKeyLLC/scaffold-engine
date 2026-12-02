@@ -14,13 +14,18 @@ real failure is still logged at ERROR and rolls a shared session back.
 ``github``) with "D stock news", so 22 of 187 stored items were GitHub repos filed under CAT, V, VO, ... Now the
 search runs on the news engines, queries by company name, and keeps only a result that names the company or the
 ticker as a symbol (``$D``, ``NYSE:D``), never a code-hosting page.
+
+§17.2101 — tickers that share a company name share one search. GOOG and GOOGL both search "Alphabet stock news";
+live (2026-12-02) the batch ran it twice, and the second run found 9 of its 10 results already stored -- a wasted
+call on rate-limited engines. ``ingest_news_batch`` now searches each distinct query once and gives each ticker the
+results that are about it (``is_news_about``): an article about Alphabet counts for both share classes.
 """
 
 import json
 import logging
 import re
 from datetime import datetime, timezone
-from typing import Any, Optional
+from typing import Any, Optional, Sequence
 from urllib.parse import urlparse
 
 from sqlalchemy import text
@@ -219,6 +224,7 @@ async def fetch_news_items(
     *,
     max_results: int = DEFAULT_MAX_RESULTS,
     ticker: Optional[str] = None,
+    tickers: Optional[Sequence[str]] = None,
 ) -> list[dict[str, Any]]:
     """Fetch news items from SearXNG for the given query.
 
@@ -226,6 +232,8 @@ async def fetch_news_items(
         query: Search query string.
         max_results: Maximum number of results to return.
         ticker: Optional ticker symbol; when given, only results about it are kept (``is_news_about``).
+        tickers: §17.2101 -- the tickers sharing this query; a result about ANY of them is kept (the caller
+            splits them per ticker). Combined with ``ticker`` when both are given.
 
     Returns:
         List of result dicts with keys: title, url, content, published_ts,
@@ -233,9 +241,10 @@ async def fetch_news_items(
     """
     from app.modules.gt_extractor import search_searxng
 
-    if ticker:
+    about = [t for t in ([ticker] if ticker else []) + list(tickers or []) if t]
+    if about:
         def keep(r: dict) -> bool:
-            return is_news_about(r, ticker)
+            return any(is_news_about(r, t) for t in about)
     else:
         def keep(r: dict) -> bool:
             return not is_code_host(str(r.get("url") or ""))
@@ -419,7 +428,18 @@ async def ingest_news_for_ticker(
     """
     search_query = query or news_query(ticker)
     items = await fetch_news_items(search_query, max_results=max_results, ticker=ticker)
+    return await _store_for_ticker(ticker, items, search_query=search_query, write_signals=write_signals, db=db)
 
+
+async def _store_for_ticker(
+    ticker: str,
+    items: list[dict[str, Any]],
+    *,
+    search_query: str,
+    write_signals: bool,
+    db: Optional[Any],
+) -> list[dict[str, Any]]:
+    """Store ``items`` (already about ``ticker``) and write its signals; returns the NEWLY stored ones."""
     stored_items: list[dict[str, Any]] = []
     already_stored = 0
     failed = 0
@@ -486,22 +506,33 @@ async def ingest_news_batch(
     Returns:
         Dict mapping ticker to list of newly stored items.
     """
+    # §17.2101 — one search per distinct query: tickers that share a company name (GOOG, GOOGL) share it.
+    by_query: dict[str, list[str]] = {}
+    for ticker in dict.fromkeys(tickers):
+        by_query.setdefault(news_query(ticker), []).append(ticker)
+
     results: dict[str, list[dict[str, Any]]] = {}
-    for ticker in tickers:
+    for search_query, group in by_query.items():
         try:
-            items = await ingest_news_for_ticker(
-                ticker,
-                max_results=max_results,
-                write_signals=write_signals,
-                db=db,
-            )
-            results[ticker] = items
+            fetched = await fetch_news_items(search_query, max_results=max_results, tickers=group)
         except Exception as exc:
-            logger.error(
-                "Failed to ingest news for ticker %s: %s",
-                ticker,
-                exc,
-                exc_info=True,
-            )
-            results[ticker] = []
+            logger.error("Failed to fetch news for tickers %s: %s", ",".join(group), exc, exc_info=True)
+            for ticker in group:
+                results[ticker] = []
+            continue
+        for ticker in group:
+            # a lone ticker's results were already kept for it; a shared search's are split per ticker
+            mine = [dict(i) for i in fetched if len(group) == 1 or is_news_about(i, ticker)]
+            try:
+                results[ticker] = await _store_for_ticker(
+                    ticker, mine, search_query=search_query, write_signals=write_signals, db=db)
+            except Exception as exc:
+                logger.error(
+                    "Failed to ingest news for ticker %s: %s",
+                    ticker,
+                    exc,
+                    exc_info=True,
+                )
+                results[ticker] = []
+    logger.info('event="paper_news_batch" tickers=%d searches=%d', len(results), len(by_query))
     return results
