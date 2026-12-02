@@ -4335,7 +4335,11 @@ def misnamed_required_tests(output: str, step_text: str) -> list[str]:
             f"the block's first line is `# {want}`"]
 
 
-def block_for(node: dict, siblings: set[str] = frozenset(), budget: int = 15000, tables: dict | None = None,
+#: §17.2099 — the most text the engine-code block ever is: `block_for` fits itself under it (`_fit`)
+BLOCK_BUDGET = 15000
+
+
+def block_for(node: dict, siblings: set[str] = frozenset(), budget: int = BLOCK_BUDGET, tables: dict | None = None,
               written: set[str] | None = None, fks: dict | None = None, rules: dict | None = None,
               modules: dict[str, dict] | None = None, first: set[str] | None = None, live: dict | None = None,
               brief: str = "") -> str:
@@ -4374,7 +4378,6 @@ def block_for(node: dict, siblings: set[str] = frozenset(), budget: int = 15000,
         + (f" ({', '.join(sorted(siblings)[:20])})" if siblings else "") + ". A name not listed here does not "
         "exist: do not guess one, and do not hide a guess behind try/except.\n",
         "### Conventions\n" + CONVENTIONS + "\n",
-        "### Modules every change uses\n" + "".join(_render_module(m) for m in _CORE),
     ]
     if modules:
         jm = _render_job_modules(modules, own, first=first)
@@ -4422,15 +4425,74 @@ def block_for(node: dict, siblings: set[str] = frozenset(), budget: int = 15000,
             passing_tail = ""
     else:
         passing_tail = ""
+    # §17.2099 — the block fits its budget by construction: each engine listing is a piece with a cut rank, and the
+    # least relevant go first (`_fit`). Live: a fixed test bound on the real block (9000, then 9500) turned main red
+    # twice in 4 days -- the block lists the engine's real public names, so any PR adding one grew it.
     caps = capabilities_for(node)
+    named = {m for c in caps for m in c["names"]}            # the core modules this step's own text reaches
+    sections: list[tuple[str, list[tuple[str, tuple | None, str]]]] = [("", [(p, None, "")]) for p in parts]
+    sections.append(("### Modules every change uses\n", [
+        (_render_module(m), (5 if m in named else 2, -i), f"`{m}`") for i, m in enumerate(_CORE)]))
     if caps:
-        parts.append("### The engine's own way to do what this step names\n" + "".join(_render_capability(c) for c in caps))
+        sections.append(("### The engine's own way to do what this step names\n", [
+            (_render_capability(c), (7, -i), f"the {c['name']} note") for i, c in enumerate(caps)]))
     if hit_fields:
-        parts.append("### Settings fields this step may read (`settings.<name>`)\n"
-                     + "".join(f"    {f}" + (f" = {settings_fields()[f]}" if settings_fields()[f] not in ("", "PydanticUndefined") else "") + "\n"
-                               for f in hit_fields))
-    parts.append("### Package layout\n" + "".join(
-        f"    {head}: {', '.join(sorted(leaves)[:60])}{' …' if len(leaves) > 60 else ''}\n"
-        for head, leaves in sorted(layout.items())))
-    out = "\n".join(parts + ([passing_tail] if passing_tail else []))
-    return out if len(out) <= budget else out[:budget].rsplit("\n", 1)[0] + "\n    …\n"
+        sections.append(("### Settings fields this step may read (`settings.<name>`)\n", [(
+            "".join(f"    {f}" + (f" = {settings_fields()[f]}" if settings_fields()[f] not in ("", "PydanticUndefined") else "") + "\n"
+                    for f in hit_fields), (4, 0), "the settings fields")]))
+    sections.append(("### Package layout\n", [
+        (f"    {head}: {', '.join(sorted(leaves)[:60])}{' …' if len(leaves) > 60 else ''}\n",
+         (3, 0) if head == "app.modules" else (1, -i), f"layout:{head}")
+        for i, (head, leaves) in enumerate(sorted(layout.items()))]))
+    if passing_tail:
+        sections.append(("", [(passing_tail, (0, 0), "the kept tests' source")]))
+    return _fit(sections, budget)
+
+
+def _fit(sections: list[tuple[str, list[tuple[str, tuple | None, str]]]], budget: int) -> str:
+    """§17.2099 — `sections` (title, [(text, cut rank or None, label)]) joined by "\\n", never longer than `budget`.
+    Over it, pieces are left out lowest rank first (a rank is `(tier, -position)`: within a tier the last listed goes
+    first), a section whose pieces are all out loses its title, and one closing line names what was left out. A piece
+    ranked None -- the step's own module, the job's modules, tables and tests, the conventions -- is never left out;
+    if those alone exceed the budget, the text is cut at the last line that fits."""
+    order = sorted((rank, si, pi) for si, (_t, items) in enumerate(sections)
+                   for pi, (_x, rank, _l) in enumerate(items) if rank is not None)
+
+    def render(out: set[tuple[int, int]]) -> str:
+        texts = []
+        for si, (title, items) in enumerate(sections):
+            kept = [x for pi, (x, _r, _l) in enumerate(items) if (si, pi) not in out]
+            if items and not kept:
+                continue
+            texts.append(title + "".join(kept))
+        return "\n".join(texts)
+
+    def marker(out: list[tuple[int, int]]) -> str:
+        labels = [sections[si][1][pi][2] for si, pi in out]
+        said = [lb for lb in labels if not lb.startswith("layout:")]
+        heads = [lb[len("layout:"):] for lb in labels if lb.startswith("layout:")]
+        if heads:
+            said.append("the layout of " + ", ".join(f"`{h}`" for h in heads[:4])
+                        + (f" and {len(heads) - 4} more packages" if len(heads) > 4 else ""))
+        return "    … left out to fit the block's budget: " + "; ".join(said) + "\n"
+
+    cut: list[tuple[int, int]] = []
+    text = render(set())
+    for _rank, si, pi in order:
+        if len(text) <= budget:
+            break
+        cut.append((si, pi))
+        text = render(set(cut)) + marker(cut)
+    if len(text) <= budget:
+        # a big piece cut late can free room for a smaller, more relevant one cut before it: put back what fits,
+        # most relevant first
+        for piece in reversed(cut[:-1]):
+            trial = [c for c in cut if c != piece]
+            t = render(set(trial)) + marker(trial)
+            if len(t) <= budget:
+                cut, text = trial, t
+        return text
+    tail = "\n    …\n"
+    if budget <= len(tail):
+        return text[:budget]
+    return text[:budget - len(tail)].rsplit("\n", 1)[0] + tail
