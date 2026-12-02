@@ -9,12 +9,12 @@ starlette==1.10.0
 # Pure-Python, validates app/sim/spec_schema.json against incoming spec
 # payloads. No optional deps pulled in.
 jsonschema==4.26.0
-httpx==0.28.1
+httpx==0.29.0
 # §17.772 — Model Context Protocol. Powers BOTH sides of the integration:
 # (a) exposing the engine as an MCP server (streamable-HTTP mount at /mcp +
 # a stdio entrypoint), and (b) consuming external MCP servers' tools as DAG
 # nodes (tool='MCP'). mcp 2.0 ships its own httpx2/httpcore2 stack (coexists
-# with our httpx 0.28.1 — different top-level package names), plus
+# with our httpx 0.29.0 — different top-level package names), plus
 # sse-starlette for the HTTP transport and PyJWT for auth helpers. The SDK
 # and its wire-transport deps must move in lockstep, so they are pinned
 # together (same discipline as the opentelemetry block below).
@@ -49,7 +49,7 @@ psycopg2-binary==2.9.13
 # §17.724 — 6.14.2→6.15.0 (GHSA-fwg2-594c-jp42 + GHSA-fp3f-mc75-235c).
 # §17.1723 — 6.19.0→6.20.1 (CVE-2026-113792..113795).
 # §17.1878 — 6.21.2→6.21.4 (CVE-2026-119203..119209; pip-audit red on every PR).
-pypdf==7.1.1
+pypdf==7.2.0
 pdfplumber==0.11.11  # §17.585 — was 0.11.4; pulls pdfminer.six 20260107 (CVE-2025-64512/70559)
 python-multipart==0.0.34  # §17.585 — was 0.0.17 (GHSA); fastapi form/file parsing
 # §17.458 — server-side markdown rendering for the web UI's compiled_output.
@@ -96,7 +96,7 @@ tree-sitter-bash==0.25.1
 # §17.1066 — browser-fingerprint retry on 403/429 for research fetches
 curl_cffi==0.17.0
 # §17.1072 — instructor-backed decide path (trial, default off)
-instructor==1.17.0
+instructor==1.18.0
 # §17.1074 — the assist step state machine (declaration + oracle)
 transitions==0.9.3
 # §17.1075 — Alembic for schema changes after db/migrations/075
