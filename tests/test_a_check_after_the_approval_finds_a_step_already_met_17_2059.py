@@ -146,7 +146,8 @@ async def test_a_guest_step_not_yet_done_runs_after_its_checks():
     out, sql, calls = await _resolve(_waiting(_frame()), health=NOT_MET)
     kinds = _kinds(calls)
     assert kinds[:3] == ["write /tmp/in_vm_110.sh", "check", "check"], kinds     # the reads came first
-    assert kinds.count("phase") == 3 and out.get("already_met") is None          # ... then the whole block ran
+    # ... then the block ran: its start phase saw the unit finish, so §17.2100 sends no wait/last after it
+    assert kinds.count("phase") == 1 and out.get("already_met") is None
     assert out["outcome"] in ("ran", "failed")
 
 
