@@ -168,11 +168,11 @@ async def test_ingest_news_batch(monkeypatch):
     tickers = ["AAPL", "MSFT"]
     published_ts = _aware(datetime(2026, 10, 25, 12, 0, 0))
 
-    async def fake_fetch(query, max_results=None, ticker=None):
+    async def fake_fetch(query, max_results=None, ticker=None, tickers=None):
         url = f"https://example.com/{uuid4().hex}"
         return [
             {
-                "title": f"News for {ticker}",
+                "title": f"News for {ticker or tickers[0]}",
                 "url": url,
                 "content": "Body",
                 "published_ts": published_ts,
