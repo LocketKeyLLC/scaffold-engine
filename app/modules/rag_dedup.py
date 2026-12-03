@@ -90,7 +90,7 @@ class Decision:
     same_source: list[str] = field(default_factory=list)
 
 
-def _entity(hit: Any) -> dict:
+def _entity(hit: Any) -> Any:
     ent = hit.get("entity") if hasattr(hit, "get") else None
     return ent if hasattr(ent, "get") else {}
 
