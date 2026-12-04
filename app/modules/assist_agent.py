@@ -3511,6 +3511,8 @@ async def submit_step(
         raise ValueError(f"action must be 'submit' or 'skip', got {action!r}")
     if action == "submit" and not evidence:
         raise ValueError("submit requires non-empty evidence")
+    from app.modules.redaction import redact_operator_text   # §17.2114 — the stored evidence is masked on every path
+    evidence = redact_operator_text(evidence, where="submit_step", session_id=session_id, node_key=node_key)
     evidence_meta = dict(evidence_meta or {})
     evidence_meta.setdefault("by", "human")
     if evidence_kind:
