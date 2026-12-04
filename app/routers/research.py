@@ -192,6 +192,7 @@ async def research_run_status(
 @router.get("/research/runs/{run_id}/stream", tags=["Research"])
 async def research_run_stream(
     run_id: UuidPath,
+    request: Request,
     principal: Principal = Depends(get_principal),
 ):
     """Tail a research run: its backlog first, then live frames until it ends.
@@ -207,11 +208,14 @@ async def research_run_stream(
     run = research_runs.get_run(run_id)
     if run is not None:
         from app.modules.run_broker import subscribe
-        source = subscribe(run)
+        # §17.2134 — a reconnecting tail resumes after its Last-Event-ID.
+        source = subscribe(run, last_event_id=request.headers.get("last-event-id"))
     else:
         frames = await research_runs.replay(run_id)
         if not frames:
             raise HTTPException(status_code=404, detail=f"research run not found: {run_id}")
+        from app.modules.run_broker import frames_after
+        frames = frames_after(frames, request.headers.get("last-event-id"))
 
         async def _replay():
             for f in frames:

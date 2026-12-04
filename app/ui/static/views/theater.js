@@ -18,6 +18,24 @@ import * as notify from "../notify.js";
 // frames it already showed.
 export const RECONNECT_DELAYS_MS = [1000, 2000, 4000, 8000, 16000];
 
+// §17.2134 — the stream watchdog: the broker sends a keepalive after 15 s of
+// quiet (settings.sse_keepalive_seconds), so three missed keepalives mean the
+// connection is gone even though the socket never said so. The tab then checks
+// status and reconnects instead of showing "running" forever.
+export const STREAM_IDLE_MS = 45000;
+
+/**
+ * §17.2134 — what to do when a run stream stops yielding. Only a final event
+ * (or the operator's own Stop / navigation) ends the run for this tab; a
+ * stream that simply closed — the broker finished it, a proxy cut it, the
+ * engine restarted — is a drop: check status, reconnect if the run is live.
+ */
+export function streamEndAction({ terminal = false, aborted = false, stopping = false, disposed = false } = {}) {
+  if (disposed) return "none";
+  if (terminal || aborted || stopping) return "finish";
+  return "reconnect";
+}
+
 /**
  * What to do after a stream drop, given the fresh /exec/status (or null when
  * that call failed too): "reattach" while the run is live, "finished" when
@@ -31,7 +49,6 @@ export function streamDropDecision(status, attempt, maxAttempts) {
   return attempt >= maxAttempts ? "give_up" : "retry";
 }
 
-/** Frames to render from a replayed backlog after `seen` were already shown. */
 // §17.1337 — when the run parks or ends, nothing is running. `node_start` marks a
 // node running and only `node_done` / `node_failed` clear it, so a step the engine
 // previewed and then parked instead of claiming stayed on screen as "running" for
@@ -44,10 +61,6 @@ export const CLEARS_RUNNING = new Set([
 
 export function clearsRunning(event) {
   return CLEARS_RUNNING.has(String(event || ""));
-}
-
-export function framesAfter(frames, seen) {
-  return Array.isArray(frames) ? frames.slice(Math.max(0, seen | 0)) : [];
 }
 
 const TERMINAL = new Set(["pipeline_complete", "execution_failed", "error", "budget_exhausted", "awaiting_assist", "awaiting_decision"]);
@@ -521,6 +534,7 @@ export function renderTheater(container, jobId, ctx = {}) {
         { title: "Stop this run?", confirmText: "Stop it", danger: true })) return;
       runBtn.disabled = true;
       runBtn.textContent = "Stopping…";
+      stopping = true;   // §17.2134 — the stream closing now is the stop, not a drop
       try {
         await api.post(`/jobs/${jobId}/cancel`, {});
         toast("Run stopped.", "ok");
@@ -547,10 +561,13 @@ export function renderTheater(container, jobId, ctx = {}) {
   // know which happened, and must not race to guess.
   function attachRun() { return startRun({ attach: true }); }
 
-  // §17.1113 (Phase 1 ledger U-3) — frames this tab has already rendered from
-  // the current run. The broker replays its whole backlog to every new
-  // subscriber, so a re-attach after a dropped stream skips this many.
-  let framesSeen = 0;
+  // §17.2134 — the SSE id of the last event this tab rendered from the current
+  // run. A re-attach sends it as Last-Event-ID and the broker resumes after it.
+  // (§17.1113 counted frames and skipped that many of the replay, but the
+  // replay buffer also held keepalive comments and wrapped at 2000 frames, so
+  // the count skipped live events.)
+  let lastEventId = null;
+  let stopping = false;
 
   async function startRun({ attach = false, resume = false } = {}) {
     running = true;
@@ -561,8 +578,9 @@ export function renderTheater(container, jobId, ctx = {}) {
       // operator the opposite, which was true right up until the run was
       // detached server-side.)
       log("queued", "This run keeps going if you close the tab — reopen it any time to watch. ⚑ Alerts will tell you when it ends.", "ok");
-      framesSeen = 0;
+      lastEventId = null;
     }
+    stopping = false;
     runBtn.textContent = "■ Stop";
     runBtn.classList.remove("btn-primary");
     runBtn.classList.add("btn-danger");
@@ -575,14 +593,20 @@ export function renderTheater(container, jobId, ctx = {}) {
     const path = cancelled ? `/jobs/${jobId}/resume` : "/execute/all";
     const body = cancelled ? {} : { job_id: jobId };
 
-    let skip = resume ? framesSeen : 0;
+    let terminal = false;
     try {
-      for await (const { event, data } of api.stream(path, { body, signal: abort.signal })) {
+      const opts = { body, signal: abort.signal, lastEventId: resume ? lastEventId : null, idleMs: STREAM_IDLE_MS };
+      for await (const { event, data, id } of api.stream(path, opts)) {
         if (disposed) break;
-        if (skip > 0) { skip -= 1; continue; }      // already rendered before the drop
-        framesSeen += 1;
+        if (id) lastEventId = id;
         handleEvent(event, data);
-        if (TERMINAL.has(event)) break;
+        if (TERMINAL.has(event)) { terminal = true; break; }
+      }
+      if (streamEndAction({ terminal, stopping, disposed }) === "reconnect") {
+        // §17.2134 — closed without a final event: a drop, not an end.
+        log("warning", "The stream closed before the run's final event — checking the run…", "warn");
+        const back = await reconnectRun();
+        if (back) return;
       }
     } catch (e) {
       if (e.name === "AbortError") {

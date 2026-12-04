@@ -93,7 +93,7 @@ async def run_job(job_id: str) -> dict[str, Any]:
 
     async def _drive() -> None:
         from app.modules.dag_generator import generate_dag
-        from app.modules.execution_agent import execute_all_nodes
+        from app.modules import run_broker
         from app.modules.ideation_workflow import research_and_compile
 
         try:
@@ -107,9 +107,8 @@ async def run_job(job_id: str) -> dict[str, Any]:
             if isinstance(r, dict) and r.get("error"):
                 logger.error("mcp_run_job: dag failed job=%s err=%s", job_id, r["error"])
                 return
-            # execute_all_nodes is an SSE async generator; drain it to run the DAG.
-            async for _ in execute_all_nodes(job_id):
-                pass
+            # §17.2130 — through the broker, so the run is cancellable and attachable like any other.
+            await run_broker.run_job(job_id)
             logger.info("mcp_run_job: completed job=%s", job_id)
         except Exception:
             logger.exception("mcp_run_job: background run failed job=%s", job_id)

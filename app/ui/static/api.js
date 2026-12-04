@@ -97,23 +97,45 @@ export const put = (p, body, opts) => req(p, { ...opts, method: "PUT", body }); 
 export const del = (p, opts) => req(p, { ...opts, method: "DELETE" });
 
 /**
- * Consume an SSE endpoint as an async iterator of {event, data} objects.
- * `data` is JSON-parsed when possible, else the raw string. Keepalive comment
- * frames (": ...") are skipped. Honors an AbortSignal for cancellation.
+ * Consume an SSE endpoint as an async iterator of {event, data, id} objects.
+ * `data` is JSON-parsed when possible, else the raw string; `id` is the frame's
+ * SSE `id:` (null when it has none). Keepalive comment frames (": ...") are
+ * skipped. Honors an AbortSignal for cancellation.
+ *
+ * §17.2134 — `lastEventId` is sent as `Last-Event-ID`, so a reconnect resumes
+ * after the last event the caller rendered (the run broker replays the rest).
+ * `idleMs` is a watchdog: when NOTHING arrives for that long — not an event,
+ * not a keepalive comment — the iterator throws a `StreamIdleError`, which the
+ * caller treats like any other drop (check status, reconnect). Without it a
+ * half-open connection showed "running" forever.
  *
  * Usage:
- *   for await (const {event, data} of stream("/execute/all", {body:{job_id}})) { ... }
+ *   for await (const {event, data, id} of stream("/execute/all", {body:{job_id}})) { ... }
  */
-export async function* stream(path, { method = "POST", body, signal } = {}) {
-  const resp = await fetch(path, {
+export class StreamIdleError extends Error {
+  constructor(ms) {
+    super(`no data or keepalive for ${Math.round(ms / 1000)}s`);
+    this.name = "StreamIdleError";
+  }
+}
+
+/** §17.2134 — resolve `p`, or reject with StreamIdleError after `ms` (0 = no watchdog). */
+export function withIdleTimeout(p, ms) {
+  if (!(ms > 0)) return p;
+  let t;
+  const idle = new Promise((_, reject) => { t = setTimeout(() => reject(new StreamIdleError(ms)), ms); });
+  return Promise.race([p, idle]).finally(() => clearTimeout(t));
+}
+
+export async function* stream(path, { method = "POST", body, signal, lastEventId = null, idleMs = 0 } = {}) {
+  const headers = { "Content-Type": "application/json", Accept: "text/event-stream" };
+  if (lastEventId) headers["Last-Event-ID"] = String(lastEventId);
+  const resp = await withIdleTimeout(fetch(path, {
     method,
-    headers: authHeaders({
-      "Content-Type": "application/json",
-      Accept: "text/event-stream",
-    }),
+    headers: authHeaders(headers),
     body: body != null ? JSON.stringify(body) : undefined,
     signal,
-  });
+  }), idleMs);
   if (!resp.ok) {
     _maybeSignalUnauthorized(resp.status);
     throw await parseError(resp);
@@ -126,7 +148,7 @@ export async function* stream(path, { method = "POST", body, signal } = {}) {
 
   try {
     while (true) {
-      const { value, done } = await reader.read();
+      const { value, done } = await withIdleTimeout(reader.read(), idleMs);
       if (done) break;
       buf += decoder.decode(value, { stream: true });
       let sep;
@@ -161,6 +183,7 @@ function nextFrameBreak(buf) {
 function parseFrame(raw) {
   if (!raw || !raw.trim()) return null;
   let event = "message";
+  let id = null;
   const dataLines = [];
   for (const line of raw.split(/\r?\n/)) {
     if (!line || line.startsWith(":")) continue; // comment / keepalive
@@ -170,6 +193,7 @@ function parseFrame(raw) {
     if (val.startsWith(" ")) val = val.slice(1);
     if (field === "event") event = val;
     else if (field === "data") dataLines.push(val);
+    else if (field === "id") id = val;
   }
   if (dataLines.length === 0) return null;
   const dataStr = dataLines.join("\n");
@@ -179,7 +203,7 @@ function parseFrame(raw) {
   } catch {
     /* keep raw string */
   }
-  return { event, data };
+  return { event, data, id };
 }
 
 // ── §17.1122 — memoized shell reads ───────────────────────────────────

@@ -6,6 +6,15 @@ import * as api from "../api.js";
 // §17.1120 — detached research runs. Exported for the node tests.
 export const RUN_KEY = "scaffold_research_run";
 export const RECONNECT_DELAYS_MS = [1000, 2000, 4000, 8000, 16000];
+// §17.2134 — three missed broker keepalives (15 s each): the tail is dead even
+// if the socket never said so — check the run and reconnect.
+export const STREAM_IDLE_MS = 45000;
+/** §17.2134 — only a final event, Stop or navigation ends the tail; a stream
+ * that closed without one is a drop (check the run, reconnect while live). */
+export function tailEndAction({ terminal = false, stopping = false, disposed = false } = {}) {
+  if (disposed) return "none";
+  return terminal || stopping ? "finish" : "reconnect";
+}
 const API_RUNS = "/research/runs";   // an API path, not a hash route (the route gate scans `return \`/…` lines)
 export function runStreamPath(runId) { return API_RUNS + "/" + runId + "/stream"; }
 /** After a reload: re-attach only to a run the engine says is still in flight. */
@@ -192,7 +201,10 @@ export default function research(container, params, opts = {}) {
   // stream reconnects (backoff, backlog skip — the §17.1113 theater pattern),
   // and a reload re-attaches to the run id kept in sessionStorage.
   let activeRun = null;
-  let framesSeen = 0;
+  // §17.2134 — the SSE id of the last event rendered from this run; a
+  // re-attach resumes after it (Last-Event-ID) instead of skipping a count.
+  let lastEventId = null;
+  let stopping = false;
 
   // §17.1180 (audit U6) — async so the confirmation can be the project's own
   // dialog instead of the browser's. The only caller is the button's onClick,
@@ -203,6 +215,7 @@ export default function research(container, params, opts = {}) {
       if (!await askConfirm("What has been ingested so far is kept.",
           { title: "Stop this research run?", confirmText: "Stop it", danger: true })) return;
       runBtn.disabled = true;
+      stopping = true;
       api.post(`/research/runs/${activeRun}/cancel`, {})
         .then(() => { feedLine("warning", "Stopped by operator.", "warn"); })
         .catch((e) => toast(`Could not stop the run: ${e.detail || e.message}`, "err"))
@@ -244,24 +257,29 @@ export default function research(container, params, opts = {}) {
   }
 
   function rememberRun(id) {
-    activeRun = id; framesSeen = 0;
+    activeRun = id; lastEventId = null;
     try { sessionStorage.setItem(RUN_KEY, id); } catch (e) { console.debug("research: run id not stored", e); }
   }
 
   async function attachRun(id, { resume = false } = {}) {
     armRunning();
     activeRun = id;
-    if (!resume) framesSeen = 0;
+    if (!resume) { lastEventId = null; stopping = false; }
     abort = new AbortController();
-    let skip = resume ? framesSeen : 0;
     let terminal = false;
     try {
-      for await (const { event, data } of api.stream(runStreamPath(id), { method: "GET", signal: abort.signal })) {
+      const opts = { method: "GET", signal: abort.signal, lastEventId: resume ? lastEventId : null, idleMs: STREAM_IDLE_MS };
+      for await (const { event, data, id: eventId } of api.stream(runStreamPath(id), opts)) {
         if (disposed) break;
-        if (skip > 0) { skip -= 1; continue; }
-        framesSeen += 1;
+        if (eventId) lastEventId = eventId;
         handleEvent(event, data || {});
-        if (event === "research_complete" || event === "error") { terminal = true; break; }
+        // awaiting_reply ends the run too: it pauses for the operator's answer.
+        if (event === "research_complete" || event === "error" || event === "awaiting_reply") { terminal = true; break; }
+      }
+      if (tailEndAction({ terminal, stopping, disposed }) === "reconnect") {
+        feedLine("warning", "The feed closed before the run's final event — checking the run…", "warn");
+        const back = await reconnectRun(id);
+        if (back) return;
       }
     } catch (e) {
       if (e.name === "AbortError") {

@@ -52,7 +52,7 @@ class TestExecuteAllJobIdGuard:
             "app.routers.workflow._require_valid_models", _models_ok,
         )
         monkeypatch.setattr(
-            "app.routers.workflow.execute_all_nodes", _fake_gen,
+            "app.modules.execution_agent.execute_all_nodes", _fake_gen,
         )
         resp = client.post(
             "/execute/all",
@@ -100,7 +100,7 @@ class TestAdvanceEndpoint:
         monkeypatch.setattr("app.routers.workflow.research_and_compile", _research)
         monkeypatch.setattr("app.routers.workflow._generate_dag", _dag)
         if execute_gen is not None:
-            monkeypatch.setattr("app.routers.workflow.execute_all_nodes", execute_gen)
+            monkeypatch.setattr("app.modules.execution_agent.execute_all_nodes", execute_gen)
 
     _UUID = "00000000-0000-0000-0000-000000000000"
 

@@ -26,7 +26,7 @@ globalThis.document = {
 };
 globalThis.window = { location: { hash: "" }, addEventListener() {}, matchMedia: () => ({ matches: false, addEventListener() {} }) };
 
-const { streamDropDecision, framesAfter, RECONNECT_DELAYS_MS } =
+const { streamDropDecision, streamEndAction, STREAM_IDLE_MS, RECONNECT_DELAYS_MS } =
   await import("../../app/ui/static/views/theater.js");
 
 test("while the run is live the tab re-attaches; when it is not, the tab finishes", () => {
@@ -49,11 +49,18 @@ test("backoff grows and stays bounded", () => {
   assert.ok(RECONNECT_DELAYS_MS.reduce((a, b) => a + b, 0) <= 60_000, "a full reconnect cycle fits in a minute");
 });
 
-test("a replayed backlog skips the frames this tab already rendered", () => {
-  const frames = ["a", "b", "c", "d"];
-  assert.deepEqual(framesAfter(frames, 0), frames);
-  assert.deepEqual(framesAfter(frames, 2), ["c", "d"]);
-  assert.deepEqual(framesAfter(frames, 9), []);
-  assert.deepEqual(framesAfter(frames, -1), frames);
-  assert.deepEqual(framesAfter(null, 2), []);
+// §17.2134 — a reconnect resumes by Last-Event-ID (api.stream), not by
+// skipping a count of frames: the count went wrong once the broker's buffer
+// held keepalives or wrapped. These are the end-of-stream decisions.
+test("a stream that closed without a final event is a drop, not an end", () => {
+  assert.equal(streamEndAction({}), "reconnect");
+  assert.equal(streamEndAction({ terminal: true }), "finish");
+  assert.equal(streamEndAction({ stopping: true }), "finish", "the operator's own Stop closes the stream");
+  assert.equal(streamEndAction({ aborted: true }), "finish");
+  assert.equal(streamEndAction({ disposed: true }), "none");
+});
+
+test("the idle watchdog waits out three broker keepalives and no more than a minute", () => {
+  assert.ok(STREAM_IDLE_MS >= 3 * 15000, "shorter than three keepalives would cut a quiet but live run");
+  assert.ok(STREAM_IDLE_MS <= 60000);
 });

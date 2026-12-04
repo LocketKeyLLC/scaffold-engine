@@ -10,7 +10,7 @@ globalThis.document = { createElement: noopEl, createTextNode: noopEl, createDoc
   addEventListener() {}, removeEventListener() {}, body: noopEl(), documentElement: noopEl() };
 globalThis.window = { location: { hash: "" }, addEventListener() {}, matchMedia: () => ({ matches: false, addEventListener() {} }) };
 
-const { RUN_KEY, runStreamPath, shouldReattach, runDropDecision, RECONNECT_DELAYS_MS } =
+const { RUN_KEY, runStreamPath, shouldReattach, runDropDecision, RECONNECT_DELAYS_MS, tailEndAction, STREAM_IDLE_MS } =
   await import("../../app/ui/static/views/research.js");
 
 test("the stream path and the storage key are stable", () => {
@@ -31,4 +31,14 @@ test("stream-drop decisions match the theater's table", () => {
   assert.equal(runDropDecision(null, 2, 5), "retry");
   assert.equal(runDropDecision(null, 5, 5), "give_up");
   assert.ok(RECONNECT_DELAYS_MS.reduce((a, b) => a + b, 0) <= 60000);
+});
+
+// §17.2134 — a feed that closed without research_complete / error /
+// awaiting_reply is a drop: check the run and reconnect while it is live.
+test("a tail that closed without a final event reconnects", () => {
+  assert.equal(tailEndAction({}), "reconnect");
+  assert.equal(tailEndAction({ terminal: true }), "finish");
+  assert.equal(tailEndAction({ stopping: true }), "finish");
+  assert.equal(tailEndAction({ disposed: true }), "none");
+  assert.ok(STREAM_IDLE_MS >= 45000 && STREAM_IDLE_MS <= 60000);
 });

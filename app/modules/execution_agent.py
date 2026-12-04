@@ -245,6 +245,11 @@ async def _cleanup_stuck_running_job(job_id: str, exit_reason: str | None) -> No
     """Reset a job stuck at ``running`` to a terminal status and mark any
     orphaned ``running`` dag_nodes as ``failed``. No-op if the job is no
     longer at ``running`` (clean exits already set ``completed``/``blocked``)."""
+    if exit_reason == "shutdown":
+        # §17.2131 — stopped by a graceful restart: the job stays `running` so the next boot's crash-resume
+        # (execution_resume, MID_RUN_STATUSES) relaunches it, exactly as after a crash.
+        logger.info("execute_all_nodes_cleanup: job=%s left running for crash-resume (reason=shutdown)", job_id)
+        return
     try:
         async with async_session() as db:
             # §17.2066 — the level follows the outcome: a run that FINISHED (emitted pipeline_complete) and is
@@ -5977,9 +5982,12 @@ async def execute_all_nodes(
         # arbitrarily and leaves the slot + DB row leaked. The docstring's
         # ``execution_cancelled`` event becomes effectively dead in production
         # but harmless; the SSE stream is closed at the disconnect anyway.
-        exit_reason = "cancelled"
+        # §17.2131 — a graceful restart (run_broker.shutdown_all) is not a cancel: name it, and the cleanup leaves
+        # the job `running` for the next boot's crash-resume instead of stranding it as `cancelled`.
+        from app.modules import run_broker as _rb
+        exit_reason = "shutdown" if _rb.stopped_for_shutdown(job_id) else "cancelled"
         exit_exception = _cancelled
-        logger.info("execute_all_nodes_cancelled: job=%s", job_id)
+        logger.info("execute_all_nodes_cancelled: job=%s reason=%s", job_id, exit_reason)
     except Exception as _exc:
         # Unexpected runtime error. Emit SSE (best-effort), cleanup in finally.
         exit_reason = "exception"
@@ -6019,5 +6027,5 @@ async def execute_all_nodes(
         _release_slot()
 
         # Re-raise CancelledError so the framework knows we were cancelled.
-        if exit_reason == "cancelled" and exit_exception is not None:
+        if exit_reason in ("cancelled", "shutdown") and exit_exception is not None:
             raise exit_exception

@@ -23,7 +23,7 @@ import json
 import logging
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.responses import StreamingResponse
@@ -48,7 +48,6 @@ from app.modules.execution_agent import (
     execute_next_node,
     skip_node,
     retry_failed_node,
-    execute_all_nodes,
     _sse_event,  # §17.855 (F6) — shared SSE frame formatter for /jobs/{id}/advance
 )
 from app.modules.execution_handler import execution_status, node_outputs
@@ -495,8 +494,11 @@ async def advance_job_endpoint(
             })
             return
         if body.execute:
-            # execute_all_nodes yields fully-formed SSE frames itself.
-            async for chunk in execute_all_nodes(job_id, model_overrides=overrides):
+            # §17.2130 — the run is detached (run_broker) and this stream only
+            # subscribes: closing the tab no longer cancels it, and
+            # POST /jobs/{id}/cancel can stop it.
+            run = run_broker.start_job(job_id, model_overrides=overrides)
+            async for chunk in run_broker.subscribe(run):
                 yield chunk
         else:
             yield _sse_event("advance_complete", {
@@ -762,6 +764,7 @@ async def execute_next(
 @router.post("/execute/all", tags=["Step 15"])
 async def execute_all_endpoint(
     body: ExecuteNextInput,
+    request: Request,
     principal: Principal = Depends(get_principal),
 ):
     """Execute all DAG nodes in sequence, streaming SSE events.
@@ -794,12 +797,13 @@ async def execute_all_endpoint(
     # start() is idempotent per job, so two tabs pressing Run, or a reconnect
     # racing the original request, attach to ONE run instead of executing the
     # DAG twice.
-    run = run_broker.start(
-        body.job_id,
-        lambda: execute_all_nodes(body.job_id, model_overrides=overrides),
-    )
+    #
+    # §17.2134 — a reconnecting client sends Last-Event-ID and resumes after
+    # the last event it rendered.
+    # The broker key is the canonical id, the same one POST /jobs/{id}/cancel uses.
+    run = run_broker.start_job(str(UUID(body.job_id)), model_overrides=overrides)
     return StreamingResponse(
-        run_broker.subscribe(run),
+        run_broker.subscribe(run, last_event_id=request.headers.get("last-event-id")),
         media_type="text/event-stream",
         headers={"X-Accel-Buffering": "no"},  # disable nginx buffering
     )
