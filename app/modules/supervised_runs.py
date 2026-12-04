@@ -8995,6 +8995,21 @@ async def resolve_run(db: AsyncSession, job_id: str, node_key: str, choice: str,
             refuted = list(refuted) + _against
             logger.warning("supervised_run_read_block_contradicted job=%s node=%s first=%r",
                            job_id, node_key, str(_against[0].get("reason"))[:140])
+    # §17.2106 — "Done when it prints the `X` line": a literal the step's own output has, or the step is not done
+    if ok:
+        _against = done_when_literals_missing(waiting, executed, verify_out)
+        if _against:
+            ok = False
+            refuted = list(refuted) + _against
+            logger.warning("supervised_run_done_when_line_missing job=%s node=%s first=%r",
+                           job_id, node_key, str(_against[0].get("reason"))[:140])
+    # §17.2106 — a read-only step that printed nothing, checked only by where it runs, is judged on its Done when
+    if ok:
+        _against = await an_empty_read(waiting, node_key, executed, verify_cmds, runnable)
+        if _against:
+            ok = False
+            refuted = list(refuted) + _against
+            logger.warning("supervised_run_empty_read job=%s node=%s", job_id, node_key)
     # §17.1281 — nothing a run printed reaches the record, the response or the
     # log with an engine-held value or a secret-shaped token in it.
     for e in executed:
@@ -9138,6 +9153,9 @@ async def resolve_run(db: AsyncSession, job_id: str, node_key: str, choice: str,
          f"READ commands (the write grant covers writes only). Allow it to read as root: Settings → Machines, "
          f"or Capabilities → “Give the runner administrator rights for specific commands”.")
         if needs_root else
+        ("every command exited 0, but what it printed does not meet its Done when: "      # §17.2106
+         + "; ".join(str(v.get("reason") or "")[:600] for v in refuted[:3]) + ".")
+        if refuted and all((v or {}).get("kind") in ("done_when_print", "empty_read") for v in refuted) else
         ("every command exited 0, but this step's own verify checks say the work did not land: "
          + "; ".join(str(v.get("reason") or v.get("claim") or "")[:120] for v in refuted[:3])
          + ". A command that fetched an error page still exits 0 — the check is what settles it.")
@@ -9417,8 +9435,7 @@ async def judge_a_read_only_block(waiting: dict, node_key: str, executed: list[d
     A block §17.1608 marked read-only needs no separate check (§17.1680); what it printed is the evidence, judged by
     the same judge against the step's goal. Live (job c2518102 T2): with no jq in CT 104 the read printed only "Sonarr
     API request failed", exited 0 under `trap 'exit 0'`, and was recorded done."""
-    if not (any(READS_ONLY_MARKER in str((f or {}).get("content") or "") for f in (waiting.get("files") or []))
-            or a_read_only_program(waiting, waiting.get("files") or [], waiting.get("commands") or [])):   # §17.1680c/1694d
+    if not _a_read_only_block(waiting):                                                         # §17.1680c/1694d
         return []
     own = "\n".join(str(e.get("output") or "") for e in executed or [])[-6000:]
     verdicts = await _verify_verdicts(
@@ -9441,17 +9458,108 @@ async def judge_a_read_only_block(waiting: dict, node_key: str, executed: list[d
     return []
 
 #: §17.1706 — the in-guest template's own lines, which are not what a read found (§17.2100: and its skip/boot lines)
-#: §17.1706 — the in-guest template's own lines, which are not what a read found
+#: §17.2106 — `reach_vm_ssh_and_run` says "started scaffold-RS1 inside VM 110" (the `inside \d+` form is the CT/agent
+#: templates'), and its boot/start phases say where the guest is and that key auth works: none of it is a finding
 _TEMPLATE_CHATTER_RE = re.compile(
-    r"^\s*(?:started scaffold-\S+ inside \d+|scaffold-\S+ finished \(exit \d+\)|STILL RUNNING: .*|"
+    r"^\s*(?:started scaffold-\S+ inside (?:VM |CT )?\d+|scaffold-\S+ finished \(exit \d+\)|STILL RUNNING: .*|"
     r"\(the log was printed by the phase that saw .*\)|\(skipped \d+ later phases? of .*\)|"
-    r"VM \d+ answers ssh at \S+|STILL BOOTING: .*|wrote /tmp/\S+ \(\d+ bytes.*\)|\$ .*|-- exit \d+)\s*$")
+    r"VM \d+ answers ssh at \S+|STILL BOOTING: .*|wrote /tmp/\S+ \(\d+ bytes.*\)|\$ .*|-- exit \d+|"
+    r"started VM \d+|VM \d+ is at \S+|VM \d+ is running; its address is found by the start phase|"
+    r"key auth works for \S+)\s*$")
 READ_SUBSTANCE_MIN_LINES = 2
 
 
 def read_substance(output: str) -> list[str]:
     """§17.1706 — the lines a read printed that are its findings, not the template's start/wait/finish chatter."""
     return [ln.strip() for ln in str(output or "").splitlines() if ln.strip() and not _TEMPLATE_CHATTER_RE.match(ln)]
+
+
+def _flat(text_: str) -> str:
+    return " ".join(str(text_ or "").split())
+
+
+def done_when_literals(waiting: Optional[dict]) -> list[str]:
+    """§17.2106 — the texts a step's Done when names as a LINE it prints ("Done when it prints the `dry-run: nothing
+    deleted` line"), that are literals and not a command the step runs.
+
+    §17.2060's `named_outputs` reads that wording; it is a command's output when the step runs that text as a command
+    (it is in the step's commands, its files, or its text before the Done when) and looks like one -- then §17.2060's
+    own rule owns it. Anything else is a literal, and a literal is either in what the step printed or it is not.
+    §17.1630's "prints `X`" texts are not repeated here."""
+    w = waiting or {}
+    from app.modules.operator_steps import _looks_like_command, expected_prints
+    already = set(expected_prints({"description": w.get("description"), "prompt_template": w.get("prompt_template")}))
+    body = "\n".join(str(w.get(k) or "") for k in ("title", "description", "prompt_template"))
+    work = re.split(r"\bDone when\b", body, maxsplit=1, flags=re.I)[0]
+    ran = _flat("\n".join([work] + [str(c) for c in w.get("commands") or []]
+                          + [str((f or {}).get("content") or "") for f in w.get("files") or [] if isinstance(f, dict)]))
+    return [t for t in named_outputs(w) if t not in already and not (_looks_like_command(t) and _flat(t) in ran)]
+
+
+def done_when_literals_missing(waiting: Optional[dict], executed: Optional[list[dict]], verify_out: str = "") -> list[dict]:
+    """§17.2106 — a contradicted verdict for each literal the step's Done when names (`done_when_literals`) that its own
+    output never printed; the template's chatter (`read_substance`) is not output. [] when every one is there.
+
+    Live (job 0fb4ea7f DDR1, 2026-12-03): "Done when it prints the `dry-run: nothing deleted` line"; with nothing to
+    delete the script returns before that line, exits 0, and the step was recorded done -- §17.1630 reads only
+    "prints `X`", and §17.2060's "the `X` line" was read only when a connection dropped."""
+    literals = done_when_literals(waiting)
+    if not literals:
+        return []
+    from app.modules.operator_steps import missing_prints
+    own = "\n".join(read_substance("\n".join([str(e.get("output") or "") for e in executed or []] + [verify_out or ""])))
+    return [{"id": "V1", "verdict": "contradicted", "kind": "done_when_print",
+             "reason": f"its Done when asks for the `{t[:80]}` line and nothing the step printed has it"}
+            for t in missing_prints(literals, own)]
+
+
+#: §17.2106 — a Done when that accepts an empty answer ("prints nothing", "or nothing when there is none")
+_EMPTY_IS_DONE_RE = re.compile(
+    r"\b(?:prints?|shows?|returns?|outputs?|lists?|says)\s+nothing\b|\bor nothing\b|\bno (?:output|rows?|lines?|matches)\b"
+    r"|\b(?:is|comes back|stays|are) empty\b|\bnothing (?:is )?printed\b", re.I)
+
+
+def _a_read_only_block(waiting: dict) -> bool:
+    """§17.1680b/1680c — a block §17.1608 marked read-only, or a read-only program: judged by `judge_a_read_only_block`."""
+    files = waiting.get("files") or []
+    return (any(READS_ONLY_MARKER in str((f or {}).get("content") or "") for f in files)
+            or a_read_only_program(waiting, files, waiting.get("commands") or []))
+
+
+async def an_empty_read(waiting: dict, node_key: str, executed: list[dict], verify_cmds: list,
+                        commands: Optional[list] = None) -> list[dict]:
+    """§17.2106 — the contradicted verdict for a read-only step that printed nothing of its own and whose checks read
+    only the place, unless the judge, reading that empty output against the step's Done when, CONFIRMS it ([] else).
+
+    Live (job 0fb4ea7f RS1, 2026-12-03, "Read only, inside VM 110: read the engine's research sessions that are not
+    finished; change nothing ... Done when it prints the session's row."): the three reads printed nothing, the only
+    check was `qm status 110` (the place, not the step, §17.1976), and the step was recorded done on exit 0. The same
+    rule as §17.1706 -- a read that shows nothing is not done -- for a read §17.1680b does not judge (it had a check):
+    an empty answer can be the true one (there was no such session), so the reason says so and what to do, but a
+    recorded `done` must be earned by the output, and an empty output earns it only when the Done when accepts it."""
+    if not only_reads(waiting):
+        return []
+    if verify_cmds and not checks_read_only_the_place(verify_cmds, commands):
+        return []                                    # real checks: §17.1233's judge read them
+    if not verify_cmds and _a_read_only_block(waiting):
+        return []                                    # §17.1680b/§17.1706 judged it already
+    if read_substance("\n".join(str(e.get("output") or "") for e in executed or [])):
+        return []
+    from app.modules.operator_steps import done_when_clause
+    clause = done_when_clause("\n\n".join(str(waiting.get(k) or "") for k in ("description", "prompt_template")))
+    if clause and _EMPTY_IS_DONE_RE.search(clause):
+        return []
+    verdicts = await _verify_verdicts(goal_claim(str(waiting.get("title") or node_key), _done_when_claim(waiting)),
+                                      ["(this read's own output)"], "== V1 ==\n(the read printed nothing)")
+    if verdicts and all(str(v.get("verdict") or "") == "confirmed" for v in verdicts):
+        return []
+    said = (f"its Done when says \u201c{_flat(clause)[:200]}\u201d" if clause else "its goal asks for a reading")
+    why = str(((verdicts or [{}])[0] or {}).get("reason") or "no verdict").strip()[:200]
+    return [{"id": "V1", "verdict": "contradicted", "kind": "empty_read", "reason": (
+        f"the read printed nothing; {said}, and its only check reads where it runs, not what it read (the judge: "
+        f"{why}). An empty answer can be the true one (no such row) -- if it is, skip this step with verdict passed, "
+        "or redraft its Done when to accept it (\"... or nothing when there is none\"); a read that shows nothing is "
+        "not recorded done on its exit code alone (§17.1706)")}]
 
 
 async def _verify_verdicts(title: str, verify_cmds: list[str], pasted: str,

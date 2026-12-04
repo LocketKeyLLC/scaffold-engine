@@ -206,8 +206,8 @@ def findings_of_a_run(node: Optional[dict], executed: list[dict], refuted: Optio
     if _checks_its_own_copy(executed):
         return "", ""
     # a check that printed nothing (§17.1738) or a "Done when" print that never came (§17.1630) is not a finding:
-    # nothing was read, so nothing was found
-    if any((v or {}).get("kind") in ("blank", "done_when_print") for v in refuted or []):
+    # nothing was read, so nothing was found (§17.2106: nor is a read that printed nothing)
+    if any((v or {}).get("kind") in ("blank", "done_when_print", "empty_read") for v in refuted or []):
         return "", ""
     stop = [e for e in executed if not e.get("ok") and not e.get("informational")]
     passes: list[str] = []

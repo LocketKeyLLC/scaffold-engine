@@ -42,6 +42,7 @@ class HostPacer:
         self._next_ok: dict[str, float] = {}      # host → earliest monotonic time a request may START
         self._cooldown_until: dict[str, float] = {}
         self._strikes: dict[str, int] = {}
+        self._warned_blocked: set[str] = set()   # §17.2105 — hosts already warned at the cooldown cap
         self._locks: dict[str, asyncio.Lock] = {}
 
     def _lock(self, host: str) -> asyncio.Lock:
@@ -70,19 +71,32 @@ class HostPacer:
             self._next_ok[host] = time.monotonic() + self.min_interval_s
             return wait
 
-    def record(self, url: str, status: int | None) -> None:
+    def record(self, url: str, status: int | None, *, log: bool = True) -> float | None:
+        """Note a fetch's status. Returns the cooldown (s) a 403/429 put the
+        host in, else None. ``log=False`` — the caller names the cooldown in
+        its own line; the persistent-block WARNING is logged either way."""
         host = host_of(url)
         if not host:
-            return
+            return None
         if status in (403, 429):
             n = self._strikes.get(host, 0) + 1
             self._strikes[host] = n
             cd = min(self.max_cooldown_s, self.base_cooldown_s * (2 ** (n - 1)))
             self._cooldown_until[host] = time.monotonic() + cd
-            logger.warning("fetch_host_cooldown: host=%s status=%s strikes=%d cooldown_s=%.0f", host, status, n, cd)
-        elif status is not None and 200 <= status < 400:
+            if log:
+                logger.info("fetch_host_cooldown: host=%s status=%s strikes=%d cooldown_s=%.0f", host, status, n, cd)
+            if cd >= self.max_cooldown_s and host not in self._warned_blocked:
+                self._warned_blocked.add(host)
+                logger.warning(
+                    "fetch_host_persistently_blocked: host=%s status=%s strikes=%d cooldown_s=%.0f "
+                    "(cooldown at its cap; every fetch to this host is refused or blocked)",
+                    host, status, n, cd)
+            return cd
+        if status is not None and 200 <= status < 400:
+            self._warned_blocked.discard(host)
             if self._strikes.pop(host, None):
                 self._cooldown_until.pop(host, None)
+        return None
 
     def snapshot(self) -> dict:
         now = time.monotonic()

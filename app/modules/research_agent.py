@@ -360,7 +360,13 @@ async def _fetch_and_extract(
             last_url="", failed_reasons={},
         )
 
+    # §17.2105 — failure reasons kept for the all-failed WARNING below (``progress`` is optional).
+    batch_reasons: dict[str, int] = {}
+
     def _tick(url: str, ok: bool, reason: str | None = None) -> None:
+        if not ok:
+            key = reason or "unknown"
+            batch_reasons[key] = batch_reasons.get(key, 0) + 1
         if progress is None:
             return
         progress["done"] += 1
@@ -405,7 +411,15 @@ async def _fetch_and_extract(
 
     fetched = await asyncio.gather(*[_fetch_one(u) for u in urls])
 
-    return [f for f in fetched if f is not None]
+    pages = [f for f in fetched if f is not None]
+    # §17.2105 — one URL's 403/404 is INFO (research_extractors); EVERY source failing is the line the
+    # operator should look at: the step goes on with snippets or nothing.
+    if urls and not pages:
+        logger.warning(
+            "fetch_batch_all_failed n=%d statuses=%s", len(urls),
+            ",".join(f"{k}:{v}" for k, v in sorted(batch_reasons.items())) or "none",
+        )
+    return pages
 
 
 # §17.831 — poll cadence for the fetch-progress drain below. Finer than the
@@ -1099,7 +1113,8 @@ async def _extract_entries(
             len(fetched), len(results),
         )
     else:
-        logger.warning("research_fetch: trafilatura returned nothing; snippet fallback")
+        # §17.2105 — INFO: `fetch_batch_all_failed` (in _fetch_and_extract) is the WARNING for this case.
+        logger.info("research_fetch: trafilatura returned nothing; snippet fallback")
 
     # §17.113 — classifier-driven distill bypass. URLs that classify_url
     # recognizes as a curated source (SO answer, HF model card, arXiv, GH
