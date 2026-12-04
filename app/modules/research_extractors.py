@@ -539,12 +539,16 @@ async def _robots_allowed(url: str, user_agent: str = "ScaffoldEngine/1.0") -> b
 # file import so existing callers and mock patch targets keep working.
 
 
-async def _fetch_impersonated(url: str, *, cap: int, timeout: float) -> str | None:
+async def _fetch_impersonated(url: str, *, cap: int, timeout: float,
+                              outcome: dict | None = None) -> str | None:
     """§17.1066 — the one retry with a browser fingerprint (curl_cffi).
     Fingerprint-based bot blocks (Stack Exchange, Medium, Quora) answer a
     plain client with 403; the same request with a Chrome TLS/HTTP2
     fingerprint usually succeeds. Same SSRF re-check after redirects, same
-    byte cap. Returns None on any failure; never raises."""
+    byte cap. Returns None on any failure; never raises.
+
+    §17.2105 — a non-200 answer is reported in ``outcome["status"]`` for the
+    caller's one line per URL; logged (INFO) here only when no ``outcome``."""
     try:
         from curl_cffi.requests import AsyncSession
     except Exception as exc:
@@ -562,7 +566,10 @@ async def _fetch_impersonated(url: str, *, cap: int, timeout: float) -> str | No
                                url, final_url, reason2)
                 return None
         if r.status_code != 200:
-            logger.warning("url_fetch_impersonate_status: url=%s status=%d", url, r.status_code)
+            if outcome is not None:
+                outcome["status"] = r.status_code
+            else:
+                logger.info("url_fetch_impersonate_status: url=%s status=%d", url, r.status_code)
             return None
         body = r.content or b""
         if len(body) > cap:
@@ -643,15 +650,19 @@ async def _fetch_url_bounded(
                     )
                     _fail("ssrf_redirect_rejected")
                     return None
-            if pacer is not None:
-                pacer.record(url, resp.status_code)
+            # §17.2105 — an HTTP answer that isn't 200 (403/404/429 …) is ordinary: ONE INFO line per
+            # URL naming the status and what was done (impersonation, host cooldown). The host's
+            # persistent-block WARNING comes from the pacer; an all-failed batch warns in research_agent.
+            cooldown_s = pacer.record(url, resp.status_code, log=False) if pacer is not None else None
             if resp.status_code != 200:
-                logger.warning("url_fetch_status: url=%s status=%d", url, resp.status_code)
                 _fail(f"http_{resp.status_code}")
+                imp_note = "not_tried"
                 if resp.status_code in (403, 429) and settings.research_fetch_impersonate_enabled:
+                    imp_out: dict = {}
                     recovered = await _fetch_impersonated(
                         url, cap=cap,
                         timeout=timeout if timeout is not None else settings.research_url_fetch_timeout,
+                        outcome=imp_out,
                     )
                     if recovered is not None:
                         logger.info("url_fetch_recovered: url=%s via=impersonate status_was=%d",
@@ -661,6 +672,12 @@ async def _fetch_url_bounded(
                         if failure is not None:
                             failure.pop("reason", None)
                         return recovered
+                    imp_note = f"failed(status={imp_out['status']})" if "status" in imp_out else "failed"
+                logger.info(
+                    "url_fetch_status: url=%s status=%d impersonation=%s host_cooldown_s=%s",
+                    url, resp.status_code, imp_note,
+                    f"{cooldown_s:.0f}" if cooldown_s is not None else "none",
+                )
                 return None
             cl = resp.headers.get("content-length")
             if cl and cl.isdigit() and int(cl) > cap:
