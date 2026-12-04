@@ -249,27 +249,32 @@ class TestClearRuntimeModel:
 # ===================================================================
 @pytest.mark.smoke
 class TestModelOverrides:
-    """_model_overrides() returns all 8 valve keys with correct values."""
+    """_model_overrides() sends only roles the operator explicitly pinned.
 
-    def test_returns_all_six_override_keys(self, pipe):
+    §17.2181 — valve defaults are empty: an unset valve sends no override, so
+    chat-launched jobs run the engine's configured roles (GET /models/roles).
+    """
+
+    def test_defaults_send_nothing(self, pipe):
+        assert pipe._model_overrides() == {}
+
+    def test_every_override_role_is_pinnable(self, pipe):
+        for key in OVERRIDE_VALVE_KEYS:
+            setattr(pipe.valves, key, f"pin-{key}:1b")
         result = pipe._model_overrides()
         assert set(result.keys()) == set(OVERRIDE_VALVE_KEYS)
-
-    def test_values_match_valve_defaults(self, pipe):
-        result = pipe._model_overrides()
         for key in OVERRIDE_VALVE_KEYS:
-            assert result[key] == getattr(pipe.valves, key), (
-                f"{key}: expected {getattr(pipe.valves, key)!r}, got {result[key]!r}"
-            )
+            assert result[key] == f"pin-{key}:1b"
 
     def test_reflects_valve_changes(self, pipe):
         pipe.valves.model_general = "test-override:99b"
         result = pipe._model_overrides()
-        assert result["model_general"] == "test-override:99b"
+        assert result == {"model_general": "test-override:99b"}
 
-    def test_no_extra_keys(self, pipe):
-        result = pipe._model_overrides()
-        assert len(result) == 6
+    def test_singleton_roles_never_sent(self, pipe):
+        pipe.valves.model_embedder = "x-embed"
+        pipe.valves.model_reranker = "x-rerank"
+        assert pipe._model_overrides() == {}
 
 
 # ===================================================================
@@ -356,5 +361,5 @@ class TestPayloadInclusion:
         pipe.valves.model_verifier = "custom-verifier:3b"
         overrides = pipe._model_overrides()
         assert overrides["model_verifier"] == "custom-verifier:3b"
-        # Other roles unchanged
-        assert overrides["model_general"] == "qwen2.5:7b"  # §17.819 local-safe valve default
+        # Other roles stay unpinned (§17.2181: the engine's role applies)
+        assert "model_general" not in overrides

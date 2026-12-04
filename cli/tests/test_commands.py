@@ -775,7 +775,7 @@ def test_optimize_posts_prompt_and_renders_result(runner):
     response = {
         "optimized_prompt": "Write a function that gzips files older than 7 days.",
         "clarity_score": 0.87,
-        "intent_verified": True,
+        "intent_preserved": True,
     }
     with patch("scaffold_cli.main.Client") as ClientCls:
         ClientCls.return_value.__enter__.return_value.post.return_value = response
@@ -785,6 +785,8 @@ def test_optimize_posts_prompt_and_renders_result(runner):
     assert kwargs["json"]["prompt"].startswith("Please could you")
     assert res.exit_code == 0
     assert "gzips" in res.output
+    # §17.2183 — the real response field is intent_preserved.
+    assert "intent preserved: True" in res.output
 
 
 def test_research_list_calls_sessions_endpoint(runner):
@@ -883,8 +885,13 @@ def test_model_providers_json_mode(runner):
     assert by_name["anthropic"]["status"] == "ready"
 
 
-def test_model_set_writes_env_and_pipeline_valves(runner, tmp_path):
+def test_model_set_writes_env_and_removes_pipeline_pin(runner, tmp_path):
+    """§17.2181 — a model_<role> valve is a per-job pin that beats the engine
+    on chat-launched jobs; `model set` writes .env and REMOVES the pin."""
     root = _seed_repo(tmp_path, env_content="EXISTING=keep_me\n")
+    valves_path = root / "pipelines" / "scaffold_router" / "valves.json"
+    valves_path.parent.mkdir(parents=True, exist_ok=True)
+    valves_path.write_text(json.dumps({"model_general": "qwen2.5:7b", "triage_model": "z"}))
     res = runner.invoke(cli, [
         "model", "set", "general", "claude-haiku-4-5",
         "--provider", "anthropic",
@@ -896,9 +903,10 @@ def test_model_set_writes_env_and_pipeline_valves(runner, tmp_path):
     assert "EXISTING=keep_me" in env_text
     assert "MODEL_GENERAL=claude-haiku-4-5" in env_text
     assert "MODEL_GENERAL_PROVIDER=anthropic" in env_text
-    # pipeline valves got the model key
-    valves = json.loads((root / "pipelines" / "scaffold_router" / "valves.json").read_text())
-    assert valves["model_general"] == "claude-haiku-4-5"
+    # the pipeline pin is gone; other valves kept
+    valves = json.loads(valves_path.read_text())
+    assert "model_general" not in valves
+    assert valves["triage_model"] == "z"
     # restart hint emitted
     assert "docker restart" in res.output
     assert "open-webui-pipelines" in res.output  # pipeline was touched
@@ -1379,12 +1387,15 @@ def test_status_renders_counts_and_jobs(runner):
 
 
 def test_status_filter_passes_through(runner):
+    """§17.2183 — GET /status takes `?status=` (status.py alias); the old
+    `status_filter=` key was ignored server-side and nothing was filtered."""
     with patch("scaffold_cli.main.Client") as ClientCls:
         get = ClientCls.return_value.__enter__.return_value.get
         get.return_value = {"status_counts": {}, "jobs": []}
         runner.invoke(cli, ["status", "--filter", "blocked", "--limit", "10"])
     _, kwargs = get.call_args
-    assert kwargs["params"]["status_filter"] == "blocked"
+    assert kwargs["params"]["status"] == "blocked"
+    assert "status_filter" not in kwargs["params"]
     assert kwargs["params"]["limit"] == 10
 
 
