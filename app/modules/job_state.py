@@ -61,6 +61,30 @@ SETTABLE_COLUMNS: frozenset[str] = frozenset({
 
 ERROR_SUMMARY_MAX = 1000
 
+# §17.2108 — the statuses whose ``error_summary`` IS the reason the job stands
+# there: the pipeline's ``/results`` prints it as the cause for exactly these
+# (``failed``/``blocked``/``cancelled``) and ``recovery.next_actions_for`` keys
+# its reason-specific actions off it. Every OTHER target (the live statuses AND
+# ``completed``) means the earlier failure is over: a job that left ``blocked``
+# for ``awaiting_decision`` (live, 2026-12-04) kept a weeks-old "usage limit is
+# reached … HTTP 429" that a later ``blocked`` with no new summary would have
+# shown as its cause. ``completed`` clears too — a success carrying a failure
+# text is stale by definition. A caller that passes ``error_summary`` in
+# ``set_columns`` always wins.
+ERROR_SUMMARY_KEEPING_STATUSES: frozenset[str] = frozenset({"failed", "blocked", "cancelled"})
+
+# §17.2108 — the SET fragment a raw ``UPDATE jobs SET status = '<live>'`` site
+# carries so it obeys the same rule as ``transition`` (gated by
+# tests/test_a_live_status_carries_no_stale_error_17_2108.py: a raw write to a status outside
+# ``ERROR_SUMMARY_KEEPING_STATUSES`` must set ``error_summary``).
+CLEAR_STALE_ERROR_SUMMARY_SQL = "error_summary = NULL"
+
+
+def clears_error_summary(to: str) -> bool:
+    """§17.2108 — True when a move to ``to`` ends whatever failure the job's
+    ``error_summary`` describes (see ``ERROR_SUMMARY_KEEPING_STATUSES``)."""
+    return to not in ERROR_SUMMARY_KEEPING_STATUSES
+
 
 def sql_status_list(statuses: Iterable[str], *, vocabulary: frozenset[str] = JOB_STATUSES) -> str:
     """Render ``'a', 'b'`` for an ``IN (...)`` clause, validating every name
@@ -111,6 +135,11 @@ async def transition(
             val = val[:ERROR_SUMMARY_MAX]
         sets.append(f"{col} = :set_{col}")
         params[f"set_{col}"] = val
+    # §17.2108 — leaving failed/blocked/cancelled for a live status (or completed) ends that failure: its text
+    # must not survive to be read later as the reason for a NEW block. The caller's own error_summary wins.
+    clearing = clears_error_summary(to) and "error_summary" not in (set_columns or {})
+    if clearing:
+        sets.append(CLEAR_STALE_ERROR_SUMMARY_SQL)
 
     # validated like every other status literal: a typo here would silently re-warn (or never quiet) the refusal
     expected_refusal = (frozenset(n.strip("'") for n in sql_status_list(refusal_expected_when).split(", "))
@@ -129,10 +158,10 @@ async def transition(
         text(
             "UPDATE jobs "
             f"SET {', '.join(sets)} "
-            "FROM (SELECT id AS prior_id, status AS prior_status "
+            "FROM (SELECT id AS prior_id, status AS prior_status, error_summary AS prior_error "
             "        FROM jobs WHERE id = :id FOR UPDATE) prior "
             f"WHERE jobs.id = prior.prior_id AND {guard} "
-            "RETURNING prior.prior_status"
+            "RETURNING prior.prior_status, prior.prior_error"
         ),
         params,
     )).first()
@@ -159,6 +188,13 @@ async def transition(
     logger.info(
         "job_transition: job=%s from=%s to=%s reason=%s", job_id, prior, to, reason or "-",
     )
+    # §17.2108 — the cleared text stays on the record in the log (the failure itself was logged when it was
+    # written); the row now says only what is true.
+    prior_error = row[1] if len(row) > 1 else None
+    if clearing and prior_error:
+        logger.info(
+            "job_error_summary_cleared: job=%s from=%s to=%s was=%r", job_id, prior, to, str(prior_error)[:200],
+        )
     return prior
 
 

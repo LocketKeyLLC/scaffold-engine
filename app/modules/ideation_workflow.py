@@ -522,7 +522,7 @@ async def research_and_compile(
         text(
             """
             UPDATE jobs
-               SET status = 'researching'
+               SET status = 'researching', error_summary = NULL  -- §17.2108
              WHERE id = :id
                AND status = 'awaiting_confirmation'
          RETURNING research_data, refined_brief

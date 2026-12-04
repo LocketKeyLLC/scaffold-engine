@@ -371,7 +371,8 @@ async def _park_job_awaiting_assist(
     still-pending nodes). Returns the SSE summary dict."""
     claimed = (await db.execute(
         text(
-            "UPDATE jobs SET status = 'awaiting_assist', updated_at = now() "
+            # §17.2108 — a live status carries no stale error_summary
+            "UPDATE jobs SET status = 'awaiting_assist', error_summary = NULL, updated_at = now() "
             "WHERE id = :jid AND status IN ('running', 'executing') "
             "RETURNING id"
         ),
@@ -833,7 +834,9 @@ async def _flip_job_completed(db: AsyncSession, job_id: str) -> bool:
     res = await db.execute(
         text(
             # §17.1639 — a completed job asks nothing: any parked frame left behind goes with it
-            "UPDATE jobs SET status = 'completed', metadata = COALESCE(metadata, '{}'::jsonb) - 'awaiting_decision' "
+            # §17.2108 — nor the failure text of a block the retry got past
+            "UPDATE jobs SET status = 'completed', metadata = COALESCE(metadata, '{}'::jsonb) - 'awaiting_decision', "
+            "error_summary = NULL "
             "WHERE id = :jid AND status NOT IN ('completed','cancelled','failed') "
             "RETURNING id"
         ),
@@ -5530,7 +5533,7 @@ async def execute_all_nodes(
         async with async_session() as db:
             guard_result = await db.execute(
                 text("""
-                    UPDATE jobs SET status = 'running', updated_at = now()
+                    UPDATE jobs SET status = 'running', error_summary = NULL, updated_at = now()  -- §17.2108
                     WHERE id = :jid AND status NOT IN ('running', 'completed')
                     RETURNING id
                 """),
