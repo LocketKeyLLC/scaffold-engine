@@ -27,6 +27,10 @@ stateDiagram-v2
     escalated --> pending: reopen
     handed_off --> pending: reopen
     skipped --> pending: reopen
+    committed --> presented: reopen
+    escalated --> presented: reopen
+    handed_off --> presented: reopen
+    skipped --> presented: reopen
     pending --> committed: restore
     presented --> committed: restore
     awaiting_input --> pending: unclaim

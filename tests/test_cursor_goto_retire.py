@@ -28,6 +28,8 @@ def _row(mapping=None, scalar=None, rows=None):
     r.mappings.return_value.first.return_value = mapping
     r.mappings.return_value.all.return_value = rows if rows is not None else []
     r.scalar.return_value = scalar
+    r.scalars.return_value.all.return_value = []
+    r.rowcount = 1          # §17.2149 — guarded writes read their rowcount
     return r
 
 
@@ -83,6 +85,7 @@ async def test_goto_with_no_other_presented_step_writes_nothing_extra():
 async def test_reopen_unclaims_other_presented_steps(preserve):
     db = MagicMock()
     db.execute = AsyncMock(side_effect=[
+        _row(),                                                      # §17.2149 session lock
         _row(scalar="committed"),                                    # prior status of the reopened step
         _row(rows=[{"node_key": "T9", "status": "awaiting_input"}]),  # others
         _row(),                                                      # UPDATE others
@@ -90,7 +93,9 @@ async def test_reopen_unclaims_other_presented_steps(preserve):
     ])
     db.commit = AsyncMock()
     checks: list = []
-    with patch("app.modules.assist_step_fsm.check", side_effect=lambda site, **kw: checks.append((site, kw)) or True):
+    with patch("app.modules.assist_step_fsm.check", side_effect=lambda site, **kw: checks.append((site, kw)) or True), \
+         patch("app.modules.assist_replan.capture_preimages", AsyncMock(return_value=[])), \
+         patch("app.modules.assist_replan.store_preimages", AsyncMock()):   # §17.2143 — the pre-image (own test)
         await assist_agent._reopen_step_mirrored(db=db, job_id="j", session_id="s", node_key="T3",
                                                  preserve_guidance=preserve)
     sql = _sql(db)
@@ -106,8 +111,9 @@ async def test_reopen_unclaims_other_presented_steps(preserve):
 def _retire_db(*, prior: str, cursor, next_key="T4"):
     db = MagicMock()
     seq = [
+        _row(),                       # §17.2149 session lock
+        _row({"step_status": prior, "node_status": "pending"}),   # §17.2148 locked read of step + node
         _row(),                       # UPDATE dag_nodes → done
-        _row(scalar=prior),           # prior step status
     ]
     if prior == "pending":
         seq.append(_row())            # claim: pending → presented

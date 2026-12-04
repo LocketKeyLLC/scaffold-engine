@@ -653,18 +653,24 @@ async def get_next_step(*, session_id: str, db) -> Optional[dict]:
     flight).
 
     Concurrency: an atomic UPDATE with FOR UPDATE SKIP LOCKED prevents
-    two readers from claiming the same step.
+    two readers from claiming the same step. §17.2149 — and the SESSION row is
+    locked first: SKIP LOCKED alone let two concurrent /next both pass the
+    in-flight check and hand the second caller the NEXT step, leaving two
+    steps presented. Every cursor move (claim / goto / submit / tracker
+    retire / reopen) takes this lock before touching a step, so they
+    serialize per session and always in the same order (session → step).
     """
-    # Validate session is active.
+    # Validate session is active (and take the per-session lock, §17.2149).
     sess = (await db.execute(
         text("""
-            SELECT id, job_id, status FROM assist_sessions WHERE id = :sid
+            SELECT id, job_id, status FROM assist_sessions WHERE id = :sid FOR UPDATE
         """),
         {"sid": session_id},
     )).mappings().first()
     if not sess:
         return None
     if sess["status"] != "active":
+        await db.commit()   # §17.2149 — release the session lock
         return None
     job_id = str(sess["job_id"])
 
@@ -1675,8 +1681,8 @@ async def _fix_failure_streak(
 
 async def _reopen_step_mirrored(
     *, db, job_id: str, session_id: str, node_key: str,
-    preserve_guidance: bool = False,
-) -> None:
+    preserve_guidance: bool = False, reset_downstream: bool = False,
+) -> list[str]:
     """§17.899/§17.901 — put a completed step back in play, on BOTH tables plus
     the session pointer, in ONE commit (mirror invariant §17.286).
 
@@ -1692,14 +1698,42 @@ async def _reopen_step_mirrored(
         walkthrough, so the operator is returned to a step they were halfway
         through and handed unfamiliar instructions. Keep the exact text they
         were working from.
+
+    §17.2143 — this is the reopen CHOKE POINT, so it keeps the §17.1056
+    pre-image (the step's evidence and the node's output it is about to null)
+    exactly as the re-plan reopen does; `restore_reopened_step` had nothing to
+    restore after a step-back or a denial. With `reset_downstream` (a denial:
+    the work was NOT done) every DONE node downstream of the step is reset too
+    — §17.1176's transitive rule, since their results stand on the output
+    being withdrawn — each with its own pre-image. Returns the downstream keys
+    it reset.
     """
     # §17.1112 — the reopened step becomes the cursor; any OTHER presented
     # step would otherwise win `_load_presented_step` next turn (ledger D-1).
     # The reopen itself goes through the oracle (terminal → pending|presented).
     from app.modules.assist_step_fsm import check as _fsm_check
+    from app.modules.assist_replan import capture_preimages, store_preimages
+    # §17.2149 — the per-session lock every cursor move takes first (claim /
+    # goto / submit / tracker retire / reopen); this reopen commits below.
+    await db.execute(text("SELECT 1 FROM assist_sessions WHERE id = :sid FOR UPDATE"), {"sid": session_id})
     _prior = (await db.execute(
         text("SELECT status FROM assist_steps WHERE session_id=:sid AND node_key=:nk"),
         {"sid": session_id, "nk": node_key})).scalar()
+    downstream: list[str] = []
+    if reset_downstream:
+        try:
+            from app.modules.assist_replan import downstream_node_keys_many
+            _closure = await downstream_node_keys_many(db=db, job_id=job_id, roots=[node_key])
+            if _closure:
+                downstream = list((await db.execute(
+                    text("SELECT node_key FROM dag_nodes WHERE job_id = :jid "
+                         "AND node_key = ANY(:keys) AND status = 'done'"),
+                    {"jid": job_id, "keys": [k for k in _closure if k != node_key]},
+                )).scalars().all())
+        except Exception as exc:   # fail-soft: a closure miss must not block the reopen
+            logger.warning("reopen_closure_failed session_id=%s node_key=%s err=%r", session_id, node_key, exc)
+            downstream = []
+    preimages = await capture_preimages(db=db, session_id=session_id, node_keys=[node_key, *downstream])
     await _unclaim_other_presented(db=db, session_id=session_id, keep_node_key=node_key,
                                    site="reopen_step")
     if isinstance(_prior, str) and _prior:
@@ -1735,12 +1769,43 @@ async def _reopen_step_mirrored(
                  "WHERE session_id=:sid AND node_key=:nk"),
             {"sid": session_id, "nk": node_key},
         )
+    if downstream:
+        # §17.2143 — the apply_note_replan reopen shape (§17.747/§17.1176):
+        # guarded on status='done' so nothing else is touched.
+        _reset = list((await db.execute(
+            text("UPDATE dag_nodes SET status='pending', output_text=NULL, completed_at=NULL, updated_at=NOW() "
+                 "WHERE job_id=:jid AND node_key = ANY(:keys) AND status='done' RETURNING node_key"),
+            {"jid": job_id, "keys": downstream},
+        )).scalars().all())
+        for pi in preimages:
+            if pi["node_key"] in _reset:
+                _fsm_check("reopen_step_downstream", src=pi.get("step_status"), dst="pending",
+                           node_status="pending", node_key=pi["node_key"],
+                           trigger="reopen" if pi.get("step_status") in ("committed", "skipped", "handed_off",
+                                                                          "escalated") else None)
+        if _reset:
+            await db.execute(
+                text("UPDATE assist_steps "
+                     "SET status='pending', evidence=NULL, evidence_kind=NULL, "
+                     "    evidence_meta='{}'::jsonb, submitted_at=NULL, committed_at=NULL, presented_at=NULL, "
+                     "    replan_triggered=TRUE, guidance=NULL, guidance_meta='{}'::jsonb, "
+                     "    guidance_status='none', guidance_generated_at=NULL, updated_at=NOW() "
+                     "WHERE session_id=:sid AND node_key = ANY(:keys) AND status <> 'skipped'"),
+                {"sid": session_id, "keys": _reset},
+            )
+            logger.info("assist_reopen_transitive session_id=%s root=%s also_reopening=%r "
+                        "(their result derives from the output being withdrawn)",
+                        session_id, node_key, _reset)
+        downstream = _reset
+    await store_preimages(db=db, session_id=session_id,
+                          preimages=[pi for pi in preimages if pi["node_key"] in (node_key, *downstream)])
     await db.execute(
         text("UPDATE assist_sessions SET current_node_key=:nk, updated_at=NOW() "
              "WHERE id=:sid AND status IN ('active','paused')"),
         {"nk": node_key, "sid": session_id},
     )
     await db.commit()
+    return downstream
 
 
 #: §17.938 — steps a `goto` may present. A terminal step is NOT navigable this
@@ -1853,12 +1918,13 @@ async def goto_step(*, session_id: str, node_key: str, db) -> dict:
     ``{"ok": False, "reason": ...}`` so the caller can say WHY.
     """
     sess = (await db.execute(
-        text("SELECT job_id, status FROM assist_sessions WHERE id = :sid"),
+        text("SELECT job_id, status FROM assist_sessions WHERE id = :sid FOR UPDATE"),  # §17.2149 — session lock
         {"sid": session_id},
     )).mappings().first()
     if not sess:
         return {"ok": False, "reason": "no_session"}
     if sess["status"] not in ("active", "paused"):
+        await db.commit()   # §17.2149 — release the session lock on every refusal
         return {"ok": False, "reason": "session_terminal"}
     job_id = str(sess["job_id"])
 
@@ -1872,11 +1938,14 @@ async def goto_step(*, session_id: str, node_key: str, db) -> dict:
         {"sid": session_id, "nk": node_key},
     )).mappings().first()
     if not row:
+        await db.commit()   # §17.2149 — release the session lock on every refusal
         return {"ok": False, "reason": "unknown_step"}
     # §17.936's guard, same reasoning: the executor owns a running node.
     if row["node_status"] == "running":
+        await db.commit()
         return {"ok": False, "reason": "executor_running", "title": row["title"]}
     if row["step_status"] not in _GOTO_PRESENTABLE:
+        await db.commit()
         return {"ok": False, "reason": "terminal_step",
                 "title": row["title"], "step_status": row["step_status"]}
 
@@ -1886,14 +1955,22 @@ async def goto_step(*, session_id: str, node_key: str, db) -> dict:
     await _unclaim_other_presented(db=db, session_id=session_id, keep_node_key=node_key, site="goto_step")
     _fsm_check("goto_step", src=row["step_status"], dst="presented", node_status=row["node_status"],
                node_key=node_key, trigger="goto")
-    await db.execute(
+    # §17.2149 — guarded on the presentable states, and the rowcount read:
+    # unguarded, a goto racing a commit of the same step put the COMMITTED
+    # step back to 'presented' (its node stayed done — a mirror break).
+    _upd = await db.execute(
         text("UPDATE assist_steps "
              "   SET status = 'presented', "
              "       presented_at = COALESCE(presented_at, NOW()), "
              "       updated_at = NOW() "
-             " WHERE session_id = :sid AND node_key = :nk"),
+             " WHERE session_id = :sid AND node_key = :nk "
+             "   AND status IN ('pending', 'presented', 'awaiting_input')"),
         {"sid": session_id, "nk": node_key},
     )
+    if _upd.rowcount != 1:
+        await db.rollback()   # the un-claim above goes with it
+        logger.info("assist_goto_refused_raced session_id=%s node_key=%s", session_id, node_key)
+        return {"ok": False, "reason": "terminal_step", "title": row["title"]}
     await db.execute(
         text("UPDATE assist_sessions SET current_node_key = :nk, updated_at = NOW() "
              " WHERE id = :sid AND status IN ('active','paused')"),
@@ -2012,6 +2089,14 @@ async def step_back(*, session_id: str, node_key: str | None = None, db) -> dict
         return {"node_key": nk, "title": (node or {}).get("title") or nk,
                 "was": was, "guidance": guidance or ""}
     except Exception as e:
+        # §17.2142 — the reopen writes several statements before it commits; a
+        # failure part-way (the strict FSM raising after the un-claim wrote)
+        # must not leave them pending on the caller's session to be committed
+        # by whatever runs next.
+        try:
+            await db.rollback()
+        except Exception:
+            pass
         logger.warning("assist_step_back_failed session_id=%s err=%r", session_id, e)
         return None
 
@@ -2097,21 +2182,29 @@ async def reopen_denied_step(*, session_id: str, message: str, db) -> dict | Non
             {"jid": job_id, "nk": nk},
         )).mappings().first()
 
-        await _reopen_step_mirrored(
+        _downstream = await _reopen_step_mirrored(
             db=db, job_id=job_id, session_id=session_id, node_key=nk,
             # A denial means the PROJECT moved on, so the cached walkthrough was
             # written against a state that no longer holds (§17.894) — redraw it.
             preserve_guidance=False,
+            # §17.2143 — the work was NOT done, so nothing built on it stands
+            # (§17.1176 H5b: the reopen is transitive, as the re-plan's is).
+            reset_downstream=True,
         )
         logger.warning(  # LOUD: a plan mutation from operator words
-            "assist_denial_reopen session_id=%s node_key=%s msg=%r",
-            session_id, nk, (message or "")[:120])
+            "assist_denial_reopen session_id=%s node_key=%s downstream=%r msg=%r",
+            session_id, nk, _downstream, (message or "")[:120])
         return {
             "node_key": nk,
             "title": (node or {}).get("title") or nk,
             "evidence": (node or {}).get("output_text") or "",
+            "downstream_reopened": _downstream,
         }
     except Exception as e:
+        try:
+            await db.rollback()   # §17.2142 — never leave a half-written reopen on the caller's session
+        except Exception:
+            pass
         logger.warning("assist_denial_reopen_failed session_id=%s err=%r",
                        session_id, e)
         return None
@@ -3146,6 +3239,20 @@ async def verify_submit_outcome(
     if not row or not (row["status"] == "presented"
                        or (row["status"] == "pending" and row.get("current_node_key") == node_key)):
         return None
+    return await _judge_step_evidence(session_id=session_id, node_key=node_key, evidence=evidence,
+                                      row=row, db=db)
+
+
+async def _judge_step_evidence(*, session_id: str, node_key: str, evidence: str, row, db) -> dict:
+    """§17.2141 — THE verdict a paste gets against one step, shared by the
+    submit endpoint (`verify_submit_outcome`) and the out-of-cursor evidence
+    match (`match_and_commit_evidence`). ``row`` carries the step's dag_node
+    (title, prompt_template, tool, node_type) and the session metadata.
+
+    The evidence match had its own weaker copy: no §17.1159 partial-run
+    refusal, no environment, no node_key-scoped file ledger — so a paste that
+    the submit path would have refused as a partial run could commit a
+    DIFFERENT step through the side door."""
     from app.modules import assist_guide
     # §17.1100 — judge against the walkthrough's own "Done when" bar (the finish
     # line the operator was actually told), so a paste that meets it auto-commits.
@@ -3210,34 +3317,66 @@ async def _present_and_commit_step(*, session_id: str, node_key: str, evidence: 
     (pending→presented) then submit_step it. Guarded so it only ever acts on a
     row that is still 'pending' (the atomic UPDATE's rowcount). The session's
     cursor step is left untouched. Divergence re-plan is skipped — a matched
-    completion is a straightforward done, not a plan divergence."""
+    completion is a straightforward done, not a plan divergence.
+
+    §17.2141 — present and commit are ONE transaction: the claim used to commit
+    on its own first, so a submit that then failed left a second 'presented'
+    step behind the operator's cursor (the one-presented-step invariant,
+    §17.1112)."""
+    from app.modules.assist_step_fsm import check as _fsm_check
+    _fsm_check("evidence_match_claim", src="pending", dst="presented", node_status="pending",
+               node_key=node_key, trigger="claim")
     upd = await db.execute(
         text("UPDATE assist_steps SET status='presented', presented_at=NOW(), "
              "updated_at=NOW() WHERE session_id=:sid AND node_key=:nk AND status='pending'"),
         {"sid": session_id, "nk": node_key},
     )
     if upd.rowcount != 1:
-        return False
-    await db.commit()
-    res = await submit_step(
-        session_id=session_id, node_key=node_key, evidence=evidence,
-        action="submit", verdict_failed=False, skip_divergence_replan=True,
-        advance_cursor=False,   # §17.1103 — never move the operator's cursor for a matched commit
-        db=db,
-    )
+        return False   # nothing was written
+    try:
+        res = await submit_step(
+            session_id=session_id, node_key=node_key, evidence=evidence,
+            action="submit", verdict_failed=False, skip_divergence_replan=True,
+            advance_cursor=False,   # §17.1103 — never move the operator's cursor for a matched commit
+            evidence_meta={"by": "evidence_match"},
+            db=db,
+        )
+    except Exception:
+        await db.rollback()   # the claim above is undone with it
+        raise
     # submit_step reports success as status='committed' (there is no "committed" key).
     return (res or {}).get("status") in ("committed", "done")
+
+
+def _confident_success(verdict: dict | None) -> bool:
+    """§17.2141 — a verdict the evidence match may commit on its own: the shared
+    verdict said 'succeeded', did not lower its own confidence, and is not a
+    §17.771 goal-met-via-alternative (that one needs the constraint-adaptation
+    flow the submit path runs, not a silent commit)."""
+    v = verdict or {}
+    return (v.get("outcome") == "succeeded"
+            and str(v.get("confidence") or "high").lower() == "high"
+            and not v.get("goal_met_via_alternative"))
 
 
 async def match_and_commit_evidence(
     *, session_id: str, evidence: str, exclude_node_key: str | None, db,
     max_candidates: int | None = None,
 ) -> Optional[dict]:
-    """§17.1101 — find the pending step(s) this evidence actually completes and
-    commit them. Precision by construction: a deterministic pre-filter shortlists
-    candidates by shared concrete tokens, each is verified against ITS OWN
-    'Done when', and only steps that come back 'succeeded' are committed. Returns
-    ``{"committed": [{node_key, title}], "considered": n}`` or None.
+    """§17.1101 — find the pending step this evidence actually completes and
+    commit it. Precision by construction: a deterministic pre-filter shortlists
+    candidates by shared concrete tokens, each is judged by the SAME verdict a
+    submit gets (`_judge_step_evidence`), and only a confident, UNIQUE
+    'succeeded' is committed. Returns ``{"committed": [{node_key, title}],
+    "considered": n}`` or None.
+
+    §17.2141 — this was a side door around the submit path's checks: it
+    offered steps whose dependencies were not done (a commit the claim path
+    could never have made), judged with no partial-run refusal, no environment
+    and no step-scoped ledger, ignored confidence, and committed EVERY
+    candidate that came back 'succeeded' although the module promises only a
+    unique one (two matches is ambiguous — the operator is asked, not guessed
+    for).
     """
     from app.config import settings
     from app.modules import assist_guide
@@ -3249,12 +3388,27 @@ async def match_and_commit_evidence(
     )).mappings().first()
     if not sess:
         return None
+    # Dependency-gated exactly as the claim is (get_next_step): a step whose
+    # upstream is not done/skipped cannot be presented, so it cannot be
+    # committed from here either.
     rows = (await db.execute(
         text("""
-            SELECT s.node_key, d.title, d.prompt_template, d.node_type
+            SELECT s.node_key, d.title, d.prompt_template, d.node_type, d.tool,
+                   ss.metadata, ss.current_node_key
               FROM assist_steps s
+              JOIN assist_sessions ss ON ss.id = s.session_id
               JOIN dag_nodes d ON d.job_id = s.job_id AND d.node_key = s.node_key
              WHERE s.session_id = :sid AND s.status = 'pending' AND s.node_key != :ex
+               AND d.status = 'pending'
+               AND NOT EXISTS (
+                   SELECT 1 FROM unnest(d.depends_on) dep_key
+                    WHERE NOT EXISTS (
+                        SELECT 1 FROM dag_nodes ud
+                         WHERE ud.job_id = s.job_id
+                           AND ud.node_key = dep_key
+                           AND ud.status IN ('done', 'skipped')
+                    )
+               )
         """),
         {"sid": session_id, "ex": exclude_node_key or ""},
     )).mappings().all()
@@ -3266,30 +3420,36 @@ async def match_and_commit_evidence(
             session_id=session_id, node_key=r["node_key"], db=db)
         dc = assist_guide.extract_done_criterion((cached or {}).get("guidance") or "")
         cands.append({
-            "node_key": r["node_key"], "title": r["title"] or r["node_key"],
-            "prompt": r["prompt_template"] or "", "node_type": r["node_type"], "done": dc,
+            "node_key": r["node_key"], "title": r["title"] or r["node_key"], "row": dict(r),
             "match_text": f"{r['title'] or ''}\n{r['prompt_template'] or ''}\n{dc}",
         })
     cap = max_candidates or settings.assist_evidence_step_match_max_candidates
     short = shortlist_candidates(evidence, cands, top_k=cap, min_score=3)
     if not short:
         return None
-    committed = []
+    succeeded: list[dict] = []
+    confident: list[dict] = []
     for c in short:
-        verdict = await assist_guide.verify_step_success(
-            title=c["title"], task_prompt=c["prompt"], tool="shell", evidence=evidence,
-            done_criteria=c["done"], is_decision=is_decision_node(c["node_type"]),
-        )
-        if (verdict or {}).get("outcome") != "succeeded":
-            continue
-        if await _present_and_commit_step(
-                session_id=session_id, node_key=c["node_key"], evidence=evidence, db=db):
-            committed.append({"node_key": c["node_key"], "title": c["title"]})
-            logger.info("assist_evidence_matched_commit sid=%s node_key=%s (cursor=%s)",
-                        session_id, c["node_key"], exclude_node_key)
-    if not committed:
+        verdict = await _judge_step_evidence(
+            session_id=session_id, node_key=c["node_key"], evidence=evidence, row=c["row"], db=db)
+        if (verdict or {}).get("outcome") == "succeeded":
+            succeeded.append(c)
+            if _confident_success(verdict):
+                confident.append(c)
+    if len(succeeded) != 1 or len(confident) != 1:
+        if succeeded:
+            logger.info("assist_evidence_match_not_committed sid=%s succeeded=%s confident=%s (cursor=%s) — "
+                        "only a confident unique success commits",
+                        session_id, [c["node_key"] for c in succeeded],
+                        [c["node_key"] for c in confident], exclude_node_key)
         return None
-    return {"committed": committed, "considered": len(short)}
+    c = confident[0]
+    if not await _present_and_commit_step(
+            session_id=session_id, node_key=c["node_key"], evidence=evidence, db=db):
+        return None
+    logger.info("assist_evidence_matched_commit sid=%s node_key=%s (cursor=%s)",
+                session_id, c["node_key"], exclude_node_key)
+    return {"committed": [{"node_key": c["node_key"], "title": c["title"]}], "considered": len(short)}
 
 
 # §17.690 — a GATHER step's task asks the operator to PROVIDE several specific
@@ -3526,7 +3686,7 @@ async def submit_step(
               JOIN assist_sessions ss ON ss.id = s.session_id
              WHERE s.session_id = :sid AND s.node_key = :nk
                AND ss.status IN ('active', 'paused')
-             FOR UPDATE OF s
+             FOR UPDATE OF ss, s
         """),
         {"sid": session_id, "nk": node_key},
     )).mappings().first()
