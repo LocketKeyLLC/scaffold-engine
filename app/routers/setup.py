@@ -11,11 +11,12 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.authz import Principal, get_principal, require_admin
+from app.authz import Principal, assert_visible, get_principal, require_admin
 import logging
 
 from app.database import get_db
 from app.modules import engine_setup
+from app.utils.ids import is_uuid
 
 logger = logging.getLogger("scaffold")
 
@@ -31,7 +32,10 @@ async def list_setup_recipes(db: AsyncSession = Depends(get_db)) -> dict:
 
 
 @router.get("/setup/runner")
-async def runner_status(db: AsyncSession = Depends(get_db)) -> dict:
+async def runner_status(
+    db: AsyncSession = Depends(get_db),
+    principal: Principal = Depends(get_principal),
+) -> dict:
     """§17.1176 — is a local runner wired to the operator's machine?
 
     The audit of 2026-09-25 found the console asserting, in three places, that
@@ -43,6 +47,12 @@ async def runner_status(db: AsyncSession = Depends(get_db)) -> dict:
 
     Cheap and read-only: the registry row and the settings flags, no outbound
     connection (that is `POST /setup/runner/probe`'s job, which costs seconds).
+
+    §17.2129 — a non-admin key learns only WHETHER a runner is wired (the
+    assist view needs that); the runner's name, endpoint and write-allow list
+    describe the operator's machine and stay admin-only. Its ``writes`` read
+    disabled: POST /assist/{sid}/run is admin-only (§17.2124), so the console
+    must not offer a non-admin a Run button that would 403.
     """
     from app.config import settings
     from app.modules import assist_local_runner as _lr
@@ -60,12 +70,13 @@ async def runner_status(db: AsyncSession = Depends(get_db)) -> dict:
             writes = await _sw.write_policy(spec)
         except Exception as exc:
             logger.warning("runner_write_policy_failed err=%r", exc)
+    admin = principal.is_admin
     return {
         "connected": spec is not None and settings.mcp_tool_enabled,
-        "name": getattr(spec, "name", None),
-        "writes": ({"enabled": True, "allow": writes["allow"], "sudo": writes["sudo"]} if writes
-                   else {"enabled": False, "allow": [], "sudo": False}),
-        "endpoint": getattr(spec, "endpoint", None),
+        "name": getattr(spec, "name", None) if admin else None,
+        "writes": ({"enabled": True, "allow": writes["allow"], "sudo": writes["sudo"]}
+                   if writes and admin else {"enabled": False, "allow": [], "sudo": False}),
+        "endpoint": getattr(spec, "endpoint", None) if admin else None,
         # what it MAY do, so the console can say it rather than imply it
         "runs": "read-only shell commands, gated before they are sent" if spec else None,
         "auto_lookup": bool(spec is not None and settings.mcp_tool_enabled),
@@ -93,7 +104,11 @@ async def start_setup_recipe(
 
 
 @router.get("/setup/runner/write_prefixes")
-async def runner_write_prefixes(job_id: str | None = None, db: AsyncSession = Depends(get_db)) -> dict:
+async def runner_write_prefixes(
+    job_id: str | None = None,
+    db: AsyncSession = Depends(get_db),
+    principal: Principal = Depends(get_principal),
+) -> dict:
     """§17.1189 — the ``--write-allow`` prefixes a plan's remaining hands-on
     steps would need, read off the plan itself.
 
@@ -107,10 +122,18 @@ async def runner_write_prefixes(job_id: str | None = None, db: AsyncSession = De
     """
     from app.modules import engine_setup as _es
     from app.modules import supervised_runs as _sr
-    if not job_id:
+    if job_id:
+        # §17.2129 — a named job must be the caller's (404 like a missing one).
+        if not is_uuid(job_id):
+            raise HTTPException(status_code=422, detail="job_id must be a valid UUID")
+        await assert_visible(db, principal, job_id, detail=f"job not found: {job_id}")
+    else:
         # §17.1192 — the operator's open BUILD job, not merely the newest open
-        # one: a setup walkthrough is newer and has no plan.
-        job_id = await _es.open_plan_job(db)
+        # one: a setup walkthrough is newer and has no plan. §17.2129 — and
+        # for a non-admin key, the newest of ITS OWN jobs.
+        job_id = await _es.open_plan_job(
+            db, owner=None if principal.is_admin else principal.identity,
+        )
     if not job_id:
         return {"job_id": None, "prefixes": [], "detail": "no open job to read a plan from"}
     prefixes = await _sr.write_prefixes_for_job(db, job_id)

@@ -33,6 +33,7 @@ from app.authz import (
     assert_visible,
     get_principal,
     owner_filter,
+    require_admin_for,
 )
 from app.config import settings
 from app.database import async_session, get_db
@@ -365,6 +366,7 @@ async def ideate_confirm_endpoint(
     principal: Principal = Depends(get_principal),
 ):
     """Phase 2: User confirms -> research -> ingest -> compile -> present workflow."""
+    require_admin_for(principal, body.push_to_github, "push to GitHub")   # §17.2124
     # §17.810 — only the job's owner (or an admin) may advance it to Phase 2.
     await assert_visible(db, principal, body.job_id, detail=f"job not found: {body.job_id}")
     # §17.809 — if the job was started with --quick, layer the fast model map.
@@ -528,6 +530,7 @@ async def approve_job_endpoint(
         UUID(job_id)
     except (ValueError, TypeError):
         raise HTTPException(status_code=400, detail="Invalid job_id format")
+    require_admin_for(principal, body.push_to_github, "push to GitHub")   # §17.2124
     async with async_session() as _s:
         await assert_visible(_s, principal, job_id, detail=f"job not found: {job_id}")
     overrides = await resolve_job_overrides(job_id, body.model_overrides)

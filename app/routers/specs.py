@@ -96,6 +96,48 @@ router = APIRouter(
     dependencies=[Depends(_require_spec_visible)],
 )
 
+
+def _parent_job_visible(param: str, owner_sql: str, what: str):
+    """§17.2129 — the ``_require_spec_visible`` twin for the downstream stage
+    routers (topology selection → sizing → report). Each row derives its owner
+    from the spec's parent job; ``owner_sql`` (a code constant) walks that
+    chain for the ``param`` path id. Non-owner → the same 404 as missing."""
+    async def _dep(
+        request: Request,
+        db: AsyncSession = Depends(get_db),
+        principal: Principal = Depends(get_principal),
+    ) -> None:
+        if principal.is_admin:
+            return
+        rid = request.path_params.get(param)
+        if not rid:
+            return
+        try:
+            uuid.UUID(str(rid))
+        except (ValueError, AttributeError, TypeError):
+            return  # malformed id → the handler's own 422/404 path fires
+        await assert_visible_by_query(
+            db, principal, owner_sql, {"rid": str(rid)},
+            detail=f"{what} {rid} not found",
+        )
+    return _dep
+
+
+_SELECTION_OWNER_SQL = (
+    "SELECT j.owner FROM topology_selections ts JOIN specs s ON s.id = ts.spec_id "
+    "JOIN jobs j ON j.id = s.job_id WHERE ts.id = :rid"
+)
+_DEVICE_SIZING_OWNER_SQL = (
+    "SELECT j.owner FROM device_sizings d JOIN topology_selections ts "
+    "ON ts.id = d.topology_selection_id JOIN specs s ON s.id = ts.spec_id "
+    "JOIN jobs j ON j.id = s.job_id WHERE d.id = :rid"
+)
+_DIGITAL_SIZING_OWNER_SQL = (
+    "SELECT j.owner FROM digital_sizings d JOIN topology_selections ts "
+    "ON ts.id = d.topology_selection_id JOIN specs s ON s.id = ts.spec_id "
+    "JOIN jobs j ON j.id = s.job_id WHERE d.id = :rid"
+)
+
 # Source of truth for confirmed_by when the auth context is the
 # anonymous API key. Hoisted so the integration tests can assert
 # against it directly rather than re-deriving the string.
@@ -251,7 +293,11 @@ async def _fetch_created_at(db: AsyncSession, selection_id: uuid.UUID):
 # because the unit of work is a chosen (spec, topology_candidate)
 # pair, not a bare spec.
 
-sizing_router = APIRouter(tags=["Specs"], prefix="/topology-selections")
+sizing_router = APIRouter(
+    tags=["Specs"], prefix="/topology-selections",
+    dependencies=[Depends(_parent_job_visible(
+        "topology_selection_id", _SELECTION_OWNER_SQL, "topology selection"))],
+)
 
 
 async def _fetch_design_kind_for_selection(
@@ -525,7 +571,11 @@ async def _render_report(
     return _doc_to_report_read(doc)
 
 
-report_router = APIRouter(tags=["Specs"], prefix="/device-sizings")
+report_router = APIRouter(
+    tags=["Specs"], prefix="/device-sizings",
+    dependencies=[Depends(_parent_job_visible(
+        "sizing_id", _DEVICE_SIZING_OWNER_SQL, "sizing"))],
+)
 
 
 @report_router.get(
@@ -568,6 +618,8 @@ async def get_report(
 
 digital_report_router = APIRouter(
     tags=["Specs"], prefix="/digital-sizings",
+    dependencies=[Depends(_parent_job_visible(
+        "sizing_id", _DIGITAL_SIZING_OWNER_SQL, "sizing"))],
 )
 
 

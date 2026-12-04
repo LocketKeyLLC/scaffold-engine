@@ -96,14 +96,14 @@ def test_the_resolv_conf_resolvconf_emptied_is_written_back(tmp_path):
 
 def test_an_endpoint_that_does_not_resolve_stops_the_step_before_the_start(tmp_path):
     conf = tmp_path / "wg.conf"
-    conf.write_text("[Interface]\nAddress = 10.0.0.2/32\n\n[Peer]\nEndpoint = ch3.vpn.airdns.org:1637\n")
+    conf.write_text("[Interface]\nAddress = 10.0.0.2/32\n\n[Peer]\nEndpoint = wg3.vpn.tunnelco.test:1637\n")
     node = {**T7, "prompt_template": f"set up wg0 from {conf} in CT 109."}
     resolve = _inner(next(c for c in wu.block(node, REDRAFT)[0] if "getent hosts" in c))
     ok = subprocess.run(["sh", "-c", resolve], capture_output=True, text=True,
                         env=_bin(tmp_path, getent='echo "1.2.3.4 $2"'))
-    assert ok.returncode == 0 and "ENDPOINT RESOLVES: ch3.vpn.airdns.org" in ok.stdout, ok
+    assert ok.returncode == 0 and "ENDPOINT RESOLVES: wg3.vpn.tunnelco.test" in ok.stdout, ok
     no = subprocess.run(["sh", "-c", resolve], capture_output=True, text=True, env=_bin(tmp_path, getent="exit 2"))
-    assert no.returncode == 1 and "cannot resolve ch3.vpn.airdns.org" in no.stdout
+    assert no.returncode == 1 and "cannot resolve wg3.vpn.tunnelco.test" in no.stdout
     conf.write_text("[Peer]\nEndpoint = 185.1.2.3:1637\n")                    # an address needs no lookup
     lit = subprocess.run(["sh", "-c", resolve], capture_output=True, text=True, env=_bin(tmp_path, getent="exit 2"))
     assert lit.returncode == 0 and "185.1.2.3" in lit.stdout

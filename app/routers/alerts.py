@@ -14,13 +14,14 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.authz import require_admin
 from app.database import get_db
 from app.observability import alerts as _alerts
 
 router = APIRouter(tags=["Observability"])
 
 
-@router.get("/observability/alerts")
+@router.get("/observability/alerts", dependencies=[Depends(require_admin)])
 async def list_alerts_endpoint(
     kind: str | None = Query(None, description="Filter by alert kind (exact match)."),
     since_minutes: int | None = Query(
@@ -30,7 +31,10 @@ async def list_alerts_endpoint(
     limit: int = Query(100, ge=1, le=500, description="Max rows returned."),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
-    """Recent alerts. Sorted newest first. Fail-open (empty list) on DB error."""
+    """Recent alerts. Sorted newest first. Fail-open (empty list) on DB error.
+
+    §17.2121 — system alerts are an engine-wide (admin) view, like
+    /observability/errors; the SPA already shows this tab to admins only."""
     return await _alerts.list_recent(
         kind=kind, since_minutes=since_minutes, limit=limit, db=db,
     )
