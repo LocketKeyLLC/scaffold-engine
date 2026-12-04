@@ -430,7 +430,7 @@ async def resume_cancelled_job(
     result = await db.execute(
         text(
             "UPDATE jobs "
-            "SET status = 'executing', updated_at = NOW() "
+            "SET status = 'executing', error_summary = NULL, updated_at = NOW() "  # §17.2108
             "WHERE id = :job_id AND status = 'cancelled' "
             "RETURNING id"
         ),

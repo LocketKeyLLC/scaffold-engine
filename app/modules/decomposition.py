@@ -374,7 +374,9 @@ async def _rollup_umbrella(db: AsyncSession, umbrella_id: str) -> None:
     result = await db.execute(
         text("""
             UPDATE jobs SET status = :s,
-                compiled_output = COALESCE(:co, compiled_output)
+                compiled_output = COALESCE(:co, compiled_output),
+                -- §17.2108: only a failed finalize keeps an error_summary
+                error_summary = CASE WHEN :s = 'failed' THEN error_summary ELSE NULL END
             WHERE id = :u
               AND status IN ('aggregating', 'awaiting_assist')
               AND status <> :s

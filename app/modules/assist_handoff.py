@@ -171,7 +171,9 @@ async def handoff_step(
                     )).scalar()
                     if still == "active":
                         await db3.execute(
-                            text("UPDATE jobs SET status = 'assisted_executing', updated_at = NOW() "
+                            # §17.2108 — a live status carries no stale error_summary
+                            text("UPDATE jobs SET status = 'assisted_executing', error_summary = NULL, "
+                                 "updated_at = NOW() "
                                  "WHERE id = :jid AND status NOT IN ('completed', 'failed', 'cancelled')"),
                             {"jid": job_id},
                         )

@@ -258,12 +258,13 @@ async def start_assist_session(
     # _maybe_finalize_session (WHERE status IN assisted_*) can never mark it
     # 'completed'. §17.682 — assisted_paused too, so reconnecting a paused job
     # resumes it (mirrors resume_session's job flip). completed_at is cleared
-    # (harmless no-op for the non-terminal start paths).
+    # (harmless no-op for the non-terminal start paths). §17.2108 — the failure
+    # that blocked/failed the job is over once assist takes it: error_summary goes.
     await db.execute(
         text("""
             UPDATE jobs
                SET status = 'assisted_executing', completed_at = NULL,
-                   updated_at = NOW()
+                   error_summary = NULL, updated_at = NOW()
              WHERE id = :id
                AND status IN ('planning', 'executing', 'blocked', 'failed',
                               'completed', 'cancelled', 'awaiting_assist',
@@ -750,7 +751,8 @@ async def get_next_step(*, session_id: str, db) -> Optional[dict]:
         {"sid": session_id, "nk": node_key},
     )
     await db.execute(
-        text("UPDATE jobs SET status = 'assisted_running', updated_at = NOW() "
+        # §17.2108 — a live status carries no stale error_summary
+        text("UPDATE jobs SET status = 'assisted_running', error_summary = NULL, updated_at = NOW() "
              "WHERE id = :jid AND status = 'assisted_executing'"),
         {"jid": job_id},
     )
@@ -4023,7 +4025,8 @@ async def _maybe_finalize_session(*, session_id: str, db) -> None:
         await db.execute(
             text("""
                 UPDATE jobs
-                   SET status = 'completed', completed_at = NOW(), updated_at = NOW()
+                   SET status = 'completed', completed_at = NOW(), updated_at = NOW(),
+                       error_summary = NULL  -- §17.2108: a completed job carries no stale failure
                  WHERE id = :jid
                    AND status IN ('assisted_executing', 'assisted_running', 'assisted_paused')
             """),
@@ -4139,7 +4142,8 @@ async def pause_session(*, session_id: str, db) -> dict:
     if not sess:
         raise ValueError(f"session not active: {session_id}")
     await db.execute(
-        text("UPDATE jobs SET status = 'assisted_paused', updated_at = NOW() "
+        # §17.2108 — a live status carries no stale error_summary
+        text("UPDATE jobs SET status = 'assisted_paused', error_summary = NULL, updated_at = NOW() "
              "WHERE id = :jid AND status IN ('assisted_executing', 'assisted_running')"),
         {"jid": sess["job_id"]},
     )
@@ -4160,7 +4164,8 @@ async def resume_session(*, session_id: str, db) -> dict:
     if not sess:
         raise ValueError(f"session not paused: {session_id}")
     await db.execute(
-        text("UPDATE jobs SET status = 'assisted_executing', updated_at = NOW() "
+        # §17.2108 — a live status carries no stale error_summary
+        text("UPDATE jobs SET status = 'assisted_executing', error_summary = NULL, updated_at = NOW() "
              "WHERE id = :jid AND status = 'assisted_paused'"),
         {"jid": sess["job_id"]},
     )

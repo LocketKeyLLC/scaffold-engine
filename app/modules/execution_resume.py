@@ -183,6 +183,7 @@ async def resume_orphaned_executions(*, spawn: bool = True) -> dict[str, Any]:
             claimed = (await db.execute(text(f"""
                 UPDATE jobs
                    SET status = 'executing',
+                       error_summary = NULL,  -- §17.2108
                        resume_attempts = :attempts,
                        resume_done_marker = :marker,
                        updated_at = NOW()
