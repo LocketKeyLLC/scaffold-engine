@@ -113,16 +113,30 @@ def _find_13f_hr_rows(payload: Any) -> list[dict[str, Any]]:
     return rows
 
 
+def _archive_cik(cik: str | int) -> str:
+    """§17.2167 — the CIK as EDGAR's Archives paths spell it: no leading zeros (``0001067983`` -> ``1067983``).
+
+    The submissions API wants the 10-digit zero-padded CIK and the lab's filer list holds it that way; the Archives
+    URLs reused it, SEC answered 301 to the padded path, the lab's client does not follow redirects, and the 13F part
+    failed every week -- 0 rows ever."""
+    return str(int(str(cik).strip()))
+
+
+def _submissions_cik(cik: str | int) -> str:
+    """The CIK as the submissions API spells it: 10 digits, zero-padded."""
+    return _archive_cik(cik).zfill(10)
+
+
 def _build_archive_url(cik: str, accession: str, document: str) -> str:
     """Build the per-filing archive URL for a document."""
     accession_no_dashes = accession.replace("-", "")
-    return f"{ARCHIVES_BASE}/{cik}/{accession_no_dashes}/{document}"
+    return f"{ARCHIVES_BASE}/{_archive_cik(cik)}/{accession_no_dashes}/{document}"
 
 
 def _build_index_url(cik: str, accession: str) -> str:
     """Build the URL of a filing's index.json."""
     accession_no_dashes = accession.replace("-", "")
-    return INDEX_URL_TEMPLATE.format(cik=cik, accession=accession_no_dashes)
+    return INDEX_URL_TEMPLATE.format(cik=_archive_cik(cik), accession=accession_no_dashes)
 
 
 def _document_basename(name: str) -> str:
@@ -191,7 +205,7 @@ async def _fetch_submissions(
     cik: str, client: Any, headers: dict[str, str]
 ) -> dict[str, Any]:
     """Fetch the base submissions JSON for a CIK."""
-    url = SUBMISSIONS_URL_TEMPLATE.format(cik)
+    url = SUBMISSIONS_URL_TEMPLATE.format(_submissions_cik(cik))
     response = await _rate_limited_request(client, url, headers=headers)
     data = response.json()
     if not isinstance(data, dict):

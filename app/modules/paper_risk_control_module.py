@@ -19,7 +19,7 @@ import logging
 from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
 from decimal import Decimal
-from typing import Iterable
+from typing import Any, Iterable, Mapping, Optional
 
 logger = logging.getLogger("scaffold")
 
@@ -363,6 +363,114 @@ def evaluate_proposal(
     return RiskDecision(True)
 
 
+@dataclass(frozen=True)
+class ScreenedProposal:
+    """§17.2164 — one proposal with the risk verdict it got and the figures the verdict read."""
+
+    proposal: dict[str, Any]
+    decision: RiskDecision
+    metrics: dict[str, Any]
+
+
+def _decimal(value: Any) -> Optional[Decimal]:
+    if value is None or value == "":
+        return None
+    try:
+        return Decimal(str(value))
+    except Exception:  # noqa: BLE001 - an unreadable figure is a rejection, never a crash
+        return None
+
+
+def screen_proposals(
+    proposals: Iterable[dict[str, Any]],
+    *,
+    equity: Decimal,
+    day_start_equity: Decimal,
+    orders_today: int,
+    positions: Optional[Mapping[str, Decimal]] = None,
+    position_values: Optional[Mapping[str, Decimal]] = None,
+    max_per_batch: Optional[int] = None,
+    prices: Optional[Mapping[str, Decimal]] = None,
+) -> list[ScreenedProposal]:
+    """§17.2164 — every proposal of a batch through `evaluate_proposal`, in order, with the account as it is.
+
+    Live (2026-12-04 audit): the daily batch wrote ``passed=True`` "Passed deterministic risk controls" for every
+    proposal without calling any check -- GME (off the allow-list) and a sell with the day's order limit already
+    used were recorded as passed -- and the approval path called `evaluate_proposal` with a keyword it does not take.
+    Here, the one place both paths screen through:
+
+    - ``equity`` is the account's live equity (the daily-loss check compares it to ``day_start_equity``);
+    - ``positions`` (ticker -> shares held) and ``position_values`` (ticker -> market value) are the account's;
+    - the order count runs: each allowed proposal counts against the next, and ``max_per_batch`` caps the batch;
+    - a sell needs shares to sell (no shorting) and may not sell more than is held; it adds nothing to the
+      position, so the 5% size check reads it as 0 notional;
+    - ``prices`` (ticker -> last trade price) sizes the order: a market order costs shares x the market price,
+      whatever limit price the proposal carries; a market order with no price is rejected, a limit order is sized
+      at the higher of its limit and the market price;
+    - a proposal without a positive quantity cannot be sized and is rejected.
+
+    Returns one `ScreenedProposal` per input, allowed or rejected with the reason.
+    """
+    equity = Decimal(str(equity))
+    day_start_equity = Decimal(str(day_start_equity))
+    held = {str(k).upper(): Decimal(str(v)) for k, v in (positions or {}).items()}
+    values = {str(k).upper(): Decimal(str(v)) for k, v in (position_values or {}).items()}
+    market = {str(k).upper(): Decimal(str(v)) for k, v in (prices or {}).items()}
+    running = int(orders_today)
+    allowed_in_batch = 0
+    out: list[ScreenedProposal] = []
+    for proposal in proposals:
+        ticker = _clean_symbol(str(proposal.get("ticker") or proposal.get("symbol") or ""))
+        side = str(proposal.get("side") or "").lower()
+        quantity = _decimal(proposal.get("quantity"))
+        limit_price = _decimal(proposal.get("limit_price"))
+        order_type = str(proposal.get("order_type") or "market").lower()
+        if limit_price is not None and limit_price <= 0:
+            limit_price = None
+        known = [p for p in ((limit_price if order_type == "limit" else None), market.get(ticker)) if p is not None]
+        price = max(known) if known else None
+        current_value = values.get(ticker, Decimal("0"))
+        metrics: dict[str, Any] = {
+            "equity": str(equity), "day_start_equity": str(day_start_equity), "orders_today": running,
+            "current_position_notional": str(current_value), "held_quantity": str(held.get(ticker, Decimal("0"))),
+        }
+        shares = quantity if quantity is not None else Decimal("0")
+        value = shares * price if price is not None else Decimal("0")   # the order's cost at the market
+        decision: RiskDecision = check_allow_list(ticker)
+        if not decision.allowed:
+            pass
+        elif side not in ("buy", "sell"):
+            decision = RiskDecision(False, f"unknown side {side!r}")
+        elif quantity is None or quantity <= 0:
+            decision = RiskDecision(False, "no positive quantity to size the order")
+        elif price is None:
+            decision = RiskDecision(False, f"no market price for {ticker} to size the {order_type} order")
+        elif side == "sell" and held.get(ticker, Decimal("0")) <= 0:
+            decision = RiskDecision(False, f"no {ticker} position to sell (shorting is not allowed)")
+        elif side == "sell" and quantity > held[ticker]:
+            decision = RiskDecision(False, f"sell of {quantity} exceeds the {held[ticker]} {ticker} shares held")
+        elif max_per_batch is not None and allowed_in_batch >= max_per_batch:
+            decision = RiskDecision(False, f"batch limit reached ({allowed_in_batch}/{max_per_batch} proposals)")
+        else:
+            notional = value if side == "buy" else Decimal("0")
+            metrics["proposed_notional"] = str(notional)
+            metrics["price"] = str(price)
+            decision = evaluate_proposal(
+                ticker=ticker, equity=equity, day_start_equity=day_start_equity, orders_today=running,
+                proposed_notional=notional, current_position_notional=current_value)
+        if decision.allowed:
+            running += 1
+            allowed_in_batch += 1
+            if side == "buy":
+                values[ticker] = current_value + value
+                held[ticker] = held.get(ticker, Decimal("0")) + shares
+            else:
+                held[ticker] = held[ticker] - shares
+                values[ticker] = max(Decimal("0"), current_value - value)
+        out.append(ScreenedProposal(proposal=proposal, decision=decision, metrics=metrics))
+    return out
+
+
 __all__ = [
     "ALLOW_LIST",
     "FORBIDDEN_SYMBOL_PATTERNS",
@@ -371,10 +479,12 @@ __all__ = [
     "MAX_POSITION_PCT",
     "RiskDecision",
     "RiskState",
+    "ScreenedProposal",
     "check_allow_list",
     "check_daily_loss",
     "check_order_count",
     "check_position_size",
     "evaluate_proposal",
+    "screen_proposals",
     "trigger_kill_switch",
 ]

@@ -75,6 +75,7 @@ async def test_generate_signals_returns_contract_fields_with_signal_id():
         "direction",
         "rationale",
         "published_ts",
+        "published_at",
         "signal_id",
     }
     assert signal["signal_id"] is not None
