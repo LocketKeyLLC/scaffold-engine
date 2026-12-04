@@ -341,7 +341,7 @@ async def test_a_zombie_run_is_closed_not_obeyed():
 async def test_the_migration_closes_duplicates_before_the_unique_index():
     import pathlib
     src = (pathlib.Path(__file__).resolve().parents[1] / "alembic" / "versions"
-           / "0011_one_running_turn_per_session.py").read_text()
+           / "0011_one_running_turn.py").read_text()
     assert src.index("UPDATE assist_turn_runs") < src.index("CREATE UNIQUE INDEX")
     assert "ON assist_turn_runs (session_id) WHERE status = 'running'" in src
 

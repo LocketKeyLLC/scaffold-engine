@@ -1,6 +1,6 @@
 """assist_turn_runs: at most ONE running turn per session (§17.2145)
 
-Revision ID: 0011_one_running_turn_per_session
+Revision ID: 0011_one_running_turn
 Revises: 0010_paper_audit_trail
 Create Date: 2026-12-04
 
@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from alembic import op
 
-revision = "0011_one_running_turn_per_session"
+revision = "0011_one_running_turn"
 down_revision = "0010_paper_audit_trail"
 branch_labels = None
 depends_on = None
