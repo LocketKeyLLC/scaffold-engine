@@ -558,6 +558,13 @@ async def lifespan(app: FastAPI):
         await reread_secret_waits_on_startup()
     except Exception as exc:
         logger.warning("secret_wait_startup_hook_failed: err=%s", exc)
+    # §17.2107 — a weekly strategy question opened before §17.2080 on a backtest that never ran ("loses money" with no
+    # figure) is withdrawn by the engine while the Alpaca keys are still missing; the block on them is the state.
+    try:
+        from app.modules.paper_lab_schedule import withdraw_false_premise_questions_on_startup
+        await withdraw_false_premise_questions_on_startup()
+    except Exception as exc:
+        logger.warning("paper_strategy_withdraw_startup_hook_failed: err=%s", exc)
 
     # §17.135 — Embedder-identity drift detection. Must run AFTER the
     # migration runner (we need the cache_metadata table) but BEFORE any

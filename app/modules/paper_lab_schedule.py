@@ -33,9 +33,16 @@ import httpx
 from sqlalchemy import text
 
 from app.database import async_session
+from app.modules.decision_pause import WITHDRAWN_KEEP, WITHDRAWN_KEY
+from app.modules.job_state import TERMINAL_JOB_STATUSES, sql_status_list, transition
 from app.modules.operator_ask import answer_handler, answer_of, decision, open_decision_job
 from app.modules.paper_13f_holdings_ingestion import ingest_13f_holdings
-from app.modules.paper_alpaca_paper_client import AlpacaPaperClient, AlpacaSecretsMissingError
+from app.modules.paper_alpaca_paper_client import (
+    ALPACA_API_KEY_SECRET_NAME,
+    ALPACA_SECRET_KEY_SECRET_NAME,
+    AlpacaPaperClient,
+    AlpacaSecretsMissingError,
+)
 from app.modules.paper_congressional_trade_ingestion import fetch_disclosures
 from app.modules.paper_daily_signal_proposal_batch import run_daily_batch
 from app.modules.paper_day_start_equity_recording import record_day_start_equity
@@ -54,7 +61,7 @@ from app.modules.paper_weekly_strategy_re_evaluation import (
     SECRETS_MISSING,
     re_evaluate_strategy,
 )
-from app.modules.runner_secrets import values_for
+from app.modules.runner_secrets import stored_names, values_for
 
 logger = logging.getLogger("scaffold")
 
@@ -87,6 +94,9 @@ STRATEGY_HANDLER = f"{SCHEDULE_MODULE}:handle_strategy_answer"
 #: `system_flags` (durable, like the engine's other one-row flags), set by the weekly run and cleared by the first
 #: weekly run whose backtest gets past the keys.
 STRATEGY_BLOCKED_FLAG = "paper_strategy_blocked_on_keys"
+#: §17.2107 — where the engine writes down that it withdrew a strategy question asked on a backtest that never ran
+STRATEGY_WITHDRAWN_MARK = "strategy_question_withdrawn"
+ALPACA_KEYS = [ALPACA_API_KEY_SECRET_NAME, ALPACA_SECRET_KEY_SECRET_NAME]
 
 OK, UNAVAILABLE, FAILED = "ok", "unavailable", "failed"
 
@@ -235,8 +245,11 @@ async def run_eod_snapshot() -> dict[str, Any]:
 # ── the strategy pause: a losing backtest pauses and asks ─────────────────────────────────────────────────────────
 
 async def _latest_strategy_question(db: Any) -> Optional[str]:
+    """The newest strategy question the operator was asked. §17.2107: one the engine withdrew (asked on a backtest
+    that never ran) is not one -- the answer before it stands, as if it had never been asked."""
     row = (await db.execute(text(
-        "SELECT id FROM jobs WHERE metadata->>'on_answer' = :h ORDER BY created_at DESC LIMIT 1"),
+        "SELECT id FROM jobs WHERE metadata->>'on_answer' = :h "
+        f"AND metadata->'{STRATEGY_WITHDRAWN_MARK}' IS NULL ORDER BY created_at DESC LIMIT 1"),
         {"h": STRATEGY_HANDLER})).first()
     return str(row[0]) if row else None
 
@@ -363,6 +376,119 @@ async def _ask(db: Any, verdict: dict[str, Any], cause: str) -> str:
         owner="operator", on_answer=STRATEGY_HANDLER)
 
 
+# ── §17.2107 a question asked on a backtest that never ran is withdrawn, not left for the operator ────────────────
+
+#: the causes under which no backtest produced a figure (§17.2080); LOSING is here only when it carries no figure
+_NO_FIGURE_CAUSES = frozenset({BACKTEST_FAILED, NO_METRICS, SECRETS_MISSING, LOSING})
+
+
+def premise_never_ran(question: str, payload: dict[str, Any]) -> bool:
+    """§17.2107 — True when a strategy question's own payload shows its backtest never produced a figure, so it
+    judged nothing: no figure and no cause (asked by code older than §17.2080, which worded every paused verdict
+    "loses money"), or no figure under a no-figure cause yet worded "loses money". A real figure, or an honest
+    no-figure question (§17.2080's "could not run" / "no return figure"), is a question about a fact: kept."""
+    if payload.get("total_return") is not None:
+        return False
+    cause = payload.get("cause")
+    if not cause:
+        return True
+    return str(cause) in _NO_FIGURE_CAUSES and "loses money" in (question or "")
+
+
+def _jsonish(value: Any) -> Any:
+    return json.loads(value) if isinstance(value, str) else value
+
+
+async def withdraw_false_premise_questions(db: Any, superseded_by: str) -> list[str]:
+    """§17.2107 — withdraw every OPEN strategy question whose backtest never ran (`premise_never_ran`).
+
+    Live (server job d5c2fe09, 2026-11-28 12:00 UTC, before §17.2080 deployed): "The weekly backtest loses money:
+    resume trading or keep the strategy paused?" asked when the Alpaca keys were not stored and no backtest ran.
+    §17.2080 stops new ones, but on its code a weekly run with the keys still missing records the block and returns
+    the old question as `open` -- it stayed open forever, and while open "the daily batch proposes nothing" for a
+    reason that was never true. The engine closes it, not the operator, and invents no answer: the question node is
+    `skipped` (`answer_of` -> choice None, never "Keep paused"), the job `cancelled` with the reason in its
+    `error_summary`, the frame cleared into `metadata.decisions_withdrawn` (a late decide is refused with it) and
+    `metadata.strategy_question_withdrawn` (`_latest_strategy_question` then skips it). Idempotent: a withdrawn
+    question is no longer open. One INFO line per job. Returns the withdrawn job ids; commits each."""
+    rows = (await db.execute(text(
+        "SELECT j.id, n.title, n.tool_config, j.metadata->'awaiting_decision' AS asked, "
+        f"       j.metadata->'{WITHDRAWN_KEY}' AS gone "
+        "FROM jobs j JOIN dag_nodes n ON n.job_id = j.id AND n.node_key = :k "
+        f"WHERE j.metadata->>'on_answer' = :h AND j.status NOT IN ({sql_status_list(TERMINAL_JOB_STATUSES)}) "
+        "AND n.status NOT IN ('done', 'skipped') ORDER BY j.created_at"),
+        {"k": STRATEGY_DECISION_KEY, "h": STRATEGY_HANDLER})).mappings().all()
+    withdrawn: list[str] = []
+    for r in rows:
+        cfg = _jsonish(r["tool_config"]) or {}
+        question = str(r["title"] or "")
+        if not premise_never_ran(question, dict(cfg.get("payload") or {})):
+            continue
+        job_id = str(r["id"])
+        now = datetime.now(timezone.utc).isoformat()
+        reason = (f"asked before §17.2080 on a backtest that never ran (no return figure), so it judged nothing; "
+                  f"superseded by {superseded_by}")
+        moved = (await db.execute(text(
+            "UPDATE dag_nodes SET status = 'skipped', output_text = :o "
+            "WHERE job_id = :j AND node_key = :k AND status NOT IN ('done', 'skipped') RETURNING id"),
+            {"o": f"Withdrawn by the engine (§17.2107): {reason}", "j": job_id, "k": STRATEGY_DECISION_KEY})).first()
+        prior = await transition(db, job_id, to="cancelled", set_columns={"error_summary": f"Withdrawn: {reason}"},
+                                 reason="strategy_question_withdrawn:premise_never_ran") if moved else None
+        if prior is None:                   # answered or closed meanwhile: it is the operator's, untouched
+            await db.rollback()
+            continue
+        asked = _jsonish(r["asked"]) or {}
+        gone = _jsonish(r["gone"]) or []
+        rec = {"node_key": STRATEGY_DECISION_KEY, "frame_id": str(asked.get("frame_id") or ""),
+               "title": question, "asked_at": asked.get("asked_at"), "why": "premise_never_ran", "at": now,
+               "reason": reason}
+        kept = [g for g in (gone if isinstance(gone, list) else []) if isinstance(g, dict)][-(WITHDRAWN_KEEP - 1):]
+        await db.execute(text(
+            "UPDATE jobs SET metadata = (COALESCE(metadata, '{}'::jsonb) - 'awaiting_decision') "
+            "|| CAST(:patch AS jsonb) WHERE id = :j"),
+            {"j": job_id, "patch": json.dumps({WITHDRAWN_KEY: [*kept, rec], STRATEGY_WITHDRAWN_MARK: {
+                "reason": reason, "superseded_by": superseded_by, "at": now, "was": prior}})})
+        await db.commit()
+        withdrawn.append(job_id)
+        logger.info('event="paper_strategy_question_withdrawn" job=%s was=%s: %s', job_id, prior, reason)
+    return withdrawn
+
+
+async def withdraw_false_premise_questions_on_startup() -> list[str]:
+    """§17.2107 — at boot (where a question opened by older code meets the code that reads it): when the Alpaca keys
+    are still not stored, the lab's current state is the block on them -- recorded first (trading stays paused, now
+    for the true reason), then every open question asked on a backtest that never ran is withdrawn. With the keys
+    stored the current state is not known until a backtest runs: the question stays (paused) and the next weekly
+    run settles it on its real verdict (`settle_strategy`). Names only -- no secret value is read; fail-soft."""
+    try:
+        async with async_session() as db:
+            stored = await stored_names(db, ALPACA_KEYS)
+            missing = [k for k in ALPACA_KEYS if k not in stored]
+            if not missing:
+                return []
+            pending = (await db.execute(text(
+                "SELECT 1 FROM jobs WHERE metadata->>'on_answer' = :h "
+                f"AND status NOT IN ({sql_status_list(TERMINAL_JOB_STATUSES)}) LIMIT 1"),
+                {"h": STRATEGY_HANDLER})).first()
+            if pending is None:
+                return []
+            await _block_on_keys(db, {"missing_secrets": missing})
+            return await withdraw_false_premise_questions(
+                db, f"the lab's state at boot: blocked on the Alpaca keys {', '.join(missing)} not stored "
+                    "(no backtest can run; trading stays paused until they are)")
+    except Exception as exc:                                  # noqa: BLE001 — boot never stops on it
+        logger.error('event="paper_strategy_withdraw_startup_failed" err=%r', exc)
+        return []
+
+
+def _superseded_by(verdict: dict[str, Any], cause: str) -> str:
+    if cause == SECRETS_MISSING:
+        names = ", ".join(str(n) for n in verdict.get("missing_secrets") or []) or "the Alpaca keys"
+        return (f"the weekly run of {datetime.now(timezone.utc).date().isoformat()}: blocked on {names} not stored "
+                "(no backtest can run; trading stays paused until they are)")
+    return f"the weekly backtest over {_window(verdict)} (cause: {cause})"
+
+
 async def settle_strategy(verdict: dict[str, Any], db: Optional[Any] = None) -> dict[str, Any]:
     """Act on a weekly verdict. A losing backtest while trading pauses and asks, with the figure; a backtest that
     could not run (or returned no figure) while trading pauses and asks about THAT, never as a judgement; a winning
@@ -373,9 +499,11 @@ async def settle_strategy(verdict: dict[str, Any], db: Optional[Any] = None) -> 
         async with async_session() as own:
             return await settle_strategy(verdict, own)
     cause = _cause(verdict)
+    blocked = await _block_on_keys(db, verdict) if cause == SECRETS_MISSING else None
+    # §17.2107 — an open question asked on a backtest that never ran is withdrawn first; this verdict decides afresh
+    await withdraw_false_premise_questions(db, _superseded_by(verdict, cause))
     job_id = await _latest_strategy_question(db)
-    if cause == SECRETS_MISSING:
-        blocked = await _block_on_keys(db, verdict)
+    if blocked is not None:
         return {"asked": None, "blocked": blocked.get("missing") or [],
                 **({"open": job_id} if job_id and await answer_of(db, job_id, STRATEGY_DECISION_KEY) is None
                    else {})}
@@ -438,4 +566,6 @@ __all__ = [
     "run_weekly",
     "settle_strategy",
     "strategy_pause",
+    "withdraw_false_premise_questions",
+    "withdraw_false_premise_questions_on_startup",
 ]
