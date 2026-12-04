@@ -119,8 +119,10 @@ async def _post_webhook(record: dict[str, Any], alert_id: str | None) -> None:
         body["id"] = alert_id
     try:
         try:
-            from app.utils.http_clients import get_generic_http_client
-            client = get_generic_http_client()
+            # §17.2152 — the webhook client, not the outbound-guarded generic
+            # one: the receiver is operator-configured and often on the LAN.
+            from app.utils.http_clients import get_webhook_http_client
+            client = get_webhook_http_client()
             resp = await client.post(
                 settings.alert_webhook_url,
                 json=body,

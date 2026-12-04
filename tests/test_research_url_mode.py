@@ -76,13 +76,17 @@ class TestIsUrl:
 # _robots_allowed — fail-open on missing/errored robots.txt
 # ---------------------------------------------------------------------------
 
+def _robots_client(status: int, text: str):
+    """§17.2152 — robots.txt is fetched through safe_fetch.bounded_fetch (streamed)."""
+    import httpx
+    return httpx.AsyncClient(transport=httpx.MockTransport(
+        lambda req: httpx.Response(status, content=text.encode())))
+
+
 class TestRobotsAllowed:
     @pytest.mark.asyncio
     async def test_allowed_when_robots_404(self):
-        mock_resp = MagicMock(status_code=404, text="")
-        mock_client = MagicMock()
-        mock_client.get = AsyncMock(return_value=mock_resp)
-        with patch.object(ra, "get_generic_http_client", return_value=mock_client):
+        with patch.object(ra, "get_generic_http_client", return_value=_robots_client(404, "")):
             assert await ra._robots_allowed("https://example.com/page") is True
 
     @pytest.mark.asyncio
@@ -93,20 +97,14 @@ class TestRobotsAllowed:
     @pytest.mark.asyncio
     async def test_disallowed_by_robots(self):
         robots_txt = "User-agent: *\nDisallow: /private/"
-        mock_resp = MagicMock(status_code=200, text=robots_txt)
-        mock_client = MagicMock()
-        mock_client.get = AsyncMock(return_value=mock_resp)
-        with patch.object(ra, "get_generic_http_client", return_value=mock_client):
+        with patch.object(ra, "get_generic_http_client", return_value=_robots_client(200, robots_txt)):
             allowed = await ra._robots_allowed("https://example.com/private/secret")
             assert allowed is False
 
     @pytest.mark.asyncio
     async def test_allowed_by_robots(self):
         robots_txt = "User-agent: *\nDisallow: /private/"
-        mock_resp = MagicMock(status_code=200, text=robots_txt)
-        mock_client = MagicMock()
-        mock_client.get = AsyncMock(return_value=mock_resp)
-        with patch.object(ra, "get_generic_http_client", return_value=mock_client):
+        with patch.object(ra, "get_generic_http_client", return_value=_robots_client(200, robots_txt)):
             allowed = await ra._robots_allowed("https://example.com/public/page")
             assert allowed is True
 

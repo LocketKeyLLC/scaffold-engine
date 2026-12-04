@@ -95,6 +95,15 @@ class TestIpRangeRejection:
         ("fc00::1", "ula_v6"),
         ("224.0.0.1", "multicast_v4"),
         ("0.0.0.0", "unspecified_v4"),
+        # §17.2152 — not private, but not public either (is_global False):
+        ("100.84.253.90", "tailscale_cgnat"),     # the Proxmox host's tailnet address
+        ("100.64.0.1", "cgnat_base"),
+        ("198.18.0.1", "benchmarking"),
+        ("64:ff9b::a00:1", "nat64_of_10_0_0_1"),  # is_global True — embedded v4 is checked
+        ("64:ff9b::7f00:1", "nat64_of_loopback"),
+        ("::ffff:10.0.0.1", "ipv4_mapped_private"),
+        ("2002:a00:1::1", "sixtofour_of_10_0_0_1"),
+        ("ff02::1", "multicast_v6"),
     ])
     def test_rejects_resolved_to_private_ip(self, ip, name):
         with patch(
@@ -117,6 +126,7 @@ class TestPublicHosts:
         "1.1.1.1",        # public IPv4
         "208.80.154.224", # Wikipedia load balancer (approx)
         "2606:4700:4700::1111",  # Cloudflare public IPv6
+        "64:ff9b::808:808",      # §17.2152 — NAT64 of a PUBLIC v4 stays allowed (DNS64 networks)
     ])
     def test_accepts_public_ip(self, ip):
         with patch(
@@ -165,3 +175,19 @@ class TestOptOut:
             ok, reason = _is_public_host("file:///etc/passwd")
         assert ok is False
         assert "non_http_scheme" in reason
+
+
+class TestAnyNonPublicAddressRefuses:
+    def test_one_private_address_among_public_ones_refuses(self):
+        """§17.2152 — every resolved address must be public (multi-element answer)."""
+        infos = _fake_getaddrinfo("8.8.8.8") + _fake_getaddrinfo("100.84.253.90") + _fake_getaddrinfo("1.1.1.1")
+        with patch("app.utils.net_guard.socket.getaddrinfo", return_value=infos):
+            ok, reason = _is_public_host("http://mixed.example.com/")
+        assert ok is False and "100.84.253.90" in reason
+
+    def test_resolve_public_ips_returns_every_checked_address(self):
+        from app.utils.net_guard import resolve_public_ips
+        infos = _fake_getaddrinfo("8.8.8.8") + _fake_getaddrinfo("1.1.1.1") + _fake_getaddrinfo("8.8.8.8")
+        with patch("app.utils.net_guard.socket.getaddrinfo", return_value=infos):
+            ips, reason = resolve_public_ips("multi.example.com")
+        assert ips == ["8.8.8.8", "1.1.1.1"] and reason == "public_host"

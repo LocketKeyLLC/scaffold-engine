@@ -10,7 +10,7 @@ from typing import Any, Literal
 
 import httpx
 import yaml
-from openapi_spec_validator import validate as _osv_validate
+from jsonschema_path import SchemaPath
 from openapi_spec_validator import (
     OpenAPIV2SpecValidator,
     OpenAPIV30SpecValidator,
@@ -64,49 +64,114 @@ async def _fetch_spec(url: str) -> dict[str, Any]:
     they would surface as ``OpenAPIParseError`` after failing both JSON and
     YAML parsing. If such encodings become relevant, add a dedicated decoder
     branch before the JSON/YAML attempts (#152).
+
+    §17.812 (audit C1) — SSRF guard on the spec URL.
+    §17.2150 — through ``safe_fetch.bounded_fetch`` (each redirect hop checked
+    before it is requested, ``openapi_max_spec_bytes`` streamed cap, total
+    deadline — ``client.get`` buffered any size), and parsed OFF the event loop
+    with the expanded-size bound (``_parse_spec_text``).
     """
     # #76 — use shared pooled client (was ephemeral AsyncClient per call)
     from app.utils.http_clients import get_generic_http_client
-
-    # §17.812 (audit C1) — SSRF guard. The /research openapi: path fetched the
-    # spec URL directly, bypassing the _is_public_host choke point that guards
-    # every /research url: fetch — so an authenticated caller (incl. a non-admin
-    # scoped key under MULTI_USER_ENABLED) could reach cloud-metadata / internal
-    # Docker-network services. Validate the host here, off the event loop (the
-    # guard does a blocking getaddrinfo), same as _fetch_url_bounded.
-    from app.utils.net_guard import _is_public_host
-    ok, reason = await asyncio.to_thread(_is_public_host, url)
-    if not ok:
-        raise OpenAPIFetchError(f"Refused to fetch {url}: SSRF guard ({reason})")
+    from app.utils.safe_fetch import FetchRefused, bounded_fetch
 
     try:
         client = get_generic_http_client()
-        r = await client.get(url, timeout=float(settings.openapi_timeout))
-        r.raise_for_status()
-        # §17.812 — re-validate the FINAL URL: the generic client follows 3xx,
-        # so a public URL can redirect to a private IP without this re-check.
-        final_url = str(r.url)
-        if final_url != url:
-            ok2, reason2 = await asyncio.to_thread(_is_public_host, final_url)
-            if not ok2:
-                raise OpenAPIFetchError(
-                    f"Refused after redirect {url} -> {final_url}: "
-                    f"SSRF guard ({reason2})"
-                )
-        text = r.text
+        r = await bounded_fetch(
+            client, url, max_bytes=settings.openapi_max_spec_bytes,
+            timeout=float(settings.openapi_timeout),
+        )
+    except FetchRefused as e:
+        if e.reason == "ssrf_rejected":
+            raise OpenAPIFetchError(f"Refused to fetch {url}: SSRF guard ({e.detail})") from e
+        if e.reason == "ssrf_redirect_rejected":
+            raise OpenAPIFetchError(
+                f"Refused after redirect from {url}: SSRF guard ({e.detail})") from e
+        raise OpenAPIFetchError(f"Failed to fetch {url}: {e}") from e
     except httpx.HTTPError as e:
         raise OpenAPIFetchError(f"Failed to fetch {url}: {e}") from e
+    if not 200 <= r.status < 300:
+        raise OpenAPIFetchError(f"Failed to fetch {url}: HTTP {r.status}")
+    return await asyncio.to_thread(_parse_spec_text, r.text())
 
-    # Try JSON first (faster); fall back to YAML
+
+def _parse_spec_text(text: str) -> Any:
+    """JSON first (faster), YAML second; then refuse a tree whose expanded size
+    (aliases + internal $refs inlined) exceeds ``openapi_max_spec_nodes``.
+    Blocking — the caller runs it in a thread."""
     try:
-        return json.loads(text)
+        spec = json.loads(text)
     except json.JSONDecodeError:
-        pass
+        try:
+            spec = yaml.safe_load(text)
+        except yaml.YAMLError as e:
+            raise OpenAPIParseError(f"Spec is neither JSON nor YAML: {e}") from e
+    except RecursionError as e:
+        raise OpenAPIParseError("Spec nesting is too deep") from e
+    _check_expanded_size(spec, settings.openapi_max_spec_nodes)
+    return spec
 
-    try:
-        return yaml.safe_load(text)
-    except yaml.YAMLError as e:
-        raise OpenAPIParseError(f"Spec is neither JSON nor YAML: {e}") from e
+
+def _json_pointer(root: Any, ref: str) -> Any:
+    """Resolve an internal ``#/a/b`` reference; ``None`` when it does not resolve."""
+    node = root
+    for raw in ref[2:].split("/") if ref.startswith("#/") else []:
+        part = raw.replace("~1", "/").replace("~0", "~")
+        if isinstance(node, dict) and part in node:
+            node = node[part]
+        elif isinstance(node, list) and part.isdigit() and int(part) < len(node):
+            node = node[int(part)]
+        else:
+            return None
+    return node if ref.startswith("#/") else None
+
+
+def _check_expanded_size(spec: Any, limit: int) -> int:
+    """§17.2150 — count the nodes ``spec`` has once every shared subtree is
+    expanded: a YAML alias (``yaml.safe_load`` returns ONE shared object per
+    anchor) and an internal ``$ref`` (prance inlines a copy per use) both
+    count their target once per reference. Memoized per object, so a
+    billion-laughs document is measured in time linear in its SOURCE size and
+    refused before anything walks, serializes or resolves it — pre-§17.2150 a
+    318-byte 7-level alias YAML became 58 MB in ``json.dumps`` on the event loop
+    (9 levels ≈ 58 GB). A reference cycle counts once (prance stops recursion).
+    Raises ``OpenAPIParseError`` over ``limit``; returns the count."""
+    memo: dict[int, int] = {}
+    active: set[int] = set()
+
+    def children(node: Any) -> list[Any]:
+        if isinstance(node, dict):
+            kids = list(node.values())
+            ref = node.get("$ref")
+            if isinstance(ref, str) and ref.startswith("#/"):
+                target = _json_pointer(spec, ref)
+                if target is not None:
+                    kids.append(target)
+            return kids
+        return list(node)
+
+    # Iterative post-order: a deep (but small) spec must not hit the recursion limit.
+    stack: list[tuple[Any, bool]] = [(spec, False)]
+    while stack:
+        node, done = stack.pop()
+        if not isinstance(node, (dict, list)):
+            continue
+        key = id(node)
+        if not done:
+            if key in memo or key in active:
+                continue
+            active.add(key)
+            stack.append((node, True))
+            stack.extend((c, False) for c in children(node) if isinstance(c, (dict, list)))
+            continue
+        total = 1 + sum(memo.get(id(c), 1) if isinstance(c, (dict, list)) else 1
+                        for c in children(node))
+        active.discard(key)
+        memo[key] = total
+        if total > limit:
+            raise OpenAPIParseError(
+                f"Spec expands to more than {limit} nodes (YAML aliases / $refs inlined) — refused")
+    return memo.get(id(spec), 1)
 
 
 def _validate_spec(spec: dict) -> Literal["openapi-3.0", "openapi-3.1", "swagger-2"]:
@@ -134,7 +199,15 @@ def _validate_spec(spec: dict) -> Literal["openapi-3.0", "openapi-3.1", "swagger
         )
 
     try:
-        _osv_validate(spec, cls=validator_cls)
+        # §17.2150 — openapi-spec-validator resolves a non-internal $ref by
+        # FETCHING it (http/https via urllib, a relative or file: ref from the
+        # local disk) with no guard, cap or deadline — and it ran on the spec
+        # _resolve_refs had just refused to resolve over a private-host ref.
+        # It now validates a copy whose external refs are inert placeholders,
+        # with resolver handlers that refuse every scheme as a backstop.
+        sp = SchemaPath.from_dict(
+            _neutralize_external_refs(spec), base_uri="", handlers=_REFUSING_HANDLERS)
+        validator_cls(sp).validate()
     except _OSVValidationError as e:
         raise OpenAPIValidationError(f"Spec validation failed ({version}): {e}") from e
     except (TypeError, KeyError, ValueError) as e:
@@ -143,6 +216,47 @@ def _validate_spec(spec: dict) -> Literal["openapi-3.0", "openapi-3.1", "swagger
         raise OpenAPIValidationError(f"Spec validation error ({version}): {e}") from e
 
     return version
+
+
+def _refuse_external_ref(uri: str) -> Any:
+    raise OpenAPIValidationError(f"external $ref not fetched: {uri}")
+
+
+_REFUSING_HANDLERS = {"http": _refuse_external_ref, "https": _refuse_external_ref,
+                      "file": _refuse_external_ref, "": _refuse_external_ref}
+
+
+def _neutralize_external_refs(spec: Any) -> Any:
+    """§17.2150 — a copy of ``spec`` whose non-internal ``$ref`` objects (absolute
+    URLs, relative files) are replaced with an inert placeholder, so nothing
+    downstream (prance, openapi-spec-validator) fetches or reads them. Internal
+    ``#/…`` refs are kept. Shared subtrees stay shared (memoized by object), so
+    an alias-heavy spec is not expanded by the copy."""
+    memo: dict[int, Any] = {}
+
+    def walk(node: Any) -> Any:
+        if not isinstance(node, (dict, list)):
+            return node
+        key = id(node)
+        if key in memo:
+            return memo[key]
+        if isinstance(node, dict):
+            ref = node.get("$ref")
+            if isinstance(ref, str) and not ref.strip().startswith("#"):
+                out: Any = {"description": f"unresolved external $ref: {ref.strip()[:200]}"}
+                memo[key] = out
+                return out
+            out = {}
+            memo[key] = out
+            for k, v in node.items():
+                out[k] = walk(v)
+            return out
+        out = []
+        memo[key] = out
+        out.extend(walk(v) for v in node)
+        return out
+
+    return walk(spec)
 
 
 def _format_parameters(params: list[dict]) -> str:
@@ -323,24 +437,33 @@ def _collect_absolute_ref_urls(node: Any) -> set[str]:
     return found
 
 
+# The base URL prance's resolver anchors internal ``#/…`` refs to; its cache is
+# seeded with the spec, so nothing is ever read from it.
+_INLINE_SPEC_URL = "file:///__inline_openapi_spec__.json"
+
+
 async def _resolve_refs(spec: dict, url: str) -> tuple[dict, bool]:
     """Resolve $refs via prance. Returns (spec, refs_resolved).
 
     Passes the already-fetched spec to prance via ``spec_string`` so we don't
-    re-fetch the URL. Remote refs still resolve relative to ``url``. On any
-    failure, returns the unresolved spec with refs_resolved=False (#75).
+    re-fetch the URL. On any failure, returns the unresolved spec with
+    refs_resolved=False (#75).
+
+    §17.2150 — prance resolves INTERNAL refs only (``RESOLVE_INTERNAL``): its
+    own fetcher for absolute-URL refs had no byte cap, no deadline and no
+    connection pin. A spec with absolute-URL refs keeps them unresolved and is
+    reported refs_resolved=False. The walk + dumps run in a thread (the spec is
+    already size-bounded by ``_check_expanded_size``).
     """
     if not _PRANCE_AVAILABLE:
         logger.warning("prance not installed — skipping $ref resolution")
         return spec, False
 
-    # §17.812 (audit C1 companion) — refuse to resolve if the spec contains any
-    # absolute-URL $ref pointing at a non-public host. prance would fetch it
-    # server-side outside the SSRF guard; one private-host ref poisons the whole
-    # resolve, so we skip resolution entirely (safer than partial) and return the
-    # spec unresolved rather than reaching an internal service.
+    abs_refs = await asyncio.to_thread(_collect_absolute_ref_urls, spec)
+    # §17.812 (audit C1 companion) — a private-host absolute ref is named in the
+    # log and resolution is skipped entirely (safer than partial).
     from app.utils.net_guard import _is_public_host
-    for ref_url in _collect_absolute_ref_urls(spec):
+    for ref_url in abs_refs:
         ok, reason = await asyncio.to_thread(_is_public_host, ref_url)
         if not ok:
             logger.warning(
@@ -349,27 +472,32 @@ async def _resolve_refs(spec: dict, url: str) -> tuple[dict, bool]:
             )
             return spec, False
 
-    spec_string = json.dumps(spec)
-
     def _do_resolve() -> dict:
-        # NOTE: passing both url= and spec_string= breaks in prance >=25 (it
-        # tries to use the parsed URL as a filesystem path). With spec_string
-        # alone, internal $refs resolve but relative *external* refs cannot —
-        # those are an unsupported edge case for inline ingestion.
+        # §17.2150 — prance's RefResolver directly, INTERNAL refs only, over a
+        # copy whose external refs are inert: ResolvingParser also ran
+        # openapi-spec-validator, which fetched any external ref it met.
         if ResolvingParser is None:  # §17.1060 — the import above is guarded; fail with the reason, not NoneType
             raise RuntimeError("prance is not installed — OpenAPI ingest needs it")
-        parser = ResolvingParser(
-            spec_string=spec_string,
-            lazy=False,
-            strict=False,
-            backend="openapi-spec-validator",
+        from prance.util.resolver import RESOLVE_INTERNAL, RefResolver
+        from prance.util.url import absurl, urlresource
+        inert = _neutralize_external_refs(spec)
+        base = absurl(_INLINE_SPEC_URL)
+        # prance reads an internal ref's target through fetch_url(base): seed its
+        # cache with the spec so nothing is ever read from disk or network.
+        resolver = RefResolver(
+            inert, base, resolve_types=RESOLVE_INTERNAL, strict=False,
+            reference_cache={(urlresource(base), False): inert},
         )
-        return parser.specification
+        resolver.resolve_references()
+        return resolver.specs
 
     loop = asyncio.get_running_loop()
     try:
         resolved = await loop.run_in_executor(None, _do_resolve)
-        return resolved, True
+        if abs_refs:
+            logger.info("openapi_absolute_refs_unresolved: count=%d (remote refs are not fetched)",
+                        len(abs_refs))
+        return resolved, not abs_refs
     except Exception as e:
         logger.warning(
             "prance $ref resolution failed: %s — falling back to unresolved spec", e
@@ -398,10 +526,12 @@ async def fetch_and_parse_spec(url: str) -> tuple[list[dict[str, Any]], dict[str
     # only resolve at runtime, and lets unresolved-ref bugs slip past validation.
     spec, refs_resolved = await _resolve_refs(spec, url)
 
-    version = _validate_spec(spec)
+    # §17.2150 — validation and the path walk are CPU-bound over a spec of up to
+    # openapi_max_spec_nodes nodes: off the event loop.
+    version = await asyncio.to_thread(_validate_spec, spec)
 
     info = spec.get("info") or {}
-    entries, skipped_param_refs = _walk_paths(spec)
+    entries, skipped_param_refs = await asyncio.to_thread(_walk_paths, spec)
 
     total = len(entries)
     cap = settings.openapi_max_endpoints

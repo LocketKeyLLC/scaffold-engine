@@ -811,29 +811,33 @@ async def fetch_arxiv_full(arxiv_id: str) -> list[dict[str, Any]]:
         pdf_bytes = cached
     else:
         client = get_generic_http_client()
+        cap = settings.research_max_pdf_bytes
+        # §17.2153 — through safe_fetch.bounded_fetch: redirects hop by hop
+        # (each checked first), the body streamed against the PDF cap (it was
+        # buffered whole, then measured), and the total deadline.
+        from app.utils.safe_fetch import FetchRefused, bounded_fetch
         try:
-            r = await client.get(
-                pdf_url, follow_redirects=True, timeout=60.0,
-            )
+            r = await bounded_fetch(client, pdf_url, max_bytes=cap, timeout=60.0,
+                                    deadline_s=max(180.0, settings.research_fetch_total_deadline_s),
+                                    body_for=lambda st: st == 200)
+        except FetchRefused as exc:
+            if exc.reason == "size_cap_exceeded":
+                logger.warning("arxiv_full_pdf_too_large: id=%s cap=%d", arxiv_id, cap)
+            else:
+                logger.warning("arxiv_full_fetch_refused: id=%s reason=%s", arxiv_id, exc)
+            return []
         except Exception as exc:
             logger.warning("arxiv_full_fetch_failed: id=%s err=%s", arxiv_id, exc)
             return []
-        if r.status_code == 404:
+        if r.status == 404:
             return []
-        if r.status_code != 200:
+        if r.status != 200:
             logger.warning(
                 "arxiv_full_unexpected_status: id=%s status=%d",
-                arxiv_id, r.status_code,
+                arxiv_id, r.status,
             )
             return []
-        pdf_bytes = r.content
-        cap = settings.research_max_pdf_bytes
-        if len(pdf_bytes) > cap:
-            logger.warning(
-                "arxiv_full_pdf_too_large: id=%s bytes=%d cap=%d",
-                arxiv_id, len(pdf_bytes), cap,
-            )
-            return []
+        pdf_bytes = r.body or b""
         try:
             await cache.put(
                 "arxiv", arxiv_id, "pdf", pdf_bytes,
