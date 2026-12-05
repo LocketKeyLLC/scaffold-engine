@@ -486,7 +486,7 @@ async def test_evidence_matches_and_commits_a_different_pending_step(insert_job,
     async def fake_verify(*, title, task_prompt, tool, evidence, environment=None,
                           is_decision=False, done_criteria="", **_kw):   # §17.1159 — paste_pairs / run_report
         if "40G" in title and "40G" in evidence:
-            return {"outcome": "succeeded", "reason": "shows size=40G"}
+            return {"outcome": "succeeded", "confidence": "high", "reason": "shows size=40G"}
         return {"outcome": "incomplete", "reason": "not this step"}
     monkeypatch.setattr(assist_guide, "verify_step_success", fake_verify)
     monkeypatch.setattr(assist_guide, "read_cached_guidance", AsyncMock(return_value=None))
