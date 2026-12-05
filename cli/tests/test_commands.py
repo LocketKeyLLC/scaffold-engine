@@ -1813,3 +1813,108 @@ def test_logs_confidence_column_labeled_verify(runner):
         res = runner.invoke(cli, ["logs", "abc-123"])
     assert res.exit_code == 0
     assert "verify" in res.output
+
+
+# ---------------------------------------------------------------------------
+# §17.2202 — `scaffold assist say`: the conversational turn the web UI sends
+# ---------------------------------------------------------------------------
+
+
+class _FakeTurnClient:
+    """Stands in for scaffold_client.AsyncClient: records the POST, replays SSE events."""
+
+    calls: list = []
+
+    def __init__(self, events=None, exc=None):
+        self._events, self._exc = events or [], exc
+
+    def __call__(self, api_url, api_key=None, timeout=None):
+        return self
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *a):
+        return False
+
+    async def _stream(self, method, path, *, json=None, **kw):
+        _FakeTurnClient.calls.append((method, path, json))
+        if self._exc is not None:
+            raise self._exc
+        for e in self._events:
+            yield e
+
+
+_TURN_EVENTS = [
+    {"event": "assist_turn_started", "data": {"run_id": "r1"}},
+    {"event": "assist_turn_status", "data": {"text": "Reading that…"}},
+    {"event": "assist_turn_status", "data": {"text": "Reading that…"}},
+    {"event": "assist_turn_status", "data": {"text": "⏸ Parking T37…"}},
+    {"event": "assist_step_outcome", "data": {"node_key": "T37", "status": "skipped"}},
+    {"event": "assist_answer", "data": {"kind": "note", "text": "**Parked T37** — reply unpark T37 to bring it back."}},
+    {"event": "assist_guide_delta", "data": {"text": "Open the "}},
+    {"event": "assist_guide_delta", "data": {"text": "router page."}},
+    {"event": "assist_guide_done", "data": {}},
+    {"event": "assist_turn_done", "data": {"handled": "park"}},
+    {"event": "assist_answer", "data": {"text": "never printed — the turn already ended"}},
+]
+
+
+def test_assist_say_posts_the_message_and_prints_the_turn(runner):
+    fake = _FakeTurnClient(_TURN_EVENTS)
+    _FakeTurnClient.calls = []
+    with patch("scaffold_client.AsyncClient", fake):
+        res = runner.invoke(cli, ["assist", "say", "sess-1", "park", "this"])
+    assert res.exit_code == 0, res.output
+    assert _FakeTurnClient.calls == [
+        ("POST", "/assist/sess-1/message", {"message": "park this", "command": "message", "history": []})]
+    out = res.output
+    assert out.count("Reading that…") == 1                     # a repeated status line prints once
+    assert "⏸ Parking T37…" in out and "Step T37 skipped." in out
+    assert "**Parked T37**" in out
+    assert "How to do this step" in out and "Open the router page." in out
+    assert "never printed" not in out
+
+
+def test_assist_say_reads_a_paste_from_a_file_and_names_the_step(runner, tmp_path):
+    paste = tmp_path / "out.txt"
+    paste.write_text("root@pve:~# pct status 111\nstatus: running\n")
+    fake = _FakeTurnClient([{"event": "assist_turn_done", "data": {"handled": "submit"}}])
+    _FakeTurnClient.calls = []
+    with patch("scaffold_client.AsyncClient", fake):
+        res = runner.invoke(cli, ["assist", "say", "sess-1", "--file", str(paste), "--node", "T4"])
+    assert res.exit_code == 0, res.output
+    body = _FakeTurnClient.calls[0][2]
+    assert body["message"] == "root@pve:~# pct status 111\nstatus: running" and body["node_key"] == "T4"
+
+
+def test_assist_say_requires_words(runner):
+    res = runner.invoke(cli, ["assist", "say", "sess-1"])
+    assert res.exit_code != 0
+    assert "say what you want" in res.output
+
+
+def test_assist_say_exits_nonzero_on_an_error_frame_or_a_cut_stream(runner):
+    for events, needle in (
+        ([{"event": "error", "data": {"detail": "the turn failed: boom"}}], "boom"),
+        ([{"event": "assist_turn_status", "data": {"text": "Reading that…"}}], "stream ended before the turn finished"),
+    ):
+        with patch("scaffold_client.AsyncClient", _FakeTurnClient(events)):
+            res = runner.invoke(cli, ["assist", "say", "sess-1", "hello"])
+        assert res.exit_code == 1, res.output
+        assert needle in res.output
+
+
+def test_assist_say_explains_a_turn_already_running(runner):
+    from scaffold_client import ConflictError
+    exc = ConflictError("State conflict (409): A turn is still running for this session.")
+    with patch("scaffold_client.AsyncClient", _FakeTurnClient(exc=exc)):
+        res = runner.invoke(cli, ["assist", "say", "sess-1", "hello"])
+    assert res.exit_code == 1
+    assert "A turn is still running" in res.output and "send yours again" in res.output
+
+
+def test_assist_help_lists_say(runner):
+    res = runner.invoke(cli, ["assist", "--help"])
+    assert res.exit_code == 0
+    assert "say" in res.output and "unpark T37" in res.output

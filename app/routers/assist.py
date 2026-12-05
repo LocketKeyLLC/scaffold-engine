@@ -543,11 +543,15 @@ async def _start_turn_or_409(**kw) -> str:
     try:
         return await assist_turn.start_turn_run(**kw)
     except assist_turn.TurnAlreadyRunning as exc:
-        raise HTTPException(status_code=409, detail={
-            "error_code": "turn_already_running", "run_id": exc.run_id,
-            "error": "A turn is still running for this session — your message was not sent. "
-                     "It will finish on its own; send yours again once it has.",
-        }) from None
+        raise _turn_running_409(exc.run_id) from None
+
+
+def _turn_running_409(run_id: str | None) -> HTTPException:
+    return HTTPException(status_code=409, detail={
+        "error_code": "turn_already_running", "run_id": run_id,
+        "error": "A turn is still running for this session — your message was not sent. "
+                 "It will finish on its own; send yours again once it has.",
+    })
 
 
 @router.post("/assist/{session_id}/message")
@@ -581,12 +585,33 @@ async def assist_message(
     # assist_turn_runs; this response only TAILS the row. A disconnect (reload,
     # impatient navigation) kills the tail, never the turn — reconnecting via
     # GET /message/active replays every frame and resumes live.
-    run_id = await _start_turn_or_409(
-        session_id=session_id, message=body.message, command=body.command,
-        node_key=body.node_key, history=body.history,
-    )
+    # §17.2202 — the same text sent again while its turn is live, or seconds
+    # after it started (a double click, a client retry), FOLLOWS that turn
+    # instead of starting a second identical one or being refused as "not sent".
+    attached = assist_turn.duplicate_send_run(session_id, body.message, body.command)
+    if attached:
+        run_id = attached
+    else:
+        try:
+            run_id = await assist_turn.start_turn_run(
+                session_id=session_id, message=body.message, command=body.command,
+                node_key=body.node_key, history=body.history,
+            )
+        except assist_turn.TurnAlreadyRunning as exc:
+            attached = assist_turn.duplicate_send_run(
+                session_id, body.message, body.command, active_run_id=exc.run_id)
+            if not attached:
+                raise _turn_running_409(exc.run_id) from None
+            run_id = attached
+    if attached:
+        logger.info("assist_duplicate_send_attached sid=%s run_id=%s", session_id, attached)
 
     async def _gen():
+        if attached:
+            from app.sse_events import ASSIST_TURN_STATUS
+            yield assist_agent._sse(ASSIST_TURN_STATUS, {
+                "text": "You sent this same message a moment ago — following the turn it already started "
+                        "instead of running it twice."})
         try:
             async for name, data in assist_turn.tail_turn_run(run_id, session_id=session_id):
                 yield assist_agent._sse(name, data)

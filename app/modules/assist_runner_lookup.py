@@ -319,7 +319,7 @@ async def recent_lookups(db, session_id: str, *, minutes: int = 180,
     try:
         prows = (await db.execute(_t("""
             SELECT content, created_at FROM assist_turns
-             WHERE session_id = :sid AND role = 'operator' AND kind IN ('submit', 'message')
+             WHERE session_id = :sid AND role = 'operator' AND kind IN ('submit', 'message', 'note')  -- §17.2202: a routed message keeps its row
                AND content NOT LIKE '[local-runner]%' AND created_at > now() - make_interval(mins => :m)
              ORDER BY created_at DESC LIMIT :n
         """), {"sid": session_id, "m": int(minutes), "n": int(limit_turns)})).mappings().all()
