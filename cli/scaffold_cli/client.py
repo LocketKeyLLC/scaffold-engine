@@ -107,10 +107,13 @@ class Client:
                 "Set SCAFFOLD_API_KEY in your env, .env, or ~/.scaffold/config.toml. "
                 "Run 'make doctor' to confirm the orchestrator's expected key."
             ) from None
-        except _SDKPermissionError:
+        except _SDKPermissionError as exc:
+            # §17.2184 — keep the server's reason (e.g. "admin role
+            # required", "not the owner of this job"); the generic line
+            # alone left the operator guessing which rule refused them.
             raise CLIError(
-                "Access forbidden (403). "
-                "The orchestrator rejected the request — check auth config."
+                f"{exc} The orchestrator rejected the request — check the "
+                "API key's role/ownership or auth config."
             ) from None
         except NotFoundError as exc:
             # Preserve the SDK detail in a 404-tagged form so ``get_or_none``

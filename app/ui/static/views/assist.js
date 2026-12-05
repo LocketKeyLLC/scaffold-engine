@@ -4,7 +4,7 @@
 // step-guidance driver via /assist/{id}/guide/stream (SSE: assist_guide_delta
 // / assist_guide_done). Message composer persists via /assist/{id}/turn.
 import * as api from "../api.js";
-import { el, mount, shortId, timeAgo, fmtDate, mdToHtml, stickyScroll, selectionWithin, sentinelFor } from "../util.js";
+import { el, mount, shortId, timeAgo, fmtDate, mdToHtml, stickyScroll, selectionWithin, sentinelFor, errText } from "../util.js";
 import { statusBadge, loading, errorPanel, toast, emptyState, openDialog, askChoice, askConfirm } from "../components.js";
 import { briefPanel } from "./brief_panel.js";
 
@@ -806,8 +806,9 @@ export function renderChat(container, sessionId, opts = {}) {
       // §17.1052 — this path had no catch: a 409 (unclaimed step, finished
       // session) vanished and the ✓ press did nothing at all. Say what
       // happened, and for an unclaimed step claim it and try once more.
-      const code = e?.detail?.error_code || e?.error_code || "";
-      const msg = e?.detail?.message || e?.detail || e?.message || String(e);
+      // §17.2185 — e.data is the structured detail; errText the readable line.
+      const code = e?.data?.error_code || e?.error_code || "";
+      const msg = errText(e);
       if (code === "must_claim_first" && !opts.retried) {
         await claimAndGuideNext();
         return submitEvidence(nk, output, { ...opts, quiet: true, retried: true });
@@ -1945,15 +1946,8 @@ export function renderChat(container, sessionId, opts = {}) {
   // message and takes the normal guidance path.
   const ADVANCE_RE = /^(next( step)?|done|finished|complete(d)?|continue|move on|it worked|works|all set|step (is )?done)[.! ]*$/i;
 
-  // §17.862/863 — readable error text. FastAPI error `detail` can be an
-  // object or a 422 validation ARRAY; template-stringing those printed
-  // "[object Object]" at the live operator.
-  function errText(e) {
-    const d = e?.detail;
-    if (typeof d === "string" && d) return d;
-    if (d != null) { try { return JSON.stringify(d).slice(0, 300); } catch { /* fall through */ } }
-    return e?.message || String(e);
-  }
+  // §17.862/863 — readable error text: errText now lives in util.js
+  // (§17.2185) and api.js normalises every ApiError.detail through it.
 
   // §17.861/863 — the §17.677 note-triggered re-plan proposal.
   // §17.933 — REPRESENTED. It used to render as a permanent card pinned above
