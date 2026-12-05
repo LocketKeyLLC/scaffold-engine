@@ -104,6 +104,7 @@ async def run_probes(spec, probes: list[dict], *, on_progress=None) -> tuple[str
     would have produced (so `resolve_state_check` needs no new path)."""
     from app.modules.assist_state_check import read_only_command
     from app.modules.mcp_client import call_tool
+    from app.modules.supervised_runs import scrub_run_output
 
     chunks: list[str] = []
     executed: list[dict] = []
@@ -122,6 +123,11 @@ async def run_probes(spec, probes: list[dict], *, on_progress=None) -> tuple[str
                 why = not_evidence(out, bool(res.is_error))
             except Exception as exc:
                 out, why = f"(runner error: {exc})", "the call to the runner did not come back"
+            # §17.2115 — what a probe printed reaches the state-check judge (a
+            # model, possibly a cloud one), the look-up turn and the record: a
+            # `cat` of a config file printed its key in clear. Masked here, once,
+            # for every caller — the sibling `checks_confirm_met` already did (§17.2059).
+            out = scrub_run_output(out, None)
             seen[cmd] = (out, why)
         # §17.1204 — ONLY real output becomes a section. `judge_outputs` reads a
         # section body as the command's answer, and a present-but-empty one as

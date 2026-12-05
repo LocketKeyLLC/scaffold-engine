@@ -2,6 +2,7 @@
 login throttle. Style mirrors test_meta_first_run.py (direct calls, mocked db)."""
 from __future__ import annotations
 
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -15,6 +16,9 @@ def _reset_throttle():
     oa._throttle_reset()
     yield
     oa._throttle_reset()
+
+
+_REQ = SimpleNamespace(client=SimpleNamespace(host="192.168.1.20"))
 
 
 def _db_scalar(value):
@@ -104,7 +108,7 @@ async def test_setup_upserts_flag_and_hashes():
 @pytest.mark.asyncio
 async def test_login_unclaimed_404():
     with pytest.raises(HTTPException) as e:
-        await oa.login(body=oa.LoginRequest(password="x"), db=_db_scalar(None))
+        await oa.login(body=oa.LoginRequest(password="x"), request=_REQ, db=_db_scalar(None))
     assert e.value.status_code == 404
 
 
@@ -113,7 +117,7 @@ async def test_login_no_master_409():
     acct = {"display_name": "A", "password_hash": oa.hash_password("pw123456")}
     with patch.object(oa, "settings", _settings_with_key("")):
         with pytest.raises(HTTPException) as e:
-            await oa.login(body=oa.LoginRequest(password="pw123456"), db=_db_scalar(acct))
+            await oa.login(body=oa.LoginRequest(password="pw123456"), request=_REQ, db=_db_scalar(acct))
     assert e.value.status_code == 409
 
 
@@ -122,9 +126,9 @@ async def test_login_wrong_password_401_right_password_returns_key():
     acct = {"display_name": "Adam", "password_hash": oa.hash_password("pw123456")}
     with patch.object(oa, "settings", _settings_with_key("sk-live")):
         with pytest.raises(HTTPException) as e:
-            await oa.login(body=oa.LoginRequest(password="nope-nope"), db=_db_scalar(acct))
+            await oa.login(body=oa.LoginRequest(password="nope-nope"), request=_REQ, db=_db_scalar(acct))
         assert e.value.status_code == 401
-        out = await oa.login(body=oa.LoginRequest(password="pw123456"), db=_db_scalar(acct))
+        out = await oa.login(body=oa.LoginRequest(password="pw123456"), request=_REQ, db=_db_scalar(acct))
     assert out == {"api_key": "sk-live", "display_name": "Adam"}
 
 
@@ -134,17 +138,19 @@ async def test_login_throttles_after_five_failures_and_resets_on_success():
     with patch.object(oa, "settings", _settings_with_key("sk-live")):
         for _ in range(5):
             with pytest.raises(HTTPException) as e:
-                await oa.login(body=oa.LoginRequest(password="bad"), db=_db_scalar(acct))
+                await oa.login(body=oa.LoginRequest(password="bad"), request=_REQ, db=_db_scalar(acct))
             assert e.value.status_code == 401
         # 6th attempt hits the lock, even with the RIGHT password.
         with pytest.raises(HTTPException) as e:
-            await oa.login(body=oa.LoginRequest(password="pw123456"), db=_db_scalar(acct))
+            await oa.login(body=oa.LoginRequest(password="pw123456"), request=_REQ, db=_db_scalar(acct))
         assert e.value.status_code == 429
         # After the lock expires, success resets the counter + lock duration.
-        oa._throttle["locked_until"] = 0.0
-        out = await oa.login(body=oa.LoginRequest(password="pw123456"), db=_db_scalar(acct))
+        bucket = oa._throttle["192.168.1.20"]
+        assert bucket["lock_secs"] == 60.0          # the next lock doubles
+        bucket["locked_until"] = 0.0
+        out = await oa.login(body=oa.LoginRequest(password="pw123456"), request=_REQ, db=_db_scalar(acct))
         assert out["api_key"] == "sk-live"
-        assert oa._throttle["failures"] == 0 and oa._throttle["lock_secs"] == 30.0
+        assert bucket["failures"] == 0 and bucket["lock_secs"] == 30.0 and bucket["inflight"] == 0
 
 
 # ── Auth exemption wiring ────────────────────────────────────────────────────

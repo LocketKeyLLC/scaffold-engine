@@ -29,15 +29,25 @@ _CT_RE = re.compile(r"(?P<pre>\b(?:mirror|like|as\s+in|same\s+as|copy|from)\s+)?
 _PCT_RE = re.compile(r"\bpct\s+(?:exec|push)\s+(\d{3,5})\b")
 
 
+def target_guest(text: str, commands: Optional[list[str]] = None) -> str:
+    """The guest a container step acts on: the ONE guest its text names -- "mirror CT 105" / "like CT 105" / "same as
+    CT 105" is the pattern, not the target -- else the guest most drafted `pct exec|push` lines target; "" for none or a tie.
+    §17.2119 — shared by the WireGuard block (`wireguard_up.tunnel`), which took the FIRST `CT N` in the text."""
+    named = [m.group("gid") for m in _CT_RE.finditer(text or "") if not m.group("pre")]
+    drafted = Counter(m.group(1) for c in commands or [] for m in _PCT_RE.finditer(str(c)))
+    if len(set(named)) == 1:
+        return named[0]
+    top = drafted.most_common(2)
+    return top[0][0] if top and (len(top) == 1 or top[0][1] > top[1][1]) else ""   # a tie names no guest
+
+
 def guarded(node: Optional[dict], commands: Optional[list[str]] = None) -> tuple[str, str, str]:
     """(guest id, wg interface, LAN cidr or "") the kill-switch protects -- or empty strings."""
     title = str((node or {}).get("title") or "")
     text = " ".join(str((node or {}).get(k) or "") for k in ("title", "description", "prompt_template"))
     if not _TITLE_RE.search(title) or re.match(r"^\s*(?:verify|check|confirm|test)\b", title, re.I):
         return "", "", ""
-    named = [m.group("gid") for m in _CT_RE.finditer(text) if not m.group("pre")]   # "mirror CT 105" is the pattern
-    drafted = Counter(m.group(1) for c in commands or [] for m in _PCT_RE.finditer(str(c)))
-    gid = named[0] if len(set(named)) == 1 else (drafted.most_common(1)[0][0] if drafted else "")
+    gid = target_guest(text, commands)
     if not gid:
         return "", "", ""
     wg = _IFACE_RE.search(text)
@@ -162,9 +172,7 @@ def proof_block(node: Optional[dict], commands: Optional[list[str]] = None) -> O
     if not _PROOF_TITLE_RE.match(title):
         return None
     text = " ".join(str((node or {}).get(k) or "") for k in ("title", "description", "prompt_template"))
-    named = [m.group("gid") for m in _CT_RE.finditer(text) if not m.group("pre")]
-    drafted = Counter(m.group(1) for c in commands or [] for m in _PCT_RE.finditer(str(c)))
-    gid = named[0] if len(set(named)) == 1 else (drafted.most_common(1)[0][0] if drafted else "")
+    gid = target_guest(text, commands)
     if not gid:
         return None
     wg = (_IFACE_RE.search(text) or _IFACE_RE.search(" ".join(commands or [])))

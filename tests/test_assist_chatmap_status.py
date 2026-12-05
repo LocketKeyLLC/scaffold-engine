@@ -71,9 +71,7 @@ async def test_active_status_surfaced():
     entry = {"session_id": "s1", "last_node_key": "T1"}
     with patch.object(assist_router.assist_session_map, "recall",
                       AsyncMock(return_value=entry)):
-        out = await assist_router.assist_chatmap_get(
-            "chat-1", db=_FakeDB(rows=[{"status": "active"}]),
-        )
+        out = await assist_router.assist_chatmap_get("chat-1", db=_FakeDB(rows=[{"status": "active"}]), principal=ADMIN_PRINCIPAL)
     assert out["session_id"] == "s1"
     assert out["last_node_key"] == "T1"
     assert out["status"] == "active"
@@ -85,7 +83,7 @@ async def test_missing_session_row_yields_null_status():
     entry = {"session_id": "ghost", "last_node_key": None}
     with patch.object(assist_router.assist_session_map, "recall",
                       AsyncMock(return_value=entry)):
-        out = await assist_router.assist_chatmap_get("chat-1", db=_FakeDB(rows=[None]))
+        out = await assist_router.assist_chatmap_get("chat-1", db=_FakeDB(rows=[None]), principal=ADMIN_PRINCIPAL)
     assert out["status"] is None
 
 
@@ -95,9 +93,7 @@ async def test_db_error_degrades_to_null_status_not_500():
     entry = {"session_id": "s1", "last_node_key": "T1"}
     with patch.object(assist_router.assist_session_map, "recall",
                       AsyncMock(return_value=entry)):
-        out = await assist_router.assist_chatmap_get(
-            "chat-1", db=_FakeDB(raises=True),
-        )
+        out = await assist_router.assist_chatmap_get("chat-1", db=_FakeDB(raises=True), principal=ADMIN_PRINCIPAL)
     assert out["status"] is None
     assert out["session_id"] == "s1"
 
@@ -150,7 +146,7 @@ async def test_get_recovers_from_pg_and_reseeds_redis():
                       AsyncMock(return_value=None)), \
          patch.object(assist_router.assist_session_map, "remember",
                       AsyncMock()) as remember:
-        out = await assist_router.assist_chatmap_get("chat-1", db=db)
+        out = await assist_router.assist_chatmap_get("chat-1", db=db, principal=ADMIN_PRINCIPAL)
     assert out["session_id"] == "sess-uuid"
     assert out["last_node_key"] == "T3"
     assert out["status"] == "active"
@@ -173,7 +169,7 @@ async def test_get_404_when_no_active_session_for_chat():
                       AsyncMock(return_value=None)), \
          patch.object(assist_router.assist_session_map, "remember", AsyncMock()):
         with pytest.raises(HTTPException) as ei:
-            await assist_router.assist_chatmap_get("chat-1", db=db)
+            await assist_router.assist_chatmap_get("chat-1", db=db, principal=ADMIN_PRINCIPAL)
     assert ei.value.status_code == 404
 
 
@@ -185,5 +181,5 @@ async def test_get_recovery_db_error_is_404_not_500():
                       AsyncMock(return_value=None)), \
          patch.object(assist_router.assist_session_map, "remember", AsyncMock()):
         with pytest.raises(HTTPException) as ei:
-            await assist_router.assist_chatmap_get("chat-1", db=db)
+            await assist_router.assist_chatmap_get("chat-1", db=db, principal=ADMIN_PRINCIPAL)
     assert ei.value.status_code == 404
