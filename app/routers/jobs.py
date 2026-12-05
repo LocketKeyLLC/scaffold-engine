@@ -23,7 +23,7 @@ import re
 from datetime import datetime, timezone
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.responses import StreamingResponse
@@ -37,7 +37,6 @@ from app.authz import (
 )
 from app.database import get_db
 from app.modules.cleanup import reap_stale_jobs
-from app.modules.execution_agent import execute_all_nodes
 from app.modules.execution_handler import cancel_active_job, resume_cancelled_job
 from app.modules import decision_pause, run_broker
 from app.modules.profiles import resolve_job_overrides
@@ -90,6 +89,7 @@ async def cleanup_stale_jobs(
 async def resume_job_endpoint(
     job_id: UuidPath,
     body: ResumeJobInput,
+    request: Request,
     db: AsyncSession = Depends(get_db),
     principal: Principal = Depends(get_principal),
 ):
@@ -118,6 +118,17 @@ async def resume_job_endpoint(
     await assert_visible(db, principal, str(parsed_id), detail=f"Job {job_id} not found")
 
     await _require_valid_models(body.model_overrides)
+    last_event_id = request.headers.get("last-event-id")
+    # §17.2130 — a resumed run is a detached run like any other; a client
+    # re-attaching after a drop (the theater re-posts this path for a job it
+    # last saw cancelled) attaches to it instead of getting a 409 and no frames.
+    live = run_broker.get_run(str(parsed_id))
+    if live is not None and not run_broker.is_cancelling(str(parsed_id)):
+        return StreamingResponse(
+            run_broker.subscribe(live, last_event_id=last_event_id),
+            media_type="text/event-stream",
+            headers={"X-Accel-Buffering": "no"},
+        )
     outcome = await resume_cancelled_job(parsed_id, db)
 
     if outcome["outcome"] == "not_found":
@@ -131,9 +142,13 @@ async def resume_job_endpoint(
                 "expected_status": "cancelled",
             },
         )
-    # outcome == "resumed" — start streaming.
+    # outcome == "resumed" — §17.2130: the run is detached (run_broker) and
+    # this response only subscribes. It used to BE the run: closing the tab
+    # cancelled it, POST /jobs/{id}/cancel could not reach it, and a reconnect
+    # got 409.
+    run = run_broker.start_job(str(parsed_id), model_overrides=body.model_overrides)
     return StreamingResponse(
-        execute_all_nodes(job_id, model_overrides=body.model_overrides),
+        run_broker.subscribe(run, last_event_id=last_event_id),
         media_type="text/event-stream",
         headers={"X-Accel-Buffering": "no"},
     )
@@ -170,7 +185,7 @@ async def reask_endpoint(
     started = False
     try:
         overrides = await resolve_job_overrides(str(parsed_id), None)
-        run_broker.start(str(parsed_id), lambda: execute_all_nodes(str(parsed_id), model_overrides=overrides))
+        run_broker.start_job(str(parsed_id), model_overrides=overrides)
         started = True
     except Exception as exc:
         logger.warning('event="reask_run_restart_failed" job=%s error=%s', job_id, exc)
@@ -357,7 +372,7 @@ async def decide_endpoint(
     run_started = False
     try:
         overrides = await resolve_job_overrides(str(parsed_id), None)
-        run_broker.start(str(parsed_id), lambda: execute_all_nodes(str(parsed_id), model_overrides=overrides))
+        run_broker.start_job(str(parsed_id), model_overrides=overrides)
         run_started = True
     except Exception as exc:  # the decision is recorded either way; the operator can press Run
         logger.warning('event="decide_run_restart_failed" job=%s error=%s', job_id, exc)
@@ -431,8 +446,7 @@ async def cancel_job_endpoint(
     # status; the DB flip below is then the authority for everything else
     # (and still correct when there is no in-flight task to cancel).
     try:
-        from app.modules import run_broker
-        await run_broker.cancel(job_id)
+        await run_broker.cancel(str(parsed_id))
     except Exception as exc:  # a cancel must never 500 on the broker
         logger.warning('event="run_broker_cancel_failed" job=%s error=%s', job_id, exc)
 

@@ -750,12 +750,11 @@ async def restart_cleared(job_ids: list[str], why: str) -> None:
     """§17.2090 — start the run again, as Run would, for each job a secrets re-read just resolved. One copy for the
     secrets save route and the startup pass."""
     from app.modules import run_broker
-    from app.modules.execution_agent import execute_all_nodes
     from app.modules.profiles import resolve_job_overrides
 
     for job_id in job_ids:
         overrides = await resolve_job_overrides(job_id, None)
-        run_broker.start(job_id, lambda j=job_id, o=overrides: execute_all_nodes(j, model_overrides=o))
+        run_broker.start_job(job_id, model_overrides=overrides)
         logger.info("secret_wait_cleared job=%s why=%s — the run continues (§17.2083/§17.2090)", job_id, why)
 
 

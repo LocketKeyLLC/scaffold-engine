@@ -482,7 +482,7 @@ async def test_handoff_single_runs_only_one_node(monkeypatch):
 
     all_nodes_called = {"hit": False}
 
-    async def _fake_exec_all(job_id):
+    async def _fake_exec_all(job_id, **_kw):
         all_nodes_called["hit"] = True
         yield 'event: node\ndata: {}\n\n'
 
@@ -558,7 +558,7 @@ async def test_handoff_all_remaining_uses_execute_all_nodes(monkeypatch):
 
     all_called = {"hit": False}
 
-    async def _fake_exec_all(job_id):
+    async def _fake_exec_all(job_id, **_kw):
         all_called["hit"] = True
         yield 'event: node\ndata: {}\n\n'
 
@@ -597,7 +597,7 @@ async def test_handoff_finalizes_session_when_job_completes(monkeypatch):
         lambda: _FakeSession(rec, scalar_value="completed"),
     )
 
-    async def _fake_exec_all(job_id):
+    async def _fake_exec_all(job_id, **_kw):
         yield 'event: node\ndata: {}\n\n'
 
     monkeypatch.setattr(

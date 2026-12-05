@@ -15,6 +15,7 @@ from app.routers import research as r
 
 _ADMIN = Principal(identity="admin", role="admin")
 _ALICE = Principal(identity="alice", role="user")
+_NO_HEADERS = MagicMock(headers={})  # §17.2134 — the stream reads Last-Event-ID off the request
 _BOB = Principal(identity="bob", role="user")
 
 
@@ -49,7 +50,7 @@ async def test_start_returns_a_run_id_and_the_run_is_tailable_with_backlog():
     st = await r.research_run_status(run_id, principal=_ALICE)
     assert st["running"] is False and st["kind"] == "research"
     with patch.object(research_runs, "replay", AsyncMock(return_value=["event: research_started\ndata: {}\n\n", "event: research_complete\ndata: {}\n\n"])):
-        resp = await r.research_run_stream(run_id, principal=_ALICE)
+        resp = await r.research_run_stream(run_id, request=_NO_HEADERS, principal=_ALICE)
     got = await _drain(resp.body_iterator)
     assert [g.split("\n")[0] for g in got] == ["event: research_started", "event: research_complete"]
 
@@ -62,15 +63,15 @@ async def test_live_run_streams_backlog_then_live_and_disconnect_does_not_cancel
     run_id = out["run_id"]
     await asyncio.sleep(0.08)                        # one frame in the backlog
     assert research_runs.is_running(run_id)
-    resp = await r.research_run_stream(run_id, principal=_ALICE)
+    resp = await r.research_run_stream(run_id, request=_NO_HEADERS, principal=_ALICE)
     it = resp.body_iterator
     first = await it.__anext__()
-    assert first.startswith("event: research_started")
+    assert first.startswith("id: ") and "\nevent: research_started" in first   # §17.2134 — every frame carries its id
     await it.aclose()                                # the client goes away…
     await asyncio.sleep(0.02)
     assert research_runs.is_running(run_id), "…and the run is untouched"
-    rest = await _drain((await r.research_run_stream(run_id, principal=_ALICE)).body_iterator)
-    assert rest[-1].startswith("event: research_complete")
+    rest = await _drain((await r.research_run_stream(run_id, request=_NO_HEADERS, principal=_ALICE)).body_iterator)
+    assert "\nevent: research_complete" in rest[-1]
 
 
 async def test_cancel_stops_the_run():

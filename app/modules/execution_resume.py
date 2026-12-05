@@ -68,11 +68,12 @@ async def _drain_execution(job_id: str) -> None:
     already pinned in ``dag_nodes.assigned_model``, and any global per-role
     overrides were replayed onto ``settings`` earlier in the same lifespan.
     """
-    from app.modules.execution_agent import execute_all_nodes
+    from app.modules import run_broker
 
     try:
-        async for _ in execute_all_nodes(job_id):
-            pass
+        # §17.2130 — through the broker: POST /jobs/{id}/cancel can stop a resumed run, a tab can attach to it,
+        # and shutdown_all stops it (and leaves it for the next boot's resume, §17.2131).
+        await run_broker.run_job(job_id)
         logger.info("crash_resume_drain_complete: job=%s", job_id)
     except Exception:
         logger.exception("crash_resume_drain_failed: job=%s", job_id)

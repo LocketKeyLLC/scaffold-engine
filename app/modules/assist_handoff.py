@@ -91,7 +91,8 @@ async def handoff_step(
     })
 
     # Defer import to avoid a heavy module-level dep on execution_agent.
-    from app.modules.execution_agent import execute_all_nodes, execute_next_node
+    from app.modules import run_broker
+    from app.modules.execution_agent import execute_next_node
 
     try:
         if mode == "single":
@@ -151,7 +152,10 @@ async def handoff_step(
                         "reason": result.get("reason"),
                     })
         else:
-            async for ev in execute_all_nodes(job_id):
+            # §17.2130 — the run is detached (run_broker); this stream only
+            # subscribes, so a closed tab no longer cancels it.
+            run = run_broker.start_job(job_id)
+            async for ev in run_broker.subscribe(run):
                 yield ev
     finally:
         # On return, restore assist mode unless all_remaining took over.
@@ -349,7 +353,6 @@ async def start_all_remaining(db, session_id: str, node_key: str | None = None) 
     stage attaches through ``/execute/all``.
     """
     from app.modules import run_broker
-    from app.modules.execution_agent import execute_all_nodes
 
     pre = await preview_all_remaining(db, session_id)
     if not pre["can_start"]:
@@ -362,7 +365,7 @@ async def start_all_remaining(db, session_id: str, node_key: str | None = None) 
         await db2.commit()
     started = False
     try:
-        run_broker.start(job_id, lambda: execute_all_nodes(job_id))
+        run_broker.start_job(job_id)
         started = True
     except Exception as exc:                     # the steps are handed off either way
         logger.error("handoff_all_start_failed job=%s err=%r", job_id, exc)

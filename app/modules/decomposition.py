@@ -28,7 +28,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app import model_router
 from app.config import settings
 from app.database import async_session
-from app.modules.execution_agent import execute_all_nodes
+from app.modules import run_broker
 from app.modules.idea_refinement import LLM_SELECTABLE_DOMAINS, _truncate_title
 from app.modules.ideation_workflow import (
     analyze_and_confirm,
@@ -452,9 +452,9 @@ async def run_component_pipeline(
                 return
 
         # execute_all_nodes auto-generates the DAG and self-manages sessions;
-        # consume the SSE generator to completion to run the child autonomously.
-        async for _ in execute_all_nodes(child_id, model_overrides=model_overrides):
-            pass
+        # §17.2130 — run the child through the broker and wait for it, so
+        # POST /jobs/{child}/cancel can stop it and shutdown_all sees it.
+        await run_broker.run_job(child_id, model_overrides=model_overrides)
     except Exception as e:
         logger.exception("component_pipeline_failed: child=%s", child_id)
         try:

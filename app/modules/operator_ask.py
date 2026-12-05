@@ -138,8 +138,7 @@ async def open_decision_job(db: AsyncSession, *, title: str, decisions: list[dic
     logger.info("operator_ask_opened job=%s decisions=%d handler=%s", job_id, len(decisions), on_answer or "-")
     if start:
         from app.modules import run_broker
-        from app.modules.execution_agent import execute_all_nodes
-        run_broker.start(job_id, lambda: execute_all_nodes(job_id))
+        run_broker.start_job(job_id)
     return job_id
 
 
