@@ -96,7 +96,7 @@ def test_core_lane_excludes_integration_and_uses_the_test_db():
     # §17.1153 — the macro is split: _TEST_RUN_PRE (flags + mounts) + the image, so a lane can add flags before the image
     assert re.search(r'_TEST_RUN_PRE = docker run .*-e DATABASE_URL="\$\(TEST_DB_URL\)"', src)
     # §17.2180d — and the unit lanes run on a DEAD Milvus (a test-module import dropped the live toon_v2)
-    assert "_TEST_RUN = $(_TEST_RUN_PRE) -e MILVUS_URI=$(DEAD_MILVUS_URI) scaffold-engine:dev" in src
+    assert "_TEST_RUN = $(_TEST_RUN_PRE) -e MILVUS_URI=$(DEAD_MILVUS_URI) -e REDIS_URL=$(DEAD_REDIS_URL) scaffold-engine:dev" in src
     assert '-m "not integration"' in _recipe("test")
     assert "test: test-db" in src, "the core lane provisions the test DB first"
 
