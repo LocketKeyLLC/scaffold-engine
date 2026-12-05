@@ -327,7 +327,7 @@ async def test_load_batch_signals_returns_generated_signals(monkeypatch):
     timestamp = datetime(2026, 10, 25, 14, 0, tzinfo=timezone.utc)
     expected = [{"ticker": "SPY", "signal_type": "news_context"}]
 
-    async def fake_generate_signals(ts, *, db=None):
+    async def fake_generate_signals(ts, *, db=None, since=None, new_only=False, persist=True):
         assert ts == timestamp
         return expected
 
@@ -347,7 +347,7 @@ async def test_load_batch_signals_passes_db_through(monkeypatch):
     timestamp = datetime(2026, 10, 25, 14, 0, tzinfo=timezone.utc)
     sentinel_db = object()
 
-    async def fake_generate_signals(ts, *, db=None):
+    async def fake_generate_signals(ts, *, db=None, since=None, new_only=False, persist=True):
         assert db is sentinel_db
         return []
 

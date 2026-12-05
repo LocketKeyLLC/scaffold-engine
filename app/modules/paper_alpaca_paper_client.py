@@ -542,9 +542,15 @@ class AlpacaPaperClient:
             start: Start timestamp (inclusive).
             end: End timestamp (inclusive).
             limit: Maximum number of bars to return.
+
+        §17.2169 -- ``/v2/stocks/bars`` is the multi-symbol endpoint: it takes
+        ``symbols`` (a comma-separated list) and answers ``bars`` keyed by
+        symbol, a page at a time (``next_page_token`` -> ``page_token``). It
+        was sent ``symbol=`` and its ``bars`` read as a list. Every page is
+        read until ``limit`` bars are held or there is no next page.
         """
         params: dict[str, Any] = {
-            "symbol": symbol,
+            "symbols": symbol,
             "timeframe": timeframe,
         }
         if start is not None:
@@ -554,11 +560,24 @@ class AlpacaPaperClient:
         if limit is not None:
             params["limit"] = limit
 
-        data = await self._request("GET", "/v2/stocks/bars", base=self._data_url, params=params)
-        if not isinstance(data, dict):
-            raise AlpacaPaperClientError("Unexpected bars response shape")
-        bars = data.get("bars", [])
-        return [item for item in bars if isinstance(item, dict)]
+        out: list[dict[str, Any]] = []
+        while True:
+            data = await self._request("GET", "/v2/stocks/bars", base=self._data_url, params=params)
+            if not isinstance(data, dict):
+                raise AlpacaPaperClientError("Unexpected bars response shape")
+            bars = data.get("bars") or {}
+            if isinstance(bars, dict):
+                page = bars.get(symbol) or []
+            elif isinstance(bars, list):  # a single-symbol shape, read as it comes
+                page = bars
+            else:
+                raise AlpacaPaperClientError("Unexpected bars response shape")
+            out.extend(item for item in page if isinstance(item, dict))
+            token = data.get("next_page_token")
+            if not token or (limit is not None and len(out) >= limit):
+                break
+            params = {**params, "page_token": token}
+        return out[:limit] if limit is not None else out
 
     async def get_latest_quote(self, symbol: str) -> dict[str, Any]:
         """Fetch the latest quote for a symbol from the paper data endpoint."""

@@ -19,6 +19,18 @@ from app.modules.paper_daily_signal_proposal_batch import (
 from app.modules.paper_day_start_equity_recording import record_day_start_equity
 
 
+@pytest.fixture(autouse=True)
+def _paper_account():
+    """§17.2164 — the batch screens against the live paper account; here, a $100,000 account holding nothing and
+    SPY at $600 (no Alpaca call)."""
+    account = {"equity": Decimal("100000"), "positions": {}, "position_values": {}}
+    with patch("app.modules.paper_daily_signal_proposal_batch.load_account_state",
+               new=AsyncMock(return_value=account)), \
+         patch("app.modules.paper_daily_signal_proposal_batch.load_prices",
+               new=AsyncMock(return_value={"SPY": Decimal("600")})):
+        yield
+
+
 async def _insert_ingested_item(
     db,
     *,
@@ -70,7 +82,7 @@ async def test_run_daily_batch_writes_proposal_and_risk_check():
             # Insert ingested item that will generate a signal.
             await _insert_ingested_item(
                 db,
-                source="news",
+                source="congress",
                 ticker="SPY",
                 published_ts=ts - timedelta(days=1),
             )
@@ -125,6 +137,7 @@ async def test_run_daily_batch_no_signals_returns_zero_counts():
         "proposals_written": 0,
         "risk_checks_written": 0,
         "results": [],
+        "rejected": [],
     }
 
     async with async_session() as db:
@@ -149,6 +162,7 @@ async def test_run_daily_batch_missing_equity_aborts():
         "proposals_written": 0,
         "risk_checks_written": 0,
         "results": [],
+        "rejected": [],
     }
 
 
@@ -165,7 +179,7 @@ async def test_run_on_demand_batch_same_as_daily():
         async with async_session() as db:
             await _insert_ingested_item(
                 db,
-                source="news",
+                source="congress",
                 ticker="SPY",
                 published_ts=ts - timedelta(days=1),
             )

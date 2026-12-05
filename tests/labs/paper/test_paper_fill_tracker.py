@@ -439,8 +439,9 @@ async def test_flush_buffered_dedupes_by_execution_id():
 
 
 @pytest.mark.asyncio
-async def test_flush_buffered_drops_late_fill_after_gap():
-    """A fill with filled_ts <= last_flushed_ts is dropped."""
+async def test_flush_buffered_keeps_a_fill_older_than_the_watermark_pending():
+    """§17.2166 — a fill with filled_ts <= last_flushed_ts is no longer dropped: its order row is not there yet, so it
+    stays pending for a retry (it was dropped forever)."""
     fill_late = ParsedFill(
         execution_id="exec-late",
         order_id="order-late",
@@ -457,7 +458,7 @@ async def test_flush_buffered_drops_late_fill_after_gap():
             db, [fill_late], set(), _ts("2026-10-23T20:30:00Z")
         )
 
-    assert remaining == []
+    assert remaining == [fill_late]
     assert seen == set()
     assert last_ts == _ts("2026-10-23T20:30:00Z")
 
