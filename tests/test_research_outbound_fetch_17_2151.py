@@ -33,7 +33,7 @@ def _env(handler):
 
 
 def _private(u: str) -> bool:
-    return any(h in u for h in ("://10.", "://192.168.", "://100.84.", "://127."))
+    return any(h in u for h in ("://10.", "://192.168.", "://100.64.", "://127."))
 
 
 @pytest.fixture
@@ -76,7 +76,7 @@ async def test_three_drippers_do_not_hold_the_fetch_slots(no_pacing):
     assert time.monotonic() - t0 < 2.5
 
 
-@pytest.mark.parametrize("target", ["http://192.168.1.10/admin", "http://100.84.253.90:8006/"])
+@pytest.mark.parametrize("target", ["http://192.168.1.10/admin", "http://100.64.10.20:8006/"])
 async def test_redirect_to_private_is_refused_before_the_second_request(no_pacing, target):
     ra, seen = _env(lambda req: httpx.Response(302, headers={"location": target}))
     failure: dict = {}

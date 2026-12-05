@@ -42,7 +42,7 @@ def _counting_client(routes: dict[str, httpx.Response | object]):
 
 @pytest.mark.parametrize("target", [
     "http://192.168.1.10/admin",          # RFC1918
-    "http://100.84.253.90/",              # Tailscale / CGNAT (the Proxmox host's tailnet address)
+    "http://100.64.10.20/",               # Tailscale / CGNAT tailnet address
     "http://[64:ff9b::a00:1]/",           # NAT64 of 10.0.0.1
     "http://169.254.169.254/latest/meta-data/",
 ])

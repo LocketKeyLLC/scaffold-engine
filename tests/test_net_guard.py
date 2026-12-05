@@ -96,7 +96,7 @@ class TestIpRangeRejection:
         ("224.0.0.1", "multicast_v4"),
         ("0.0.0.0", "unspecified_v4"),
         # §17.2152 — not private, but not public either (is_global False):
-        ("100.84.253.90", "tailscale_cgnat"),     # the Proxmox host's tailnet address
+        ("100.64.10.20", "tailscale_cgnat"),      # a tailnet (CGNAT) address
         ("100.64.0.1", "cgnat_base"),
         ("198.18.0.1", "benchmarking"),
         ("64:ff9b::a00:1", "nat64_of_10_0_0_1"),  # is_global True — embedded v4 is checked
@@ -180,10 +180,10 @@ class TestOptOut:
 class TestAnyNonPublicAddressRefuses:
     def test_one_private_address_among_public_ones_refuses(self):
         """§17.2152 — every resolved address must be public (multi-element answer)."""
-        infos = _fake_getaddrinfo("8.8.8.8") + _fake_getaddrinfo("100.84.253.90") + _fake_getaddrinfo("1.1.1.1")
+        infos = _fake_getaddrinfo("8.8.8.8") + _fake_getaddrinfo("100.64.10.20") + _fake_getaddrinfo("1.1.1.1")
         with patch("app.utils.net_guard.socket.getaddrinfo", return_value=infos):
             ok, reason = _is_public_host("http://mixed.example.com/")
-        assert ok is False and "100.84.253.90" in reason
+        assert ok is False and "100.64.10.20" in reason
 
     def test_resolve_public_ips_returns_every_checked_address(self):
         from app.utils.net_guard import resolve_public_ips

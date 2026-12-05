@@ -74,7 +74,7 @@ async def test_impersonated_fetch_respects_cap_redirect_ssrf_and_status():
     answers = {url: _CurlResp(200, b"a" * 10)}
     fake = _fake_curl(answers, sent)
     with patch.dict("sys.modules", {"curl_cffi": fake, "curl_cffi.requests": fake.requests}), \
-         patch("app.utils.net_guard.resolve_public_ips", return_value=(["93.184.216.34"], "public_host")), \
+         patch("app.utils.net_guard.resolve_public_ips", return_value=(["1.2.3.4"], "public_host")), \
          patch.object(rx, "_is_public_host", side_effect=lambda u: ("10.0.0.5" not in u, "t")):
         assert await rx._fetch_impersonated(url, cap=100, timeout=5) == "a" * 10
         assert await rx._fetch_impersonated(url, cap=5, timeout=5) is None       # over the cap

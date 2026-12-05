@@ -36,8 +36,8 @@ def _ip_reject_reason(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> str 
 
     §17.2152 — the test is ``ip.is_global`` (IANA special-purpose registry), not a
     list of private-ish flags: the flag list missed 100.64.0.0/10 (CGNAT, and the
-    Tailscale tailnet the Proxmox host sits on — is_private is False there) and
-    198.18.0.0/15. Multicast is refused separately (224.0.0.0/4 counts as global).
+    Tailscale tailnet addresses — is_private is False there) and 198.18.0.0/15.
+    Multicast is refused separately (the 224/4 block counts as global).
     An IPv6 address that embeds an IPv4 one (NAT64 64:ff9b::/96, IPv4-mapped,
     6to4) is refused when the embedded address is — 64:ff9b::a00:1 reaches
     10.0.0.1 through a NAT64 gateway, yet is_global is True for it.

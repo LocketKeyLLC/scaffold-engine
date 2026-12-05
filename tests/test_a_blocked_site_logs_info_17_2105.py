@@ -54,7 +54,7 @@ def blocked_env():
     fake = _curl_cffi_answering(403)
     with patch.object(rx, "_ra", return_value=ra), \
          patch.object(rx, "_is_public_host", return_value=(True, "")), \
-         patch("app.utils.net_guard.resolve_public_ips", return_value=(["93.184.216.34"], "public_host")), \
+         patch("app.utils.net_guard.resolve_public_ips", return_value=(["1.2.3.4"], "public_host")), \
          patch.dict("sys.modules", {"curl_cffi": fake, "curl_cffi.requests": fake.requests}), \
          patch.object(settings, "research_fetch_impersonate_enabled", True), \
          patch.object(settings, "research_fetch_host_min_interval_s", 0.0), \
