@@ -18,7 +18,9 @@ the same key fires after `alert_cooldown_seconds` elapses.
 """
 from __future__ import annotations
 
+import json
 import logging
+from datetime import datetime, timezone
 from typing import Any
 
 from sqlalchemy import text
@@ -238,7 +240,62 @@ async def evaluate_thresholds(db, *, unresolved_count: int | None = None) -> dic
     if cache_summary is not None:
         summary["embedding_cache"] = cache_summary
 
+    # 5. §17.2198 — backup age.
+    backup = await _check_backup_age(db=db, summary=summary)
+    if backup is not None:
+        summary["backup"] = backup
+
     return summary
+
+
+async def _check_backup_age(*, db, summary: dict[str, Any], now: datetime | None = None) -> dict | None:
+    """``backup.stale`` when the newest backup is older than ``alert_backup_max_age_hours`` or none was recorded.
+
+    The record is ``system_flags.last_backup``, written by scripts/backup.sh after a complete backup (the engine
+    cannot see .backups). Live 2026-12-05: the newest full backup was 99 days old and nothing said so. A read
+    that fails, or a value that is not a backup record, is UNKNOWN and stays silent — only "no row" and "too
+    old" fire."""
+    max_h = settings.alert_backup_max_age_hours
+    if max_h <= 0:
+        return None
+    try:
+        async with savepoint(db):  # §17.1132 — a failure here rolls back ONLY this optional read
+            raw = (await db.execute(text("SELECT value FROM system_flags WHERE key = 'last_backup'"))).scalar()
+    except Exception as exc:
+        logger.debug("threshold_backup_query_failed: err=%s", exc)
+        return None
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except ValueError:
+            return None
+    if raw is not None and not isinstance(raw, dict):
+        return None
+    now = now or datetime.now(timezone.utc)
+    at = None
+    if raw:
+        try:
+            at = datetime.fromisoformat(str(raw.get("at") or "").replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    age_h = None if at is None else (now - at).total_seconds() / 3600
+    out = {"last_at": at.isoformat() if at else None, "age_hours": None if age_h is None else round(age_h, 1),
+           "copied_to": (raw or {}).get("copied_to") or None}
+    if age_h is not None and age_h <= max_h:
+        return out
+    if at is None:
+        message = ("No backup has been recorded — run `make backup`, and schedule it with "
+                   "scripts/install_backup_timer.sh")
+    else:
+        message = (f"The newest backup is {(now - at).total_seconds() / 86400:.1f} days old "
+                   f"({at:%Y-%m-%d %H:%M} UTC); the limit is {max_h} h. Check the scaffold-backup timer "
+                   f"(systemctl --user status scaffold-backup).")
+    result = await _alerts.emit(
+        kind="backup.stale", severity="warning", message=message,
+        payload={**out, "max_age_hours": max_h}, dedup_key="backup.stale", db=db,
+    )
+    summary["fired"].append(("backup.stale", result))
+    return out
 
 
 async def _check_embedding_cache_pressure(
