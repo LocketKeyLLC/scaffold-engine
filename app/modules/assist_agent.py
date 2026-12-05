@@ -3297,6 +3297,9 @@ async def _apply_goal_ledger(verdict: dict, *, ledger: Optional[dict], evidence:
         await _write_goal_ledger(session_id=session_id, node_key=node_key, ledger=new)
     out = dict(verdict)
     out["goal_ledger"] = new
+    # §17.2200 — what THIS paste added, so the turn loop can answer an incomplete verdict that made progress
+    # from the ledger instead of running a full fix pass.
+    out["goals_proven_now"] = _gl.newly_proven(ledger, stats["proven_now"])
     if stats["all_proven"] and out.get("outcome") in ("incomplete", "unclear"):
         out["outcome"] = "succeeded"
         out["grounded_by"] = "goal_ledger"

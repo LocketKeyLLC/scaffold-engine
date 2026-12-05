@@ -136,6 +136,20 @@ def merge(ledger: Optional[dict], judged: list, *, evidence: str, title: str, ta
                  "all_proven": all(_key(g) in proven for g in goals)}
 
 
+def newly_proven(before: Optional[dict], proven_now: list) -> list:
+    """§17.2200 — the goals THIS paste proved that no earlier paste had (a re-shown goal is not progress)."""
+    had = set(((before or {}).get("proven") or {}).keys())
+    return [g for g in (proven_now or []) if _key(g) not in had]
+
+
+def missing(ledger: Optional[dict]) -> list:
+    """§17.2200 — the step's goals not yet proven by any paste."""
+    if not ledger:
+        return []
+    proven = ledger.get("proven") or {}
+    return [g for g in ledger.get("goals") or [] if _key(g) not in proven]
+
+
 def progress_line(ledger: Optional[dict]) -> str:
     """One line for the operator: what is proven, what is left. Empty without a ledger."""
     if not ledger:
