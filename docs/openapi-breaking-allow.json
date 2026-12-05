@@ -1,1 +1,8 @@
-[]
+[
+  {
+    "id": "request-property-max-length-set",
+    "text_contains": "`message` request property's maxLength was set to `10000`",
+    "reason": "§17.2129 — POST /route's message is prompt-embedded by the classifier; it gets the same MAX_QUERY_LEN cap every other free-text query field has (an unbounded body was an unbounded LLM prompt).",
+    "expires": "2026-12-31"
+  }
+]
