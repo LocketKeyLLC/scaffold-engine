@@ -27,7 +27,8 @@ PGUSER="$(grep -E '^POSTGRES_USER=' .env 2>/dev/null | cut -d= -f2- || true)"
 PGUSER="${PGUSER:-scaffold}"
 
 for c in scaffold-postgres scaffold-orchestrator; do
-    if ! docker ps --format '{{.Names}}' | grep -qx "$c"; then
+    # grep -x (not -q): -q exits at the first match and, under pipefail, docker's SIGPIPE fails the check
+    if ! docker ps --format '{{.Names}}' | grep -x "$c" >/dev/null; then
         echo "FATAL: $c is not running — start the stack first (docker compose up -d)" >&2
         exit 1
     fi
@@ -36,6 +37,10 @@ done
 TS="$(date -u +%Y%m%d_%H%M%SZ)"
 DEST=".backups/$TS"
 mkdir -p "$DEST"
+# §17.2179b — a run that dies leaves no partial dir behind: it is not a backup, and it used to count as one for
+# retention. Removed on ANY exit before the manifest (the last file) is written.
+_complete=0
+trap 'rc=$?; if [ "$_complete" != 1 ]; then rm -rf -- "$DEST"; echo "✗ backup failed (exit $rc): removed the partial $DEST" >&2; fi' EXIT
 
 echo "▶ backup → $DEST"
 
@@ -74,6 +79,7 @@ cat > "$DEST/manifest.json" << MANIFEST
   }
 }
 MANIFEST
+_complete=1
 
 echo "✓ backup complete:"
 ls -lh "$DEST" | tail -n +2 | awk '{printf "    %s  %s\n", $5, $9}'
@@ -83,9 +89,6 @@ echo "  restore with: make restore BACKUP=$TS"
 # §17.855 — retention prune. Keep the newest N timestamped backups (this one
 # included), remove older. Matches ONLY the YYYYMMDD_HHMMSSZ dirs so ad-hoc
 # exports (e.g. eng_partition_pre_*.json) are never touched.
-RETENTION="${BACKUP_RETENTION:-7}"
-mapfile -t _old < <(ls -1d .backups/[0-9]*Z/ 2>/dev/null | sort -r | tail -n +$((RETENTION + 1)))
-if [ "${#_old[@]}" -gt 0 ]; then
-    echo "  retention (keep $RETENTION): pruning ${#_old[@]} older backup(s):"
-    for d in "${_old[@]}"; do rm -rf "$d" && echo "    removed ${d%/}"; done
-fi
+# §17.2179b — counting only COMPLETE backups (a manifest.json): six failed runs plus one good one used to delete
+# every good backup older than them.
+bash "$REPO_ROOT/scripts/backup_prune.sh" .backups "${BACKUP_RETENTION:-7}" "$DEST"

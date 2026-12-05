@@ -100,19 +100,23 @@ if [[ "$SOURCE" == "argument" ]]; then
             NOOP=$((NOOP+1))
         else
             # Replace existing line in-place; or append if absent.
+            # §17.2180 — the temp file is created 0600 and given the original's mode before the move: `sed > tmp;
+            # mv` made .env (every secret the engine has) 0664 under the host's umask 0002.
             tmp="$ENV_FILE.tmp.$$"
+            (umask 077; : > "$tmp")
             if grep -qE '^SCAFFOLD_API_KEY=' "$ENV_FILE"; then
                 sed -E "s|^SCAFFOLD_API_KEY=.*|SCAFFOLD_API_KEY=$KEY|" "$ENV_FILE" > "$tmp"
             else
                 cat "$ENV_FILE" > "$tmp"
                 printf 'SCAFFOLD_API_KEY=%s\n' "$KEY" >> "$tmp"
             fi
+            chmod --reference="$ENV_FILE" "$tmp"
             mv "$tmp" "$ENV_FILE"
             printf '  %s✓%s .env — updated\n' "$C_OK" "$C_RST"
             CHANGED=$((CHANGED+1))
         fi
     else
-        printf 'SCAFFOLD_API_KEY=%s\n' "$KEY" > "$ENV_FILE"
+        (umask 077; printf 'SCAFFOLD_API_KEY=%s\n' "$KEY" > "$ENV_FILE")
         printf '  %s✓%s .env — created\n' "$C_OK" "$C_RST"
         CHANGED=$((CHANGED+1))
     fi
@@ -147,9 +151,12 @@ if existing == key:
 else:
     data["api_key"] = key
     tmp = path + ".tmp"
-    with open(tmp, "w") as f:
+    # §17.2180 — the replacement keeps the original's mode (it holds the key)
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
         json.dump(data, f, indent=2)
         f.write("\n")
+    os.chmod(tmp, os.stat(path).st_mode & 0o7777)
     os.replace(tmp, path)
     print("CHANGED")
 PY
@@ -181,8 +188,10 @@ if [[ -f "$BASHRC_PATH" ]]; then
             NOOP=$((NOOP+1))
         else
             tmp="$BASHRC_PATH.tmp.$$"
+            (umask 077; : > "$tmp")
             sed -E "s|^export SCAFFOLD_API_KEY=.*|$EXPORT_LINE|" \
                 "$BASHRC_PATH" > "$tmp"
+            chmod --reference="$BASHRC_PATH" "$tmp"     # §17.2180 — keep ~/.bashrc's own mode
             mv "$tmp" "$BASHRC_PATH"
             printf '  %s✓%s %s — updated\n' "$C_OK" "$C_RST" "$BASHRC_PATH"
             CHANGED=$((CHANGED+1))

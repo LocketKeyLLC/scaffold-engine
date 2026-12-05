@@ -188,16 +188,36 @@ def ports_of(ss_text: str, proc: str) -> tuple[str, ...]:
     """The ports a process is LISTENing on, from `ss -tlnp`.
 
     The process name is the binary's, not the unit's (`Radarr` for
-    `radarr.service`), so the match is case-insensitive on a prefix.
+    `radarr.service`), so the match is case-insensitive, and one name may extend
+    the other (`qbittorrent` / `qbittorrent-nox`). §17.2173 — the WHOLE shorter
+    name must be the other's prefix: a 4-character prefix gave `jellyfin` and
+    `jellyseerr` each other's ports.
     """
-    want = re.sub(r"[^a-z0-9]", "", str(proc or "").lower())[:8]
+    want = re.sub(r"[^a-z0-9]", "", str(proc or "").lower())
     if not want:
         return ()
     out: list[str] = []
     for m in _LISTEN_RE.finditer(str(ss_text or "")):
         users = m.group("users") or ""
         names = [re.sub(r"[^a-z0-9]", "", p.group("proc").lower()) for p in _PROC_RE.finditer(users)]
-        if not any(n.startswith(want[:4]) or want.startswith(n[:4]) for n in names if n):
+        if not any(n == want or (min(len(n), len(want)) >= 4 and (n.startswith(want) or want.startswith(n)))
+                   for n in names if n):
+            continue
+        port = str(m.group("local")).rsplit(":", 1)[-1]
+        if port.isdigit() and port not in out:
+            out.append(port)
+    return tuple(out)
+
+
+def ports_of_pids(ss_text: str, pids) -> tuple[str, ...]:
+    """§17.2173 — the ports the given processes LISTEN on: a unit's ports by the pids that belong to it, which no
+    process name can confuse (two `node` services, `jellyfin` beside `jellyseerr`)."""
+    want = {str(p) for p in pids or ()}
+    out: list[str] = []
+    if not want:
+        return ()
+    for m in _LISTEN_RE.finditer(str(ss_text or "")):
+        if not any(p.group("pid") in want for p in _PROC_RE.finditer(m.group("users") or "")):
             continue
         port = str(m.group("local")).rsplit(":", 1)[-1]
         if port.isdigit() and port not in out:
@@ -312,10 +332,31 @@ async def _probe(spec, command: str) -> tuple[Optional[bool], str]:
         out = _plain_output(res) or ""
         if not_evidence(out, False, command=command):
             return None, out
-        return (not bool(res.is_error)), unwrap_guest_exec(command, out)
+        text_out = unwrap_guest_exec(command, out)
+        # §17.2173 — a command the guest could not run (exit 126/127: `ss` not installed in a minimal VM) answered
+        # nothing about the guest. Through `qm guest exec` that came back ``ok`` (qm itself exited 0) with the
+        # shell's "ss: not found", parsed to no listeners, and the guest was recorded as running no services.
+        if _did_not_run(text_out):
+            return None, text_out
+        return (not bool(res.is_error)), text_out
     except Exception as exc:
         logger.warning("service_truth_probe_failed cmd=%r err=%r", command, exc)
         return None, ""
+
+
+_GUEST_EXIT_RE = re.compile(r"\(guest exit code (\d+)\)\s*$")
+_NOT_FOUND_RE = re.compile(r"^(?:/bin/|/usr/bin/)?(?:sh|bash|dash)?:?\s*(?:line\s+)?\d*:?\s*\S+:\s*"
+                           r"(?:command )?not found\s*$", re.M)
+
+
+def _did_not_run(text_out: str) -> bool:
+    """§17.2173 — did the shell in the guest fail to RUN the command (exit 126/127, `…: not found`)?"""
+    t = str(text_out or "")
+    m = _GUEST_EXIT_RE.search(t)
+    if m and int(m.group(1)) in (126, 127):
+        return True
+    body = _GUEST_EXIT_RE.sub("", t).strip()
+    return bool(body) and all(_NOT_FOUND_RE.fullmatch(ln.strip()) for ln in body.split("\n") if ln.strip())
 
 
 MAX_SERVICES = 6
@@ -344,9 +385,18 @@ def listeners_in(ss_text: str) -> list[str]:
 def pids_in(ss_text: str) -> dict[str, str]:
     """``{process name: pid}`` for every LISTENing process in `ss -tlnp`."""
     out: dict[str, str] = {}
+    for proc, pid in listening_processes(ss_text):
+        out.setdefault(proc, pid)
+    return out
+
+
+def listening_processes(ss_text: str) -> list[tuple[str, str]]:
+    """§17.2173 — ``[(process name, pid)]`` for every LISTENing process, once each, in the order `ss` reports them."""
+    out: list[tuple[str, str]] = []
     for m in _LISTEN_RE.finditer(str(ss_text or "")):
         for p in _PROC_RE.finditer(m.group("users") or ""):
-            out.setdefault(p.group("proc"), p.group("pid"))
+            if (p.group("proc"), p.group("pid")) not in out:
+                out.append((p.group("proc"), p.group("pid")))
     return out
 
 
@@ -503,14 +553,33 @@ async def read_services(spec, gid: str, units: Optional[list[str]] = None,
     # guessed `control-panel-backend`, which the rehearsal then refused ("Unit not
     # found"). The pid in `ss -tlnp` names the owning unit: `ps -o unit= -p PID`.
     _pids = pids_in(ss_text)
-    for p_name in procs:
+    # §17.2173 — every listening pid, with the unit that owns it: a service's ports are its OWN pids' ports
+    _all_pids = sorted({pid for _proc, pid in listening_processes(ss_text)}, key=int)
+    _unit_pids: dict[str, set] = {}
+    _unit_of: dict[str, str] = {}
+    if _all_pids:
+        _okp, _units = await _probe(spec, f"{in_guest(gid, vm)} sh -c 'ps -o pid=,unit= -p {','.join(_all_pids)}'")
+        for ln in (str(_units or "").split("\n") if _okp else []):
+            bits = ln.split()
+            if len(bits) == 2 and bits[0].isdigit() and bits[1].endswith(".service"):
+                _unit_pids.setdefault(bits[1], set()).add(bits[0])
+                _unit_of[bits[0]] = bits[1]
+    # §17.2173 — every listening PROCESS, not every process NAME: two `node` services in one guest are two units
+    _pairs = [(n, p) for n, p in listening_processes(ss_text) if n in procs]
+    _units_wanted: set[str] = set()
+    for p_name, _pid in _pairs:
         _cands = [p_name, p_name.lower()]
-        _pid = _pids.get(p_name)
-        if _pid:
+        _u = _unit_of.get(_pid, "")
+        if not _u and _pids.get(p_name) == _pid:
             _okp, _unit = await _probe(spec, f"{in_guest(gid, vm)} sh -c 'ps -o unit= -p {_pid}'")
-            _u = str(_unit or "").strip().split("\n")[0].strip()
-            if _okp and _u.endswith(".service") and _u not in ("-", ""):
-                _cands = [_u[: -len(".service")]] + _cands
+            _u = str(_unit or "").strip().split("\n")[0].strip() if _okp else ""
+        if _u.endswith(".service") and _u not in ("-", ""):
+            _unit_pids.setdefault(_u, set()).add(_pid)
+            if _u not in _units_wanted:
+                _units_wanted.add(_u)
+                # a measured unit is its own entry; a bare process name it shares (`node`) is not a reason to drop it
+                wanted.append([c for c in dict.fromkeys([_u[: -len(".service")]] + _cands) if c])
+            continue
         _add(_cands)
     for name in mentioned or []:
         hit = next((p for p in procs if _same_service(name, p)), "")
@@ -549,7 +618,11 @@ async def read_services(spec, gid: str, units: Optional[list[str]] = None,
         # systemd writes `WorkingDirectory=-/opt/x` or `!/opt/x` for its modifiers; `~` is the user's home
         _wd = str(sh.get("WorkingDirectory") or "").lstrip("-!+")
         s.workdir = _wd if _wd.startswith("/") else ""
-        s.ports = ports_of(ss_text, s.name) or ports_of(ss_text, (s.argv.split("/")[-1].split()[0] if s.argv else ""))
+        # §17.2173 — by the unit's own pids first; then by the process name; then by the binary the unit runs
+        # (`/usr/bin/node /opt/control-panel/server.js` is `node`, not the last path segment `server.js`)
+        _exe = (s.argv.split()[0].rsplit("/", 1)[-1] if s.argv.split() else "")
+        s.ports = (ports_of_pids(ss_text, _unit_pids.get(unit)) or ports_of(ss_text, s.name)
+                   or ports_of(ss_text, _exe))
         if user:
             ok2, id_text = await _probe(spec, f"{in_guest(gid, vm)} sh -c 'id {user}'")
             if ok2:

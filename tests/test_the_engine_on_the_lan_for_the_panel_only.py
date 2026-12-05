@@ -74,14 +74,28 @@ def test_the_loop_puts_it_in_the_facts():
 
 # ── the gate, at bash level ─────────────────────────────────────────────────
 
+#: a stateful iptables: the DOCKER-USER chain lives in a file, one rule per line, top first; -C/-D/-I act on it
+_STATEFUL = "\n".join([
+    "#!/bin/bash",
+    'R="$RULES"; touch "$R"; echo "iptables $*" >> "$LOG"',
+    'case "$1" in',
+    "  -N) exit 0;;",
+    '  -C) grep -qxF -- "${*:3}" "$R";;',
+    '  -D) grep -vxF -- "${*:3}" "$R" > "$R.t"; mv "$R.t" "$R";;',
+    '  -I) { echo "${*:4}"; cat "$R"; } > "$R.t"; mv "$R.t" "$R";;',
+    "esac",
+]) + "\n"
+TO = "-p tcp -m conntrack --ctdir ORIGINAL --ctorigdst 192.168.1.43 --ctorigdstport 8000"
+
+
 @pytest.fixture
 def stub(tmp_path):
     b = tmp_path / "bin"
     b.mkdir()
-    (b / "iptables").write_text('#!/bin/bash\necho "iptables $*" >> "$LOG"\n'
-                                'case "$1" in -C) [ -f "$STATE" ] && exit 0 || exit 1;; -I) touch "$STATE";; esac\n')
+    (b / "iptables").write_text(_STATEFUL)
     (b / "iptables").chmod(0o755)
-    env = {**os.environ, "PATH": f"{b}:{os.environ['PATH']}", "LOG": str(tmp_path / "log"), "STATE": str(tmp_path / "st")}
+    env = {**os.environ, "PATH": f"{b}:{os.environ['PATH']}", "LOG": str(tmp_path / "log"),
+           "RULES": str(tmp_path / "rules")}
     return tmp_path, env
 
 
@@ -90,22 +104,48 @@ def _run(env, envfile):
                           env=env, capture_output=True, text=True)
 
 
+def _rules(tmp):
+    return (tmp / "rules").read_text().splitlines()
+
+
 def test_the_gate_installs_once_and_only_lets_the_allowed_client_in(stub):
     tmp, env = stub
     f = tmp / ".env"
     f.write_text('SCAFFOLD_API_KEY=x\nSCAFFOLD_LAN_ADDRESS=192.168.1.43\nSCAFFOLD_LAN_ALLOW="192.168.1.25"\n')
     assert _run(env, f).returncode == 0 and _run(env, f).returncode == 0
-    log = (tmp / "log").read_text().splitlines()
-    inserts = [ln for ln in log if " -I " in f" {ln} "]
-    assert inserts == ["iptables -I DOCKER-USER 1 -p tcp -m conntrack --ctdir ORIGINAL --ctorigdst 192.168.1.43 "
-                       "--ctorigdstport 8000 ! -s 192.168.1.25 -j DROP"]
+    assert _rules(tmp) == [f"{TO} -s 192.168.1.25 -j RETURN", f"{TO} -j DROP"]
+
+
+def test_several_allowed_clients_each_get_through_and_everyone_else_is_dropped(stub):
+    """§17.2180b — `SCAFFOLD_LAN_ALLOW=a,b` became `! -s a,b`, which iptables refuses: the gate failed at boot and
+    (WantedBy=) Docker started anyway with the port open. One RETURN per client above one DROP."""
+    tmp, env = stub
+    f = tmp / ".env"
+    f.write_text("SCAFFOLD_LAN_ADDRESS=192.168.1.43\nSCAFFOLD_LAN_ALLOW=192.168.1.25,192.168.1.44\n")
+    r = _run(env, f)
+    assert r.returncode == 0, r.stderr
+    assert _rules(tmp) == [f"{TO} -s 192.168.1.44 -j RETURN", f"{TO} -s 192.168.1.25 -j RETURN", f"{TO} -j DROP"]
+    assert not [ln for ln in (tmp / "log").read_text().splitlines() if " -I " in ln and "! -s" in ln]
+    # a client added later lands ABOVE the existing drop
+    f.write_text("SCAFFOLD_LAN_ADDRESS=192.168.1.43\nSCAFFOLD_LAN_ALLOW=192.168.1.25 192.168.1.44 192.168.1.50\n")
+    assert _run(env, f).returncode == 0
+    rules = _rules(tmp)
+    assert rules[-1] == f"{TO} -j DROP" and len(rules) == 4 and f"{TO} -s 192.168.1.50 -j RETURN" in rules
+
+
+def test_a_value_iptables_cannot_take_fails_before_any_rule_is_touched(stub):
+    tmp, env = stub
+    f = tmp / ".env"
+    f.write_text("SCAFFOLD_LAN_ADDRESS=192.168.1.43\nSCAFFOLD_LAN_ALLOW=192.168.1.25,panel.lan\n")
+    r = _run(env, f)
+    assert r.returncode != 0 and "panel.lan" in r.stderr and not (tmp / "log").exists()
 
 
 def test_the_rule_judges_only_packets_toward_the_engine():
     """§17.1418b — measured: without `--ctdir ORIGINAL` the engine's REPLIES (source 172.18.x) matched
     `! -s ALLOW` on the shared original tuple, and the allowed client timed out too."""
     src = (ROOT / "scripts/scaffold_lan_gate.sh").read_text()
-    rule = next(ln for ln in src.splitlines() if ln.startswith("RULE=("))
+    rule = next(ln for ln in src.splitlines() if ln.strip().startswith("TO=("))
     assert "--ctdir ORIGINAL" in rule
 
 
@@ -115,28 +155,19 @@ def test_the_earlier_rule_is_removed_on_upgrade(tmp_path):
     b = tmp_path / "bin"
     b.mkdir()
     # a stateful stub: rules live in a file, -C/-I/-D act on it
-    stub_lines = [
-        "#!/bin/bash",
-        'R="$RULES"',
-        'case "$1" in',
-        "  -N) exit 0;;",
-        '  -C) grep -qxF -- "${*:3}" "$R" 2>/dev/null;;',
-        '  -D) grep -vxF -- "${*:3}" "$R" > "$R.t"; mv "$R.t" "$R";;',
-        '  -I) echo "${*:4}" >> "$R";;',
-        "esac",
-    ]
-    (b / "iptables").write_text("\n".join(stub_lines) + "\n")
+    (b / "iptables").write_text(_STATEFUL)
     (b / "iptables").chmod(0o755)
     rules = tmp_path / "rules"
-    rules.write_text("-p tcp -m conntrack --ctorigdst 192.168.1.43 --ctorigdstport 8000 ! -s 192.168.1.25 -j DROP\n")
+    # both earlier shapes: §17.1418's reply-dropping rule and §17.1418b's single-client `! -s`
+    rules.write_text("-p tcp -m conntrack --ctorigdst 192.168.1.43 --ctorigdstport 8000 ! -s 192.168.1.25 -j DROP\n"
+                     f"{TO} ! -s 192.168.1.25 -j DROP\n")
     f = tmp_path / ".env"
     f.write_text("SCAFFOLD_LAN_ADDRESS=192.168.1.43\nSCAFFOLD_LAN_ALLOW=192.168.1.25\n")
-    env = {**os.environ, "PATH": f"{b}:{os.environ['PATH']}", "RULES": str(rules)}
+    env = {**os.environ, "PATH": f"{b}:{os.environ['PATH']}", "RULES": str(rules), "LOG": str(tmp_path / "log")}
     r = subprocess.run(["bash", str(ROOT / "scripts/scaffold_lan_gate.sh"), str(f)], env=env, capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
     assert "removed the earlier rule" in r.stdout
-    assert rules.read_text().splitlines() == [
-        "-p tcp -m conntrack --ctdir ORIGINAL --ctorigdst 192.168.1.43 --ctorigdstport 8000 ! -s 192.168.1.25 -j DROP"]
+    assert rules.read_text().splitlines() == [f"{TO} -s 192.168.1.25 -j RETURN", f"{TO} -j DROP"]
 
 
 def test_the_gate_does_nothing_when_the_overlay_is_off(stub):
@@ -163,4 +194,6 @@ def test_the_overlay_is_off_unless_named_and_binds_one_address():
 
 def test_the_unit_runs_before_docker():
     u = (ROOT / "scripts/scaffold-lan-gate.service").read_text()
-    assert "Before=docker.service" in u and "WantedBy=docker.service" in u and "Type=oneshot" in u
+    # §17.2180b — REQUIRED by docker, so a gate that failed keeps Docker (and the port) down rather than open
+    assert "Before=docker.service" in u and "RequiredBy=docker.service" in u and "Type=oneshot" in u
+    assert not [ln for ln in u.splitlines() if ln.startswith("WantedBy=")]

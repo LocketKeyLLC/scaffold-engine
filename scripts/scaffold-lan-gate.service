@@ -4,11 +4,18 @@
 # publishes the port: the engine is never reachable from the whole LAN, not
 # even for the seconds after a reboot.
 #
+# §17.2180b — and docker.service REQUIRES it: with WantedBy= a gate that failed
+# at boot (a SCAFFOLD_LAN_ALLOW list iptables refused) let Docker start with the
+# port open to the whole LAN. RequiredBy= + Before= means a failed gate keeps
+# Docker down (closed), and `systemctl status scaffold-lan-gate` says why.
+# Re-run `systemctl enable` after updating the installed unit: it moves the
+# link from docker.service.wants/ to docker.service.requires/.
+#
 # Install (replace /home/youruser with your checkout's home):
 #   sed "s#/home/youruser#$HOME#g" scripts/scaffold-lan-gate.service \
 #     | sudo tee /etc/systemd/system/scaffold-lan-gate.service >/dev/null
 #   sudo systemctl daemon-reload
-#   sudo systemctl enable --now scaffold-lan-gate
+#   sudo systemctl disable scaffold-lan-gate 2>/dev/null; sudo systemctl enable --now scaffold-lan-gate
 #
 # Verify:
 #   sudo iptables -S DOCKER-USER
@@ -24,4 +31,4 @@ RemainAfterExit=yes
 ExecStart=/bin/bash /home/youruser/scaffold-engine/scripts/scaffold_lan_gate.sh /home/youruser/scaffold-engine/.env
 
 [Install]
-WantedBy=docker.service
+RequiredBy=docker.service

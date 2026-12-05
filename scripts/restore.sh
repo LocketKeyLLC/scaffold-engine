@@ -25,7 +25,9 @@ YES="${2:-}"
 if [[ -n "$ARG" ]]; then
     DEST=".backups/$ARG"
 else
-    DEST="$(ls -d .backups/*/ 2>/dev/null | sort | tail -1 | sed 's:/$::')"
+    # §17.2179c — the newest COMPLETE backup (its manifest.json is written last): a run that died left a dir
+    # without one, and "newest dir" picked it and stopped at "incomplete backup".
+    DEST="$(ls -1d .backups/*/manifest.json 2>/dev/null | sort | tail -1 | sed 's:/manifest.json$::')"
 fi
 if [[ -z "${DEST:-}" || ! -d "$DEST" ]]; then
     echo "FATAL: no backup found (${DEST:-.backups/ empty}) — run 'make backup' first" >&2
@@ -36,7 +38,8 @@ for f in pg_scaffold_engine.dump.gz toon_v2.jsonl.gz manifest.json; do
 done
 
 for c in scaffold-postgres scaffold-orchestrator; do
-    if ! docker ps --format '{{.Names}}' | grep -qx "$c"; then
+    # grep -x (not -q): -q exits at the first match and, under pipefail, docker's SIGPIPE fails the check
+    if ! docker ps --format '{{.Names}}' | grep -x "$c" >/dev/null; then
         echo "FATAL: $c is not running — start the stack first (docker compose up -d)" >&2
         exit 1
     fi
@@ -51,25 +54,41 @@ if [[ "$YES" != "--yes" ]]; then
     [[ "$reply" == "y" || "$reply" == "Y" ]] || { echo "aborted"; exit 1; }
 fi
 
+STATUS=0
 echo "  postgres: pg_restore --clean --if-exists…"
 # --clean emits harmless "does not exist" notices on a fresh DB; -e would abort
 # mid-restore on them, so rely on pg_restore's own exit status without -e.
+# §17.2179c — and that status is READ, not left to `set -e`: a partial restore used to end the script right here,
+# silently, skipping the Milvus half and the verification that would have said how much landed.
+set +e
 zcat "$DEST/pg_scaffold_engine.dump.gz" \
     | docker exec -i scaffold-postgres pg_restore -U "$PGUSER" -d scaffold_engine \
         --clean --if-exists --no-owner
+PG_RC=("${PIPESTATUS[@]}")
+set -e
+if [[ "${PG_RC[0]}" != 0 || "${PG_RC[1]}" != 0 ]]; then
+    echo "✗ POSTGRES RESTORE FAILED (zcat exit ${PG_RC[0]}, pg_restore exit ${PG_RC[1]}) — continuing to verify what landed" >&2
+    STATUS=1
+fi
 
 echo "  milvus: upserting toon_v2…"
 # python -c (not docker cp): read-only rootfs + tmpfs /tmp; stdin stays free
 # for the data stream.
+set +e
 zcat "$DEST/toon_v2.jsonl.gz" \
     | docker exec -i scaffold-orchestrator python -c "$(cat scripts/milvus_import.py)"
+MV_RC=("${PIPESTATUS[@]}")
+set -e
+if [[ "${MV_RC[0]}" != 0 || "${MV_RC[1]}" != 0 ]]; then
+    echo "✗ MILVUS IMPORT FAILED (zcat exit ${MV_RC[0]}, importer exit ${MV_RC[1]})" >&2
+    STATUS=1
+fi
 
 echo "  verifying against manifest…"
-JOBS="$(docker exec scaffold-postgres psql -U "$PGUSER" -d scaffold_engine -Atc 'SELECT count(*) FROM jobs')"
-NODES="$(docker exec scaffold-postgres psql -U "$PGUSER" -d scaffold_engine -Atc 'SELECT count(*) FROM dag_nodes')"
+JOBS="$(docker exec scaffold-postgres psql -U "$PGUSER" -d scaffold_engine -Atc 'SELECT count(*) FROM jobs' || echo '(unreadable)')"
+NODES="$(docker exec scaffold-postgres psql -U "$PGUSER" -d scaffold_engine -Atc 'SELECT count(*) FROM dag_nodes' || echo '(unreadable)')"
 WANT_JOBS="$(grep -o '"jobs": [0-9]*' "$DEST/manifest.json" | grep -o '[0-9]*')"
 WANT_NODES="$(grep -o '"dag_nodes": [0-9]*' "$DEST/manifest.json" | grep -o '[0-9]*')"
-STATUS=0
 if [[ "$JOBS" == "$WANT_JOBS" && "$NODES" == "$WANT_NODES" ]]; then
     echo "✓ postgres matches manifest (jobs=$JOBS dag_nodes=$NODES)"
 else

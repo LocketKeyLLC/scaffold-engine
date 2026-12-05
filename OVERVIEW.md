@@ -529,7 +529,7 @@ Vector store for the RAG knowledge base. All ingest goes through `rag_pipeline.p
 - **Scalar indexes:** `content_hash`, `domain_tags`, `source_type`, `confidence_score`, `created_at`, `version`
 - **TTL by source_type:** `real_time=7d`, `news=30d`, `community=90d`, `tech_docs=180d`, `curated=1y`, `official_docs=1y`, `ai_generated=180d` (`config.TTL_POLICY`)
 
-`scripts/create_toon_v2.py` creates the collection with this schema. `scripts/reindex.py` re-embeds the corpus when `MODEL_EMBEDDER_PIPELINE` changes.
+`scripts/create_toon_v2.py` creates the collection with this schema when it is missing (an existing one is left alone; `--force-drop` prints its row count and asks for the name typed before deleting it, §17.2179). `scripts/reindex.py` re-embeds the corpus when `MODEL_EMBEDDER_PIPELINE` changes.
 
 ---
 

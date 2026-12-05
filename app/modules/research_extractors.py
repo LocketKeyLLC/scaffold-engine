@@ -857,6 +857,27 @@ _COOLDOWN_S = 900.0
 _MIN_ENGINES = 2
 _engine_streak: dict[str, int] = {}
 _engine_cooldown_until: dict[str, float] = {}
+_last_search: dict = {"at": 0.0, "asked": [], "dead": []}
+
+
+def engine_health_snapshot(category: str = "general") -> dict:
+    """§17.2178 — what real research searches have said about the engines, for /health to report WITHOUT searching.
+
+    ``{"backbone", "cooling", "answering", "degraded", "last_search": {"age_s", "asked", "suspended"} | None}``.
+    Degraded when fewer than ``_MIN_ENGINES`` of the category's engines are out of cooldown (research has fallen back
+    onto engines that keep failing), or the last real search found every engine it asked unresponsive."""
+    import time as _t
+
+    backbone = [e.strip() for e in CATEGORY_ENGINES.get(category, _GENERAL_BACKBONE).split(",") if e.strip()]
+    cooling = sorted(_engines_in_cooldown() & set(backbone))
+    answering = [e for e in backbone if e not in cooling]
+    last = None
+    if _last_search["at"]:
+        last = {"age_s": int(_t.monotonic() - _last_search["at"]), "asked": list(_last_search["asked"]),
+                "suspended": [list(p) for p in _last_search["dead"]]}
+    all_dead = bool(last and last["asked"] and {p[0] for p in last["suspended"]} >= set(last["asked"]))
+    return {"backbone": backbone, "cooling": cooling, "answering": answering,
+            "degraded": len(answering) < _MIN_ENGINES or all_dead, "last_search": last}
 
 
 def note_engine_health(requested: str, unresponsive: list) -> None:
@@ -873,10 +894,14 @@ def note_engine_health(requested: str, unresponsive: list) -> None:
     if not asked:
         return
     dead = set()
+    pairs = []
     for item in unresponsive or ():
         name = item[0] if isinstance(item, (list, tuple)) and item else item
         if isinstance(name, str):
             dead.add(name.strip())
+            pairs.append([name.strip(), str(item[1]) if isinstance(item, (list, tuple)) and len(item) > 1 else ""])
+    # §17.2178 — the last REAL search's answer, which /health reads instead of searching itself
+    _last_search.update(at=_t.monotonic(), asked=sorted(asked), dead=pairs)
     for engine in asked:
         if engine in dead:
             _engine_streak[engine] = _engine_streak.get(engine, 0) + 1
