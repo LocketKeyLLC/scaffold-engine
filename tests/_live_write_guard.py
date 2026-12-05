@@ -207,6 +207,47 @@ def targets_live_milvus(uri: str, *, probe=_answers, resolves=None) -> bool:
     return False
 
 
+# §17.2188 — Redis. `app.modules.run_broker` mirrors every frame to settings.redis_url (default: the live
+# scaffold-redis), and the chat map, embedding/fetch/LLM/RAG caches all live there too. On 2026-12-05 the live
+# Redis held `runframes:job-1`…`job-13` and `runframes:disconnect-test-job` from the run-broker tests. Nothing in
+# any lane needs the live Redis (every Redis user is fail-soft), so instead of refusing, the suite is POINTED at
+# a dead address before `app` is imported. A lane that really wants it sets SCAFFOLD_ALLOW_LIVE_REDIS=1.
+_REDIS_ESCAPE = "SCAFFOLD_ALLOW_LIVE_REDIS"
+LIVE_REDIS_HOST = "scaffold-redis"
+LIVE_REDIS_PORT = 6379
+#: what `app.config.Settings.redis_url` defaults to when REDIS_URL is unset
+DEFAULT_REDIS_URL = "redis://scaffold-redis:6379/0"
+DEAD_REDIS_URL = "redis://127.0.0.1:9/0"
+
+
+def targets_live_redis(url: str, *, probe=_answers) -> bool:
+    """Is ``url`` the live engine's Redis? The service name always is; a loopback ``:6379`` is when something
+    answers there. Unlike Milvus no DNS check: the name is the engine's wherever it resolves."""
+    try:
+        p = urlparse(url if "://" in url else f"redis://{url}")
+        host, port = (p.hostname or "").lower(), p.port or LIVE_REDIS_PORT
+    except ValueError:
+        return False
+    if host == LIVE_REDIS_HOST:
+        return True
+    if host in ("127.0.0.1", "localhost", "::1") and port == LIVE_REDIS_PORT:
+        return probe(host, port)
+    return False
+
+
+def pin_dead_redis(environ=None, *, probe=_answers) -> str | None:
+    """Point REDIS_URL at a dead address when it (or the default it falls back to) is the live Redis.
+    Returns what was replaced, or None when nothing was. Must run before `app` is imported."""
+    env = os.environ if environ is None else environ
+    if env.get(_REDIS_ESCAPE, "").strip().lower() in ("1", "true", "yes", "on"):
+        return None
+    url = env.get("REDIS_URL", "").strip() or DEFAULT_REDIS_URL
+    if not targets_live_redis(url, probe=probe):
+        return None
+    env["REDIS_URL"] = DEAD_REDIS_URL
+    return url
+
+
 def explain_live_milvus(*, probe=_answers, resolves=None) -> str | None:
     """Why the suite must not start against this Milvus, or None when it may."""
     if live_milvus_allowed():

@@ -26,6 +26,9 @@ _live_milvus = _db_guard.explain_live_milvus()
 if _live_milvus:
     import pytest as _pytest
     _pytest.exit(_live_milvus, returncode=3)
+# §17.2188 — and never the live Redis: the run-broker tests wrote their frames into it. Re-pointed, not refused
+# (every Redis user is fail-soft and no lane needs the live one); subprocesses inherit the dead URL.
+_db_guard.pin_dead_redis()
 # §17.2180d — the corpus write guard is in place BEFORE any test module is collected: a module's imports run at
 # collection, and `scripts/create_toon_v2.py` (on main) dropped the live toon_v2 from its module body. The
 # autouse fixture below re-installs it per test (idempotent) and fails the test that tried.

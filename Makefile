@@ -72,6 +72,8 @@ AUTO_MODE_LOG_DIR ?= /tmp/scaffold-auto-mode
 # §17.1153 — lanes that share $(TEST_DB_NAME) run one at a time: a unit test that starts the app lifespan
 # sweeps EVERY 'running' turn row in that DB (the §17.875 zombie sweep), which killed an end-to-end run in flight.
 TEST_DB_LOCK ?= /tmp/scaffold-test-db.lock
+# §17.2189 — make fuzz-api's own database, created fresh and dropped after every run.
+FUZZ_DB_NAME ?= scaffold_engine_fuzz_test
 # Same credentials/host as the composed engine, database name swapped — the
 # URL stays single-sourced in compose. Needs scaffold-orchestrator up (every
 # other DB-touching target here reads the URL the same way).
@@ -94,7 +96,11 @@ _TEST_RUN_PRE = docker run --rm --network ai-network --env-file .env -e LOG_FILE
 # through the live .env's Milvus. tests/conftest.py refuses a live MILVUS_URI unless SCAFFOLD_ALLOW_LIVE_MILVUS=1,
 # which only the integration lanes (they READ the live corpus; writes stay blocked) set.
 DEAD_MILVUS_URI := http://127.0.0.1:9
-_TEST_RUN = $(_TEST_RUN_PRE) -e MILVUS_URI=$(DEAD_MILVUS_URI) scaffold-engine:dev
+# §17.2188 — and a DEAD Redis: run_broker mirrors every frame to settings.redis_url, whose default is the live
+# scaffold-redis, so the run-broker tests wrote `runframes:job-1…` into production Redis (found 2026-12-05).
+# tests/conftest.py also re-points a live REDIS_URL at this address, so a lane that forgets is still safe.
+DEAD_REDIS_URL := redis://127.0.0.1:9/0
+_TEST_RUN = $(_TEST_RUN_PRE) -e MILVUS_URI=$(DEAD_MILVUS_URI) -e REDIS_URL=$(DEAD_REDIS_URL) scaffold-engine:dev
 
 _ensure_dev_image:
 	@docker image inspect scaffold-engine:dev >/dev/null 2>&1 \
@@ -860,21 +866,30 @@ load-llm: ## §17.1061 — locust through /v1/chat/completions against a THROWAW
 	locust -f scripts/locustfile_llm.py --headless -u $(or $(USERS),10) -r 5 -t $(or $(DURATION),20s) -H http://127.0.0.1:8765 --only-summary $(ARGS); \
 	docker rm -f scaffold-loadllm >/dev/null
 
-fuzz-api: ## §17.1068 — schemathesis over docs/openapi.json against a THROWAWAY stub-role orchestrator on :8765 (GET only by default; METHODS="GET POST" to widen; EXAMPLES=5). Reports 5xx and schema mismatches; never touches the live orchestrator.
+fuzz-api: ## §17.1068/§17.2189 — schemathesis over docs/openapi.json against a THROWAWAY stub-role orchestrator on :8765 with its OWN fresh database ($(FUZZ_DB_NAME), dropped after), a dead Milvus/Redis/SearXNG and a one-off API key (GET only by default; METHODS="GET POST" to widen; EXAMPLES=5; FUZZ_MAX_SECONDS=3600). Reports 5xx and schema mismatches; never touches live data.
 	@command -v schemathesis >/dev/null 2>&1 || { printf '\033[1;31m✗ schemathesis not installed — uv pip install --python ~/.local/share/scaffold-devtools/bin/python schemathesis\033[0m\n'; exit 1; }
+	@# §17.2189 — on 2026-12-04 this target ran against the LIVE database, Milvus and Redis with the operator's admin
+	@# key (it only swapped the model roles): POST fuzzing overwrote the operator login and a runner's endpoint+token,
+	@# and ingested 10,778 junk rows into toon_v2. Everything it can write to is now its own and thrown away.
 	@docker rm -f scaffold-fuzz >/dev/null 2>&1 || true
-	@docker run -d --name scaffold-fuzz --network ai-network --env-file .env -p 127.0.0.1:8765:8000 \
-		-e DATABASE_URL="$$(docker exec $(CONTAINER) printenv DATABASE_URL)" \
+	@docker exec scaffold-postgres psql -U scaffold -d scaffold_engine -qc 'DROP DATABASE IF EXISTS $(FUZZ_DB_NAME)'
+	@$(MAKE) --no-print-directory test-db TEST_DB_NAME=$(FUZZ_DB_NAME)
+	@KEY=$$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n'); \
+	docker run -d --name scaffold-fuzz --network ai-network --env-file .env -p 127.0.0.1:8765:8000 \
+		-e DATABASE_URL="$$(docker exec $(CONTAINER) printenv DATABASE_URL | sed 's|/scaffold_engine$$|/$(FUZZ_DB_NAME)|')" \
+		-e MILVUS_URI=$(DEAD_MILVUS_URI) -e REDIS_URL=$(DEAD_REDIS_URL) -e SEARXNG_URL=http://127.0.0.1:9 \
+		-e SCAFFOLD_API_KEY=$$KEY -e LOG_FILE= \
 		-e SCAFFOLD_RUN_MIGRATIONS_ON_STARTUP=false -e SCHEDULER_ENABLED=false -e EXECUTION_RESUME_ON_STARTUP_ENABLED=false \
 		$$(grep -oE '^MODEL_[A-Z_]+_PROVIDER' .env.example | grep -v EMBEDDER | grep -v RERANKER | sort -u | sed 's/$$/=stub/;s/^/-e /' | tr '\n' ' ') \
-		scaffold-engine:$${SCAFFOLD_IMAGE_TAG:-local} >/dev/null
-	@for i in $$(seq 1 60); do curl -sf http://127.0.0.1:8765/health >/dev/null 2>&1 && break; sleep 2; done; curl -sf http://127.0.0.1:8765/health >/dev/null || { docker logs scaffold-fuzz | tail -20; docker rm -f scaffold-fuzz >/dev/null; exit 1; }
-	@mkdir -p .profiles; schemathesis run docs/openapi.json --url http://127.0.0.1:8765 \
-		-H "X-API-Key: $$(grep -E '^(SCAFFOLD_)?API_KEY=' .env | head -1 | cut -d= -f2-)" \
+		scaffold-engine:$${SCAFFOLD_IMAGE_TAG:-local} >/dev/null; \
+	cleanup() { docker rm -f scaffold-fuzz >/dev/null 2>&1; docker exec scaffold-postgres psql -U scaffold -d scaffold_engine -qc 'DROP DATABASE IF EXISTS $(FUZZ_DB_NAME) WITH (FORCE)'; }; \
+	trap cleanup EXIT INT TERM HUP; \
+	for i in $$(seq 1 60); do curl -sf http://127.0.0.1:8765/health >/dev/null 2>&1 && break; sleep 2; done; curl -sf http://127.0.0.1:8765/health >/dev/null || { docker logs scaffold-fuzz | tail -20; exit 1; }; \
+	mkdir -p .profiles; timeout $(or $(FUZZ_MAX_SECONDS),3600) schemathesis run docs/openapi.json --url http://127.0.0.1:8765 \
+		-H "X-API-Key: $$KEY" \
 		--max-examples $(or $(EXAMPLES),5) --checks not_a_server_error --workers 2 \
 		$$(for m in $(or $(METHODS),GET); do printf -- '--include-method %s ' $$m; done) \
-		--report junit --report-junit-path .profiles/fuzz-api-$$(date +%Y%m%d-%H%M).xml $(ARGS); rc=$$?; \
-	docker rm -f scaffold-fuzz >/dev/null; exit $$rc
+		--report junit --report-junit-path .profiles/fuzz-api-$$(date +%Y%m%d-%H%M).xml $(ARGS)
 
 goldens: ## §17.1073 — run the routing + verifier goldens on the pinned models through the engine's OWN harness (scripts/model_ab.py, real tool-call path) in a throwaway dev container → .profiles/ab_<task>.jsonl. TASKS="routing verifier codegen" to widen.
 	@mkdir -p .profiles
