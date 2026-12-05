@@ -148,7 +148,7 @@ export async function* stream(path, { method = "POST", body, signal, lastEventId
     _maybeSignalUnauthorized(resp.status);
     throw await parseError(resp);
   }
-  yield* readSse(resp);
+  yield* readSse(resp, idleMs);
 }
 
 /**
@@ -183,7 +183,7 @@ export async function* upload(path, formData, { query, signal } = {}) {
   yield* readSse(resp);
 }
 
-async function* readSse(resp) {
+async function* readSse(resp, idleMs = 0) {
   if (!resp.body) throw new ApiError(0, "No response body for stream");
 
   const reader = resp.body.getReader();
