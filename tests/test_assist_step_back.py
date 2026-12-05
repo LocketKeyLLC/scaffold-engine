@@ -160,7 +160,7 @@ async def test_denial_reopen_still_DROPS_guidance():
     rows.append(_row(scalar=1))                                         # turns since
     rows.append(_row({"title": "Install PalWorld server",
                       "output_text": "It worked"}))                     # node
-    db.execute = AsyncMock(side_effect=rows + [_row()] * 8)
+    db.execute = AsyncMock(side_effect=rows + [_row()] * 20)   # §17.2143 — the reopen now locks, keeps pre-images, walks downstream
     db.commit = AsyncMock()
 
     out = await assist_agent.reopen_denied_step(

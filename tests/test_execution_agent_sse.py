@@ -391,6 +391,7 @@ class TestExecuteAllNodesCompletedGuard:
 
     async def test_completed_job_returns_409(self):
         guard_result = MagicMock(); guard_result.rowcount = 0  # guard blocks
+        guard_result.first.return_value = None  # §17.2136 — transition() refused
         db = AsyncMock()
         db.execute = AsyncMock(return_value=guard_result)
         db.commit = AsyncMock()

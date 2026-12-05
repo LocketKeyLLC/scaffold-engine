@@ -27,6 +27,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.database import async_session
+from app.modules.node_liveness import last_beat_sql
 from app.utils.staleness import sweep_expired
 
 logger = logging.getLogger(__name__)
@@ -34,13 +35,19 @@ logger = logging.getLogger(__name__)
 _background_tasks: Set[asyncio.Task] = set()
 
 
-_REAP_ORPHAN_NODES_SQL = """
+# §17.2135 — a step is orphaned when its executor stopped BEATING, not when it started long ago. This read
+# `started_at` alone, so every step running past the threshold (30 min) went back to `pending` under a live executor
+# -- and this host lets one node run 24 h (NODE_TIMEOUT_SECONDS=86400): the serial loop's final write was refused
+# (`stale`) and it claimed the step again, forever; the parallel frontier ran it twice, Shell side effects included.
+# `execute_next_node` now touches its job's running steps every node_liveness.NODE_HEARTBEAT_SECONDS; a dead
+# executor's step ages out exactly as before.
+_REAP_ORPHAN_NODES_SQL = f"""
     UPDATE dag_nodes
     SET status = 'pending',
         updated_at = NOW()
     WHERE status = 'running'
       AND started_at IS NOT NULL
-      AND started_at < NOW() - make_interval(mins => :threshold_min)
+      AND {last_beat_sql()} < NOW() - make_interval(mins => :threshold_min)
     RETURNING id, job_id, node_key
 """
 

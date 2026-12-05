@@ -117,7 +117,7 @@ def _db(*, session=("job-1", "active"), committed=("T23", 60.0),
     results.append(_row(turns_since))
     results.append(_row({"title": node[0], "output_text": node[1]} if node else None))
     # Any further calls are the UPDATEs.
-    db.execute = AsyncMock(side_effect=results + [_row(None)] * 8)
+    db.execute = AsyncMock(side_effect=results + [_row(None)] * 20)   # §17.2143 — lock, pre-images, downstream walk
     db.commit = AsyncMock()
     return db
 

@@ -352,7 +352,11 @@ def _question(cause: str, verdict: dict[str, Any]) -> tuple[str, list[str]]:
         figure = (f" (it returned {_figure(verdict)} over {_window(verdict)})"
                   if verdict.get("total_return") is not None else "")
         return f"The weekly backtest is positive again{figure}: resume trading?", [RESUME, KEEP_PAUSED]
-    if cause == NO_METRICS:
+    if cause == NO_METRICS and verdict.get("not_run_reason"):
+        # §17.2165 -- no bars or no trades: say so, never a figure
+        said = f"The weekly backtest was not judged ({verdict['not_run_reason']})"
+        until = "a backtest trades"
+    elif cause == NO_METRICS:
         said = "The weekly backtest ran but its result has no return figure"
         until = "it does"
     else:  # BACKTEST_FAILED, or a cause this code does not know: never worded as a judgement
@@ -372,7 +376,8 @@ async def _ask(db: Any, verdict: dict[str, Any], cause: str) -> str:
         decisions=[decision(STRATEGY_DECISION_KEY, question, detail, options=options,
                             payload={"total_return": verdict.get("total_return"),
                                      "decision": verdict.get("decision"), "cause": cause,
-                                     "error": verdict.get("error")})],
+                                     "error": verdict.get("error"),
+                                     "not_run_reason": verdict.get("not_run_reason")})],
         owner="operator", on_answer=STRATEGY_HANDLER)
 
 

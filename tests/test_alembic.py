@@ -10,7 +10,8 @@ def test_script_directory_loads_with_one_head():
     cfg = Config(str(ROOT / "alembic.ini")); cfg.set_main_option("script_location", str(ROOT / "alembic"))
     sd = ScriptDirectory.from_config(cfg)
     heads = sd.get_heads()
-    assert heads == ["0010_paper_audit_trail"]    # §17.1463 — bump when a revision is added (0010: the paper lab)
+    assert heads == ["0011_one_running_turn"]    # §17.1463 — bump when a revision is added (0011: §17.2145)
+    assert sd.get_revision("0011_one_running_turn").down_revision == "0010_paper_audit_trail"
     assert sd.get_revision("0010_paper_audit_trail").down_revision == "0009_runner_secrets_for_operator"
     assert sd.get_revision("0009_runner_secrets_for_operator").down_revision == "0008_refocus_step_sources"
     assert sd.get_revision("0008_refocus_step_sources").down_revision == "0007_assist_step_sources"
@@ -18,6 +19,8 @@ def test_script_directory_loads_with_one_head():
     assert sd.get_revision("0002_turn_run_timings").down_revision == "0001_baseline"
     assert sd.get_revision("0003_turn_runs_session_fk").down_revision == "0002_turn_run_timings"
     assert sd.get_revision("0004_llm_call_logs_error").down_revision == "0003_turn_runs_session_fk"
+    # alembic_version.version_num is VARCHAR(32): a longer id fails `alembic upgrade head` at startup
+    assert all(len(r.revision) <= 32 for r in sd.walk_revisions()), [r.revision for r in sd.walk_revisions() if len(r.revision) > 32]
     base = sd.get_revision("0001_baseline")
     assert base.down_revision is None
 

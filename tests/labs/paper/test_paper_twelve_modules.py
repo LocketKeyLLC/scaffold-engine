@@ -1159,7 +1159,7 @@ async def test_list_assets_invalid_asset_class_raises():
 async def test_get_bars():
     fake_response = _fake_response(
         status_code=200,
-        json_data={"bars": [{"t": "2024-01-01T00:00:00Z", "c": 100.0}]},
+        json_data={"bars": {"AAPL": [{"t": "2024-01-01T00:00:00Z", "c": 100.0}]}, "next_page_token": None},
     )
     fake_client = _FakeAsyncClient()
     fake_client.request.return_value = fake_response
@@ -1176,7 +1176,7 @@ async def test_get_bars():
     call = fake_client.request.await_args
     assert call.args[0] == "GET"
     assert call.args[1] == f"{PAPER_DATA_URL}/v2/stocks/bars"
-    assert call.kwargs["params"]["symbol"] == "AAPL"
+    assert call.kwargs["params"]["symbols"] == "AAPL"   # §17.2169: the multi-symbol endpoint takes symbols
     assert call.kwargs["params"]["timeframe"] == "1Day"
 
 

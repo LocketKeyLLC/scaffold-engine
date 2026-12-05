@@ -23,8 +23,6 @@ _TITLE_RE = re.compile(r"^\s*(?:[A-Za-z]+\s+\d{3,5}\s*:\s*)?(?:configure|set\s*u
                        r"[^\n]{0,40}\b(?:wireguard|wg\d+)\b", re.I)
 _IFACE_RE = re.compile(r"\b(wg\d{1,3})\b")
 _FROM_RE = re.compile(r"\bfrom\s+`?(?P<src>/[\w.@+-]+(?:/[\w.@+-]+)*)")
-_CT_RE = re.compile(r"\b(?:CT|container|LXC)\s+(?P<gid>\d{3,5})\b", re.I)
-_PCT_RE = re.compile(r"\bpct\s+exec\s+(\d{3,5})\b")
 
 
 def tunnel(node: Optional[dict], commands: Optional[list[str]] = None) -> tuple[str, str, str]:
@@ -36,9 +34,10 @@ def tunnel(node: Optional[dict], commands: Optional[list[str]] = None) -> tuple[
     iface, src = _IFACE_RE.search(text), _FROM_RE.search(text)
     if not iface or not src:
         return "", "", ""
-    ct = _CT_RE.search(text)
-    gids = {m.group(1) for c in commands or [] for m in _PCT_RE.finditer(str(c))}
-    gid = ct.group("gid") if ct else (next(iter(gids)) if len(gids) == 1 else "")
+    # §17.2119 — the first `CT N` was the guest: "Mirror CT 105: … in CT 109" with every draft on `pct exec 109`
+    # brought the tunnel up in 105. The kill-switch's rule (a mirrored guest is the pattern; else the drafts' majority).
+    from app.modules.kill_switch import target_guest
+    gid = target_guest(text, commands)
     return (gid, iface.group(1), src.group("src").rstrip(".,;:")) if gid else ("", "", "")
 
 
