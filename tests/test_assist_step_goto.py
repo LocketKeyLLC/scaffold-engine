@@ -34,6 +34,7 @@ def _db(*, session=("job-1", "active"), step=("pending", "pending", "Integrate m
         r.mappings.return_value.first.return_value = mapping
         r.mappings.return_value.all.return_value = mapping if isinstance(mapping, list) else []
         r.scalar.return_value = scalar
+        r.rowcount = 1          # §17.2149 — the guarded present matched its row
         return r
 
     out = [
@@ -98,7 +99,8 @@ async def test_terminal_steps_are_refused(status):
     res = await assist_agent.goto_step(session_id="s1", node_key="T3", db=db)
     assert res["ok"] is False
     assert res["reason"] == "terminal_step"
-    db.commit.assert_not_awaited()
+    # §17.2149 — nothing is written; the commit only releases the session lock
+    assert not [c for c in db.execute.await_args_list if str(c.args[0]).lstrip().startswith("UPDATE")]
 
 
 async def test_a_running_node_is_refused():
@@ -107,14 +109,16 @@ async def test_a_running_node_is_refused():
     db = _db(step=("pending", "running", "Being executed"))
     res = await assist_agent.goto_step(session_id="s1", node_key="T30", db=db)
     assert res["ok"] is False and res["reason"] == "executor_running"
-    db.commit.assert_not_awaited()
+    # §17.2149 — nothing is written; the commit only releases the session lock
+    assert not [c for c in db.execute.await_args_list if str(c.args[0]).lstrip().startswith("UPDATE")]
 
 
 async def test_unknown_step_is_refused():
     db = _db(step=None)
     res = await assist_agent.goto_step(session_id="s1", node_key="T999", db=db)
     assert res["ok"] is False and res["reason"] == "unknown_step"
-    db.commit.assert_not_awaited()
+    # §17.2149 — nothing is written; the commit only releases the session lock
+    assert not [c for c in db.execute.await_args_list if str(c.args[0]).lstrip().startswith("UPDATE")]
 
 
 async def test_missing_and_terminal_sessions_are_refused():

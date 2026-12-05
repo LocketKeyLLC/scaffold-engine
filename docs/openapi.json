@@ -13116,7 +13116,7 @@
     },
     "/research/pdf": {
       "get": {
-        "description": "Drag-and-drop HTML upload page for PDF ingestion.",
+        "description": "Redirect to the operator SPA's Research view, which uploads PDFs.",
         "operationId": "research_pdf_upload_page_research_pdf_get",
         "responses": {
           "200": {

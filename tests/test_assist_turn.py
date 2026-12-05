@@ -443,9 +443,12 @@ async def test_retire_step_mirrored_advances_pointer():
     # §17.1112 — the retire reads the step's prior status (presented) and the
     # session cursor (T14 = the step being retired → the pointer MOVES; a
     # different cursor would keep it, see test_cursor_goto_retire).
-    def _res(scalar=None):
-        r = MagicMock(); r.scalar.return_value = scalar; return r
-    db.execute = AsyncMock(side_effect=[_res(), _res("presented"), _res(), _res("T14")] + [_res()] * 6)
+    def _res(scalar=None, mapping=None):
+        r = MagicMock(); r.scalar.return_value = scalar
+        r.mappings.return_value.first.return_value = mapping; return r
+    # §17.2148/§17.2149 — session lock, then the locked step+node read, then the writes
+    db.execute = AsyncMock(side_effect=[_res(), _res(mapping={"step_status": "presented", "node_status": "pending"}),
+                                        _res(), _res(), _res("T14")] + [_res()] * 6)
     with patch("app.routers.assist.assist_agent._next_pending_node_key",
                new=AsyncMock(return_value="T15")):
         await _retire_step_mirrored(

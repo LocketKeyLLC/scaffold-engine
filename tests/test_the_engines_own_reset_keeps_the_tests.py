@@ -24,9 +24,13 @@ async def test_the_reset_row_names_who_asked_and_the_window_skips_the_engines():
             return [{"node_key": "T5", "status": "failed", "output_text": "x", "started_at": None,
                      "completed_at": None, "last_verification_reason": None, "retry_count": 2}]
 
+    class _Held(_Res):                         # §17.2139 — node_liveness.owned_running: no executor holds T5
+        def all(self):
+            return []
+
     class _DB:
         async def execute(self, q, params=None):
-            return _Res()
+            return _Held() if "JOIN jobs j ON j.id = n.job_id" in str(q) else _Res()
 
     async def fake_audit(db, job_id, node_key, op, before, after, edited_by):
         seen.append((op, node_key, edited_by))

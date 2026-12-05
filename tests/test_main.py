@@ -139,15 +139,13 @@ def test_fix15_gt_runs_model_validation(client):
     assert response.status_code == 422, response.text
 
 
-def test_fix16_pdf_upload_form_renders_from_template(client):
-    """#16: GET /research/pdf renders Jinja template with expected form controls."""
-    response = client.get("/research/pdf")
-    assert response.status_code == 200, response.text
-    body = response.text
-    assert 'id="fileinput"' in body, "file input missing"
-    assert 'id="extractor"' in body, "extractor select missing"
-    assert 'id="domain"' in body, "domain select missing"
-    assert "Scaffold Engine" in body
+def test_fix16_pdf_upload_page_redirects_to_the_spa(client):
+    """#16 → §17.2182: the PDF upload UI is the SPA's Research view (it sends
+    X-API-Key); GET /research/pdf redirects there instead of rendering a page
+    that 401'd in a browser and posted without a key."""
+    response = client.get("/research/pdf", follow_redirects=False)
+    assert response.status_code == 302, response.text
+    assert response.headers["location"] == "/ui/#/research"
 
 
 # ───────── Module 5 Phase 2: fix-list #98 (/execute validation) & #95 (skip_node shape) ─────────

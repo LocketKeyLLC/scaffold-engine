@@ -194,7 +194,8 @@ def test_the_route_is_the_approval_and_refuses_without_a_channel():
     import app.routers.assist as ar
     src = inspect.getsource(ar.assist_run_block)
     assert "write_policy(spec)" in src and "gate_block(commands" in src and 'if refused:' in src
-    assert src.index("gate_block(commands") < src.index("run_block(spec, runnable)") < src.index("start_turn_run(")
+    assert src.index("gate_block(commands") < src.index("run_block(spec, runnable)") < src.index("_start_turn_or_409(")
+    assert src.index("get_active_run(session_id)") < src.index("run_block(spec, runnable)")   # §17.2145 — refuse before running
     assert "the runner has no supervised write channel" in src
 
 

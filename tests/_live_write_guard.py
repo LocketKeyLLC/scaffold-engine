@@ -150,6 +150,78 @@ def guard_disabled() -> bool:
     return os.getenv(_ENV_ESCAPE, "").strip().lower() in ("1", "true", "yes", "on")
 
 
+# ---------------------------------------------------------------------------
+# §17.2180d — a test lane never points at the LIVE Milvus unless it says so.
+# ---------------------------------------------------------------------------
+# 2026-12-04 23:06:42Z: a unit test imported scripts/create_toon_v2.py, whose module body (on main) dropped and
+# recreated `toon_v2`. The lane ran with the live .env, so `milvus_uri` was the live engine's Milvus, and the
+# corpus (5,245 rows) was dropped -- restored from binlogs, minus the 99 deduped rows. The §17.2082 write guard
+# did not stop it: it was installed by an autouse FIXTURE, i.e. after collection, and collection is when a test
+# module's imports run. Two structural answers, both here:
+#   1. a lane whose MILVUS_URI resolves to the live engine's Milvus refuses to start (like the non-test DB guard)
+#      unless it opts in with SCAFFOLD_ALLOW_LIVE_MILVUS=1 -- the integration lanes, which read it on purpose;
+#   2. the write guard is installed when conftest is imported, before any test module is collected.
+
+#: the opt-in for lanes that READ the live Milvus on purpose (writes stay blocked by the corpus guard)
+_MILVUS_ESCAPE = "SCAFFOLD_ALLOW_LIVE_MILVUS"
+#: the engine's own Milvus service name (compose) and its loopback-published port
+LIVE_MILVUS_HOST = "milvus-standalone"
+LIVE_MILVUS_PORT = 19530
+#: what `app.config.Settings.milvus_uri` defaults to when MILVUS_URI is unset
+DEFAULT_MILVUS_URI = "http://milvus-standalone:19530"
+
+
+def live_milvus_allowed() -> bool:
+    return os.getenv(_MILVUS_ESCAPE, "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def _answers(host: str, port: int, timeout: float = 0.3) -> bool:
+    import socket
+    try:
+        with socket.create_connection((host, port), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+def targets_live_milvus(uri: str, *, probe=_answers, resolves=None) -> bool:
+    """Is ``uri`` the live engine's Milvus? The service name always is (wherever it resolves, it is the engine's);
+    a loopback ``:19530`` is when something answers there (the live Milvus publishes 127.0.0.1:19530 on the
+    host; a CI container's own loopback has nothing on it)."""
+    try:
+        p = urlparse(uri if "://" in uri else f"http://{uri}")
+        host, port = (p.hostname or "").lower(), p.port or LIVE_MILVUS_PORT
+    except ValueError:
+        return False
+    if host == LIVE_MILVUS_HOST:
+        if resolves is None:
+            import socket
+            try:
+                socket.getaddrinfo(host, port)
+                return True
+            except OSError:
+                return False          # the name does not resolve here (a cloud runner): nothing to reach
+        return bool(resolves)
+    if host in ("127.0.0.1", "localhost", "::1") and port == LIVE_MILVUS_PORT:
+        return probe(host, port)
+    return False
+
+
+def explain_live_milvus(*, probe=_answers, resolves=None) -> str | None:
+    """Why the suite must not start against this Milvus, or None when it may."""
+    if live_milvus_allowed():
+        return None
+    uri = os.environ.get("MILVUS_URI", "").strip() or DEFAULT_MILVUS_URI
+    if not targets_live_milvus(uri, probe=probe, resolves=resolves):
+        return None
+    return (
+        f"REFUSING TO RUN: MILVUS_URI resolves to the LIVE engine's Milvus ({uri}) (§17.2180d). On 2026-12-04 a "
+        "test-module import dropped the live toon_v2 this way. The unit lanes run with MILVUS_URI set to a dead "
+        "address (make test / wtest.sh do this). A lane that READS the live corpus on purpose (the integration "
+        f"lanes) sets {_MILVUS_ESCAPE}=1; writes stay blocked by the corpus guard."
+    )
+
+
 def targets_live_engine(url: str) -> bool:
     """True when `url` points at the live orchestrator.
 
@@ -613,8 +685,31 @@ def _milvus_client_classes() -> list[type]:
         import pymilvus
     except ImportError:  # pragma: no cover — pymilvus is a hard dep here
         return []
+    # §17.2180d — and the ORM: `Collection(...).drop()/insert()`, `Partition` writes. The engine uses only the
+    # client, but a script or a test can reach Milvus either way, and the guard must not depend on which.
     return [c for c in (getattr(pymilvus, "MilvusClient", None),
-                        getattr(pymilvus, "AsyncMilvusClient", None)) if isinstance(c, type)]
+                        getattr(pymilvus, "AsyncMilvusClient", None),
+                        getattr(pymilvus, "Collection", None),
+                        getattr(pymilvus, "Partition", None)) if isinstance(c, type)]
+
+
+#: §17.2180d — module-level functions in `pymilvus.utility` that only read or convert timestamps
+_UTILITY_READ_PREFIXES = ("wait_for_", "loading_progress", "index_building_progress", "mkts_", "hybridts_",
+                          "unixtime_", "connections")
+
+
+def milvus_utility_writes() -> list[str]:
+    """Every public function in `pymilvus.utility` that may write: `drop_collection`, `rename_collection`,
+    `do_bulk_insert` (the bulk import), `create_*`/`drop_*` aliases, users, resource groups … (allow-list)."""
+    try:
+        from pymilvus import utility
+    except ImportError:  # pragma: no cover
+        return []
+    import inspect
+
+    return sorted(n for n, f in vars(utility).items()
+                  if not n.startswith("_") and inspect.isfunction(f) and f.__module__ == utility.__name__
+                  and not is_milvus_read(n) and not n.startswith(_UTILITY_READ_PREFIXES))
 
 
 def milvus_write_methods(cls: type) -> list[str]:
@@ -702,6 +797,16 @@ def install_corpus_guard() -> None:
             original = inspect.getattr_static(cls, name)
             _corpus_originals[(cls, name)] = cls.__dict__.get(name, _ABSENT)
             setattr(cls, name, _blocked_method(name, original))
+    # §17.2180d — `pymilvus.utility.drop_collection(...)` / `do_bulk_insert(...)`: module functions, not methods
+    try:
+        from pymilvus import utility as _utility
+    except ImportError:  # pragma: no cover
+        _utility = None
+    if _utility is not None:
+        for name in milvus_utility_writes():
+            original = getattr(_utility, name)
+            _corpus_originals[(_utility, name)] = original      # type: ignore[index]
+            setattr(_utility, name, _blocked_method(f"utility.{name}", staticmethod(original)).__func__)
     _corpus_installed = True
 
 

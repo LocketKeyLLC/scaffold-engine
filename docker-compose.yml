@@ -234,7 +234,9 @@ services:
     image: searxng/searxng@sha256:3547509b419cd6a67333d6d68bd1ffad8d46d3669d82e7a7bd538f7b45827432
     container_name: searxng
     logging: *default-logging
-    mem_limit: 256m
+    # §17.2177b — 256m was its ceiling, not its size: memory.events `max 259` (the cgroup hit the limit 259 times,
+    # reclaiming under pressure); 512m leaves it headroom for a burst of parallel research fetches.
+    mem_limit: 512m
     # §17.93 — bind to loopback only. The orchestrator reaches SearXNG
     # via the bridge (`http://searxng:8080`).
     ports:
@@ -709,6 +711,7 @@ services:
     networks:
       - ai-network
       - rehearsal          # §17.1409 — reaches the rehearsal sandbox; the sandbox reaches nothing
+      - coderunner         # §17.2176 — reaches the code-runner sandbox; the sandbox reaches nothing else
     depends_on:
       scaffold-postgres:
         condition: service_healthy
@@ -902,7 +905,15 @@ services:
   # Hardening mirrors the EDA sidecars; the strong-isolation upgrade is the
   # gVisor `runsc` runtime (operator step — add `runtime: runsc` here once
   # runsc is installed + registered in /etc/docker/daemon.json). No published
-  # host port (smaller surface for untrusted code); reached via ai-network DNS.
+  # host port (smaller surface for untrusted code).
+  # §17.2176 — NETWORK: only the INTERNAL `coderunner` network, which the
+  # orchestrator also joins (the enginetest/rehearsal pattern, §17.1409). It was
+  # on ai-network, where generated code reached scaffold-redis (no requirepass),
+  # Postgres, the orchestrator and the internet. A run can still reach the
+  # orchestrator's API on this network (it needs an API key) and nothing else.
+  # USER: the server runs as root with ONLY SETUID/SETGID/CHOWN, so each run
+  # gets a uid of its own, a 0700 directory, and is ended by killing every
+  # process of that uid (a `setsid()` child escaped the old killpg).
   scaffold-coderunner:
     image: scaffold-coderunner:${SCAFFOLD_CODERUNNER_IMAGE_TAG:-local}
     build:
@@ -910,6 +921,8 @@ services:
       dockerfile: Dockerfile
     container_name: scaffold-coderunner
     profiles: ["sandbox"]
+    init: true
+    user: "0:0"
     logging: *default-logging
     mem_limit: 512m
     pids_limit: 256
@@ -917,14 +930,18 @@ services:
       - no-new-privileges:true
     cap_drop:
       - ALL
+    cap_add:
+      - SETUID
+      - SETGID
+      - CHOWN
     read_only: true
     # Generated code is written into a per-run tempdir under /tmp and executed
     # there, so /tmp must be writable AND exec (Docker's tmpfs defaults noexec).
     tmpfs:
-      - /tmp:rw,nosuid,nodev,exec,size=256m
+      - /tmp:rw,nosuid,nodev,exec,size=256m,mode=1777
     restart: always
     networks:
-      - ai-network
+      - coderunner
     healthcheck:
       test: ["CMD-SHELL", "python -c 'import urllib.request,sys;sys.exit(0 if urllib.request.urlopen(\"http://127.0.0.1:8010/health\",timeout=2).status==200 else 1)'"]
       interval: 30s
@@ -1053,6 +1070,10 @@ services:
       - no-new-privileges:true
     environment:
       - PHOENIX_WORKING_DIR=/mnt/data
+      # §17.2177 — traces are kept 14 days (the llm_traces window); unset meant forever and phoenix.db reached 27 GB.
+      # Phoenix reads this only when it CREATES its default policy (a fresh volume): an existing volume is set with
+      # `python scripts/phoenix_retention.py --apply`.
+      - PHOENIX_DEFAULT_RETENTION_POLICY_DAYS=14
     volumes:
       - phoenix-data:/mnt/data
     ports:
@@ -1076,6 +1097,9 @@ networks:
     name: ai-network
   # §17.1409 — the rehearsal sandbox's only network: internal, so nothing in it can reach out
   rehearsal:
+    internal: true
+  # §17.2176 — the code-runner sandbox's only network: internal, shared with the orchestrator and nothing else
+  coderunner:
     internal: true
 
 volumes:

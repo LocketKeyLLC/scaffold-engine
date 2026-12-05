@@ -21,6 +21,16 @@ if _non_test_db:
     import pytest as _pytest
     _pytest.exit(_non_test_db, returncode=3)
 
+# §17.2180d — and against anything but a dead/throwaway Milvus, unless the lane opts in to READ the live one
+_live_milvus = _db_guard.explain_live_milvus()
+if _live_milvus:
+    import pytest as _pytest
+    _pytest.exit(_live_milvus, returncode=3)
+# §17.2180d — the corpus write guard is in place BEFORE any test module is collected: a module's imports run at
+# collection, and `scripts/create_toon_v2.py` (on main) dropped the live toon_v2 from its module body. The
+# autouse fixture below re-installs it per test (idempotent) and fails the test that tried.
+_db_guard.install_corpus_guard()
+
 import app  # noqa: F401  — load-bearing; see note above
 import app.model_router  # noqa: F401  — load-bearing; see note above
 import pytest
@@ -311,11 +321,20 @@ def _clear_searxng_probe_cache():
     except Exception:  # pragma: no cover — app not importable in some lanes
         yield
         return
+    from app.modules import research_extractors as _rx
+
+    def _reset_engines():
+        # §17.2178 — the probe now reads the engines' state real searches recorded: process-wide too
+        _rx._last_search.update(at=0.0, asked=[], dead=[])
+        _rx._engine_streak.clear()
+        _rx._engine_cooldown_until.clear()
     health._searxng_probe_cache.update(at=0.0, result=None)
     health.clear_sidecar_probe_cache()        # §17.2096 — the sim-sidecar readings, same reason
+    _reset_engines()
     yield
     health._searxng_probe_cache.update(at=0.0, result=None)
     health.clear_sidecar_probe_cache()
+    _reset_engines()
 
 
 @pytest.fixture(autouse=True)

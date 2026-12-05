@@ -23,6 +23,8 @@ from collections import deque
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.modules.node_liveness import owned_running
+
 logger = logging.getLogger("scaffold.node_editor")
 
 # Fields a PATCH /nodes edit may change. title/description/is_deliverable are
@@ -291,6 +293,19 @@ async def _drop_engine_half_marks(db: AsyncSession, job_id: str, keys: list[str]
     return gone
 
 
+async def _held_conflict(db: AsyncSession, job_id: str, keys) -> dict | None:
+    """§17.2139 — the 409 for an edit that would reset a step a live executor holds (``node_liveness.owned_running``:
+    the job's run is live, or the step's executor beat recently). Same rule as the §17.854 (A6) / §17.1179 (M8)
+    re-asserts on the retry path: a running step is its worker's until the worker lands or the run is stopped."""
+    held = await owned_running(db, job_id, keys)
+    if not held:
+        return None
+    return {"error": (f"{', '.join(held)} {'is' if len(held) == 1 else 'are'} running and an executor holds "
+                      f"{'it' if len(held) == 1 else 'them'} -- resetting would hand the step to a second worker "
+                      f"while the first still writes. Wait for it to land, or stop the run (POST /jobs/{job_id}/cancel)."),
+            "http_status": 409, "held": held}
+
+
 async def _reset_keys(db: AsyncSession, job_id: str, keys: list[str], edited_by: str | None = None) -> None:
     """Reset nodes to pending — and write down what they were first. §17.1896 — and WHO asked: the `reset` row carries
     `edited_by` after the `node_editor:reset` mark, so a reset the engine made for itself (a fix step opened for a
@@ -306,6 +321,15 @@ async def _reset_keys(db: AsyncSession, job_id: str, keys: list[str], edited_by:
     """
     if not keys:
         return
+    # §17.2139 — never a step a live executor holds: reset to pending, the frontier claims it again while the first
+    # worker still runs, and that worker's final write (status still `running`) then lands over the reset. The
+    # operator's paths refuse 409 before getting here (`_held_conflict`); an engine caller's reset skips the step.
+    held = await owned_running(db, job_id, keys)
+    if held:
+        logger.warning("node_reset_skipped_held job=%s held=%s", job_id, held)
+        keys = [k for k in keys if k not in set(held)]
+        if not keys:
+            return
     rows = (await db.execute(
         text("SELECT node_key, status, output_text, started_at, completed_at, "
              "       last_verification_reason, retry_count "
@@ -453,33 +477,10 @@ async def edit_node(
         {"j": job_id, "k": node_key})).mappings().first() if _cols else None
     before = {k: (_cur[k] if _cur is not None and k in _cur else node.get(k)) for k in updates}
 
-    # Build the UPDATE. depends_on is a text[]; the rest are scalar columns.
-    set_parts = []
-    params: dict = {"j": job_id, "nk": node_key}
-    # §17.1904 — every editable field is the column of its name: derived, so a field added to EDITABLE_FIELDS is
-    # written (live 2026-11-04 17:08 UTC: §17.1902 added `node_type` there and not here -- `KeyError: 'node_type'`,
-    # every plan re-apply that changed a type a 500)
-    col_map = {f: f for f in EDITABLE_FIELDS}
-    for k, v in updates.items():
-        col = col_map[k]
-        if k == "tool_config":
-            # JSONB column — bind the JSON text and cast (§17.772).
-            set_parts.append(f"{col} = CAST(:{k} AS jsonb)")
-            params[k] = json.dumps(v) if v is not None else None
-        else:
-            set_parts.append(f"{col} = :{k}")
-            params[k] = v
-    await db.execute(
-        text(
-            f"UPDATE dag_nodes SET {', '.join(set_parts)}, updated_at = now() "
-            f"WHERE job_id = :j AND node_key = :nk"
-        ),
-        params,
-    )
-    await _bump_version(db, job_id, node_key)
-
     # Output invalidation: an invalidating edit to an already-run node resets
     # it + transitive downstream (their inputs / this output are now stale).
+    # §17.2139 — decided BEFORE anything is written, so an edit that would reset a step a live executor holds is
+    # refused whole (409) rather than half-applied.
     reset_keys: list[str] = []
     downstream_kept: list[str] = []
     # §17.1211 — an edit that only REMOVES dependencies invalidates nothing.
@@ -511,6 +512,36 @@ async def edit_node(
         downstream = all_downstream if cascade else set()          # §17.1288r — opt-in
         downstream_kept = sorted(all_downstream - downstream)
         reset_keys = sorted({node_key} | downstream)
+        held = await _held_conflict(db, job_id, reset_keys)
+        if held:
+            return held
+
+    # Build the UPDATE. depends_on is a text[]; the rest are scalar columns.
+    set_parts = []
+    params: dict = {"j": job_id, "nk": node_key}
+    # §17.1904 — every editable field is the column of its name: derived, so a field added to EDITABLE_FIELDS is
+    # written (live 2026-11-04 17:08 UTC: §17.1902 added `node_type` there and not here -- `KeyError: 'node_type'`,
+    # every plan re-apply that changed a type a 500)
+    col_map = {f: f for f in EDITABLE_FIELDS}
+    for k, v in updates.items():
+        col = col_map[k]
+        if k == "tool_config":
+            # JSONB column — bind the JSON text and cast (§17.772).
+            set_parts.append(f"{col} = CAST(:{k} AS jsonb)")
+            params[k] = json.dumps(v) if v is not None else None
+        else:
+            set_parts.append(f"{col} = :{k}")
+            params[k] = v
+    await db.execute(
+        text(
+            f"UPDATE dag_nodes SET {', '.join(set_parts)}, updated_at = now() "
+            f"WHERE job_id = :j AND node_key = :nk"
+        ),
+        params,
+    )
+    await _bump_version(db, job_id, node_key)
+
+    if reset_keys:
         await _reset_keys(db, job_id, reset_keys, edited_by)
         await _reopen_job(db, job_id)
     # §17.1989 — a step whose text, tool or dependencies changed is not the step its parked frame drafted: live
@@ -611,6 +642,10 @@ async def delete_node(
     )
     if err:
         return {"error": err, "http_status": 400}
+    # §17.2139 — the step deleted and every step its deletion resets (the rewired dependents and theirs)
+    held = await _held_conflict(db, job_id, {node_key} | _transitive_downstream(nodes, node_key))
+    if held:
+        return held
 
     # Apply the rewire.
     for dep_key in dependents:
@@ -778,6 +813,9 @@ async def reset_node(
     all_downstream = _transitive_downstream(nodes, node_key)
     downstream = all_downstream if cascade else set()
     reset_keys = sorted({node_key} | downstream)
+    held = await _held_conflict(db, job_id, reset_keys)      # §17.2139
+    if held:
+        return held
     await _reset_keys(db, job_id, reset_keys, edited_by)
     await _drop_engine_half_marks(db, job_id, reset_keys)
     await _drop_parked_frame(db, job_id, reset_keys, "reset")   # §17.1639 — its draft is gone with it
@@ -836,6 +874,9 @@ async def revise_decision(
         return {"error": f"{node_key} has not been answered yet (it is {node['status']}) — "
                          f"there is nothing to revise", "http_status": 409}
 
+    held = await _held_conflict(db, job_id, _transitive_downstream(nodes, node_key))   # §17.2139
+    if held:
+        return held
     from app.modules.decision_pause import decision_record
     prior = (await db.execute(
         text("SELECT output_text FROM dag_nodes WHERE job_id = :j AND node_key = :nk"),

@@ -104,21 +104,6 @@ def _spy_metrics() -> dict:
     }
 
 
-@pytest.fixture
-def patch_external():
-    """Patch external calls: propose_trades (model) and get_spy_benchmark (network)."""
-    with patch(
-        "app.modules.paper_walk_forward_backtester.propose_trades",
-        new_callable=AsyncMock,
-    ) as mock_propose, patch(
-        "app.modules.paper_walk_forward_backtester.get_spy_benchmark",
-        new_callable=AsyncMock,
-    ) as mock_spy:
-        mock_propose.return_value = []
-        mock_spy.return_value = _spy_metrics()
-        yield mock_propose, mock_spy
-
-
 async def _insert_ingested_item(
     db,
     *,
@@ -336,27 +321,32 @@ def test_filter_by_publication_time():
 
 
 def test_compute_benchmark_curve():
-    dates = [datetime(2026, 1, 1, tzinfo=timezone.utc) + timedelta(days=i) for i in range(3)]
-    metrics = {"buy_and_hold_return": 0.1}
-    curve = _compute_benchmark_curve(metrics, dates)
-    assert len(curve) == 3
-    assert curve[0] == Decimal("1.0")
-    assert curve[-1] == pytest.approx(Decimal("1.1"))
-    assert _compute_benchmark_curve(metrics, []) == []
-    single = [datetime(2026, 1, 1, tzinfo=timezone.utc)]
-    assert _compute_benchmark_curve(metrics, single) == [Decimal("1.0")]
+    """§17.2165 — SPY's growth of 1.0 from its real closes (it was a straight line between the two ends)."""
+    curve = _compute_benchmark_curve([Decimal("100"), Decimal("90"), Decimal("110")])
+    assert curve == [Decimal("1.0"), Decimal("1"), Decimal("0.9"), Decimal("1.1")]
 
 
 def test_compute_benchmark_curve_empty_dates():
-    result = _compute_benchmark_curve(_spy_metrics(), [])
-    assert result == []
+    assert _compute_benchmark_curve([]) == []
 
 
 # --- run_backtest ---
 
+DAY0 = datetime(2026, 1, 5, tzinfo=timezone.utc)
+
+
+def _loader(tables: dict[str, list[tuple[float, float]]]):
+    """A daily-bar source: ``{symbol: [(open, close), ...]}`` on consecutive weekdays from DAY0."""
+    days = [DAY0 + timedelta(days=i) for i in range(30) if (DAY0 + timedelta(days=i)).weekday() < 5]
+
+    async def _load(symbol, start, end):
+        rows = tables.get(symbol, [])
+        return [{"t": days[i].strftime("%Y-%m-%dT05:00:00Z"), "o": o, "c": c} for i, (o, c) in enumerate(rows)]
+    return _load, days
+
 
 @pytest.mark.asyncio
-async def test_invalid_date_range_raises(patch_external):
+async def test_invalid_date_range_raises():
     start = datetime(2024, 1, 1, tzinfo=timezone.utc)
     end = datetime(2023, 12, 31, tzinfo=timezone.utc)
     with pytest.raises(ValueError, match="end_date must be after start_date"):
@@ -373,157 +363,39 @@ async def test_invalid_date_range_raises_async():
 
 
 @pytest.mark.asyncio
-async def test_run_backtest_empty_data(patch_external):
-    propose_mock, spy_mock = patch_external
-    propose_mock.return_value = []
-    spy_mock.return_value = _spy_metrics()
-
-    start = datetime(2026, 1, 1, tzinfo=timezone.utc)
-    end = datetime(2026, 1, 10, tzinfo=timezone.utc)
+async def test_run_backtest_empty_data_is_not_judged():
+    load, _ = _loader({"SPY": [(500, 501), (501, 502), (502, 503)]})
     async with async_session() as db:
-        result = await run_backtest(start, end, db=db)
-
-    assert result["trade_count"] == 0
-    assert result["total_return"] == 0.0
-    assert result["equity_curve"] == [float(INITIAL_EQUITY)]
-    assert result["spy_total_return"] == 0.05
-
-
-async def test_run_backtest_handles_unequal_windows_without_strict_zip_error(patch_external):
-    """A short date range yields unequal train/test window counts; the backtest
-    must not raise a strict-zip ValueError."""
-    mock_propose, mock_spy = patch_external
-    mock_propose.return_value = []
-    mock_spy.return_value = _spy_metrics()
-
-    async with async_session() as db:
-        result = await run_backtest(
-            datetime(2026, 1, 1, tzinfo=timezone.utc),
-            datetime(2026, 1, 10, tzinfo=timezone.utc),
-            db=db,
-        )
-
-    assert result is not None
-    assert "total_return" in result
+        result = await run_backtest(DAY0 - timedelta(days=1), DAY0 + timedelta(days=5), db=db, bar_loader=load)
+    assert result["trade_count"] == 0 and result["bars"] == 3
+    assert result["total_return"] is None and result["not_run_reason"]
+    assert result["equity_curve"] == [float(INITIAL_EQUITY)] * 4
 
 
 @pytest.mark.asyncio
-async def test_run_backtest_window_splitting(patch_external):
-    propose_mock, spy_mock = patch_external
-    propose_mock.return_value = [
-        {"ticker": "AAPL", "side": "buy", "quantity": "1", "limit_price": "100"},
-    ]
-    spy_mock.return_value = _spy_metrics()
-
-    start = datetime(2026, 1, 1, tzinfo=timezone.utc)
-    end = start + timedelta(days=TRAIN_WINDOW_DAYS * 2 + TEST_WINDOW_DAYS * 2)
+async def test_run_backtest_respects_max_proposals_per_batch():
+    """Five tradable signals the same day: the lab's batch cap (3) fills three at the next open."""
+    tickers = ["AAPL", "MSFT", "NVDA", "JPM", "KO"]
+    load, days = _loader({t: [(100, 101)] * 4 for t in ["SPY", *tickers]})
     async with async_session() as db:
-        result = await run_backtest(start, end, db=db)
-
-    assert propose_mock.await_count == 2
-    assert result["trade_count"] == 2
-
-
-@pytest.mark.asyncio
-async def test_run_backtest_no_test_windows_fallback(patch_external):
-    propose_mock, spy_mock = patch_external
-    propose_mock.return_value = [
-        {"ticker": "AAPL", "side": "buy", "quantity": "1", "limit_price": "100"},
-    ]
-    spy_mock.return_value = _spy_metrics()
-
-    start = datetime(2026, 1, 1, tzinfo=timezone.utc)
-    end = start + timedelta(days=5)
-    async with async_session() as db:
-        result = await run_backtest(start, end, db=db)
-
-    assert propose_mock.await_count == 1
-    assert result["trade_count"] == 1
-
-
-@pytest.mark.asyncio
-async def test_run_backtest_respects_max_proposals_per_batch(patch_external):
-    propose_mock, spy_mock = patch_external
-    proposals = [
-        {"ticker": f"T{i}", "side": "buy", "quantity": "1", "limit_price": "10"}
-        for i in range(MAX_PROPOSALS_PER_BATCH + 2)
-    ]
-    propose_mock.return_value = proposals
-    spy_mock.return_value = _spy_metrics()
-
-    start = datetime(2026, 1, 1, tzinfo=timezone.utc)
-    end = datetime(2026, 1, 10, tzinfo=timezone.utc)
-    async with async_session() as db:
-        result = await run_backtest(start, end, db=db)
-
+        for t in tickers:
+            await _insert_ingested_item(db, source="sec_edgar", published_ts=days[0] + timedelta(hours=22),
+                                        payload={"ticker": t})
+        result = await run_backtest(DAY0 - timedelta(days=1), DAY0 + timedelta(days=6), db=db, bar_loader=load)
     assert result["trade_count"] == MAX_PROPOSALS_PER_BATCH
 
 
-async def test_run_backtest_uses_real_get_data_as_of(patch_external):
-    """get_data_as_of is the real paper_point_time_store function; it reads
-    ingested_item rows. Insert those rows and let the backtest read them."""
-    mock_propose, mock_spy = patch_external
-    mock_propose.return_value = []
-    mock_spy.return_value = _spy_metrics()
-
-    start = datetime(2026, 1, 1, tzinfo=timezone.utc)
-    end = start + timedelta(days=TRAIN_WINDOW_DAYS + TEST_WINDOW_DAYS)
-
+@pytest.mark.asyncio
+async def test_run_backtest_charges_fee_and_slippage_and_sells_on_flat():
+    load, days = _loader({"SPY": [(100, 100)] * 5, "AAPL": [(100, 100), (100, 100), (110, 110), (120, 120),
+                                                            (120, 120)]})
     async with async_session() as db:
-        # Insert an ingested_item row the backtest will read via get_data_as_of.
-        await _insert_ingested_item(
-            db,
-            source="sec_edgar",
-            published_ts=start + timedelta(days=5),
-            payload={
-                "ticker": "AAPL",
-                "score": 0.9,
-                "publication_time": (start + timedelta(days=5)).isoformat(),
-            },
-        )
-
-        result = await run_backtest(start, end, db=db)
-
-    assert result is not None
-    assert "equity_curve" in result
-
-
-async def test_run_backtest_uses_real_generate_signals(patch_external):
-    """generate_signals is the real paper_signal_generator function; it reads
-    ingested_item and writes signal rows. Insert ingested_item rows first."""
-    mock_propose, mock_spy = patch_external
-    mock_propose.return_value = []
-    mock_spy.return_value = _spy_metrics()
-
-    start = datetime(2026, 1, 1, tzinfo=timezone.utc)
-    end = start + timedelta(days=TRAIN_WINDOW_DAYS + TEST_WINDOW_DAYS)
-
-    async with async_session() as db:
-        # Insert ingested_item rows that generate_signals will normalize.
-        await _insert_ingested_item(
-            db,
-            source="sec_edgar",
-            published_ts=start + timedelta(days=10),
-            payload={
-                "ticker": "AAPL",
-                "symbol": "AAPL",
-                "score": 0.9,
-                "publication_time": (start + timedelta(days=10)).isoformat(),
-            },
-        )
-        await _insert_ingested_item(
-            db,
-            source="congress",
-            published_ts=start + timedelta(days=20),
-            payload={
-                "ticker": "MSFT",
-                "asset_ticker": "MSFT",
-                "score": 0.6,
-                "publication_time": (start + timedelta(days=20)).isoformat(),
-            },
-        )
-
-        result = await run_backtest(start, end, db=db)
-
-    assert result is not None
-    assert "equity_curve" in result
+        await _insert_ingested_item(db, source="congress", published_ts=days[0] + timedelta(hours=20),
+                                    payload={"ticker": "AAPL", "transaction_type": "P"})
+        await _insert_ingested_item(db, source="congress", published_ts=days[2] + timedelta(hours=20),
+                                    payload={"ticker": "AAPL", "transaction_type": "S"})
+        result = await run_backtest(DAY0 - timedelta(days=1), DAY0 + timedelta(days=6), db=db, bar_loader=load)
+    assert result["trade_count"] == 2
+    qty = Decimal("1.000000")                                         # $100 at the day-1 open of $100
+    expected = INITIAL_EQUITY - qty * 100 * (1 + FEE_RATE + SLIPPAGE_RATE) + qty * 120 * (1 - FEE_RATE - SLIPPAGE_RATE)
+    assert Decimal(str(result["equity_curve"][-1])) == pytest.approx(expected)

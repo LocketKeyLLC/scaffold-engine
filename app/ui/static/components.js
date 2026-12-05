@@ -1,5 +1,5 @@
 // Reusable UI components shared across views.
-import { el } from "./util.js";
+import { el, errText } from "./util.js";
 import * as api from "./api.js";
 import { filterRenderable, actionLabel, actionTarget } from "./next_actions.js";
 import { statusLabel } from "./vocab.js";
@@ -59,7 +59,7 @@ export function loading(text = "Loading…") {
 
 /** Error panel. */
 export function errorPanel(err, retry) {
-  const detail = err?.detail || err?.message || String(err);
+  const detail = errText(err);  // §17.2185 — never "[object Object]"
   const status = err?.status ? ` (HTTP ${err.status})` : "";
   return el(
     "div",

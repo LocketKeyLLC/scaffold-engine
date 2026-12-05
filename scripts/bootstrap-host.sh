@@ -3,21 +3,22 @@
 #
 # Companion to scripts/bootstrap.sh (which is repo-aware: assumes Docker,
 # the ai-network, and base volumes are already reachable). This script
-# captures the host-level state §17.63 SSD migration documented in
-# OVERVIEW prose but never automated:
+# checks the host-level state the engine assumes:
 #
-#   1. /mnt/adamssd ext4 mount (presence + correct fs)
-#   2. fstab entry for persistent mount across reboot
-#   3. ~/scaffold-engine symlink → /mnt/adamssd/scaffold-engine
-#   4. /etc/docker/daemon.json data-root → /mnt/adamssd/docker
-#   5. ai-network pinned to 172.18.0.0/16 / 172.18.0.1
-#   6. Named-volume ownership (chown_named_volumes.sh, X.28)
+#   1. the repo is a real directory at ~/scaffold-engine on the internal disk
+#   2. Docker's data-root is the default /var/lib/docker
+#   3. ai-network pinned to 172.18.0.0/16 / 172.18.0.1
+#   4. Named-volume ownership (chown_named_volumes.sh, X.28)
 #
-# Idempotent steps auto-apply. Destructive / sudo / first-time steps
-# (disk format, fstab edit, dockerd restart, /var/lib/docker rsync) are
-# detected and reported with the exact commands to run; the script
-# exits non-zero so a CI guard (or an attentive operator) cannot miss
-# an incomplete setup.
+# §17.2179c — steps 1–2 used to check the §17.63 layout (the repo and Docker's data-root on an external SSD mount,
+# ~/scaffold-engine a symlink into it). §17.214 reversed that when the SSD enclosure failed: the repo is the real tree
+# at ~/scaffold-engine on the NVMe and daemon.json is `{}`. Run on the live host, the old checks told the operator to
+# re-create the symlink and move Docker back onto the failed disk.
+#
+# Idempotent steps auto-apply. Sudo / first-time steps (a data-root move, a
+# dockerd restart) are detected and reported with the exact commands to run;
+# the script exits non-zero so a CI guard (or an attentive operator) cannot
+# miss an incomplete setup.
 #
 # Run without sudo for read-only checks. Sudo-required steps are
 # explicitly named in their warning output — the script never elevates
@@ -52,18 +53,16 @@ for arg in "$@"; do
             cat <<'USAGE'
 Usage: bash scripts/bootstrap-host.sh [check]
 
-  (no arg)   Check + apply idempotent steps. Manual / destructive
-             steps print instructions and the script exits non-zero
-             if any need operator action.
+  (no arg)   Check + apply idempotent steps. Manual steps print
+             instructions and the script exits non-zero if any need
+             operator action.
   check      Check only — no changes made; same exit-code contract.
-  --help     This message.
 
-What it covers (audit I1, §17.63 follow-up):
-  1. /mnt/adamssd ext4 mount + fstab entry (informational; manual)
-  2. ~/scaffold-engine symlink (idempotent; auto)
-  3. /etc/docker/daemon.json data-root (manual; sudo)
-  4. ai-network subnet pin 172.18.0.0/16 (auto when missing; manual when wrong)
-  5. Named-volume ownership (auto via chown_named_volumes.sh)
+What it covers (audit I1; layout per §17.214):
+  1. the repo is a real directory at ~/scaffold-engine (not a symlink)
+  2. Docker data-root is /var/lib/docker (daemon.json sets none)
+  3. ai-network subnet pin 172.18.0.0/16 (auto when missing; manual when wrong)
+  4. Named-volume ownership (auto via chown_named_volumes.sh)
 
 Run on a fresh host BEFORE scripts/bootstrap.sh.
 USAGE
@@ -72,121 +71,72 @@ USAGE
     esac
 done
 
-REPO_ROOT="/mnt/adamssd/scaffold-engine"
-SYMLINK_PATH="$HOME/scaffold-engine"
+# The repo this script belongs to; the canonical place for it is ~/scaffold-engine (§17.214).
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+CANONICAL="${SCAFFOLD_REPO_PATH:-$HOME/scaffold-engine}"
+DATA_ROOT="/var/lib/docker"
+DAEMON_JSON="${SCAFFOLD_DAEMON_JSON:-/etc/docker/daemon.json}"
 NEEDS_MANUAL=()
 
 need_manual() {
     NEEDS_MANUAL+=("$1")
 }
 
-# ── 1. SSD ext4 mount ─────────────────────────────────────────────────
-hdr "1. /mnt/adamssd ext4 mount"
+# ── 1. The repo at ~/scaffold-engine ──────────────────────────────────
+hdr "1. the repo at $CANONICAL"
 
-if [[ ! -d /mnt/adamssd ]]; then
-    warn "/mnt/adamssd does not exist"
-    need_manual "Format and mount the SSD (DESTRUCTIVE — verify the device with \`lsblk\` first):
-       sudo wipefs -a /dev/sda
-       sudo mkfs.ext4 -L adamssd /dev/sda
-       sudo mkdir -p /mnt/adamssd
-       sudo mount /dev/sda /mnt/adamssd
-       sudo chown \$USER:\$USER /mnt/adamssd"
-elif ! findmnt /mnt/adamssd >/dev/null 2>&1; then
-    warn "/mnt/adamssd exists but nothing is mounted there"
-    need_manual "Mount the SSD: sudo mount LABEL=adamssd /mnt/adamssd  (or use the UUID from blkid)"
-else
-    fs_type="$(findmnt -no FSTYPE /mnt/adamssd)"
-    src="$(findmnt -no SOURCE /mnt/adamssd)"
-    if [[ "$fs_type" != "ext4" ]]; then
-        err "/mnt/adamssd is mounted as $fs_type (expected ext4)"
-        need_manual "Reformat as ext4 (DESTRUCTIVE — see step 1 if the SSD has no data to keep)"
+if [[ -L "$CANONICAL" ]]; then
+    target="$(readlink -f "$CANONICAL" 2>/dev/null || echo "")"
+    warn "$CANONICAL is a symlink to ${target:-<broken>} — the pre-§17.214 layout (repo on an external mount)"
+    need_manual "Make $CANONICAL the real tree on the internal disk: copy the repo there (rsync -aHAX <the target>/ <a new dir>/), check it, then replace the symlink with that directory."
+elif [[ -d "$CANONICAL" ]]; then
+    if [[ "$(cd "$CANONICAL" && pwd -P)" == "$(cd "$REPO_ROOT" && pwd -P)" ]]; then
+        ok "$CANONICAL is the repo (a real directory)"
+    elif [[ -f "$CANONICAL/docker-compose.yml" ]]; then
+        warn "this script runs from $REPO_ROOT, but the canonical repo is $CANONICAL"
+        dim "    (a worktree or a second checkout: run the canonical copy's script to check the host)"
     else
-        ok "/mnt/adamssd mounted ext4 from $src"
+        warn "$CANONICAL exists but holds no docker-compose.yml"
+        need_manual "Inspect $CANONICAL; the repo belongs there (git clone <url> $CANONICAL)"
     fi
+else
+    warn "$CANONICAL does not exist"
+    need_manual "Place the repo at $CANONICAL (git clone <url> $CANONICAL, or rsync -aHAX from a prior host)"
 fi
 
-# ── 2. fstab entry ────────────────────────────────────────────────────
-hdr "2. fstab persistence"
+# ── 2. Docker data-root ───────────────────────────────────────────────
+hdr "2. Docker data-root ($DATA_ROOT)"
 
-if grep -q "/mnt/adamssd" /etc/fstab 2>/dev/null; then
-    line="$(grep "/mnt/adamssd" /etc/fstab | head -1)"
-    dim "    $line"
-    if echo "$line" | grep -q "nofail"; then
-        ok "fstab entry present (nofail set — boot won't stall if SSD detached)"
-    else
-        warn "fstab entry present but missing 'nofail' — boot will stall if SSD is detached"
-        need_manual "Edit /etc/fstab: add 'nofail,x-systemd.device-timeout=10s' to the /mnt/adamssd line"
-    fi
-else
-    warn "no fstab entry for /mnt/adamssd — mount won't persist across reboot"
-    uuid="$(findmnt -no UUID /mnt/adamssd 2>/dev/null || echo "<UUID-from-blkid>")"
-    need_manual "Append to /etc/fstab (sudo):
-       UUID=$uuid  /mnt/adamssd  ext4  defaults,nofail,x-systemd.device-timeout=10s  0  2"
+configured=""
+if [[ -f "$DAEMON_JSON" ]]; then
+    configured="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("data-root", ""))' "$DAEMON_JSON" 2>/dev/null || echo "?")"
 fi
-
-# ── 3. ~/scaffold-engine symlink ──────────────────────────────────────
-hdr "3. $SYMLINK_PATH symlink"
-
-if [[ -L "$SYMLINK_PATH" ]]; then
-    target="$(readlink -f "$SYMLINK_PATH" 2>/dev/null || echo "")"
-    if [[ "$target" == "$REPO_ROOT" ]]; then
-        ok "symlink already correct: $SYMLINK_PATH → $REPO_ROOT"
-    else
-        warn "symlink exists but points at ${target:-<broken>} (expected $REPO_ROOT)"
-        if [[ "$MODE" == "apply" ]]; then
-            ln -sfn "$REPO_ROOT" "$SYMLINK_PATH"
-            ok "symlink rewritten: $SYMLINK_PATH → $REPO_ROOT"
-        else
-            need_manual "Update symlink: ln -sfn $REPO_ROOT $SYMLINK_PATH"
-        fi
-    fi
-elif [[ -e "$SYMLINK_PATH" ]]; then
-    err "$SYMLINK_PATH exists but is NOT a symlink (refusing to clobber)"
-    need_manual "Inspect $SYMLINK_PATH; if you want to replace it with a symlink, move it aside first"
+if [[ -z "$configured" || "$configured" == "$DATA_ROOT" ]]; then
+    ok "$DAEMON_JSON sets no other data-root"
+elif [[ "$configured" == "?" ]]; then
+    warn "$DAEMON_JSON could not be read as JSON"
+    need_manual "Fix $DAEMON_JSON (sudo): it must parse as JSON; the canonical layout sets no data-root"
 else
-    if [[ ! -d "$REPO_ROOT" ]]; then
-        warn "$REPO_ROOT does not exist — repo isn't on the SSD yet"
-        need_manual "Place the repo at $REPO_ROOT (e.g. \`git clone <url> $REPO_ROOT\` or rsync from a prior host)"
-    elif [[ "$MODE" == "apply" ]]; then
-        ln -s "$REPO_ROOT" "$SYMLINK_PATH"
-        ok "symlink created: $SYMLINK_PATH → $REPO_ROOT"
-    else
-        warn "symlink missing"
-        need_manual "ln -s $REPO_ROOT $SYMLINK_PATH"
-    fi
-fi
-
-# ── 4. Docker daemon.json data-root ───────────────────────────────────
-hdr "4. /etc/docker/daemon.json data-root"
-
-if [[ ! -f /etc/docker/daemon.json ]]; then
-    warn "/etc/docker/daemon.json does not exist"
-    need_manual "Set the data-root and migrate /var/lib/docker (sudo, dockerd-restart):
-       echo '{\"data-root\": \"/mnt/adamssd/docker\"}' | sudo tee /etc/docker/daemon.json
-       sudo systemctl stop docker
-       sudo rsync -aHAX /var/lib/docker/ /mnt/adamssd/docker/   # -aHAX preserves hard links + ACLs + xattrs (needed for image layer dedup + SELinux labels)
-       sudo systemctl start docker"
-elif grep -q "/mnt/adamssd/docker" /etc/docker/daemon.json; then
-    ok "daemon.json data-root → /mnt/adamssd/docker"
-else
-    warn "daemon.json exists but data-root is not /mnt/adamssd/docker"
-    dim "    current: $(cat /etc/docker/daemon.json)"
-    need_manual "Update /etc/docker/daemon.json data-root and migrate via rsync (sudo, dockerd-restart) — see step 4 above"
+    warn "$DAEMON_JSON sets data-root=$configured — §17.214 moved Docker back to $DATA_ROOT"
+    need_manual "Move Docker's data back to $DATA_ROOT (sudo, dockerd restart):
+       sudo systemctl stop docker docker.socket
+       sudo rsync -aHAX $configured/ $DATA_ROOT/   # -aHAX keeps hard links, ACLs, xattrs
+       remove \"data-root\" from $DAEMON_JSON (keep a .bak), then: sudo systemctl start docker"
 fi
 
 # Verify the running daemon agrees with the on-disk config.
 if command -v docker >/dev/null 2>&1; then
     actual_root="$(docker info --format '{{.DockerRootDir}}' 2>/dev/null || echo "")"
-    if [[ "$actual_root" == "/mnt/adamssd/docker" ]]; then
-        ok "running dockerd reports DockerRootDir=/mnt/adamssd/docker"
+    if [[ "$actual_root" == "$DATA_ROOT" ]]; then
+        ok "running dockerd reports DockerRootDir=$DATA_ROOT"
     elif [[ -n "$actual_root" ]]; then
-        warn "running dockerd reports DockerRootDir=$actual_root (config drift — restart pending)"
-        need_manual "Restart Docker to pick up the new daemon.json: sudo systemctl restart docker"
+        warn "running dockerd reports DockerRootDir=$actual_root (expected $DATA_ROOT)"
+        need_manual "Restart Docker after fixing $DAEMON_JSON: sudo systemctl restart docker"
     fi
 fi
 
-# ── 5. ai-network subnet pin ──────────────────────────────────────────
-hdr "5. ai-network subnet pin (172.18.0.0/16, gateway 172.18.0.1)"
+# ── 3. ai-network subnet pin ──────────────────────────────────────────
+hdr "3. ai-network subnet pin (172.18.0.0/16, gateway 172.18.0.1)"
 
 if ! command -v docker >/dev/null 2>&1; then
     warn "docker CLI not found — install Docker before this step"
@@ -217,8 +167,8 @@ else
     fi
 fi
 
-# ── 6. Named-volume ownership ─────────────────────────────────────────
-hdr "6. Named-volume ownership (UID 10001 = scaffold user, X.28)"
+# ── 4. Named-volume ownership ─────────────────────────────────────────
+hdr "4. Named-volume ownership (UID 10001 = scaffold user, X.28)"
 
 CHOWN_SCRIPT="$REPO_ROOT/scripts/chown_named_volumes.sh"
 if ! command -v docker >/dev/null 2>&1; then

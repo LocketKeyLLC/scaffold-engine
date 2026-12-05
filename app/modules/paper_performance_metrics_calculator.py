@@ -164,7 +164,9 @@ async def _get_performance_metrics_with_db(db: Any) -> dict[str, Any]:
     end_ts = last["as_of_ts"]
     if start_ts is not None and end_ts is not None and start_ts < end_ts:
         spy_metrics = await get_spy_benchmark(start_ts, end_ts, db=db)
-        spy_benchmark_return = _to_decimal(spy_metrics.get("buy_and_hold_return", ZERO))
+        # §17.2169 -- no SPY bars is no benchmark (None), not a 0.0 return
+        spy_return = spy_metrics.get("buy_and_hold_return")
+        spy_benchmark_return = None if spy_return is None else _to_decimal(spy_return)
     else:
         spy_benchmark_return = ZERO
 
@@ -205,7 +207,7 @@ async def get_performance_metrics() -> dict[str, Any]:
             max_drawdown=str(metrics["max_drawdown"]),
             sharpe_ratio=_opt_str(metrics["sharpe_ratio"]),
             turnover=str(metrics["turnover"]),
-            spy_benchmark_return=str(metrics["spy_benchmark_return"]),
+            spy_benchmark_return=_opt_str(metrics["spy_benchmark_return"]),
         )
 
         return metrics

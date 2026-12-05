@@ -2127,8 +2127,11 @@ def optimize(
         if (score := data.get("clarity_score")) is not None:
             click.echo("")
             click.echo(f"clarity score: {score}")
-        if (verified := data.get("intent_verified")) is not None:
-            click.echo(f"intent verified: {verified}")
+        # §17.2183 — /optimize returns `intent_preserved`
+        # (PromptOptimizeResult); `intent_verified` never existed, so the
+        # line never printed.
+        if (preserved := data.get("intent_preserved")) is not None:
+            click.echo(f"intent preserved: {preserved}")
 
 
 # ---- model group --------------------------------------------------------
@@ -2141,15 +2144,20 @@ Examples:
   scaffold model providers                       which providers are registered + key status
   scaffold model set general claude-haiku-4-5 --provider anthropic
                                                  write MODEL_GENERAL + MODEL_GENERAL_PROVIDER to .env
-                                                 AND model_general to pipelines/scaffold_router/valves.json
+                                                 AND remove any model_general pin from
+                                                 pipelines/scaffold_router/valves.json
   scaffold model set router qwen3-vl:235b-instruct-cloud
                                                  swap a role's model; provider unchanged
   scaffold model unset coder                     remove MODEL_CODER override; orchestrator + pipeline
                                                  fall back to their Settings/template defaults
   scaffold model set general --dry-run ...       print the edits without writing
 
-§17.347. Writes to BOTH .env and pipelines/scaffold_router/valves.json
-so orchestrator and OWUI agree on restart. Restart is NOT automatic —
+§17.347. Writes .env (the orchestrator's role config). §17.2181: a
+model_<role> key in pipelines/scaffold_router/valves.json is a per-job PIN
+that beats the engine on every chat-launched job, so `set`/`unset` REMOVE
+it — chat jobs then follow the engine's role. A role persisted through the
+API (`/model set` in chat, the wizard) still beats .env: check
+`scaffold model list`. Restart is NOT automatic —
 the command prints the exact `docker restart ...` line and you decide
 when to apply (in case a job is mid-flight).
 
@@ -2158,10 +2166,10 @@ in OVERVIEW.md §15 — set/unset on those will error.
 """
 
 # §17.347 — tunable model roles. Keep in sync with app/config.py Settings
-# and pipelines/scaffold_router.py Valves. Roles in PIPELINE_HAS_VALVE
-# also get written to pipelines/scaffold_router/valves.json; roles only
-# in TUNABLE_ROLES write to .env only (the pipeline has no per-role
-# valve for them — currently just `cloud_heavy`).
+# and pipelines/scaffold_router.py Valves. Roles in PIPELINE_HAS_VALVE have a
+# per-job pin valve in pipelines/scaffold_router/valves.json, which `set` and
+# `unset` remove (§17.2181 — a pin overrides the engine on chat jobs); roles
+# only in TUNABLE_ROLES have no pipeline valve (currently just `cloud_heavy`).
 TUNABLE_ROLES: tuple[str, ...] = (
     "general", "verifier", "coder", "router",
     "fallback", "cloud_alt", "cloud_heavy",
@@ -2245,36 +2253,10 @@ def _remove_env_var(env_path: "Path", key: str) -> str:
     return f"removed {key}="
 
 
-def _update_pipeline_valve(valves_path: "Path", key: str, value: str) -> str:
-    """Set ``key`` to ``value`` in the OWUI pipeline's live valves.json.
-
-    Preserves all other keys verbatim. Returns a short change description.
-    Creates the file with the single key if it doesn't exist (operator
-    deployed before bootstrap ran).
-    """
-    if valves_path.is_file():
-        try:
-            data = _json.loads(valves_path.read_text())
-        except Exception:
-            data = {}
-    else:
-        data = {}
-    if not isinstance(data, dict):
-        data = {}
-    if data.get(key) == value:
-        return f"pipeline valve {key!r} already {value!r}"
-    prev = data.get(key)
-    data[key] = value
-    valves_path.parent.mkdir(parents=True, exist_ok=True)
-    valves_path.write_text(_json.dumps(data, indent=2) + "\n")
-    if prev is None:
-        return f"added pipeline valve {key}={value!r}"
-    return f"updated pipeline valve {key}={value!r} (was {prev!r})"
-
-
 def _remove_pipeline_valve(valves_path: "Path", key: str) -> str:
     """Remove ``key`` from the OWUI pipeline's live valves.json. The
-    valve falls back to the template default on next pipeline restart.
+    valve falls back to its default on next pipeline restart — for a
+    model_<role> valve that is empty, i.e. no per-job pin (§17.2181).
     """
     if not valves_path.is_file():
         return "pipeline valves file missing — no change"
@@ -2475,8 +2457,9 @@ def _print_restart_hint(touched_pipeline: bool) -> None:
               help="Print the edits without writing them.")
 def model_set(role: str, model_name: str, provider: str | None,
               repo_root: str | None, dry_run: bool) -> None:
-    """Write to both .env (orchestrator) and pipelines/scaffold_router/valves.json
-    (OWUI pipeline) so both surfaces agree on restart."""
+    """Write .env (orchestrator) and remove any per-job pin for the role from
+    pipelines/scaffold_router/valves.json, so chat-launched jobs follow the
+    engine's role (§17.2181)."""
     from pathlib import Path
 
     role = role.lower().lstrip("-").replace("-", "_")
@@ -2518,7 +2501,7 @@ def model_set(role: str, model_name: str, provider: str | None,
         if provider:
             edits.append(f"would set {env_key}_PROVIDER={provider!r} in {env_path}")
         if role in PIPELINE_HAS_VALVE:
-            edits.append(f"would set {pipeline_key}={model_name!r} in {valves_path}")
+            edits.append(f"would remove any {pipeline_key} pin from {valves_path}")
         for e in edits:
             click.echo(f"  - {e}")
         click.echo("(dry-run — no files changed)")
@@ -2529,8 +2512,9 @@ def model_set(role: str, model_name: str, provider: str | None,
         edits.append(_update_env_var(env_path, f"{env_key}_PROVIDER", provider))
     touched_pipeline = False
     if role in PIPELINE_HAS_VALVE:
-        edits.append(_update_pipeline_valve(valves_path, pipeline_key, model_name))
-        touched_pipeline = True
+        change = _remove_pipeline_valve(valves_path, pipeline_key)
+        edits.append(change)
+        touched_pipeline = change.startswith("removed")
     for e in edits:
         click.echo(f"  ✓ {e}")
 
@@ -2602,8 +2586,9 @@ def model_unset(role: str, repo_root: str | None,
         edits.append(_remove_env_var(env_path, f"{env_key}_PROVIDER"))
     touched_pipeline = False
     if role in PIPELINE_HAS_VALVE:
-        edits.append(_remove_pipeline_valve(valves_path, pipeline_key))
-        touched_pipeline = True
+        change = _remove_pipeline_valve(valves_path, pipeline_key)
+        edits.append(change)
+        touched_pipeline = change.startswith("removed")
     for e in edits:
         click.echo(f"  ✓ {e}")
     _print_restart_hint(touched_pipeline)
@@ -3534,7 +3519,10 @@ def status(
     cfg = ctx.obj["cfg"]
     params: dict = {"limit": limit}
     if status_filter:
-        params["status_filter"] = status_filter
+        # §17.2183 — the route's query param is `status` (status.py aliases
+        # the Python name status_filter); `status_filter=` was silently
+        # ignored and the list came back unfiltered.
+        params["status"] = status_filter
     try:
         with Client(cfg.api_url, cfg.api_key) as c:
             data = c.get("/status", params=params)
@@ -3549,19 +3537,17 @@ def status(
         click.echo(repr(data))
         return
 
-    counts = data.get("status_counts") or data.get("counts") or {}
+    # §17.2183 — StatusResponse's real fields only (`counts`/`jobs`/`recent`
+    # never existed on /status; the parity gate reads these against
+    # docs/openapi.json).
+    counts = data.get("status_counts") or {}
     if counts:
         click.secho("status counts:", fg="cyan", bold=True)
         for k in sorted(counts.keys()):
             click.echo(f"  {k:<24} {counts[k]}")
         click.echo("")
 
-    rows = (
-        data.get("recent_jobs")
-        or data.get("jobs")
-        or data.get("recent")
-        or []
-    )
+    rows = data.get("recent_jobs") or []
     if not rows:
         click.echo("(no recent jobs)")
         return

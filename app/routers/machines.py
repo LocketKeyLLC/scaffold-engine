@@ -346,8 +346,9 @@ async def put_secret(name: str, body: SecretInput, db: AsyncSession = Depends(ge
     """Store one value, encrypted at rest, referenced from then on by name."""
     from app.modules import runner_secrets as _rs
     try:
+        # §17.2118 — the operator's choice only when the request MADE one; an omitted flag keeps a stored mark
         out = await _rs.set_secret(db, name, body.value, runner=body.runner, hint=body.hint,
-                                   for_operator=body.for_operator)
+                                   for_operator=body.for_operator if "for_operator" in body.model_fields_set else None)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
     # §17.2083 — a job parked on "is this stored?" re-reads the store now (by name), and runs on when it is met.

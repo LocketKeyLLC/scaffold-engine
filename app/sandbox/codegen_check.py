@@ -20,6 +20,8 @@ settings.codegen_execution_check_enabled + a configured coderunner_url).
 from __future__ import annotations
 
 import logging
+import re
+import sys
 from dataclasses import dataclass
 
 from app.modules.execution_codegen_gate import PYTHON_LANGS, extract_code_blocks
@@ -27,8 +29,30 @@ from app.sandbox.client import run_code
 
 logger = logging.getLogger("scaffold")
 
-# stderr markers that mean "couldn't run standalone", not "code is broken".
-_IMPORT_MISS = ("ModuleNotFoundError", "ImportError")
+_NO_MODULE_RE = re.compile(r"^ModuleNotFoundError: No module named '([^']+)'", re.M)
+_IMPORT_ERROR_RE = re.compile(r"^ImportError: (.*)$", re.M)
+
+
+def _import_miss(stderr: str) -> bool:
+    """Did the module fail only because something it imports is not IN the sandbox (a sibling module of a multi-file
+    step, §17.367, or a third-party package the sandbox lacks)? That is "cannot run standalone", not a defect.
+
+    §17.2175 — any `ImportError` used to count, so a typo was a skip: `from collections import OrderedDictt` raises
+    `ImportError: cannot import name 'OrderedDictt' from 'collections'` and passed the gate. Now:
+    - `ModuleNotFoundError` for a module outside the standard library → skip (sibling or uninstalled package);
+      for a standard-library name (`collections.abcd`, a mistyped submodule) → a defect.
+    - `ImportError: cannot import name …` → a defect: the module WAS found and does not have that name.
+    - any other `ImportError` (a shared library the sandbox lacks: `libGL.so.1: cannot open shared object`) → skip.
+    """
+    text = stderr or ""
+    last_no_mod = _NO_MODULE_RE.findall(text)
+    if last_no_mod:
+        top = last_no_mod[-1].split(".", 1)[0]
+        return top not in sys.stdlib_module_names
+    errs = _IMPORT_ERROR_RE.findall(text)
+    if errs:
+        return not any("cannot import name" in e for e in errs)
+    return False
 
 
 def _is_cli_args_required(stderr: str, exit_code: int) -> bool:
@@ -87,7 +111,7 @@ async def codegen_exec_smoke(output: str, *, timeout_s: float = 20.0) -> ExecChe
         return ExecCheckResult("pass", "module executed cleanly")
 
     stderr = res.stderr or ""
-    if any(m in stderr for m in _IMPORT_MISS):
+    if _import_miss(stderr):
         return ExecCheckResult("skip", "unresolved import — sibling module not present in the sandbox")
     if _is_cli_args_required(stderr, res.exit_code):
         return ExecCheckResult("skip", "CLI entry-point requires arguments — can't run standalone in the sandbox")

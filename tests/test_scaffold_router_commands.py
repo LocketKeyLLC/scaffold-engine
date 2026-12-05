@@ -633,8 +633,8 @@ class TestModelCommand:
     @patch("scaffold_router._HTTP_SESSION.get")
     def test_model_set_valid(self, mock_get, mock_put, pipe):
         """§17.813 — '/model set' routes through PUT /models/roles/{role}
-        (engine-wide, persisted) AND keeps the valve in lockstep for
-        chat-launched jobs' per-job overrides."""
+        (engine-wide, persisted). §17.2181 — it leaves no per-job valve pin
+        behind, so chat-launched jobs follow the engine role."""
         mock_get.return_value = MagicMock(
             status_code=200,
             json=lambda: {"models": [{"name": "qwen3:8b"}, {"name": "qwen2.5:7b"}]},
@@ -645,7 +645,7 @@ class TestModelCommand:
         result = pipe._handle_model("/model set general qwen3:8b")
         assert "Updated" in result and "engine-wide" in result
         assert "qwen3:8b" in result
-        assert pipe.valves.model_general == "qwen3:8b"
+        assert pipe.valves.model_general == ""
         url = mock_put.call_args.args[0]
         assert url.endswith("/models/roles/model_general")
         assert mock_put.call_args.kwargs["json"] == {"model": "qwen3:8b"}
@@ -691,17 +691,21 @@ class TestModelCommand:
         assert "Unknown role" in result
         assert "general" in result  # valid roles listed
 
+    @patch("scaffold_router._HTTP_SESSION.put")
     @patch("scaffold_router._HTTP_SESSION.get")
-    def test_model_set_model_not_found(self, mock_get, pipe):
-        """If model isn't on Ollama, return error without changing valve."""
+    def test_model_set_model_not_found(self, mock_get, mock_put, pipe):
+        """§17.2181 — the ENGINE validates the tag; its 422 surfaces and the
+        valve is unchanged."""
         mock_get.return_value = MagicMock(
             status_code=200,
-            json=lambda: {"models": [{"name": "qwen2.5:7b"}]},
+            json=lambda: {"roles": []},
             raise_for_status=lambda: None,
         )
+        mock_put.return_value = MagicMock(status_code=422, json=lambda: {
+            "detail": "model 'nonexistent:99b' is not a pulled Ollama tag."})
         old_val = pipe.valves.model_general
         result = pipe._handle_model("/model set general nonexistent:99b")
-        assert "not found" in result
+        assert "rejected" in result and "not a pulled Ollama tag" in result
         assert pipe.valves.model_general == old_val  # unchanged
 
     @patch("scaffold_router._HTTP_SESSION.delete")
@@ -726,13 +730,13 @@ class TestModelCommand:
         assert "Engine overrides cleared" in result and "coder" in result
         url = mock_delete.call_args.args[0]
         assert url.endswith("/models/roles/model_coder")
-        assert "Reset to defaults" in result
-        assert "general" in result
-        # §17.819 (plan 6.2) — valve defaults are the LOCAL-SAFE tags now;
-        # the A/B-tuned cloud picks (§17.632 general, §17.567 verifier) moved
-        # to the wizard preset + compose/.env.example guidance.
-        assert pipe.valves.model_general == "qwen2.5:7b"
-        assert pipe.valves.model_verifier == "qwen2.5:7b"
+        assert "Per-job pins removed" in result
+        assert "general" in result and "custom:13b" in result
+        # §17.2181 — reset leaves NO valve pin: chat-launched jobs run the
+        # engine's roles (the pre-fix reset restored local qwen2.5:7b pins).
+        assert pipe.valves.model_general == ""
+        assert pipe.valves.model_verifier == ""
+        assert pipe._model_overrides() == {}
 
     @patch("scaffold_router._HTTP_SESSION.get")
     def test_model_available(self, mock_get, pipe):

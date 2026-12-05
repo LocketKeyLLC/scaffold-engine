@@ -1,4 +1,5 @@
 import { storage } from "./storage.js";
+import { detailText } from "./util.js";
 // Orchestrator API client. Same-origin fetch; X-API-Key from localStorage.
 //
 // SSE note: every streaming endpoint (/execute/all, /research, /assist/*/stream)
@@ -27,11 +28,16 @@ function authHeaders(extra = {}) {
 }
 
 export class ApiError extends Error {
-  constructor(status, detail, body) {
-    super(detail || `HTTP ${status}`);
+  // §17.2185 — `detail` is ALWAYS a readable string (callers template it into
+  // toasts/panels); `data` keeps the server's structured detail (dict / 422
+  // list / string) for the few callers that branch on its fields.
+  constructor(status, detail, body, data) {
+    const text = detailText(detail) || `HTTP ${status}`;
+    super(text);
     this.name = "ApiError";
     this.status = status;
-    this.detail = detail;
+    this.detail = text;
+    this.data = data === undefined ? detail : data;
     this.body = body;
   }
 }
@@ -39,9 +45,11 @@ export class ApiError extends Error {
 async function parseError(resp) {
   let body = null;
   let detail = resp.statusText;
+  let data;
   try {
     body = await resp.json();
-    detail = body?.detail || body?.error || JSON.stringify(body);
+    data = body?.detail ?? body?.error ?? body;
+    detail = detailText(data) || resp.statusText;
   } catch {
     try {
       detail = (await resp.text()) || resp.statusText;
@@ -49,7 +57,7 @@ async function parseError(resp) {
       /* ignore */
     }
   }
-  return new ApiError(resp.status, detail, body);
+  return new ApiError(resp.status, detail, body, data);
 }
 
 /** JSON request. Returns parsed body (or null for 204). Throws ApiError. */
@@ -118,6 +126,42 @@ export async function* stream(path, { method = "POST", body, signal } = {}) {
     _maybeSignalUnauthorized(resp.status);
     throw await parseError(resp);
   }
+  yield* readSse(resp);
+}
+
+/**
+ * §17.2182 — multipart upload that answers with an SSE stream (POST
+ * /research/pdf). Same key path as every other call: X-API-Key from the
+ * stored key (the retired GET /research/pdf page posted with NO key and
+ * 401'd). The browser sets the multipart Content-Type + boundary itself.
+ *
+ *   for await (const {event, data} of upload("/research/pdf", fd, {query:{extractor:"auto"}})) { ... }
+ */
+export async function* upload(path, formData, { query, signal } = {}) {
+  let url = path;
+  if (query) {
+    const q = new URLSearchParams();
+    for (const [k, v] of Object.entries(query)) {
+      if (v != null && v !== "") q.set(k, v);
+    }
+    const s = q.toString();
+    if (s) url += (url.includes("?") ? "&" : "?") + s;
+  }
+  const resp = await fetch(url, {
+    method: "POST",
+    headers: authHeaders({ Accept: "text/event-stream" }),
+    body: formData,
+    signal,
+  });
+  if (!resp.ok) {
+    _maybeSignalUnauthorized(resp.status);
+    throw await parseError(resp);
+  }
+  clearMemo();   // an ingest changes what shell reads return
+  yield* readSse(resp);
+}
+
+async function* readSse(resp) {
   if (!resp.body) throw new ApiError(0, "No response body for stream");
 
   const reader = resp.body.getReader();
