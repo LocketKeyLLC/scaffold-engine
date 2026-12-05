@@ -140,7 +140,7 @@ def test_the_unit_lanes_run_on_a_dead_milvus_and_only_integration_opts_in():
     mk = (ROOT / "Makefile").read_text()
     dead = re.search(r"^DEAD_MILVUS_URI := (\S+)$", mk, re.M).group(1)
     assert not g.targets_live_milvus(dead, probe=lambda h, p: True, resolves=True)
-    assert "_TEST_RUN = $(_TEST_RUN_PRE) -e MILVUS_URI=$(DEAD_MILVUS_URI) scaffold-engine:dev" in mk
+    assert "_TEST_RUN = $(_TEST_RUN_PRE) -e MILVUS_URI=$(DEAD_MILVUS_URI) -e REDIS_URL=$(DEAD_REDIS_URL) scaffold-engine:dev" in mk
     assert "-e MILVUS_URI=$(DEAD_MILVUS_URI) -w /code" in mk                         # THROWAWAY_DEV
     for target in ("test", "test-pipelines", "test-cli", "test-sdk", "agent"):
         recipe = re.search(rf"^{re.escape(target)}:.*\n((?:\t.*\n)+)", mk, re.M).group(1)
