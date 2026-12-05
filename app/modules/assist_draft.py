@@ -95,34 +95,15 @@ def _url_skeleton(url: str) -> tuple:
 # §17.906 — commands that only READ state. Re-running one is never a "repeat"
 # worth blocking: diagnose-first is the behaviour the escalation directive is
 # actively asking for, so flagging `qm config 106` as a repeat would fight the
-# very fix it is meant to enable. First token after an optional `sudo`, plus the
-# verb+subcommand pairs whose mutating siblings share a binary (`qm config` is
-# read-only, `qm set` is not).
-_READONLY_VERBS = frozenset({
-    "ls", "cat", "less", "head", "tail", "grep", "egrep", "rg", "find", "stat",
-    "df", "du", "free", "lsblk", "blkid", "lscpu", "lsmod", "lspci", "lsusb",
-    "ip", "ping", "ss", "netstat", "ps", "top", "uname", "whoami", "id",
-    "which", "whereis", "echo", "printf", "pwd", "date", "uptime", "hostname",
-    "env", "printenv", "journalctl", "dmesg", "true", "test", "file", "wc",
-})
-_READONLY_PAIRS = frozenset({
-    ("qm", "config"), ("qm", "list"), ("qm", "status"), ("qm", "showcmd"),
-    ("pct", "config"), ("pct", "list"), ("pct", "status"),
-    ("pvesm", "list"), ("pvesm", "status"), ("pvesh", "get"),
-    ("systemctl", "status"), ("systemctl", "is-active"),
-    ("systemctl", "is-enabled"), ("systemctl", "list-units"),
-    ("docker", "ps"), ("docker", "logs"), ("docker", "inspect"),
-    ("git", "status"), ("git", "log"), ("git", "diff"), ("git", "show"),
-    ("apt", "list"), ("apt", "show"), ("apt-cache", "policy"),
-    # index refresh only — a near-universal prerequisite LINE, and the most
-    # likely false positive now that matching is line-granular. Safe: no fix
-    # ever hinges on being stopped from re-running it.
-    ("apt", "update"), ("apt-get", "update"),
-    ("zpool", "status"), ("zfs", "list"),
-})
-# A fetch that writes to disk or pipes into a shell is a real action (the live
-# Radarr guess-cycle was exactly a repeated `curl -o`); a bare probe is not.
-_FETCH_WRITES_RE = re.compile(r"(^|\s)(-o|-O|--output|--remote-name)(\s|=|$)|\|\s*(ba)?sh\b")
+# very fix it is meant to enable.
+#
+# §17.2112 — judged by THE read-only judge (`assist_state_check.read_only_command`, the tree-sitter AST gate the
+# probes and the runner channel use), not a verb list of its own. The old list took any line that STARTED with a
+# read verb: `ip link set vmbr0 down`, `echo … > /etc/resolv.conf`, `find / -delete` and `env FOO=1 rm -rf /tmp/x`
+# all read as diagnostics, so a repeated write was exempt from the repeat gate and satisfied "look first".
+# The one carve-out is the package-index refresh — a near-universal prerequisite LINE that no fix ever hinges on
+# being stopped from re-running.
+_INDEX_REFRESH_RE = re.compile(r"^\s*(?:sudo\s+)?apt(?:-get)?\s+update\s*$")
 
 
 def _is_readonly_command(line: str) -> bool:
@@ -130,30 +111,20 @@ def _is_readonly_command(line: str) -> bool:
 
     A compound is read-only only if EVERY segment is: `apt update` alone is an
     index refresh, but `apt update && apt install -y openssh-server` installs.
-    Pipes are deliberately NOT split — `curl … | sh` must stay one segment so
-    `_FETCH_WRITES_RE` sees it.
     """
-    parts = [p for p in re.split(r"&&|\|\||;", line or "") if p.strip()]
-    if len(parts) > 1:
-        return all(_is_readonly_command(p) for p in parts)
     s = (line or "").strip()
     if not s or s.startswith("#"):
         return True  # comments/blank carry no action
     if s.startswith("$"):  # a copied `$ cmd` prompt marker, not a comment marker
         s = s[1:].strip()
-    toks = s.split()
-    while toks and toks[0] in ("sudo", "-E", "time", "\\"):
-        toks = toks[1:]
-    if not toks:
+        if not s:
+            return True
+    from app.modules.assist_state_check import read_only_command
+    if read_only_command(s):
         return True
-    verb = toks[0].rsplit("/", 1)[-1]
-    if verb in _READONLY_VERBS:
-        return True
-    if len(toks) >= 2 and (verb, toks[1]) in _READONLY_PAIRS:
-        return True
-    if verb in ("curl", "wget"):
-        return not _FETCH_WRITES_RE.search(s)
-    return False
+    parts = [p for p in re.split(r"&&|\|\||;", s) if p.strip()]
+    return any(_INDEX_REFRESH_RE.match(p) for p in parts) and all(
+        _INDEX_REFRESH_RE.match(p) or read_only_command(p) for p in parts)
 
 
 # §17.913 — idempotent LIFECYCLE commands are not remedies and cannot be
