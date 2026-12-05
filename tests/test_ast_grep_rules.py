@@ -50,6 +50,7 @@ EXPECTED_HITS = {
     "decide-tool-call-thinks-not": 1,
     "local-storage-read-needs-try": 1,
     "probe-log-names-the-error": 2,  # §17.2084
+    "outbound-fetch-through-safe-fetch": 3,  # §17.2152
 }
 
 

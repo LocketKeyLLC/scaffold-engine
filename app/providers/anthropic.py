@@ -572,7 +572,10 @@ class AnthropicProvider(LLMProvider):
             tool_calls = tool_calls_extractor(data) if tool_calls_extractor else []
             return ModelResponse(
                 text=(text or "").strip(),
-                model=data.get("model", model),
+                # §17.2159 — the REQUESTED id: the API echoes a dated snapshot
+                # (gpt-4o-2024-08-06) that no model_costs row is keyed on. The
+                # served id stays in ``raw``.
+                model=model,
                 success=True,
                 total_duration_ms=elapsed_ms,
                 tokens_prompt=tokens_prompt,

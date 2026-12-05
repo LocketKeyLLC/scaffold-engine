@@ -82,6 +82,21 @@ def test_401_message_points_at_doctor():
     c.close()
 
 
+def test_403_keeps_the_server_detail():
+    """§17.2184 — the 403 reason reaches the operator, like the 404 branch."""
+    c = Client("http://example.com", api_key="k")
+    with patch.object(
+        c._http, "request",
+        return_value=_resp(403, {"detail": "admin role required"}, text="x"),
+    ):
+        with pytest.raises(CLIError) as exc:
+            c.post("/models/roles/model_general", json={"model": "x"})
+    msg = str(exc.value)
+    assert "403" in msg
+    assert "admin role required" in msg
+    c.close()
+
+
 def test_5xx_includes_detail_and_log_hint():
     c = Client("http://example.com", api_key=None)
     with patch.object(

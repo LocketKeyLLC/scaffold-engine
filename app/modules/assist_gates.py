@@ -76,6 +76,8 @@ GATES: tuple[Gate, ...] = (
          "how authoritative the best retrieved source is, so an unsourced interface answer can say so"),
     Gate("interface_path_hosts", "answer", "assist_evidence", "verify_answer", (GUIDE, FIX, RESEARCH, STREAM), "§17.1448",
          "an unofficial-docs footer names the fetched pages that state the menu path, never 'general knowledge'"),
+    Gate("web_only_values", "answer", "assist_evidence", "verify_answer", (GUIDE, FIX, RESEARCH, STREAM, EXECUTOR), "§17.2163",
+         "a host / URL / IP or network-reaching command found only in fetched text is labelled 'from a web page — verify', never credited as sourced"),
     Gate("sourced_now", "answer", "assist_evidence", "verify_answer", (GUIDE, FIX, RESEARCH, STREAM, EXECUTOR), "§17.1030",
          "what THIS turn's sources confirmed, so the next turn need not refetch to credit it"),
     Gate("problem_class_query", "retrieval", "assist_evidence", "class_query", (RESEARCH,), "§17.1086",
@@ -97,6 +99,9 @@ GATES: tuple[Gate, ...] = (
     Gate("look_before_change", "answer", "assist_guide", "guess_before_look", (FIX,), "§17.907", "after N failed fixes the next thing is a command that PRINTS state"),
     Gate("contradicted_facts", "answer", "assist_guide", "find_contradicted_facts", (FIX,), "§17.908", "a fix does not call a confirmed value fake"),
     Gate("redundant_discovery", "answer", "assist_state", "find_redundant_discovery", (FIX,), "§17.914", "never re-ask for state already on file"),
+    # §17.2147 — ran inside the fix `_gate` unregistered and outside the runner
+    Gate("novel_urls", "answer", "assist_draft", "find_novel_urls", (FIX,), "§17.883",
+         "a URL a fix tells the operator to download, pipe to a shell or install from appears in its grounding"),
     # ── record invariants (what the answers are built FROM) ──
     Gate("state_invariants", "record", "assist_state", "reconcile_system_state", (STATE_WRITE,), "§17.1084",
          "a MAC belongs to one machine, a disk to its id, a record to its kind's form; list names authoritative"),

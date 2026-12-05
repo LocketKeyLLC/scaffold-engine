@@ -30,6 +30,7 @@ import * as router from "../router.js";
 import { renderChat } from "./assist.js";
 import { isAssist, startAssistFor } from "../exec_mode.js";
 import { deliverableLabel } from "../vocab.js";
+import { handOffAutorun } from "../storage.js";
 
 export const STAGES = [
   ["idea", "Idea"],
@@ -359,7 +360,7 @@ export function startControl(jobId, { size = "btn-sm" } = {}) {
       const ok = await startAssistFor(api, jobId, toast);
       if (!ok) { main.disabled = false; main.textContent = was; }
     } else {
-      sessionStorage.setItem("scaffold_autorun", jobId);   // §17.818 — the theater picks it up
+      handOffAutorun(jobId);   // §17.818 — the theater picks it up (§17.2186: never throws)
       location.hash = `#/job/${jobId}/run`;
     }
   });

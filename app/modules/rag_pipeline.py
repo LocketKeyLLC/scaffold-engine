@@ -1232,10 +1232,28 @@ async def query_rag_multi(
     union: dict[str, RagResult] = {}
     fused_rrf: dict[str, float] = {}
     hits: dict[str, int] = {}
+    # §17.2161 — each query's failure is carried, not dropped: a raised query,
+    # an error response (collection unavailable, embed failed) and a partition
+    # that raised. Before, a Milvus outage came back status=ok with 0 results
+    # and the guide told the model "No knowledge base results found."
+    failed_queries = 0
+    errors: list[str] = []
+    partitions_failed: set[str] = set()
     for q, resp in zip(qs, responses, strict=True):
         if isinstance(resp, BaseException):
             warnings.append("query_failed")
+            failed_queries += 1
+            errors.append(repr(resp)[:200])
             logger.warning("rag_multi_query_failed: query=%r err=%r", q[:80], resp)
+            continue
+        q_md = resp.get("metadata") or {}
+        for w in (q_md.get("warnings") or []):
+            if w not in warnings:
+                warnings.append(w)
+        partitions_failed.update(q_md.get("partitions_failed") or [])
+        if resp.get("status") == "error":
+            failed_queries += 1
+            errors.append(str(resp.get("error") or "error")[:200])
             continue
         for d in (resp.get("results") or []):
             key = d.get("entry_id") or hashlib.sha1((d.get("content") or "").encode("utf-8")).hexdigest()
@@ -1253,11 +1271,21 @@ async def query_rag_multi(
                     confidence_score=float(d.get("confidence_score") or 0.0),
                     source_type=d.get("source_type") or "",
                 )
+    failure_md = {
+        "failed_queries": failed_queries,
+        "partitions_failed": sorted(partitions_failed),
+    }
     if not union:
         _md = dict(empty["metadata"])  # §17.1141 — pyright: item assignment into the TypedDict
         _md["queries"] = len(qs)
         _md["latency_ms"] = round((time.monotonic() - t0) * 1000, 1)
+        _md.update(failure_md)
+        # Zero results alongside a failure is not absence (§17.767's `degraded`).
+        _md["degraded"] = bool(failed_queries or partitions_failed)
         empty["metadata"] = _md  # type: ignore[typeddict-item]
+        if failed_queries == len(qs):
+            empty["status"] = "error"  # type: ignore[typeddict-item]
+            empty["error"] = "; ".join(dict.fromkeys(errors)) or "every query failed"  # type: ignore[typeddict-item]
         return empty
 
     ordered = [replace(union[k], rrf_score=fused_rrf[k], final_score=fused_rrf[k])
@@ -1301,8 +1329,29 @@ async def query_rag_multi(
             "reranked": not skipped_rerank, "reranker_backend": rerank_meta.get("backend"),
             "fell_back_to_top3": fell_back_to_top3, "warnings": warnings,
             "latency_ms": latency_ms,
+            **failure_md, "degraded": False,
         },
     }
+
+
+#: §17.2161 — the head of the line ``empty_kb_text`` writes for a failed search.
+KB_UNAVAILABLE = "Knowledge base unavailable"
+
+
+def empty_kb_text(resp: dict) -> str:
+    """§17.2161 — what a prompt says when retrieval returned nothing.
+
+    An error response or a ``degraded`` one (a search failed and 0 results
+    came back) is NOT evidence that the knowledge base holds nothing; telling
+    the model "No knowledge base results found" there turns an outage into a
+    confident absence. Shared by the guide pre-pass and execution nodes.
+    """
+    md = resp.get("metadata") or {}
+    if resp.get("status") == "error" or md.get("degraded"):
+        why = resp.get("error") or ", ".join(md.get("partitions_failed") or []) or "search failed"
+        return (f"{KB_UNAVAILABLE} ({str(why)[:200]}): the search failed, so "
+                "an empty result here says nothing about what the knowledge base holds.")
+    return "No knowledge base results found."
 
 
 def _build_embedding_text(entry: dict) -> str:

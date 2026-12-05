@@ -113,6 +113,14 @@ _mod._assist.fetch_assist_candidates = lambda pipe: []
 # intent patch the instance, which wins over this class attribute.
 Pipeline._classify_command = lambda self, msg: {"intent": "none", "confidence": "low"}
 
+# §17.2181 — `/model set`, `/model reset` and `/advanced` merge-write the live
+# valves.json (`_persist_valves`). A unit must never rewrite the repo's (or the
+# mounted live) valves.json, so the write lands in a per-process temp file.
+# Tests that assert on the written file patch the instance.
+import tempfile as _tempfile  # noqa: E402
+_VALVES_TMP = os.path.join(_tempfile.mkdtemp(prefix="sr-valves-"), "valves.json")
+Pipeline._live_valves_path = lambda self: _VALVES_TMP
+
 sys.modules["scaffold_router"] = _mod
 _pkg = types.ModuleType("pipelines")
 _pkg.scaffold_router = _mod

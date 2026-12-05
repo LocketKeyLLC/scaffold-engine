@@ -19,6 +19,7 @@ Error recovery cascade (per spec):
 """
 
 import asyncio
+import functools
 import json
 import logging
 import os
@@ -78,8 +79,10 @@ from app.modules.artifacts import persist_job_artifacts  # §17.565
 from app.modules.rag_pipeline import query_rag
 from app.utils.cost_tracking import current_job_id, current_node_id
 from app.modules.cost_budget import enforce_job_budget  # §17.777
+from app.modules import node_liveness  # §17.2135
 from app.utils.llm_retry import chat_until_nonempty  # §17.465
 from app.utils import cut_reply as _cut_reply  # §17.1986
+from app.modules.untrusted import fence  # §17.2163
 
 logger = logging.getLogger(__name__)
 
@@ -229,6 +232,32 @@ _CLEANUP_TASKS: set[asyncio.Task] = set()
 #: failed step, or finished. The cleanup's `running -> failed` claim refusing on one of these is its no-op, not a fault.
 CLEANUP_LEFT_RUNNING_STATUSES: frozenset[str] = frozenset({"awaiting_decision", "blocked"}) | TERMINAL_JOB_STATUSES
 
+#: §17.2138 — a run whose job was already moved to one of these by someone else (an operator cancel, a failure)
+#: still settles its own `running` steps: no run can own a step under a cancelled or failed job.
+CLEANUP_SETTLES_STEPS_UNDER: frozenset[str] = frozenset({"cancelled", "failed"})
+
+#: §17.2136 — the statuses ``execute_all_nodes`` starts a run from: a plan ready to run (``executing``: planned, an
+#: approval answered, a cancelled job resumed, a failed step retried, an assist hand-off) or one a block stopped
+#: (``blocked``: Run again, the runner-wait restart). Everything else has its own way forward (RUN_REFUSAL_NEXT).
+RUN_STARTS_FROM: tuple[str, ...] = ("executing", "blocked")
+
+#: §17.2136 — what to do instead, named in the 409 for each status a run does not start from.
+RUN_REFUSAL_NEXT: dict[str, str] = {
+    "refining": "the brief is still being written",
+    "awaiting_confirmation": "confirm the brief first (POST /ideate/confirm or /jobs/{id}/advance)",
+    "researching": "research is running; the plan follows it",
+    "planning": "the plan is being drawn (POST /jobs/{id}/advance resumes a stranded one)",
+    "aggregating": "an umbrella job finishes from its components, not from a run",
+    "awaiting_assist": "this plan is hands-on: start it with /assist",
+    "assisted_executing": "an assist session drives this job",
+    "assisted_running": "an assist session drives this job",
+    "assisted_paused": "an assist session drives this job (resume it there)",
+    "awaiting_decision": "answer the parked question (POST /jobs/{id}/decide); the run continues from it",
+    "failed": "retry the failed step (POST /exec/retry), then Run",
+    "cancelled": "resume it (POST /jobs/{id}/resume)",
+    "pending": "plan it first",
+}
+
 async def every_step_finished(db: AsyncSession, job_id: str) -> bool:
     """§17.1492 / §17.2065 — the job has steps and every one of them is finished (`done` or `skipped`).
 
@@ -280,6 +309,25 @@ async def _cleanup_stuck_running_job(job_id: str, exit_reason: str | None) -> No
                 refusal_expected_when=CLEANUP_LEFT_RUNNING_STATUSES,
             )
             if prior is None:
+                # §17.2138 — the job already left `running` -- but if a cancel (or a failure) got there first, this
+                # run's steps are still `running` with nothing behind them: `POST /jobs/{id}/cancel` cancels the run
+                # task, whose detached cleanup then lost the race to `cancel_active_job`'s commit and returned here
+                # before settling them. They are settled the way the cleanup settles them when it wins.
+                now = (await db.execute(text("SELECT status FROM jobs WHERE id = :jid"), {"jid": job_id})).scalar()
+                if now not in CLEANUP_SETTLES_STEPS_UNDER:
+                    return
+                # the write re-asserts the job's status itself: a resume landing in between keeps its steps
+                res = await db.execute(text(
+                    "UPDATE dag_nodes SET status = 'failed', completed_at = NOW() "
+                    "WHERE job_id = :jid AND status = 'running' AND EXISTS (SELECT 1 FROM jobs "
+                    f"  WHERE id = :jid AND status IN ({sql_status_list(CLEANUP_SETTLES_STEPS_UNDER)}))"),
+                    {"jid": job_id})
+                await db.commit()
+                n = int(getattr(res, "rowcount", 0) or 0)
+                if n:
+                    # routine: the operator stopped the run, and this is the run's own steps landing with it
+                    logger.info("execute_all_nodes_cleanup: job=%s left running before the cleanup; %d running "
+                                "step(s) settled failed (reason=%s)", job_id, n, exit_reason)
                 return
             await db.execute(
                 text(
@@ -515,8 +563,8 @@ async def _orphan_diagnostic(db: AsyncSession, job_id: str) -> dict:
 
     rows = await db.execute(
         text(
-            "SELECT node_key, started_at, "
-            "       EXTRACT(EPOCH FROM (started_at + make_interval(mins => :thresh) - NOW())) "
+            "SELECT node_key, started_at, "                     # §17.2135 — the reaper reads the last beat
+            f"       EXTRACT(EPOCH FROM ({node_liveness.last_beat_sql()} + make_interval(mins => :thresh) - NOW())) "
             "         AS seconds_until_reap "
             "  FROM dag_nodes "
             " WHERE job_id = :jid AND status = 'running' "
@@ -676,6 +724,8 @@ async def _claim_ready_nodes_sql(
             WHERE id IN (
                 SELECT n.id FROM dag_nodes n
                 WHERE n.job_id = :jid AND n.status = 'pending'
+                  -- §17.2137 — a job no run owns gives no step to the frontier (cancelled/failed under it)
+                  AND EXISTS (SELECT 1 FROM jobs j WHERE j.id = :jid AND j.status = 'running')
                   AND (NOT :ask OR n.node_type IS DISTINCT FROM 'decision'
                        OR n.node_key = ANY(:delegated))
                   AND NOT (n.node_key = ANY(:exclude))
@@ -1767,6 +1817,15 @@ async def _searxng_search(query: str, max_results: int = 5) -> str:
         logger.warning("searxng_search_failed: %s", describe_exc(e))
         return f"SearXNG search failed: {describe_exc(e)}"
 
+def _fenced_kb_block(rag_block: str) -> str:
+    """§17.2163 — retrieved passages are data, fenced (a passage can carry text
+    that was ingested from a hostile page). The engine's own status line
+    ("No knowledge base results…", "Knowledge base unavailable…") is not."""
+    if rag_block.startswith(("No knowledge base results", "Knowledge base ")):
+        return rag_block
+    return fence(rag_block, "knowledge base")
+
+
 async def _milvus_search(query: str, node_key: str = "?", domain: str | None = None,
                          *, max_candidates: int | None = None) -> str:
     """Call query_rag(), return formatted context with structured logging.
@@ -1835,7 +1894,8 @@ async def _milvus_search(query: str, node_key: str = "?", domain: str | None = N
             )
 
         if not results:
-            return "No knowledge base results found."
+            from app.modules.rag_pipeline import empty_kb_text
+            return empty_kb_text(rag_result)   # §17.2161 — an outage is not an absence
         return formatted
     except Exception as e:
         logger.warning(
@@ -1988,6 +2048,29 @@ async def _draw_required_tests(output: str, *, tool: str, node_snapshot: dict, b
 
 # ---------------------------------------------------------------------------
 
+def _beats_while_it_works(fn):
+    """§17.2135 — the executor's heartbeat: while ``execute_next_node`` works a job, its `running` steps are touched
+    every ``node_liveness.NODE_HEARTBEAT_SECONDS``, so the reaper (which reads the last beat, not ``started_at``)
+    never hands a step a live executor holds to a second one, however long the node runs. Every path that runs a
+    step comes through here: the serial loop, each parallel worker, ``POST /execute``, the assist hand-off."""
+    @functools.wraps(fn)
+    async def _wrapper(*args, **kwargs):
+        job_id = kwargs.get("job_id", args[0] if args else "")
+        async with node_liveness.beating(str(job_id)):
+            return await fn(*args, **kwargs)
+    return _wrapper
+
+
+async def _give_back_preclaimed(job_id: str, node: dict | None, why: str) -> None:
+    """§17.2137 — a worker refused before it ran its step puts that step back: left `running`, nothing would ever
+    finish it (the frontier's own release only covers workers it cancels)."""
+    if node is not None and node.get("node_key"):
+        n = await _release_claims(job_id, [str(node["node_key"])])
+        if n:
+            logger.warning("preclaimed_step_given_back job=%s node=%s why=%s", job_id, node["node_key"], why)
+
+
+@_beats_while_it_works
 async def execute_next_node(
     job_id: str,
     skip_optimize: bool = False,
@@ -2046,6 +2129,7 @@ async def execute_next_node(
                                    job_id, job["status"])
                     job = await _get_job(db, job_id) or job
             if job["status"] not in ("running", "executing", "planning"):
+                await _give_back_preclaimed(job_id, preclaimed_node, f"job {job['status']}")    # §17.2137
                 return {"status": "error", "message": f"Job status is '{job['status']}' — not executable"}
 
         # §17.777 — hard per-job budget gate. Before claiming/building/running
@@ -2058,6 +2142,7 @@ async def execute_next_node(
         # serial and parallel (preclaimed) paths since both reach Phase 1.
         _budget_stop = await enforce_job_budget(db, job_id)
         if _budget_stop is not None:
+            await _give_back_preclaimed(job_id, preclaimed_node, "budget")                     # §17.2137
             return _budget_stop
 
         # §17.1223 — the SINGLE-step path must ask the operator too.
@@ -2582,7 +2667,7 @@ async def execute_next_node(
         if tool_lower == "milvus":
             rag_block = await _milvus_search(title, node_key=node_key, domain=node_snapshot.get("domain"))
             if rag_block:
-                _grounding_blocks.append(f"\n\n## Knowledge Base Results\n{rag_block}")
+                _grounding_blocks.append("\n\n## Knowledge Base Results\n" + _fenced_kb_block(rag_block))
                 logger.info("milvus_context_injected: chars=%d node='%s'", len(rag_block), title)
                 _node_sources.append({"kind": "milvus", "query": title, "text": rag_block})
         elif tool_lower == "searxng":
@@ -2600,7 +2685,8 @@ async def execute_next_node(
         else:
             rag_context = await _fetch_rag_context(rag_query, top_k=settings.verifier_top_k, domain=grounding_domain)
             if rag_context:
-                _grounding_blocks.append(f"\n\nGROUND TRUTH (use this as authoritative reference):\n{rag_context}")
+                _grounding_blocks.append("\n\nGROUND TRUTH (use this as authoritative reference):\n"
+                                         + fence(rag_context, "knowledge base"))   # §17.2163
                 logger.info("rag_context_injected: chars=%d node='%s'", len(rag_context), title)
                 _node_sources.append({"kind": "milvus", "query": rag_query, "text": rag_context})
 
@@ -5410,6 +5496,14 @@ async def _run_parallel_frontier(
                 res["nodes_completed"] = len(node_results)
                 yield _sse("budget_exhausted", res)
                 return
+            elif status == "error":
+                # §17.2137 — the job stopped being executable under the worker (cancelled, failed, gone): the
+                # worker gave its step back and the run is over. It used to be recorded like a skipped step while
+                # the loop claimed more.
+                res["nodes_completed"] = len(node_results)
+                res.setdefault("job_id", job_id)
+                yield _sse("error", res)
+                return
             else:
                 # skipped / unexpected per-node status — record, keep going.
                 node_results.append(res)
@@ -5536,15 +5630,16 @@ async def execute_all_nodes(
         # ---- Session 1: concurrent execution guard (atomic check-and-set) ----
         # #17: guard excludes 'completed' so finished jobs can't be re-executed.
         async with async_session() as db:
-            guard_result = await db.execute(
-                text("""
-                    UPDATE jobs SET status = 'running', error_summary = NULL, updated_at = now()  -- §17.2108
-                    WHERE id = :jid AND status NOT IN ('running', 'completed')
-                    RETURNING id
-                """),
-                {"jid": job_id},
+            # §17.2136 — only a plan that is ready to run is started (RUN_STARTS_FROM). The raw guard here moved ANY
+            # status but running/completed to `running`: a brief still awaiting confirmation was planned and run
+            # unconfirmed, an aggregating umbrella got a DAG, an assist-driven job got the autonomous executor.
+            _claimed = await transition(
+                db, job_id, to="running", expected_from=RUN_STARTS_FROM,
+                reason="execute_all_nodes:start",
+                refusal_expected_when=("running", "completed"),
             )
-            if guard_result.rowcount == 0:
+            if _claimed is None:
+                await db.rollback()
                 job_check = await _get_job(db, job_id)
                 if not job_check:
                     yield _sse("error", {"message": f"Job {job_id} not found"})
@@ -5553,6 +5648,14 @@ async def execute_all_nodes(
                         "message": "Job already completed; cannot re-execute",
                         "job_id": job_id,
                         "http_status": 409,
+                    })
+                elif job_check["status"] != "running":
+                    yield _sse("error", {
+                        "message": f"Job status is '{job_check['status']}' — not a plan ready to run",
+                        "job_id": job_id,
+                        "current_status": job_check["status"],
+                        "http_status": 409,
+                        "next": RUN_REFUSAL_NEXT.get(job_check["status"], ""),
                     })
                 else:
                     # Enrich the 409 with orphan-reap diagnostics so the

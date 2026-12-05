@@ -62,6 +62,17 @@ def test_noop_when_otel_not_initialized(monkeypatch):
     assert called["n"] == 0
 
 
+def test_emits_the_current_provider_attribute_and_the_served_model(captured):
+    """§17.2163 — `gen_ai.system` is deprecated; `gen_ai.provider.name` is the
+    current key. Both are emitted. §17.2159 — the served (dated) model id rides
+    `gen_ai.response.model` since resp.model is now the requested id."""
+    llm_spans.record_llm_span(_resp(provider="openai", model="gpt-4o", raw={"model": "gpt-4o-2024-08-06"}))
+    a = captured.span.attrs
+    assert a["gen_ai.provider.name"] == "openai" and a["gen_ai.system"] == "openai"
+    assert a["gen_ai.request.model"] == "gpt-4o"
+    assert a["gen_ai.response.model"] == "gpt-4o-2024-08-06"
+
+
 def test_emits_gen_ai_attributes(captured):
     llm_spans.record_llm_span(_resp())
     a = captured.span.attrs

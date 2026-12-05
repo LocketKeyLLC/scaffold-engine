@@ -215,7 +215,7 @@ async def test_webhook_log_lines_never_show_the_hook_token(planted, monkeypatch,
         raise AssertionError("unexpected host")
 
     client = httpx.AsyncClient(transport=httpx.MockTransport(_handler))
-    monkeypatch.setattr("app.utils.http_clients.get_generic_http_client", lambda: client)
+    monkeypatch.setattr("app.utils.http_clients.get_webhook_http_client", lambda: client)
     rec = {"kind": "plant_kind", "severity": "warning", "message": "m", "payload": {}}
     with caplog.at_level(logging.WARNING, logger=alerts.logger.name):
         await alerts._post_webhook(rec, None)
@@ -223,7 +223,7 @@ async def test_webhook_log_lines_never_show_the_hook_token(planted, monkeypatch,
     def _boom(request: httpx.Request) -> httpx.Response:
         raise httpx.ConnectError(f"cannot reach {request.url}", request=request)
 
-    monkeypatch.setattr("app.utils.http_clients.get_generic_http_client",
+    monkeypatch.setattr("app.utils.http_clients.get_webhook_http_client",
                         lambda: httpx.AsyncClient(transport=httpx.MockTransport(_boom)))
     with caplog.at_level(logging.WARNING, logger=alerts.logger.name):
         await alerts._post_webhook(rec, None)

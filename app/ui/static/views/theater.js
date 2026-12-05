@@ -5,12 +5,13 @@
 // absent we simply show each node's full output on node_done.
 import * as api from "../api.js";
 import { jobStore } from "../store.js";
-import { el, mount, shortId, mdToHtml, fmtNum, timeAgo } from "../util.js";
+import { el, mount, shortId, mdToHtml, fmtNum, timeAgo, errText } from "../util.js";
 import { statusBadge, loading, errorPanel, makeClickable, nextActionChips, askConfirm } from "../components.js";
 import { flowGuide } from "./flow_guide.js";
 import { isAssist, startAssistFor, onExecModeChange } from "../exec_mode.js";
 import { toast } from "../components.js";
 import * as notify from "../notify.js";
+import { takeAutorun } from "../storage.js";
 
 // §17.1113 (ledger U-3) — reconnect policy for a dropped run stream. Exported
 // for the node tests. A dropped stream is not a finished run: the run is
@@ -511,8 +512,7 @@ export function renderTheater(container, jobId, ctx = {}) {
         replayPastRun();
       }
       // §17.818 (plan 5.5) — one-shot auto-run handoff from the approve gate.
-      if (sessionStorage.getItem("scaffold_autorun") === jobId) {
-        sessionStorage.removeItem("scaffold_autorun");
+      if (takeAutorun(jobId)) {   // §17.2186 — storage.js, never throws
         if (!running) toggleRun();
       }
       // Adjust the run button for cancelled jobs
@@ -988,7 +988,7 @@ export function renderTheater(container, jobId, ctx = {}) {
         summaryEl.classList.add("hidden");
         attachRun();
       } catch (e) {
-        toast((e && (e.detail?.error || e.message)) || "Could not ask again", "err");
+        toast(errText(e) || "Could not ask again", "err");  // §17.2185
         reaskBtn.disabled = false; reaskBtn.textContent = "↻ Ask again with what's allowed now";
       }
     });
@@ -1022,9 +1022,10 @@ export function renderTheater(container, jobId, ctx = {}) {
         if (res.run_started && !running) attachRun();
         else await loadInitial();
       } catch (e) {
-        const dt = e.detail || {};
+        // §17.2185 — e.detail is the readable string; e.data the structured detail.
+        const dt = (e && e.data && typeof e.data === "object") ? e.data : {};
         const probs = Array.isArray(dt.problems) ? dt.problems.map((p) => `<${p.name}>: ${p.why}`).join("; ") : "";
-        toast(`Could not record it: ${dt.error || e.detail || e.message}${probs ? " — " + probs : ""}`, "err");
+        toast(`Could not record it: ${errText(e)}${probs ? " — " + probs : ""}`, "err");
         selfBtn.disabled = skipBtn.disabled = redraftBtn.disabled = false; runBtn.textContent = prev; refresh();
       }
     }
@@ -1165,7 +1166,7 @@ export function renderTheater(container, jobId, ctx = {}) {
         toast(choice === "skip" ? `${nodeKey} skipped — continuing.` : `${nodeKey} confirmed on the machine — continuing.`, "ok");
         if (res.run_started && !running) attachRun(); else await loadInitial();
       } catch (e) {
-        const dt = (e && e.detail) || {};
+        const dt = (e && e.data && typeof e.data === "object") ? e.data : {};  // §17.2185
         if (dt.error === "the machine does not show it done yet") {
           mount(result, el("div", { class: "decision-fix" },
             el("p", { text: "Not yet — the machine does not show it done. What the check read:" }),
@@ -1243,7 +1244,7 @@ export function renderTheater(container, jobId, ctx = {}) {
         if (res.run_started && !running) attachRun();
         else await loadInitial();
       } catch (e) {
-        toast(`Could not record the decision: ${e.detail && e.detail.error ? e.detail.error : e.detail || e.message}`, "err");
+        toast(`Could not record the decision: ${errText(e)}`, "err");
         decideBtn.disabled = engineBtn.disabled = false;
         decideBtn.textContent = "Decide and continue";
       }

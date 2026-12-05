@@ -41,6 +41,7 @@ from app.utils.http_clients import get_generic_http_client
 from app.utils.llm_parsing import parse_json_array, parse_json_object, strip_think_tags
 from app.utils.tool_call_args import read_tool_args
 from app.utils.exc_text import describe_exc  # §17.2084
+from app.modules.untrusted import fence as _fence  # §17.2163
 
 # Re-exports for test patches and existing call sites — keeps
 # `app.modules.research_agent.X` working after the 2026-05-05 split.
@@ -790,8 +791,20 @@ def _recency_directive() -> str:
 
 
 def _sys(prompt: str) -> str:
-    """Prepend the §17.549 recency directive to a system prompt."""
-    return f"{_recency_directive()}\n\n{prompt}"
+    """Prepend the §17.549 recency directive to a system prompt.
+
+    §17.2163 — and append the untrusted-content rule: every research prompt
+    that carries page text carries it fenced (``_fenced_result``)."""
+    from app.modules.untrusted import UNTRUSTED_RULE
+    return f"{_recency_directive()}\n\n{prompt}\n\n{UNTRUSTED_RULE}"
+
+
+def _fenced_result(title: str, url: str, snippet: str) -> str:
+    """§17.2163 — one fetched result for an extraction prompt. The URL stays
+    outside the fence (the engine chose it); title and page text are the
+    page's own words, fenced as untrusted data."""
+    from app.modules.untrusted import fence
+    return f"URL: {url}\n" + fence(f"Title: {title}\nSnippet: {snippet}", url)
 
 
 _YEAR_RE = re.compile(r"\b(?:19|20)\d{2}\b")
@@ -1183,7 +1196,7 @@ async def _extract_entries(
     for i in range(0, len(expanded_results), batch_size):
         batch = expanded_results[i:i + batch_size]
         results_text = "\n\n".join(
-            f"Title: {r['title']}\nURL: {r['url']}\nSnippet: {r['content'][:_EXTRACT_CONTENT_CHARS]}"
+            _fenced_result(r['title'], r['url'], r['content'][:_EXTRACT_CONTENT_CHARS])
             for r in batch
         )
         resp = await _bounded_tool_call(
@@ -1301,7 +1314,7 @@ async def _analyze_gaps(
         f"Expected facets: {', '.join(state.outline_facets)}\n"
         f"Entries collected: {len(state.all_entries)}\n"
         f"Iterations completed: {state.iteration}\n\n"
-        f"Sample entries:\n" + "\n".join(entry_summaries)
+        f"Sample entries:\n" + _fence("\n".join(entry_summaries), "facts extracted from fetched pages")
     )
 
     for attempt in range(2):
@@ -1563,7 +1576,7 @@ def _build_cite_summary_prompt_body(sources: list[dict]) -> str:
     out: list[str] = []
     used = 0
     for i, s in enumerate(sources, start=1):
-        line = f"[{i}] {s['text']}"
+        line = f"[{i}] " + _fence(s['text'], s.get('url') or f"source {i}")   # §17.2163
         if used + len(line) + 2 > _CITE_SUMMARY_BUDGET_CHARS:          # §17.1663 — the cite path's own budget
             break
         out.append(line)
@@ -1816,7 +1829,7 @@ async def _generate_summary(
         prompt = (
             f"Summarize the research collected on: {state.topic}\n\n"
             f"Total entries: {len(state.all_entries)}\n\n"
-            + _build_summary_prompt_body(state)
+            + _fence(_build_summary_prompt_body(state), "facts extracted from fetched pages")   # §17.2163
         )
 
     def _fallback(reason: str, detail: str) -> str:
@@ -2575,7 +2588,7 @@ async def _run_research_url_mode(
             batch_idx, total_batches, len(batch_chunks),
         )
         results_text = "\n\n".join(
-            f"Title: {page_title}\nURL: {url}\nSnippet: {c[:_EXTRACT_CONTENT_CHARS]}"
+            _fenced_result(page_title, url, c[:_EXTRACT_CONTENT_CHARS])
             for c in batch_chunks
         )
         # §17.209 — pass session_id to _bounded_tool_call (touch gated on
@@ -2606,7 +2619,11 @@ async def _run_research_url_mode(
         if parsed_args and isinstance(parsed_args.get("entries"), list):
             batch_entries = [e for e in parsed_args["entries"] if isinstance(e, dict)]
             for entry in batch_entries:
-                src_url = entry.get("source", "") or url
+                # §17.2160 — URL mode fetched exactly one page: every entry's
+                # source IS that page. The model's per-entry `source` is not
+                # trusted (the §17.854 D4 spoof: page text naming a high-trust
+                # URL to borrow its confidence boost and source_url).
+                src_url = url
                 entry["source"] = src_url
                 entry["confidence_score"] = _resolve_confidence(
                     entry.get("confidence_score"), src_url,
@@ -2762,8 +2779,8 @@ async def _run_research_pdf_mode(
         batch_chunks = chunks[i:i + batch_size]
         # #59: label clarifies meaning (total pages, not page marker)
         results_text = "\n\n".join(
-            f"Title: {filename} (total pages: {page_count})\n"
-            f"URL: {virtual_url}\nSnippet: {c[:_EXTRACT_CONTENT_CHARS]}"
+            _fenced_result(f"{filename} (total pages: {page_count})", virtual_url,
+                           c[:_EXTRACT_CONTENT_CHARS])
             for c in batch_chunks
         )
         # §17.209 — same gating as URL-mode (§17.208 + comment at line 1840).

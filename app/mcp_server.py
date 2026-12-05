@@ -24,7 +24,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID
 
 from mcp.server import MCPServer
@@ -208,7 +208,7 @@ async def rag_query(
 
 @mcp.tool()
 async def research(
-    topic: str, depth: str = "standard", domain: str | None = None
+    topic: str, depth: Literal["shallow", "medium", "deep"] = "medium", domain: str | None = None
 ) -> dict[str, Any]:
     """Start autonomous web research on a topic (decompose → search → extract →
     ingest → iterate) in the background. Returns immediately; use

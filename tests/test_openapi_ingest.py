@@ -60,21 +60,12 @@ SWAGGER_2_MINIMAL = {
 
 
 def _mock_fetch_response(spec: dict):
-    """httpx client returning given spec as JSON."""
-    resp = MagicMock()
-    resp.text = json.dumps(spec)
-    resp.raise_for_status = MagicMock()
-    # §17.812 — a real httpx Response always carries .url (the post-redirect
-    # final URL). Set it to a public host so the SSRF post-redirect re-check in
-    # _fetch_spec sees a valid URL, not a MagicMock repr. Value is a public
-    # host so the re-validation passes regardless of the per-test request URL.
-    resp.url = "https://example.com/spec.json"
-
-    client = MagicMock()
-    client.get = AsyncMock(return_value=resp)
-    client.__aenter__ = AsyncMock(return_value=client)
-    client.__aexit__ = AsyncMock(return_value=False)
-    return client
+    """httpx client returning given spec as JSON. §17.2150 — a real client over
+    MockTransport: the spec is streamed through safe_fetch.bounded_fetch."""
+    import httpx
+    body = json.dumps(spec).encode()
+    return httpx.AsyncClient(transport=httpx.MockTransport(
+        lambda request: httpx.Response(200, content=body)))
 
 
 @pytest.mark.asyncio
@@ -169,13 +160,8 @@ async def test_fetch_error_raises():
     import httpx
     from app.utils import openapi_ingest
 
-    resp = MagicMock()
-    resp.raise_for_status = MagicMock(side_effect=httpx.HTTPError("404"))
-
-    client = MagicMock()
-    client.get = AsyncMock(return_value=resp)
-    client.__aenter__ = AsyncMock(return_value=client)
-    client.__aexit__ = AsyncMock(return_value=False)
+    client = httpx.AsyncClient(transport=httpx.MockTransport(
+        lambda request: httpx.Response(404, content=b"not found")))
 
     with patch("app.utils.http_clients.get_generic_http_client", return_value=client):
         with pytest.raises(openapi_ingest.OpenAPIFetchError):

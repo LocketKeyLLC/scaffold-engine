@@ -11,7 +11,7 @@ Routes:
   POST   /research/reply                        — research_reply_endpoint (SSE)
   GET    /research/verify/{session_id}          — research_verify_endpoint
   POST   /research/pdf                          — research_pdf_endpoint (SSE)
-  GET    /research/pdf                          — research_pdf_upload_page (template)
+  GET    /research/pdf                          — research_pdf_upload_page (§17.2182: redirect to the SPA)
   GET    /research/sessions                     — list_research_sessions
   GET    /research/sessions/{session_id}        — get_research_session (§17.820 detail)
   DELETE /research/sessions/{session_id}        — delete_research_session
@@ -22,10 +22,9 @@ import logging
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile
-from fastapi.templating import Jinja2Templates
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
-from starlette.responses import StreamingResponse
+from starlette.responses import RedirectResponse, StreamingResponse
 
 from app.authz import (
     Principal,
@@ -53,16 +52,7 @@ router = APIRouter()
 
 logger = logging.getLogger("scaffold")
 
-# Template registry — kept local because the only template the router
-# uses is research_pdf_upload.html. Moving to a shared location is
-# fine but doesn't help anyone today.
-templates = Jinja2Templates(directory="app/templates")
-# §17.460 — expose the per-request CSP nonce to templates so inline
-# <script>/<style> in research_pdf_upload.html can be nonce'd under the
-# strict (no 'unsafe-inline') CSP.
-from app.middleware.security_headers import current_csp_nonce as _current_csp_nonce
 from app.utils.ids import UuidPath
-templates.env.globals["csp_nonce"] = _current_csp_nonce
 
 
 @router.post("/research", tags=["Research"])
@@ -403,10 +393,19 @@ async def research_pdf_endpoint(
     )
 
 
+# §17.2182 — the SPA's Research view is the PDF upload UI. The old Jinja page
+# (research_pdf_upload.html) was unreachable from a browser: this route is not
+# a key-less one, so the GET 401'd, and the page's fetch POSTed without
+# X-API-Key anyway. The address is kept as a key-less GET redirect (see
+# app/auth.py _AUTH_EXEMPT_GET_PATHS — GET only; the POST stays key-gated) so
+# old bookmarks and help text land on the working upload.
+PDF_UPLOAD_UI = "/ui/#/research"
+
+
 @router.get("/research/pdf", tags=["Research"])
-async def research_pdf_upload_page(request: Request):
-    """Drag-and-drop HTML upload page for PDF ingestion."""
-    return templates.TemplateResponse(request, "research_pdf_upload.html")
+async def research_pdf_upload_page():
+    """Redirect to the operator SPA's Research view, which uploads PDFs."""
+    return RedirectResponse(url=PDF_UPLOAD_UI, status_code=302)
 
 
 @router.get("/research/sessions", response_model=ResearchSessionListResponse, tags=["Management"])

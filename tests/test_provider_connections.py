@@ -81,7 +81,10 @@ def test_set_and_clear_runtime_provider():
         config.set_runtime_provider("model_general", "anthropic")
         assert config.settings.model_general_provider == "anthropic"
         config.clear_runtime_provider("model_general")
-        assert config.settings.model_general_provider == "ollama"
+        # §17.2162 — back to the env value (unset → follows the global default)
+        assert config.settings.model_general_provider == config.env_default_provider("model_general")
+        if config.settings.model_general_provider is None:
+            assert config.role_provider_name("model_general") == (config.settings.model_default_provider or "ollama")
     finally:
         config.settings.model_general_provider = original
 

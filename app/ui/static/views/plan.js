@@ -5,10 +5,11 @@
 // execution theater. Reached via the approval gate's Approve chain.
 import * as api from "../api.js";
 import { jobStore } from "../store.js";
-import { el, mount, moveItem, mdToHtml } from "../util.js";
+import { el, mount, moveItem, mdToHtml, errText } from "../util.js";
 import { statusBadge, loading, errorPanel, toast, openDialog, askConfirm } from "../components.js";
 import { createGraphCanvas } from "./dag_render.js";
 import { startControl } from "./job_hub.js";
+import { handOffAutorun } from "../storage.js";
 
 // §17.815 — edit attribution is SERVER-derived from the API key (audit-trail
 // integrity); the client no longer sends a spoofable label.
@@ -334,9 +335,10 @@ export function renderPlan(container, jobId, opts = {}) {
       closeDrawer();
       await load();
     } catch (e) {
-      const dt = (e && e.detail) || {};
+      // §17.2185 — e.detail is the readable string; e.data the structured detail.
+      const dt = (e && e.data && typeof e.data === "object") ? e.data : {};
       const probs = Array.isArray(dt.problems) ? " — " + dt.problems.map((p) => `<${p.name}>: ${p.why}`).join("; ") : "";
-      toast(`Could not record it: ${dt.error || (e && e.detail) || (e && e.message)}${probs}`, "err");
+      toast(`Could not record it: ${errText(e)}${probs}`, "err");
       (btns || []).forEach((b) => { if (b) b.disabled = false; });
     }
   }
@@ -425,7 +427,7 @@ export function renderPlan(container, jobId, opts = {}) {
         await api.post(v.endpoint, { job_id: jobId, ...v.body });
         if (v.key === "retry") {
           // the theater starts the run when it opens (§17.818's one-shot hand-off)
-          sessionStorage.setItem("scaffold_autorun", jobId);
+          handOffAutorun(jobId);   // §17.2186 — a blocked store never fakes a failed retry
           toast(`${node.node_key} reset to pending — running it again.`, "ok");
           location.hash = `#/job/${jobId}/run`;
           return;

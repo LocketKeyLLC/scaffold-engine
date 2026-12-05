@@ -435,22 +435,28 @@ async def fetch_hf_doc(topic: str) -> list[dict[str, Any]]:
     else:
         from app.utils.http_clients import get_generic_http_client
         client = get_generic_http_client()
+        # §17.2153 — through safe_fetch.bounded_fetch: redirects hop by hop (each
+        # checked first), the page streamed against research_max_url_bytes (it was
+        # buffered whole), and the total deadline.
+        from app.utils.safe_fetch import FetchRefused, bounded_fetch
         try:
-            r = await client.get(
-                url, timeout=float(settings.huggingface_timeout),
-                follow_redirects=True,
-            )
+            r = await bounded_fetch(client, url, max_bytes=settings.research_max_url_bytes,
+                                    timeout=float(settings.huggingface_timeout),
+                                    body_for=lambda st: st == 200)
+        except FetchRefused as exc:
+            logger.warning("hf_doc_fetch_refused: topic=%s reason=%s", topic, exc)
+            return []
         except Exception as exc:
             logger.warning("hf_doc_fetch_failed: topic=%s err=%s", topic, exc)
             return []
-        if r.status_code == 404:
+        if r.status == 404:
             return []
-        if r.status_code != 200:
+        if r.status != 200:
             logger.warning(
-                "hf_doc_unexpected_status: topic=%s status=%d", topic, r.status_code,
+                "hf_doc_unexpected_status: topic=%s status=%d", topic, r.status,
             )
             return []
-        html = r.text
+        html = r.text()
         from app.utils.html_extract import extract_text  # §17.1442
         extracted = await _aio.to_thread(
             extract_text, html,

@@ -153,8 +153,14 @@ def judge(guest: dict, ip: str, outputs: dict[str, str]) -> dict:
     addr_ips = [i for i in _IPV4_RE.findall(o.get("addr", "")) if not i.startswith("127.")]
     if addr_ips:
         checks["addr"] = ", ".join(addr_ips)
-    neigh_ips = _IPV4_RE.findall(o.get("neigh", ""))
-    checks["neigh"] = ", ".join(neigh_ips) if neigh_ips else ("absent" if guest.get("mac") else "n/a")
+    # §17.2172 — several entries for the MAC (a moved guest leaves its old one STALE): the current one, the same
+    # choice machine_truth makes, not whichever the table listed first
+    from app.modules.machine_truth import _NEIGH_V4_RE, pick_neigh_v4
+    _nl = [ln for ln in o.get("neigh", "").split("\n") if _NEIGH_V4_RE.match(ln)]
+    _nh = pick_neigh_v4(_nl)
+    neigh_ips = [_nh.split()[0]] if _nh else []
+    checks["neigh"] = ", ".join(neigh_ips) if neigh_ips else (
+        ("undecided: " + ", ".join(ln.split()[0] for ln in _nl)) if _nl else ("absent" if guest.get("mac") else "n/a"))
     checks["fdb"] = "present" if o.get("fdb") else ("absent" if guest.get("mac") else "n/a")
     ping_ok = bool(re.search(r"\b1 (?:packets )?received", o.get("ping", "")))
     checks["ping"] = "answers" if ping_ok else "no answer"

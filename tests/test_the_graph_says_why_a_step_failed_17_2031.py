@@ -64,4 +64,5 @@ def test_the_graph_renders_the_panel_and_opens_on_the_stopping_step():
     assert "selectedKey = stoppedOnKey(nodes, jobStatus)" in src
     panel = src[src.index("function failedPanel(node)"):src.index("function readView(node)")]
     assert "failedStepModel(node, jobStatus, nodes)" in panel and "api.post(v.endpoint" in panel
-    assert 'sessionStorage.setItem("scaffold_autorun", jobId)' in panel
+    # §17.2186 — the one-shot autorun hand-off goes through storage.js (never throws after a successful POST).
+    assert 'handOffAutorun(jobId)' in panel

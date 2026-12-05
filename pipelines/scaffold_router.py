@@ -902,15 +902,20 @@ class Pipeline:
         # streaming command replies. Never interleaved into an SSE stream.
         status_footer_enabled: bool = True
 
-        # Model overrides — §17.819 (plan 6.2): defaults are LOCAL-SAFE and
-        # keep in sync with app/config.py Settings defaults (a fresh install
-        # makes zero cloud calls). The A/B-tuned cloud picks (§17.632 general,
-        # §17.567 verifier, §17.498 coder, §17.346 router) live in the
-        # orchestrator's connect-models wizard preset + docker-compose.yml
-        # guidance; live installs keep their materialized valves.json values.
-        model_general: str = "qwen2.5:7b"  # tuned cloud pick: deepseek-v4-pro:cloud (§17.632)
-        model_verifier: str = "qwen2.5:7b"  # tuned cloud pick: kimi-k2.7-code:cloud (§17.567)
-        model_coder: str = "qwen2.5-coder:7b"  # tuned cloud pick: kimi-k2.7-code:cloud (§17.498)
+        # Per-job model PINS — §17.2181: empty by default. The engine's
+        # configured roles (GET /models/roles: env + persisted overrides) are
+        # the single source of truth for which model runs a role. A non-empty
+        # valve here is an explicit operator pin that chat-launched jobs ship
+        # as a per-job ``model_overrides`` entry — and a per-job override
+        # BEATS the engine role (config.get_model: override > settings). The
+        # §17.819 local-safe defaults (qwen2.5:7b, qwen3:4b, …) used to sit
+        # here; the live valves.json carries no model_* keys, so every
+        # chat-launched job ran on those local 7B tags while the engine was
+        # configured for its cloud picks. Change a role with `/model set`
+        # (engine-wide, PUT /models/roles/{role}), not here.
+        model_general: str = ""
+        model_verifier: str = ""
+        model_coder: str = ""
         # §17.472 — synced to the orchestrator's real embedder. §17.83
         # switched the live embedder to nomic-embed-text (qwen3-embedding:8b
         # wedged deterministically on this host's Ollama --ollama-engine
@@ -923,9 +928,9 @@ class Pipeline:
         # native dim 768, truncated to 512 via MRL (same _EMBEDDER_EXPECTED_DIM).
         model_embedder: str = "nomic-embed-text"
         model_reranker: str = "tomaarsen/Qwen3-Reranker-0.6B-seq-cls"
-        model_router: str = "qwen3:4b"  # §17.819 local-safe (tuned cloud pick: qwen3.5:397b-cloud)
-        model_fallback: str = "qwen3.5:latest"
-        model_cloud_alt: str = "qwen3.5:latest"  # §17.819 local-safe (tuned cloud pick: qwen3.5:397b-cloud)
+        model_router: str = ""
+        model_fallback: str = ""
+        model_cloud_alt: str = ""
 
     _MODEL_ROLES = (
         "model_general", "model_verifier", "model_coder",
@@ -2342,7 +2347,7 @@ class Pipeline:
             "| **URL** | Specific page you want ingested verbatim | `/research https://example.com/article` |\n"
             "| **GitHub** | Repo's README, docs, and module docstrings | `/research github:owner/repo` |\n"
             "| **OpenAPI** | OpenAPI/Swagger spec — one entry per endpoint | `/research openapi:https://api.example.com/openapi.json` |\n"
-            "| **PDF** | Local PDF (drag-drop UI or `curl -F`) | `/research/pdf` |\n"
+            "| **PDF** | Local PDF (operator UI: Knowledge → Research → Ingest PDF, or `curl -F` with `X-API-Key`) | `/research/pdf` |\n"
             "\n"
             "**Flags:**\n"
             "- `--depth shallow | medium | deep` — iteration count "
@@ -3135,14 +3140,18 @@ class Pipeline:
             f"- `/advanced off` — guided/minimal core only\n"
         )
 
-    def _persist_advanced(self) -> None:
-        """§17.562 — best-effort persist of the advanced toggle to valves.json
-        so it survives a pipelines-container restart (OWUI reloads valves.json
-        on init). Merge-write to avoid clobbering other valves; silent on any
-        error — the in-memory value still applies for this session."""
+    def _live_valves_path(self) -> str:
+        """Path of this pipeline's live valves.json (OWUI reloads it on init)."""
+        here = os.path.dirname(os.path.abspath(__file__))
+        return os.path.join(here, "scaffold_router", "valves.json")
+
+    def _persist_valves(self, updates: dict) -> bool:
+        """Best-effort merge-write of ``updates`` into the live valves.json so
+        an in-memory valve change survives a pipelines-container restart.
+        Never clobbers other valves; returns False on any error (the
+        in-memory value still applies for this process)."""
         try:
-            here = os.path.dirname(os.path.abspath(__file__))
-            live = os.path.join(here, "scaffold_router", "valves.json")
+            live = self._live_valves_path()
             data: dict = {}
             if os.path.exists(live):
                 with open(live, "r") as f:
@@ -3151,13 +3160,17 @@ class Pipeline:
                     loaded = json.loads(content)
                     if isinstance(loaded, dict):
                         data = loaded
-            data["advanced_commands_enabled"] = (
-                self.valves.advanced_commands_enabled
-            )
+            data.update(updates)
             with open(live, "w") as f:
                 json.dump(data, f, indent=2)
+            return True
         except Exception:
-            pass
+            return False
+
+    def _persist_advanced(self) -> None:
+        """§17.562 — persist the advanced toggle to valves.json."""
+        self._persist_valves(
+            {"advanced_commands_enabled": self.valves.advanced_commands_enabled})
 
     @staticmethod
     def _top_action_cmd(actions: list | None, job_id: str | None) -> str:
@@ -7232,9 +7245,10 @@ class Pipeline:
             r.raise_for_status()
             rows = r.json().get("roles", [])
         except Exception as e:
-            lines = ["| Role | Valve (chat-launch only) |", "|---|---|"]
+            lines = ["| Role | Valve pin (chat-launch only) |", "|---|---|"]
             for role in self._MODEL_ROLES:
-                lines.append(f"| `{role.replace('model_','')}` | `{getattr(self.valves, role, '')}` |")
+                pin = getattr(self.valves, role, '') or '(none — engine role)'
+                lines.append(f"| `{role.replace('model_','')}` | `{pin}` |")
             return (f"**Engine unreachable** (`/models/roles`: {str(e)[:120]}) — "
                     "showing this pipeline's valves instead.\n\n" + "\n".join(lines))
         lines = ["| Role | Current Model | Source |", "|---|---|---|"]
@@ -7252,8 +7266,9 @@ class Pipeline:
             if (vval and valve_key in self._MODEL_ROLES
                     and valve_key not in self._SINGLETON_ROLES and vval != model):
                 diverged.append(
-                    f"- `{token}`: chat-launched jobs use this pipeline's valve "
-                    f"`{vval}` (engine runs `{model}`) — `/model set {token} {model}` to re-sync")
+                    f"- `{token}`: chat-launched jobs are PINNED by this pipeline's "
+                    f"valve to `{vval}` (engine runs `{model}`) — `/model set "
+                    f"{token} {model}` removes the pin")
         out = "**Current Model Assignments (engine truth)**\n\n" + "\n".join(lines)
         if diverged:
             out += "\n\n**⚠️ Valve divergence:**\n" + "\n".join(diverged)
@@ -7292,28 +7307,17 @@ class Pipeline:
             return (f"Role `{role_input}` is config-locked; set `{env_var}` env var "
                     f"and restart the container.")
 
-        try:
-            r = _HTTP_SESSION.get(f"{self.valves.ollama_url}/api/tags",
-                             timeout=self.valves.request_timeout)
-            r.raise_for_status()
-            available = {m["name"] for m in r.json().get("models", [])}
-            available_bare = {n.replace(":latest", "") for n in available}
-            if model_tag not in available and model_tag not in available_bare:
-                return (f"Model `{model_tag}` not found on Ollama.\n"
-                        f"Run `/model available` to see available models.")
-        except requests.exceptions.ConnectionError:
-            return "Cannot reach Ollama to validate. Model not set."
-        except Exception as e:
-            return f"Validation error: {e}"
-
         # §17.813 (audit M13) — the set is ENGINE-WIDE: persisted via the
-        # orchestrator's model-management API (PUT /models/roles/{role}, which
-        # re-validates and generate-probes cloud tags). The old behavior wrote
-        # only this pipeline's valve — an engine-blind knob that silently
-        # applied to chat-launched jobs alone while reporting "Updated".
+        # orchestrator's model-management API (PUT /models/roles/{role}).
+        # §17.2181 — the ENGINE validates the tag (provider-aware: Ollama
+        # tags, auto-pull of cloud tags §17.1623, generate-probe, remote
+        # providers §17.900). The old pre-check against this pipeline's own
+        # Ollama tag list refused `gpt-5`/unpulled cloud tags the engine accepts.
+        orch_role = self._orch_role(role_key)
+        before = self._engine_role_model(orch_role)
         try:
             resp = _HTTP_SESSION.put(
-                f"{self.valves.orchestrator_url}/models/roles/{self._orch_role(role_key)}",
+                f"{self.valves.orchestrator_url}/models/roles/{orch_role}",
                 json={"model": model_tag},
                 headers=self._auth_headers(),
                 timeout=max(int(self.valves.request_timeout), 90),  # cloud probe
@@ -7329,21 +7333,54 @@ class Pipeline:
             except ValueError:
                 detail = resp.text
             return f"Engine rejected the change: {detail}"
+        try:
+            row = resp.json() or {}
+        except ValueError:
+            row = {}
+        if not isinstance(row, dict):
+            row = {}
+        now = row.get("model") or model_tag
+        token = role_key.replace("model_", "")
+        out = (f"**Updated `{token}` engine-wide**\n"
+               f"`{before or '(unknown)'}` -> `{now}`"
+               + (f" (source: {row['source']})" if row.get("source") else "")
+               + "\n\n_(persisted by the engine — survives restarts; applies to "
+               "engine work and chat-launched jobs)_")
+        # §17.2181 — a pinned valve for this role would keep overriding the
+        # engine on every chat-launched job; clear it (memory + valves.json)
+        # so those jobs follow the role just set, and say so.
+        pinned = getattr(self.valves, role_key, "") if role_key in self._MODEL_ROLES else ""
+        if pinned and pinned.strip():
+            setattr(self.valves, role_key, "")
+            saved = self._persist_valves({role_key: ""})
+            out += (f"\n\nRemoved this pipeline's per-job pin `{role_key}` = "
+                    f"`{pinned}` so chat-launched jobs follow the engine"
+                    + ("." if saved else " (in memory only — valves.json was not "
+                       "writable; clear it in OWUI Admin → Pipelines)."))
+        return out
 
-        old = getattr(self.valves, role_key, "(engine default)")
-        if hasattr(self.valves, role_key):
-            # Chat-launched jobs ship the valve roles as per-job overrides —
-            # keep the valve in lockstep so those jobs match the engine.
-            setattr(self.valves, role_key, model_tag)
-        return (f"**Updated `{role_key.replace('model_','')}` engine-wide**\n"
-                f"`{old}` -> `{model_tag}`\n\n"
-                "_(persisted — survives restarts; applies to engine work and "
-                "chat-launched jobs)_")
+    def _engine_role_model(self, orch_role: str) -> str:
+        """The engine's current model for ``orch_role`` (GET /models/roles),
+        or "" when the engine cannot say."""
+        try:
+            r = _HTTP_SESSION.get(
+                f"{self.valves.orchestrator_url}/models/roles",
+                headers=self._auth_headers(), timeout=self.valves.request_timeout,
+            )
+            r.raise_for_status()
+            for row in r.json().get("roles", []) or []:
+                if row.get("role") == orch_role:
+                    return str(row.get("model") or "")
+        except Exception:
+            pass
+        return ""
 
     def _model_reset(self) -> str:
         # §17.813 (audit M13) — reset clears the ENGINE's persisted overrides
-        # (DELETE /models/roles/{role} → revert to env defaults) AND restores
-        # this pipeline's valves, so both truth sources land on defaults.
+        # (DELETE /models/roles/{role} → revert to env defaults).
+        # §17.2181 — and removes every per-job valve pin, so chat-launched
+        # jobs run the engine's roles too (the pre-fix reset restored local
+        # code-default valves that overrode the engine's .env picks).
         cleared, errors = [], []
         try:
             r = _HTTP_SESSION.get(
@@ -7368,21 +7405,26 @@ class Pipeline:
                     errors.append(f"{role}: HTTP {dr.status_code}")
             except requests.exceptions.RequestException as e:
                 errors.append(f"{role}: {e}")
-        default_valves = self.Valves()
-        valve_changes = []
+        unpinned = {}
         for role in self._MODEL_ROLES:
-            current = getattr(self.valves, role)
-            default = getattr(default_valves, role)
-            if current != default:
-                setattr(self.valves, role, default)
-                valve_changes.append(f"- `{role.replace('model_','')}`: `{current}` -> `{default}`")
-        if not cleared and not valve_changes and not errors:
-            return "All roles are already at default values."
+            if role in self._SINGLETON_ROLES:
+                continue
+            current = getattr(self.valves, role, "")
+            if current and current.strip():
+                setattr(self.valves, role, "")
+                unpinned[role] = current
+        saved = self._persist_valves({r: "" for r in unpinned}) if unpinned else True
+        if not cleared and not unpinned and not errors:
+            return "All roles are already at the engine's defaults (no overrides, no pins)."
         out = []
         if cleared:
-            out.append("**Engine overrides cleared:** " + ", ".join(f"`{c}`" for c in cleared))
-        if valve_changes:
-            out.append("**Reset to defaults:**\n\n" + "\n".join(valve_changes))
+            out.append("**Engine overrides cleared** (back to env defaults): "
+                       + ", ".join(f"`{c}`" for c in cleared))
+        if unpinned:
+            out.append("**Per-job pins removed** (chat-launched jobs now follow the engine):\n\n"
+                       + "\n".join(f"- `{r.replace('model_', '')}`: was `{v}`"
+                                   for r, v in unpinned.items())
+                       + ("" if saved else "\n\n_(in memory only — valves.json was not writable)_"))
         if errors:
             out.append("**Errors:**\n" + "\n".join(f"- {e}" for e in errors))
         return "\n\n".join(out)
@@ -7399,7 +7441,7 @@ class Pipeline:
 | `/model list` | Show current model assignments |
 | `/model available` | List models available on Ollama |
 | `/model set <role> <model>` | Assign a model to a role |
-| `/model reset` | Reset all roles to defaults |
+| `/model reset` | Clear engine overrides (back to env defaults) + pipeline pins |
 | `/model probe` | Probe embedder dimension (must equal 512) |
 | `/model proposals` | Show staged role→model swap proposals |
 | `/model apply <role>` | Review a staged swap as a confirm card |
@@ -7409,7 +7451,7 @@ class Pipeline:
 
 **Roles:** general, verifier, coder, embedder, reranker, router, fallback, cloud_alt, cloud_heavy, triage, research_extract
 **Example:** `/model set general qwen3:8b`
-**Persistence:** `/model set` applies engine-wide via the orchestrator (survives restarts)
+**Persistence:** `/model set` applies engine-wide via the orchestrator (survives restarts); chat-launched jobs follow the engine's roles
 **Quick mode:** `/model profile quick` (persistent, engine-wide) or `/go … --quick` (one job)"""
 
     # ------------------------------------------------------------------
@@ -8307,7 +8349,7 @@ _Lost? Just type `/here`. Want the full ~50-command surface? `/advanced on`._"""
 | `/research github:<owner>/<repo>` | Ingest a repo's README + docs + docstrings. |
 | `/research openapi:<url>` | Ingest an OpenAPI spec, one entry per endpoint. |
 | `/research/reply <session_id> <msg>` | Resume a paused research session. |
-| `/research/pdf` | Upload a PDF — drag-drop at `GET /research/pdf` or `curl -F file=@x.pdf`. |
+| `/research/pdf` | Upload a PDF — operator UI Knowledge → Research → Ingest PDF (`GET /research/pdf` redirects there), or `curl -H "X-API-Key: …" -F file=@x.pdf`. |
 
 **🗂 Manage saved work**
 | Command | What it does |

@@ -109,6 +109,7 @@ export function feedText(event, d) {
 
 import { el, mount, shortId, timeAgo, fmtNum, mdToHtml } from "../util.js";
 import { statusBadge, loading, errorPanel, toast, emptyState, makeClickable, askConfirm } from "../components.js";
+import { pdfUploader } from "./research_pdf.js";
 
 const RESEARCH_ICON = {
   research_started: "◎",
@@ -147,10 +148,33 @@ export default function research(container, params, opts = {}) {
 
   const coverage = el("div", { class: "coverage hidden" }, el("div", { class: "coverage-bar" }, el("div", { class: "coverage-fill" })), el("span", { class: "coverage-label faint" }));
 
+  // §17.2182 — PDF ingestion lives here (the old GET /research/pdf page 401'd
+  // in a browser and posted without a key). Its frames feed the same log; the
+  // Stop button aborts the upload stream (no activeRun → abort path).
+  const pdfRow = pdfUploader({
+    busy: () => running,
+    domain: () => domainInput.value.trim(),
+    begin: (name) => {
+      armRunning();
+      activeSession = null;
+      feed.replaceChildren();
+      summaryBox.classList.add("hidden");
+      replyBox.classList.add("hidden");
+      coverage.classList.add("hidden");
+      feedLine("research_started", `Uploading ${name}… (stays attached to this page — leaving it stops the ingest)`);
+      abort = new AbortController();
+      return abort.signal;
+    },
+    event: (ev, d) => { if (!disposed) handleEvent(ev, d); },
+    fail: (msg) => { if (!disposed) feedLine("error", msg, "err"); },
+    end: () => { if (!disposed) finishRun(); },
+  });
+
   const runner = el(
     "div",
     { class: "card card-pad runner" },
     el("div", { class: "runner-grid" }, topicInput, depthSel, domainInput, runBtn),
+    pdfRow,
     coverage,
     feed,
     replyBox,
@@ -168,7 +192,7 @@ export default function research(container, params, opts = {}) {
       { class: "view-header" },
       el("div", {}, el("h1", { text: "Research Explorer" }), el("div", { class: "sub", text: "Autonomous research sessions & live runs — a live run keeps going if you leave this page; come back to watch it" }))
     ),
-    embedded ? el("p", { class: "dim hub-lede", text: "Research a topic, a URL, a GitHub repo or an OpenAPI spec — what it finds is added to the knowledge base. A run keeps going if you leave this page." }) : null,
+    embedded ? el("p", { class: "dim hub-lede", text: "Research a topic, a URL, a GitHub repo or an OpenAPI spec, or ingest a PDF — what it finds is added to the knowledge base. A run keeps going if you leave this page (a PDF ingest stays attached to it)." }) : null,
     runner,
     auditOutlet,
     el("div", { class: "section-head research-sec" }, el("h2", { text: "Runs" }), el("span", { class: "spacer" }), refreshBtn),

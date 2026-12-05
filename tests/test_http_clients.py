@@ -68,6 +68,23 @@ def test_generic_client_follows_redirects():
     assert c.follow_redirects is True
 
 
+@pytest.mark.smoke
+def test_generic_client_pool_is_pinned_to_checked_addresses():
+    """§17.2152 — the generic client's connection pool connects only to
+    addresses net_guard checked (GuardedNetworkBackend)."""
+    from app.utils.safe_fetch import GuardedNetworkBackend
+    c = http_clients.get_generic_http_client()
+    assert isinstance(c._transport._pool._network_backend, GuardedNetworkBackend)
+
+
+@pytest.mark.smoke
+def test_webhook_client_is_initialized_and_not_guarded():
+    from app.utils.safe_fetch import GuardedNetworkBackend
+    c = http_clients.get_webhook_http_client()
+    assert c is http_clients._clients.get("webhook")
+    assert not isinstance(c._transport._pool._network_backend, GuardedNetworkBackend)
+
+
 # ---------------------------------------------------------------------------
 # Ollama client
 # ---------------------------------------------------------------------------
@@ -116,6 +133,7 @@ async def test_close_clients_resets_registry():
     assert set(http_clients._clients.keys()) == {
         "searxng", "github", "huggingface", "generic", "ollama", "openai",
         "anthropic", "hf_inference", "ngspice", "verilator", "symbiyosys",
+        "webhook",  # §17.2152
     }
     await http_clients.close_clients()
     assert http_clients._clients == {}

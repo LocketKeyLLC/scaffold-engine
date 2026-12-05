@@ -20,6 +20,7 @@ import logging
 
 from app import model_router
 from app.providers.base import Tool
+from app.utils.llm_parsing import strip_think_tags
 from app.utils.tool_call_args import read_tool_args
 
 logger = logging.getLogger("scaffold.cove")
@@ -81,8 +82,14 @@ async def _generate_nonempty(prompt, *, role, overrides, system, temperature, ma
             ),
             timeout=_STEP_TIMEOUT_S,
         )
-        if getattr(resp, "success", False) and (resp.text or "").strip():
-            return resp.text.strip()
+        # §17.2163 — strip reasoning here, for every CoVe step: the revised text
+        # replaces the node's / compiled output (execution_agent, execution_compile),
+        # and a thinking model's `<think>` block (or a template-opened one ending at
+        # a lone `</think>`, §17.1642) was stored as the answer. An all-reasoning
+        # draw counts as empty and gets the retry.
+        text = strip_think_tags(resp.text or "") if getattr(resp, "success", False) else ""
+        if text:
+            return text
     return None
 
 
@@ -96,7 +103,10 @@ async def cove_revise(
     """Return ``{revised, questions, changed}`` or ``None`` (fail-soft)."""
     if not (answer or "").strip() or not (context or "").strip():
         return None
-    ctx = context[:_MAX_CONTEXT_CHARS]
+    # §17.2163 — the context is fetched/retrieved text: fenced as data (after
+    # the cut, so the closing marker survives).
+    from app.modules.untrusted import fence
+    ctx = fence(context[:_MAX_CONTEXT_CHARS], "the sources the draft was built from")
     try:
         # Step 1 — plan verification questions about the draft's claims.
         q_resp = await asyncio.wait_for(

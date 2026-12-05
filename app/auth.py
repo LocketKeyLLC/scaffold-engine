@@ -60,6 +60,11 @@ _AUTH_EXEMPT_PATHS = frozenset({
 # release (v1.4.0), and the root /static mount carried only /web assets.
 _AUTH_EXEMPT_PREFIXES = ("/ui/",)
 
+# §17.2182 — key-less for GET/HEAD ONLY. GET /research/pdf is a redirect to
+# the SPA's PDF upload (no data); the POST on the same path ingests and stays
+# key-gated, which is why this cannot live in _AUTH_EXEMPT_PATHS (path-only).
+_AUTH_EXEMPT_GET_PATHS = frozenset({"/research/pdf"})
+
 
 async def require_api_key(
     request: Request,
@@ -68,6 +73,8 @@ async def require_api_key(
     """Validate X-API-Key header. Returns the key on success, raises 401 on failure."""
     path = request.url.path
     if path in _AUTH_EXEMPT_PATHS:
+        return ""
+    if request.method in ("GET", "HEAD") and path in _AUTH_EXEMPT_GET_PATHS:
         return ""
     if any(path.startswith(p) for p in _AUTH_EXEMPT_PREFIXES):
         # /ui asset serving is exempt in EVERY mode (incl. multi-user) — a

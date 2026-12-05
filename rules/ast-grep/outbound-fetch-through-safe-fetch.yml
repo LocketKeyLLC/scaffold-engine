@@ -1,0 +1,18 @@
+# §17.2152 — a research/ingest fetch of a URL someone chose goes through
+# app.utils.safe_fetch.bounded_fetch (or bounded_fetch_impersonated): it checks
+# every redirect hop BEFORE requesting it, streams the body against a cap and
+# bounds the whole fetch with one deadline. A client that follows redirects
+# itself (httpx follow_redirects=True, curl_cffi allow_redirects/max_redirects)
+# sends the private hop's request before anything can check it — pre-§17.2152
+# robots, openapi, verify, the impersonated retry, arXiv and HF docs all did.
+id: outbound-fetch-through-safe-fetch
+language: python
+severity: error
+message: a research/ingest fetch follows redirects inside the client — route it through app.utils.safe_fetch.bounded_fetch (per-hop SSRF check, streamed cap, total deadline)
+files:
+  - app/modules/research*.py
+  - app/modules/research_modes/*.py
+  - app/utils/*ingest*.py
+rule:
+  kind: keyword_argument
+  regex: '^(follow_redirects\s*=\s*True|allow_redirects\s*=\s*True|max_redirects\s*=)'

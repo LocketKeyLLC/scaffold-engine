@@ -78,7 +78,9 @@ async def test_with_the_optimizer_off_the_raw_assembly_is_unchanged():
     prompt, opt, _ = await _run(optimize_enabled=False)
     assert not opt.called
     assert prompt.startswith("## Upstream Node Outputs")
-    assert "Write the analysis from T1's findings." in prompt and prompt.rstrip().endswith("GROUND-TRUTH-BETA")
+    # §17.2163 — the KB ground truth closes the prompt, fenced as untrusted data
+    assert "Write the analysis from T1's findings." in prompt
+    assert prompt.rstrip().endswith(">>>") and "\nGROUND-TRUTH-BETA\nUNTRUSTED-" in prompt
 
 
 async def test_a_retrys_refusal_reaches_the_model_verbatim_and_never_the_optimizer():

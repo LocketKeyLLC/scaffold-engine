@@ -50,10 +50,20 @@ def record_llm_span(resp) -> None:
         tracer = trace.get_tracer("scaffold.llm")
         span = tracer.start_span(f"llm.{provider}.chat", start_time=start_ns)
         try:
+            # §17.2163 — `gen_ai.system` is deprecated in the GenAI semantic
+            # conventions in favour of `gen_ai.provider.name`; emit both so
+            # dashboards on either key keep working.
             span.set_attribute("gen_ai.system", provider)
+            span.set_attribute("gen_ai.provider.name", provider)
             model = getattr(resp, "model", None)
             if model:
                 span.set_attribute("gen_ai.request.model", str(model))
+            # §17.2159 — resp.model is the REQUESTED id; the id the API served
+            # (a dated snapshot) rides the raw body.
+            raw = getattr(resp, "raw", None)
+            served = raw.get("model") if isinstance(raw, dict) else None
+            if isinstance(served, str) and served:
+                span.set_attribute("gen_ai.response.model", served)
             tp = getattr(resp, "tokens_prompt", None)
             if tp is not None:
                 span.set_attribute("gen_ai.usage.input_tokens", int(tp))

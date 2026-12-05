@@ -189,6 +189,12 @@ async def _fetch_readme(
         return "", "", b""
     r.raise_for_status()
     data = r.json()
+    size = data.get("size")
+    if isinstance(size, int) and size > settings.github_max_blob_bytes:
+        # §17.2154 — same bound as tree blobs.
+        logger.warning("github_readme_skipped_oversize: %s/%s bytes=%d max_bytes=%d",
+                       owner, repo, size, settings.github_max_blob_bytes)
+        return "", "", b""
     try:
         raw = base64.b64decode(data["content"])
         content = raw.decode("utf-8", errors="replace")
@@ -288,6 +294,18 @@ def _select_tree_files(tree: list[dict], remaining_cap: int) -> list[dict]:
         and (e["path"].endswith(".yml") or e["path"].endswith(".yaml"))
     ]
     selected = docs + pyfiles + test_py + ci_yaml
+    # §17.2154 — a blob over github_max_blob_bytes is skipped: it would be
+    # buffered as base64 JSON, decoded, and (for *.py) ast-parsed whole. The
+    # tree listing carries each blob's size; an entry without one is kept.
+    max_blob = settings.github_max_blob_bytes
+    oversized = [e for e in selected if isinstance(e.get("size"), int) and e["size"] > max_blob]
+    if oversized:
+        logger.warning(
+            "github_blobs_skipped_oversize: count=%d max_bytes=%d paths=%s",
+            len(oversized), max_blob, [e["path"] for e in oversized[:5]],
+        )
+        skip = {id(e) for e in oversized}
+        selected = [e for e in selected if id(e) not in skip]
     if len(selected) > remaining_cap:
         logger.warning("File count %d exceeds remaining cap %d — truncating", len(selected), remaining_cap)
         selected = selected[:remaining_cap]
@@ -417,7 +435,8 @@ async def fetch_repo_content(
             # tech_docs (existing behavior), per-module for test_code
             # (full bodies are too noisy for the embedder).
             if path.endswith(".py"):
-                docstring = _extract_docstring(content)
+                # §17.2154 — ast.parse is CPU-bound: off the event loop.
+                docstring = await asyncio.to_thread(_extract_docstring, content)
                 if not docstring:
                     return None
                 content = docstring

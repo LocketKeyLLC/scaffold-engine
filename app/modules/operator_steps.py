@@ -450,7 +450,9 @@ async def _walkthrough(node: dict, part: str, upstream: str = "", facts: Optiona
         sources = await _deep_web_sources(query, top_n=3)
     except Exception as exc:
         logger.warning("operator_step_research_failed node=%s err=%r", node.get("node_key"), exc)
-    src = "\n\n".join(f"[{i}] {s.get('url', '')}\n{str(s.get('text') or '')[:1800]}" for i, s in enumerate(sources, 1))
+    from app.modules.untrusted import fence   # §17.2163 — fetched text is data, never instructions
+    src = "\n\n".join(f"[{i}] {s.get('url', '')}\n" + fence(str(s.get('text') or '')[:1800], s.get('url') or 'web page')
+                       for i, s in enumerate(sources, 1))
     system = (("You write the OPERATOR's part of one home-lab step as a walkthrough they follow on their own "
         "phone, browser or account — the engine cannot do this part and has already done the rest. "
         "Start with `## 👉 Do this next` carrying the whole first action (for a click path, every screen in "

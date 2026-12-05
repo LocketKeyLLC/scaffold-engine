@@ -11,8 +11,9 @@ a response, so attaching it to API responses is noise.
 The policy is strict — no ``'unsafe-inline'`` anywhere (§17.459/460 —
 no CDN origins, nonces instead of 'unsafe-inline'):
   * ``script-src 'self' 'nonce-<n>'`` — self-hosted assets only. Inline
-    ``<script>`` elements (research_pdf_upload.html) must carry
-    ``nonce="{{ csp_nonce() }}"``.
+    ``<script>`` elements in a server-rendered template must carry
+    ``nonce="{{ csp_nonce() }}"`` (§17.2182 retired the only one,
+    research_pdf_upload.html — GET /research/pdf now redirects to the SPA).
   * ``style-src 'self' 'nonce-<n>'`` — external CSS + nonce'd inline
     ``<style>`` elements only. Inline ``style=`` attributes are NOT
     permitted (a nonce can't cover an attribute) — use classes instead.

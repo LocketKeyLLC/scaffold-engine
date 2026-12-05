@@ -26,6 +26,7 @@ the migration); production paths run with telemetry on by default.
 from __future__ import annotations
 
 import logging
+import re
 import functools
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -100,12 +101,31 @@ def tagged_calls(kind: str):
     return decorate
 
 
+#: §17.2159 — a dated snapshot id the hosted APIs echo back
+#: (``gpt-4o-2024-08-06``, ``claude-sonnet-4-5-20250929``). The seeded rate is
+#: keyed on the undated alias, so an exact-only lookup priced every call $0.
+_DATED_SUFFIX_RE = re.compile(r"-(?:\d{4}-\d{2}-\d{2}|\d{8})$")
+
+#: (provider, model) pairs already warned about pricing at $0 (one WARNING each).
+_ZERO_COST_WARNED: set[tuple[str, str]] = set()
+
+
 async def _lookup_rate(db, provider: str, model: str) -> tuple[float, float]:
     """Return ``(input_per_1m_usd, output_per_1m_usd)`` for the given
     provider/model. Missing row → (0, 0) so unknown providers and local
-    Ollama models surface as zero cost without seed updates."""
+    Ollama models surface as zero cost without seed updates.
+
+    §17.2159 — an exact miss on a dated snapshot id retries the undated alias.
+    """
+    rate = await _lookup_rate_exact(db, provider, model)
+    if rate is None and model and _DATED_SUFFIX_RE.search(model):
+        rate = await _lookup_rate_exact(db, provider, _DATED_SUFFIX_RE.sub("", model))
+    return rate or (0.0, 0.0)
+
+
+async def _lookup_rate_exact(db, provider: str, model: str) -> tuple[float, float] | None:
     if not provider or not model:
-        return 0.0, 0.0
+        return None
     try:
         row = await db.execute(
             text(
@@ -117,9 +137,9 @@ async def _lookup_rate(db, provider: str, model: str) -> tuple[float, float]:
         )
         rec = row.first()
     except Exception:
-        return 0.0, 0.0
+        return None
     if rec is None:
-        return 0.0, 0.0
+        return None
     return float(rec[0] or 0.0), float(rec[1] or 0.0)
 
 
@@ -140,6 +160,15 @@ async def compute_cost_usd(
         return 0.0
     in_rate, out_rate = await _lookup_rate(db, provider, model)
     if in_rate == 0.0 and out_rate == 0.0:
+        # §17.2159 — a hosted call priced at $0 makes cost_budget_usd blind;
+        # say so once per model instead of silently recording nothing.
+        if provider and provider != "ollama" and (provider, model) not in _ZERO_COST_WARNED:
+            _ZERO_COST_WARNED.add((provider, model))
+            logger.warning(
+                "llm_cost_unpriced provider=%s model=%s -- no model_costs row; "
+                "this call (and cost_budget_usd) counts $0 until one is added",
+                provider, model,
+            )
         return 0.0
     pt = max(0, prompt_tokens)
     ct = max(0, completion_tokens)

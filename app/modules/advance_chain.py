@@ -131,6 +131,9 @@ async def _run_chain(job_id: str, *, feedback: Optional[str], model_overrides: O
                     job_id, db, user_feedback=feedback,
                     push_to_github=push_to_github, model_overrides=model_overrides,
                 )
+            if _another_owner(res):                                                   # §17.2140
+                await _yield_to_owner(job_id, "research", res)
+                return
             if isinstance(res, dict) and "error" in res:
                 await _mark(job_id, phase="error", error=f"research: {res['error']}")
                 logger.warning("advance_chain_error job_id=%s phase=research err=%s",
@@ -145,6 +148,9 @@ async def _run_chain(job_id: str, *, feedback: Optional[str], model_overrides: O
             await _mark(job_id, phase="planning")
             async with async_session() as db:
                 dag = await generate_dag(job_id, db, model_overrides=model_overrides)
+            if _another_owner(dag):                                                   # §17.2140
+                await _yield_to_owner(job_id, "planning", dag)
+                return
             if isinstance(dag, dict) and "error" in dag:
                 await _mark(job_id, phase="error", error=f"planning: {dag['error']}")
                 logger.warning("advance_chain_error job_id=%s phase=planning err=%s",
@@ -174,6 +180,26 @@ async def _run_chain(job_id: str, *, feedback: Optional[str], model_overrides: O
         await _mark(job_id, phase="error", error=repr(exc)[:300])
 
 
+def _release_reservation(job_id: str, reservation: asyncio.Future) -> None:
+    """§17.2140 — drop a start's reservation (only if it is still the registered entry) and settle it."""
+    if _CHAINS.get(job_id) is reservation:
+        _CHAINS.pop(job_id, None)
+    if not reservation.done():
+        reservation.set_result(None)
+
+
+def _another_owner(res: Any) -> bool:
+    """§17.2140 — a phase answered 409: another surface (the OWUI confirm, a second chain, an operator's /dag) already
+    moved the job past this phase. That is somebody else's progress, not this chain's failure."""
+    return isinstance(res, dict) and (res.get("http_status") == 409 or res.get("status") == "conflict")
+
+
+async def _yield_to_owner(job_id: str, phase: str, res: dict) -> None:
+    """§17.2140 — record that this chain stopped because the job is someone else's now, not as an error over them."""
+    logger.info("advance_chain_yielded job_id=%s phase=%s why=%s", job_id, phase, str(res.get("error"))[:200])
+    await _mark(job_id, phase="done", error=None, yielded=f"{phase}: another surface already moved the job (409)")
+
+
 async def start_advance_chain(
     job_id: str, *, feedback: Optional[str] = None, model_overrides: Optional[dict] = None,
     assist: bool = False, execute: bool = False, push_to_github: bool = False,
@@ -187,28 +213,38 @@ async def start_advance_chain(
         state = await chain_state(job_id)
         state["started"] = False
         return state
-    st = await _job_state(job_id)
-    if st is None:
-        return {"job_id": job_id, "chain": "unknown", "started": False}
-    needs = (st["status"] == "awaiting_confirmation"
-             or (st["status"] == "planning" and st["node_count"] == 0)
-             or (assist and st["node_count"] > 0 and not st["has_session"]
-                 and st["status"] in ("executing", "planning"))
-             or (execute and st["node_count"] > 0 and st["status"] == "executing"))
-    if not needs:
-        state = await chain_state(job_id)
-        state["started"] = False
-        return state
-    await _mark(job_id, phase="starting", started_at=_now(), source=source,
-                assist=assist, execute=execute, error=None)
-    task = asyncio.create_task(
-        _run_chain(job_id, feedback=feedback, model_overrides=model_overrides,
-                   assist=assist, execute=execute, push_to_github=push_to_github),
-        name=f"advance-chain-{job_id[:8]}",
-    )
-    _CHAINS[job_id] = task
+    # §17.2140 — reserve the job BEFORE the first await. The check above and the registration below were separated by
+    # two awaits (`_job_state`, `_mark`), so a double-click passed the check twice and started two chains; the second
+    # one's research then got the first one's 409 and marked phase=error over the live chain.
+    reservation: asyncio.Future = asyncio.get_running_loop().create_future()
+    _CHAINS[job_id] = reservation  # type: ignore[assignment]
+    try:
+        st = await _job_state(job_id)
+        if st is None:
+            return {"job_id": job_id, "chain": "unknown", "started": False}
+        needs = (st["status"] == "awaiting_confirmation"
+                 or (st["status"] == "planning" and st["node_count"] == 0)
+                 or (assist and st["node_count"] > 0 and not st["has_session"]
+                     and st["status"] in ("executing", "planning"))
+                 or (execute and st["node_count"] > 0 and st["status"] == "executing"))
+        if not needs:
+            _release_reservation(job_id, reservation)
+            state = await chain_state(job_id)
+            state["started"] = False
+            return state
+        await _mark(job_id, phase="starting", started_at=_now(), source=source,
+                    assist=assist, execute=execute, error=None)
+        task = asyncio.create_task(
+            _run_chain(job_id, feedback=feedback, model_overrides=model_overrides,
+                       assist=assist, execute=execute, push_to_github=push_to_github),
+            name=f"advance-chain-{job_id[:8]}",
+        )
+        _CHAINS[job_id] = task
+    finally:
+        _release_reservation(job_id, reservation)
     _TASKS.add(task)
     task.add_done_callback(_TASKS.discard)
+    task.add_done_callback(lambda t, j=job_id: _CHAINS.pop(j, None) if _CHAINS.get(j) is t else None)
     logger.info("advance_chain_started job_id=%s source=%s status=%s nodes=%d assist=%s",
                 job_id, source, st["status"], st["node_count"], assist)
     state = await chain_state(job_id)

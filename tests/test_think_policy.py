@@ -143,7 +143,7 @@ async def test_generate_uses_the_policy_default_and_notes_starvation(monkeypatch
     monkeypatch.setattr(mr, "_resolve_role", lambda role, overrides: ("deepseek-v4-pro:cloud", provider))
     monkeypatch.setattr(mr, "_effective_response_schema", lambda schema, prov: None)
     monkeypatch.setattr(mr, "_record_call", AsyncMock(side_effect=lambda r: r))
-    async def _rpc(fn, model=None):
+    async def _rpc(fn, model=None, **_kw):   # §17.2155 — provider=, method=
         return await fn()
 
     monkeypatch.setattr(mr, "_retry_provider_call", _rpc)
@@ -170,7 +170,7 @@ async def test_chat_uses_the_policy_default(monkeypatch):
     monkeypatch.setattr(mr, "_resolve_role", lambda role, overrides: ("m", provider))
     monkeypatch.setattr(mr, "_effective_response_schema", lambda schema, prov: None)
     monkeypatch.setattr(mr, "_record_call", AsyncMock(side_effect=lambda r: r))
-    async def _rpc(fn, model=None):
+    async def _rpc(fn, model=None, **_kw):   # §17.2155 — provider=, method=
         return await fn()
 
     monkeypatch.setattr(mr, "_retry_provider_call", _rpc)

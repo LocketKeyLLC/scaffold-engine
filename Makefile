@@ -18,7 +18,7 @@ API_URL   ?= http://localhost:8000
 # §17.854 (audit H7) — completed the phony list: coverage/backup/restore/rebaseline/ci-smoke/
 # test-ui/lint-migrations/check-env-example/check-version/clean-pyc/bench-check-rag-* were real
 # targets missing here, so a same-named file at repo root would make them silently no-op.
-.PHONY: audit-gate _ensure_dev _ensure_dev_image test-db test-db-reset test-integration test-integration-lane test-runner-loop test test-pipelines test-all test-cli test-sdk agent eval bench bench-rag bench-embed bench-check bench-check-rag bench-check-rag-embed bench-check-rag-search bench-check-rag-rerank bench-check-embed bench-check-pipeline coverage backup restore rebaseline ci-smoke test-ui lint-migrations check-env-example check-version build build-dev logs logs-follow logs-errors logs-jobs logs-research logs-since restart dev-up migrate clean clean-pyc status status-raw health ci help bootstrap bootstrap-host bootstrap-host-check doctor doctor-explain apply-preset model-portability init sync-valves sync-api-key signin-link costs reindex openapi-snapshot openapi-check sync-schemas check-schemas sync-sse-events check-sse-events sync-next-actions check-next-actions check-rerank-drift check-tuned-picks ci-tier-0 ci-tier-2 hooks-install idea resume explain whatnow confirm retry skip node-logs config audit key-add key-list key-revoke
+.PHONY: audit-gate _ensure_dev _ensure_dev_image test-db test-db-reset test-integration test-integration-lane test-runner-loop test test-pipelines test-all test-cli test-sdk agent eval bench bench-rag bench-embed bench-check bench-check-rag bench-check-rag-embed bench-check-rag-search bench-check-rag-rerank bench-check-embed bench-check-pipeline coverage backup restore rebaseline ci-smoke test-ui lint-migrations check-env-example check-pipe-exit check-version build build-dev logs logs-follow logs-errors logs-jobs logs-research logs-since restart dev-up migrate clean clean-pyc status status-raw health ci help bootstrap bootstrap-host bootstrap-host-check doctor doctor-explain apply-preset model-portability init sync-valves sync-api-key signin-link costs reindex openapi-snapshot openapi-check sync-schemas check-schemas sync-sse-events check-sse-events sync-next-actions check-next-actions check-rerank-drift check-tuned-picks ci-tier-0 ci-tier-2 hooks-install idea resume explain whatnow confirm retry skip node-logs config audit key-add key-list key-revoke
 
 ## ──────────────────────────────────────────────
 ## Testing
@@ -90,7 +90,11 @@ _TEST_RUN_PRE = docker run --rm --network ai-network --env-file .env -e LOG_FILE
 	-e SCAFFOLD_RUN_MIGRATIONS_ON_STARTUP=false -e HOME=/tmp -e COVERAGE_FILE=/tmp/.coverage \
 	-e SCAFFOLD_PREWARM_RERANKER=false -e HF_HUB_OFFLINE=1 \
 	--user $$(id -u):$$(id -g) $(_TEST_MOUNTS) -w /code
-_TEST_RUN = $(_TEST_RUN_PRE) scaffold-engine:dev
+# §17.2180d — the unit lanes point at a DEAD Milvus: on 2026-12-04 a test-module import dropped the live toon_v2
+# through the live .env's Milvus. tests/conftest.py refuses a live MILVUS_URI unless SCAFFOLD_ALLOW_LIVE_MILVUS=1,
+# which only the integration lanes (they READ the live corpus; writes stay blocked) set.
+DEAD_MILVUS_URI := http://127.0.0.1:9
+_TEST_RUN = $(_TEST_RUN_PRE) -e MILVUS_URI=$(DEAD_MILVUS_URI) scaffold-engine:dev
 
 _ensure_dev_image:
 	@docker image inspect scaffold-engine:dev >/dev/null 2>&1 \
@@ -102,7 +106,10 @@ test-db: _ensure_dev_image ## §17.1108 — create/upgrade the dedicated TEST da
 		docker exec scaffold-postgres psql -U scaffold -d scaffold_engine -q -c 'CREATE DATABASE $(TEST_DB_NAME)'; \
 		docker exec -i scaffold-postgres psql -U scaffold -d $(TEST_DB_NAME) -q -v ON_ERROR_STOP=1 < db/init.sql; \
 	fi
-	@$(_TEST_RUN) sh -c 'python -m app.migrations && alembic upgrade head && python -c "import asyncio; from app.queue import apply_schema; asyncio.run(apply_schema())"' 2>&1 | grep -vE '^\{"event"' || true
+	@# §17.2180c — the migration's exit is read BEFORE the output is filtered: `… | grep -v … || true` printed "ready" after a failed migration
+	@out=$$($(_TEST_RUN) sh -c 'python -m app.migrations && alembic upgrade head && python -c "import asyncio; from app.queue import apply_schema; asyncio.run(apply_schema())"' 2>&1); rc=$$?; \
+	printf '%s\n' "$$out" | grep -vE '^\{"event"' || true; \
+	if [ "$$rc" != 0 ]; then printf '\033[1;31m✗ test database %s: migrations failed (exit %s)\033[0m\n' '$(TEST_DB_NAME)' "$$rc"; exit "$$rc"; fi
 	@printf '\033[1;32m✓ test database %s ready\033[0m\n' '$(TEST_DB_NAME)'
 
 test-db-reset: ## §17.1108 — drop and recreate the TEST database (never touches scaffold_engine)
@@ -114,19 +121,19 @@ test: test-db ## Core suite in a THROWAWAY dev container against $(TEST_DB_NAME)
 
 test-integration: _ensure_dev ## §17.1108 — the integration-marked lane. Runs INSIDE the LIVE orchestrator (tests/integration and tests/test_integration.py call engines on their own database; §17.2085 blocks the live one); swaps the live container to the dev image. Restore with `make build`.
 	@printf '\033[1;33m⚠ integration lane: runs INSIDE the live orchestrator and writes real jobs to scaffold_engine. Ctrl-C now if that is not intended.\033[0m\n'; sleep 3
-	docker exec $(CONTAINER) pytest tests/ --timeout=900 -v -m integration --ignore-glob='*/test_scaffold_router_*'
+	docker exec -e SCAFFOLD_ALLOW_LIVE_MILVUS=1 $(CONTAINER) pytest tests/ --timeout=900 -v -m integration --ignore-glob='*/test_scaffold_router_*'
 
 test-runner-loop: test-db ## §17.1153 — the local-runner loop END TO END (probe → repair step → re-point → look-ups → batched state check), in a THROWAWAY dev container against $(TEST_DB_NAME): starts its OWN engine (:8001) + helper (:8791); never touches the live engine or the operator's runner. ~4 min; needs Postgres + Ollama. Logs: $(RUNNER_LOOP_LOG_DIR)
 	@mkdir -p $(RUNNER_LOOP_LOG_DIR) && chmod 777 $(RUNNER_LOOP_LOG_DIR)
-	flock -w 7200 $(TEST_DB_LOCK) $(_TEST_RUN_PRE) -e ITEST_LOG_DIR=/itest -v $(RUNNER_LOOP_LOG_DIR):/itest scaffold-engine:dev pytest tests/integration/test_runner_loop_live.py --timeout=900 -q -p no:warnings
+	flock -w 7200 $(TEST_DB_LOCK) $(_TEST_RUN_PRE) -e SCAFFOLD_ALLOW_LIVE_MILVUS=1 -e ITEST_LOG_DIR=/itest -v $(RUNNER_LOOP_LOG_DIR):/itest scaffold-engine:dev pytest tests/integration/test_runner_loop_live.py --timeout=900 -q -p no:warnings
 
 test-auto-mode: test-db ## §17.1189 — AUTO MODE's own loop END TO END (decision pause → decide → run pause → approved block runs ON a runner → verify → the honest 'myself' fallback), in a THROWAWAY dev container against $(TEST_DB_NAME): its OWN engine (:8002) + helper (:8792, --write-allow confined to /tmp/scaffold-auto-itest/); never the live engine, never the operator's runner. ~3-6 min; needs Postgres + Ollama. Logs: $(AUTO_MODE_LOG_DIR)
 	@mkdir -p $(AUTO_MODE_LOG_DIR) && chmod 777 $(AUTO_MODE_LOG_DIR)
-	flock -w 7200 $(TEST_DB_LOCK) $(_TEST_RUN_PRE) -e ITEST_LOG_DIR=/itest -v $(AUTO_MODE_LOG_DIR):/itest scaffold-engine:dev pytest tests/integration/test_auto_mode_live.py --timeout=900 -q -p no:warnings
+	flock -w 7200 $(TEST_DB_LOCK) $(_TEST_RUN_PRE) -e SCAFFOLD_ALLOW_LIVE_MILVUS=1 -e ITEST_LOG_DIR=/itest -v $(AUTO_MODE_LOG_DIR):/itest scaffold-engine:dev pytest tests/integration/test_auto_mode_live.py --timeout=900 -q -p no:warnings
 
 test-diagnosis: test-db ## §17.1203 — DIAGNOSIS ACCURACY against a Proxmox-SHAPED machine (tests/integration/fixtures/fake_pve): its own helper (:8794, --write-allow ANY) over the real MCP transport. Measures whether a diagnosis names storage that exists ONLY on the machine — i.e. whether it looked. Needs Ollama + SearXNG. ~3-6 min.
 	@mkdir -p $(AUTO_MODE_LOG_DIR) && chmod 777 $(AUTO_MODE_LOG_DIR)
-	flock -w 7200 $(TEST_DB_LOCK) $(_TEST_RUN_PRE) -e ITEST_LOG_DIR=/itest -v $(AUTO_MODE_LOG_DIR):/itest scaffold-engine:dev pytest tests/integration/test_diagnosis_accuracy_live.py --timeout=900 -q -p no:warnings -s
+	flock -w 7200 $(TEST_DB_LOCK) $(_TEST_RUN_PRE) -e SCAFFOLD_ALLOW_LIVE_MILVUS=1 -e ITEST_LOG_DIR=/itest -v $(AUTO_MODE_LOG_DIR):/itest scaffold-engine:dev pytest tests/integration/test_diagnosis_accuracy_live.py --timeout=900 -q -p no:warnings -s
 
 # §17.2062 — the WHOLE tests/integration directory, the way it can actually run
 # here. Tier 2 (integration.yml) is gated off — it needs a self-hosted runner
@@ -149,7 +156,7 @@ test-diagnosis: test-db ## §17.1203 — DIAGNOSIS ACCURACY against a Proxmox-SH
 INTEGRATION_LANE_LOG_DIR ?= /tmp/scaffold-integration-lane
 test-integration-lane: test-db ## §17.2062 — ALL of tests/integration in a THROWAWAY dev container against $(TEST_DB_NAME) (own engines/helpers inside the container; never the live engine). Run before each deploy. ~10-15 min; needs Postgres + Ollama (+ SearXNG, Milvus read-only). Logs + junit: $(INTEGRATION_LANE_LOG_DIR)
 	@mkdir -p $(INTEGRATION_LANE_LOG_DIR) && chmod 777 $(INTEGRATION_LANE_LOG_DIR)
-	flock -w 7200 $(TEST_DB_LOCK) $(_TEST_RUN_PRE) -e ITEST_LOG_DIR=/itest -v $(INTEGRATION_LANE_LOG_DIR):/itest scaffold-engine:dev \
+	flock -w 7200 $(TEST_DB_LOCK) $(_TEST_RUN_PRE) -e SCAFFOLD_ALLOW_LIVE_MILVUS=1 -e ITEST_LOG_DIR=/itest -v $(INTEGRATION_LANE_LOG_DIR):/itest scaffold-engine:dev \
 		pytest tests/integration --timeout=900 -q -p no:warnings -l \
 		--junitxml=/itest/junit.xml
 
@@ -283,7 +290,10 @@ test-ui: ## §17.814 — SPA JS unit tests (node --test; dev-only, zero runtime 
 check-env-example: ## §17.823 (M15) — every compose ${VAR} must be documented in .env.example. Static, no docker. Part of ci-tier-0.
 	@python3 scripts/check_env_example.py
 
-ci-tier-0: check-schemas check-sse-events check-next-actions check-rerank-drift check-tuned-picks check-version lint-migrations check-env-example check-ast-grep lint-imports check-openapi-breaking ## §17.393 — Fast static-parity gates (NO docker, NO live services, ~2s). Pre-push hook target. The prereqs are byte-equal/grep/lint gates; the recipe adds the host static-scan inventory tests. Bypass a one-off push with `git push --no-verify`.
+check-pipe-exit: ## §17.2180c — no recipe pipes a gating command (docker run / python / pytest) into grep/tail/head without pipefail: the filter's exit would decide. Static, no docker. Part of ci-tier-0.
+	@python3 scripts/check_pipe_exit.py Makefile && printf '  ✓ no gating command piped into a filter without pipefail\n'
+
+ci-tier-0: check-schemas check-sse-events check-next-actions check-rerank-drift check-tuned-picks check-version lint-migrations check-env-example check-pipe-exit check-ast-grep lint-imports check-openapi-breaking ## §17.393 — Fast static-parity gates (NO docker, NO live services, ~2s). Pre-push hook target. The prereqs are byte-equal/grep/lint gates; the recipe adds the host static-scan inventory tests. Bypass a one-off push with `git push --no-verify`.
 	@printf '\033[1m▶ static-scan inventory tests (host pytest, --noconftest)\033[0m\n'
 	@if command -v pytest >/dev/null 2>&1; then \
 		SCAFFOLD_REQUIRE_AST_GREP=1 PYTHONPATH=$(CURDIR):$(CURDIR)/sdk pytest \
@@ -313,6 +323,7 @@ ci-tier-0: check-schemas check-sse-events check-next-actions check-rerank-drift 
 			tests/test_the_runtime_image_carries_the_labs_tests_17_1998.py \
 			tests/test_integration_tests_ask_the_engine_on_their_own_db_17_2053.py \
 			tests/test_route_ownership_inventory.py tests/test_no_public_ipv4_literals.py \
+			tests/test_client_contract_parity_17_2183.py \
 			--noconftest -o addopts="" -p no:cacheprovider -q || exit 1; \
 	else \
 		printf '\033[1;33m⚠ host pytest not found — skipped the inventory scans (byte-equal gates above still ran). Full coverage: make test\033[0m\n'; \
@@ -335,7 +346,7 @@ audit: _ensure_dev ## §17.97 — CVE scan against pinned deps via pip-audit (de
 bootstrap: ## First-time setup: generate .env, create network/volumes, build + start stack
 	@bash scripts/bootstrap.sh $(BOOTSTRAP_ARGS)
 
-bootstrap-host: ## Audit I1: host-level setup audit (SSD mount, daemon.json, ai-network pin, volume chown). Run BEFORE `make bootstrap` on a fresh host.
+bootstrap-host: ## Audit I1: host-level setup audit (repo at ~/scaffold-engine, Docker data-root, ai-network pin, volume chown; layout per §17.214). Run BEFORE `make bootstrap` on a fresh host.
 	@bash scripts/bootstrap-host.sh
 
 bootstrap-host-check: ## Same as bootstrap-host, but read-only — no changes applied.
@@ -745,7 +756,7 @@ THROWAWAY_DEV = docker run --rm --network ai-network --env-file .env --user $$(i
 	-v $(CURDIR)/app:/code/app:ro -v $(CURDIR)/tests:/code/tests:ro -v $(CURDIR)/pipelines:/code/pipelines:ro \
 	-v $(CURDIR)/presets:/code/presets:ro -v $(CURDIR)/pyproject.toml:/code/pyproject.toml:ro -v $(CURDIR)/db:/code/db:ro \
 	-v $(CURDIR)/sdk:/code/sdk:ro -v $(CURDIR)/cli:/code/cli:ro -v $(CURDIR)/scripts:/code/scripts:ro -v $(CURDIR)/docs:/code/docs:ro \
-	-v $(CURDIR)/.env.example:/code/.env.example:ro -w /code
+	-v $(CURDIR)/.env.example:/code/.env.example:ro -e MILVUS_URI=$(DEAD_MILVUS_URI) -w /code
 
 check-ast-grep: ## §17.1057 — structural rules in rules/ast-grep (errors fail; warnings advisory). Part of ci-tier-0. Needs `ast-grep` (pip: ast-grep-cli) on PATH.
 	@python3 scripts/ast_grep_gate.py
@@ -874,7 +885,7 @@ goldens: ## §17.1073 — run the routing + verifier goldens on the pinned model
 		docker run --rm --network ai-network --env-file .env -e DATABASE_URL="$$(docker exec $(CONTAINER) printenv DATABASE_URL)" \
 			-e SCAFFOLD_RUN_MIGRATIONS_ON_STARTUP=false --user $$(id -u):$$(id -g) -e HOME=/tmp \
 			-v $(CURDIR)/app:/code/app:ro -v $(CURDIR)/scripts:/code/scripts:ro -v $(CURDIR)/tests:/code/tests:ro -v $(CURDIR)/.profiles:/code/.profiles -w /code \
-			scaffold-engine:dev sh -c "python scripts/model_ab.py --task $$task --models $$model --repeat $(or $(REPEAT),1) --outfile /code/.profiles/ab_$$task.jsonl 2>&1 | grep -vE '^\{\"event\"' | tail -4" || exit 1; \
+			scaffold-engine:dev sh -c "python scripts/model_ab.py --task $$task --models $$model --repeat $(or $(REPEAT),1) --outfile /code/.profiles/ab_$$task.jsonl > /tmp/ab.log 2>&1; rc=\$$?; grep -vE '^\{\"event\"' /tmp/ab.log | tail -4; exit \$$rc" || exit 1; \
 	done
 migration: ## §17.1075 — new Alembic revision: make migration m="add foo column" (hand-written op.* calls; multi-statement OK)
 	@[ -n "$(m)" ] || { echo 'usage: make migration m="message"'; exit 1; }

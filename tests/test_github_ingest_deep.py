@@ -615,3 +615,52 @@ async def test_fetch_repo_issues_cache_hit_skips_network():
     assert len(items) == 1
     assert items[0]["source_ref"] == "issue-1"
     mock_client.get.assert_not_called()
+
+
+# ---------------------------------------------------------------------------
+# §17.2154 — oversize blobs skipped; the docstring parse runs off the loop
+# ---------------------------------------------------------------------------
+
+@pytest.mark.smoke
+def test_select_tree_files_skips_blobs_over_the_size_cap():
+    from app.config import settings
+    from app.utils.github_ingest import _select_tree_files
+    cap = settings.github_max_blob_bytes
+    tree = [
+        {"path": "README.md", "type": "blob", "sha": "a", "size": 1200},
+        {"path": "huge.py", "type": "blob", "sha": "b", "size": cap + 1},
+        {"path": "docs/huge.md", "type": "blob", "sha": "c", "size": 50 * cap},
+        {"path": "main.py", "type": "blob", "sha": "d", "size": cap},       # at the cap: kept
+        {"path": "docs/nosize.md", "type": "blob", "sha": "e"},             # no size: kept
+    ]
+    paths = [e["path"] for e in _select_tree_files(tree, 100)]
+    assert sorted(paths) == ["README.md", "docs/nosize.md", "main.py"]
+
+
+@pytest.mark.asyncio
+async def test_docstring_parse_runs_off_the_event_loop():
+    import threading
+    from app.utils import github_ingest
+    responses = [
+        _make_response(json_data={"sha": "c" * 40}),
+        _make_response(status_code=404),
+        _make_response(json_data={"tree": [
+            {"path": "a.py", "type": "blob", "sha": "b1", "size": 40},
+            {"path": "b.py", "type": "blob", "sha": "b2", "size": 40},
+        ]}, headers={"X-RateLimit-Remaining": "4999"}),
+        _make_response(json_data={"encoding": "base64", "content": _b64('"""Doc A."""\n')}),
+        _make_response(json_data={"encoding": "base64", "content": _b64('"""Doc B."""\n')}),
+    ]
+    mock_client = MagicMock()
+    mock_client.get = AsyncMock(side_effect=responses)
+    threads: list[str] = []
+    real = github_ingest._extract_docstring
+
+    def recording(src: str) -> str:
+        threads.append(threading.current_thread().name)
+        return real(src)
+    with patch("app.utils.github_ingest.get_github_client", return_value=mock_client), \
+         patch.object(github_ingest, "_extract_docstring", recording):
+        results = await github_ingest.fetch_repo_content("o", "r", ref_hint="v1")
+    assert sorted(r["content"] for r in results) == ["Doc A.", "Doc B."]
+    assert len(threads) == 2 and threading.main_thread().name not in threads
