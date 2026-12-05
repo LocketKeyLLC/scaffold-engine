@@ -657,6 +657,22 @@ _JUDGE_OUTCOME_TOOL = model_router.Tool(
                     "automatic control keeps temps safe). False for a "
                     "straightforward success done the planned way."),
             },
+            # §17.2193 — per-goal statuses for THIS paste, folded into the step's goal ledger.
+            "goals": {
+                "type": "array",
+                "description": (
+                    "Each of the step's separate goals with its status in THIS paste. 'proven' needs "
+                    "`proof`: the exact line(s) of the paste that show it."),
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "goal": {"type": "string"},
+                        "status": {"type": "string", "enum": ["proven", "failed", "not_shown"]},
+                        "proof": {"type": "string"},
+                    },
+                    "required": ["goal", "status"],
+                },
+            },
             "constraint": {
                 "type": "string",
                 "description": (
@@ -720,6 +736,8 @@ async def verify_step_success(
     environment: Optional[dict] = None, is_decision: bool = False,
     done_criteria: str = "",  # §17.1100 — the walkthrough's own "Done when" bar
     node_key: Optional[str] = None,  # §17.2048 — scopes the file ledger to this step
+    goals_block: str = "",  # §17.2193 — the step's goal ledger, or the ask to name its goals
+    check_step: bool = False,  # §17.2194 — judge the checks shown, never refuse for edits
 ) -> dict:
     """Judge whether pasted evidence indicates the step worked. Fail-soft.
 
@@ -804,10 +822,14 @@ async def verify_step_success(
             "(authoritative — judge outputs against the command that produced them):\n"
             f"{paste_pairs}\n\n" if (paste_pairs or "").strip() else "")
         report_block = (f"Which of the issued commands ran: {run_report}\n\n" if (run_report or "").strip() else "")
+        if check_step:  # §17.2194
+            from app.modules.assist_check_step import VERIFY_RULE
+            system = system + "\n" + VERIFY_RULE
         user = (
             f"Task (this step's goal): {title}\n\n{task_prompt}\n\n"
             + (f"{env_block}\n\n" if env_block else "")
             + criteria_block
+            + (f"{goals_block.strip()}\n\n" if (goals_block or "").strip() else "")
             + pairs_block + report_block
             + f"Operator's pasted evidence / output for this step (raw):\n{tail_keep(evidence, 2500 if paste_pairs else 6000)}\n\n"
             "Does the evidence show THIS step's goal was achieved? Call judge_step_outcome."
@@ -821,7 +843,7 @@ async def verify_step_success(
             [_JUDGE_OUTCOME_TOOL],
             role=role,
             temperature=0.1,
-            max_tokens=1024,
+            max_tokens=2048 if (goals_block or "").strip() else 1024,  # §17.2193 — room for per-goal quotes
             tool_choice="auto",
         )
     except Exception as exc:
@@ -853,6 +875,7 @@ async def verify_step_success(
         "grounded_by": grounded_by,
         "goal_met_via_alternative": via_alt and bool(constraint),
         "constraint": constraint,
+        "goals": [g for g in (args.get("goals") or []) if isinstance(g, dict)][:24],  # §17.2193
     }
 
 
@@ -4418,6 +4441,11 @@ async def generate_fix(
         is_decision=False, enabled=settings.assist_location_callout_enabled)),
       prompt=_pending_prompt), gui=_gui_question), truncated=_truncated),
       mismatches=_size_bad), conflicts=_conflicts)
+    # §17.2194 — a CHECK step's fix diagnoses with reads and proposes each repair as its own step.
+    from app.modules import assist_check_step as _chk
+    _check_step = _chk.is_check_step(ctx.title)
+    if _check_step:
+        fix_system = fix_system + "\n\n" + _chk.FIX_RULE
 
     async def _draw_fix(messages):
         return await chat_until_nonempty(
@@ -4784,6 +4812,30 @@ async def generate_fix(
                     + "that the engine's own checks flagged. Run the commands that only read first; if the rest "
                     "still looks wrong, reply **different approach**.\n\n" + text_out
                 )
+    # §17.2194 — the prompt rule is guidance; this is the check. A check-step fix that still tells the
+    # operator to change the system is regenerated once; a regeneration that writes too, or trips the
+    # integrity gate above, is rejected and the draft is kept under a plain warning.
+    if text_out and _check_step:
+        _writes = _chk.writes_outside_proposal(text_out)
+        if _writes:
+            logger.warning("assist_check_step_fix_writes node_key=%s n=%d first=%r (regenerating)",
+                           node_key, len(_writes), _writes[0][:80])
+            _r = await _draw_fix([
+                {"role": "system", "content": fix_system},
+                {"role": "user", "content": user + "\n\n---\nREGENERATION NOTICE:\n" + _chk.REGEN_DIRECTIVE.format(
+                    cmds="\n".join(f"- `{c[:120]}`" for c in _writes[:5]))},
+            ])
+            _cand = (_r.text or "").strip() if (_r and _r.success) else ""
+            if _cand and not _chk.writes_outside_proposal(_cand) and not any(_gate(_cand)):
+                text_out = _cand
+                logger.info("assist_check_step_fix_regenerated node_key=%s", node_key)
+            else:
+                logger.warning("assist_check_step_fix_writes_kept node_key=%s", node_key)
+                text_out = (
+                    "⚠️ **Check before you run this:** this is a check step, and this fix changes the system "
+                    f"(`{_writes[0][:70]}`). To keep the check honest, make the repair its own step: reply "
+                    "**add a step to** followed by what to repair. It runs before this check, and the check "
+                    "then re-runs.\n\n" + text_out)
     # §17.1027 — VERIFY the fix against its own grounding. Every version / IP /
     # external URL / non-standard port it states must trace to the prompt it
     # was given (research, facts, notes, the operator's paste); every `[n]`
@@ -4801,6 +4853,9 @@ async def generate_fix(
             if cand and any(_gate(cand)):
                 logger.info("assist_answer_grounding_regen_rejected node_key=%s "
                             "(integrity gate)", node_key)
+                return ""
+            if cand and _check_step and _chk.writes_outside_proposal(cand):  # §17.2194 — nor undo the check rule
+                logger.info("assist_answer_grounding_regen_rejected node_key=%s (check step writes)", node_key)
                 return ""
             return cand
 
