@@ -462,6 +462,16 @@ class Settings(BaseSettings):
     # RERANK_DOC_TRUNCATE in .env (no code change required). For per-
     # request override, see §17.234 candidate D logged in §17.235.
     rerank_doc_truncate: int = Field(default=500, ge=100, le=20000)
+    # §17.2203 — the relevance floor below which a retrieved KB passage is
+    # LEFT OUT of a prompt instead of being injected as context. The 0.8
+    # confidence threshold decides "close match" vs "weak match"; its top-3
+    # fallback still injected passages the reranker scored ~0.001 (194 of 240
+    # logged retrievals fell back). 0.05 is where the logged CrossEncoder top
+    # scores split (218 reranks, 11-20..12-04): 33 below it, 21 of those under
+    # 0.005, then 10 in 0.05-0.1 before the bulk (110 in 0.1-0.5). Below it the
+    # model reads a distractor, so the prompt says "nothing relevant" instead.
+    # 0 disables the drop (every row is kept and labelled).
+    rag_relevance_floor: float = Field(default=0.05, ge=0.0, le=1.0)
     rerank_warn_ms: int = Field(default=30000, ge=0, le=60000)
     rerank_error_ms: int = Field(default=120000, ge=0, le=300000)
     # §17.431 — Milvus 2.5 native BM25 sparse retrieval. When True, the

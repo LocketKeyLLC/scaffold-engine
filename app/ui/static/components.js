@@ -316,3 +316,23 @@ export function askChoice(message, options, { title = "Choose one", cancelText =
     shell.arm(() => finish(null));
   });
 }
+
+// §17.2199 — one line of free text, the accessible way (never `window.prompt`): resolves the trimmed text,
+// or null on Cancel / Escape / an empty box. Enter submits. The same §17.1118 dialog contract as askConfirm;
+// focus lands in the box.
+export function askText(message, { title = "Type a line", placeholder = "", confirmText = "OK",
+                                   cancelText = "Cancel" } = {}) {
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = (v) => { if (done) return; done = true; shell.close(); resolve(v); };
+    const input = el("input", { class: "input modal-input", type: "text", placeholder, "aria-label": title });
+    const submit = () => finish(input.value.trim() || null);
+    input.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); submit(); } });
+    const ok = el("button", { class: "btn btn-sm btn-primary", text: confirmText, onClick: submit });
+    const no = el("button", { class: "btn btn-sm btn-ghost", text: cancelText, onClick: () => finish(null) });
+    const shell = _modalShell(title, el("div", { class: "modal-body" }, el("p", { text: message }), input),
+                              [ok, el("span", { class: "spacer" }), no], title);
+    shell.arm(() => finish(null));
+    try { input.focus(); } catch (e) { console.debug("askText: focus failed", e); }
+  });
+}

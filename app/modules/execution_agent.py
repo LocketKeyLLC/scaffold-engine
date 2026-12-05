@@ -1393,10 +1393,21 @@ async def _fetch_rag_context(query: str, top_k: int = 2, domain: str | None = No
             if vec_score < settings.rag_cosine_floor:
                 logger.info("RAG skip low-relevance doc: %s (cosine=%.3f, rrf=%.4f, floor=%.3f)", r.get("title", "?"), vec_score, rrf_score, settings.rag_cosine_floor)
                 continue
-            entries.append(f"[{r['title']}] {r['content']}")
+            entries.append(r)
         if not entries:
             logger.info("RAG: all results below cosine relevance threshold (%.3f)", settings.rag_cosine_floor)
-        return "\n\n".join(entries)
+            return ""
+        # §17.2203 — the third consumer, and the one the prompt calls GROUND
+        # TRUTH: 169 logged injections (11-20..12-04), each printed with no
+        # score whatever the reranker said. Same renderer as the other two:
+        # a relevance note per passage, the floor drop; full content kept.
+        from app.modules.rag_pipeline import render_kb_results
+        text_, kb_stats = render_kb_results({**rag, "results": entries}, content_chars=None)
+        if not kb_stats["kept"]:
+            logger.info("RAG: no result reached the relevance floor (%.3f) — %s",
+                        settings.rag_relevance_floor, kb_stats)
+            return ""
+        return text_
     except Exception as e:
         logger.warning("RAG grounding failed: %s", e)
         return ""
@@ -1775,20 +1786,23 @@ async def _searxng_search(query: str, max_results: int = 5) -> str:
         from app.utils.http_clients import get_searxng_client
         from app.modules.research_extractors import (
             _engines_for_category, SEARXNG_FALLBACK_ENGINES,
-            relevant_search_results,
+            note_engine_health, relevant_search_results,
         )
         client = get_searxng_client()
         # §17.712 — use the curated `engines` backbone (NOT `categories=general`,
         # which is additive and floods with aggressive keyword-matchers per
         # §17.503) + a 0-results fallback to the widest net, so a transient
         # CAPTCHA on the general engines doesn't return "No search results".
+        _engines = _engines_for_category("general")
         resp = await client.get(
             "/search",
-            params={"q": query, "format": "json",
-                    "engines": _engines_for_category("general")},
+            params={"q": query, "format": "json", "engines": _engines},
         )
         resp.raise_for_status()
         data = resp.json()
+        # §17.2203 — feed §17.2178's engine snapshot (the no-sources line names
+        # the engines that were not responding).
+        note_engine_health(_engines, data.get("unresponsive_engines") or [])
         # §17.729 — drop keyword-matcher junk (e.g. bing returning "Download
         # Google Chrome" for a Proxmox query) BEFORE the top-N slice, so the
         # cap keeps relevant hits rather than junk that outranked them.
@@ -1841,13 +1855,12 @@ async def _milvus_search(query: str, node_key: str = "?", domain: str | None = N
 
         # Structured retrieval log
         domains_found = set(r.get("domain", "unknown") for r in results)
-        formatted_lines = []
-        for i, doc in enumerate(results, 1):
-            topic = doc.get("title", "Unknown")
-            content = doc.get("content", "")[:500]
-            formatted_lines.append(f"[{i}] {topic}\n    {content}")
-        formatted = "\n\n".join(formatted_lines) if formatted_lines else ""
-        total_chars = len(formatted)
+        # §17.2203 — the shared renderer: each passage says how well it
+        # matched, passages below the relevance floor are left out, and an
+        # all-dropped result says "nothing relevant" instead of distractors.
+        from app.modules.rag_pipeline import render_kb_results
+        formatted, kb_stats = render_kb_results(rag_result)
+        total_chars = len(formatted) if kb_stats["kept"] else 0
 
         logger.info(
             "milvus_retrieval",
@@ -1858,6 +1871,10 @@ async def _milvus_search(query: str, node_key: str = "?", domain: str | None = N
                 top_k=5,
                 results_returned=len(results),
                 total_chars_injected=total_chars,
+                # §17.2203 — what the relevance floor did to this retrieval.
+                kb_kept=kb_stats["kept"], kb_weak=kb_stats["weak"],
+                kb_dropped_floor=kb_stats["dropped_floor"],
+                kb_dropped_unscored=kb_stats["dropped_unscored"],
                 reranker_used=metadata.get("reranked", False),
                 # §17.769 (Phase 4) — partition-failure visibility on the
                 # autonomous grounding path.
@@ -1893,9 +1910,8 @@ async def _milvus_search(query: str, node_key: str = "?", domain: str | None = N
                 ),
             )
 
-        if not results:
-            from app.modules.rag_pipeline import empty_kb_text
-            return empty_kb_text(rag_result)   # §17.2161 — an outage is not an absence
+        # §17.2161 — an outage is not an absence (render_kb_results returns
+        # empty_kb_text for 0 results); §17.2203 — nor is "nothing relevant".
         return formatted
     except Exception as e:
         logger.warning(
@@ -2685,7 +2701,9 @@ async def execute_next_node(
         else:
             rag_context = await _fetch_rag_context(rag_query, top_k=settings.verifier_top_k, domain=grounding_domain)
             if rag_context:
-                _grounding_blocks.append("\n\nGROUND TRUTH (use this as authoritative reference):\n"
+                # §17.2203 — a passage the reranker marked weak is not authoritative.
+                _grounding_blocks.append("\n\nGROUND TRUTH (use this as authoritative reference; "
+                                         "a passage marked weak match may not apply to this task):\n"
                                          + fence(rag_context, "knowledge base"))   # §17.2163
                 logger.info("rag_context_injected: chars=%d node='%s'", len(rag_context), title)
                 _node_sources.append({"kind": "milvus", "query": rag_query, "text": rag_context})

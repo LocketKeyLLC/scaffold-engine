@@ -5,10 +5,11 @@
 // / assist_guide_done). Message composer persists via /assist/{id}/turn.
 import * as api from "../api.js";
 import { el, mount, shortId, timeAgo, fmtDate, mdToHtml, stickyScroll, selectionWithin, sentinelFor, errText } from "../util.js";
-import { statusBadge, loading, errorPanel, toast, emptyState, openDialog, askChoice, askConfirm } from "../components.js";
+import { statusBadge, loading, errorPanel, toast, emptyState, openDialog, askChoice, askConfirm, askText } from "../components.js";
 import { briefPanel } from "./brief_panel.js";
 
 import { storage } from "../storage.js";
+import { registerPaletteActions } from "../palette_actions.js";
 import { statusLabel } from "../vocab.js";
 
 // ── Picker ────────────────────────────────────────────────────────────
@@ -404,11 +405,67 @@ export function restartRecovery(turns, detail) {
 // §17.1117 (ledger U-8) — the liveness dot's state from the time since the
 // engine last said anything. Exported for the node tests; the thresholds are
 // the ones the help panel quotes.
-export const PULSE_QUIET_MS = 45000;
-export const PULSE_STALE_MS = 120000;
+// §17.2199 — counted in MISSED PULSES, not seconds of silence picked by feel. While a turn runs the server
+// sends a frame of some kind at least every PULSE_EVERY_MS (assist_turn._PULSE_EVERY_S — a parity test pins
+// the two), however long the model takes. So a quiet stream is NOT a slow turn: it is a dropped connection
+// or a wedged tail. Grey after 3 missed pulses, red after 6. A slow turn that keeps reporting in stays
+// green; how long it usually takes is the expected-wait hint's job (expectedWaitHint), not the dot's.
+export const PULSE_EVERY_MS = 10000;
+// half an interval of grace: the tail polls every 0.6 s and a frame can land just after the boundary
+export const PULSE_QUIET_MS = 3 * PULSE_EVERY_MS + PULSE_EVERY_MS / 2;
+export const PULSE_STALE_MS = 6 * PULSE_EVERY_MS + PULSE_EVERY_MS / 2;
+export function missedPulses(quietMs) {
+  return Math.max(0, Math.floor((Math.max(0, quietMs | 0) - PULSE_EVERY_MS / 2) / PULSE_EVERY_MS));
+}
 export function pulseState(quietMs) {
   const q = Math.max(0, quietMs | 0);
   return q >= PULSE_STALE_MS ? "stale" : q >= PULSE_QUIET_MS ? "quiet" : "live";
+}
+
+// §17.2199 — what the operator is waiting FOR, in words: the server's per-kind median turn time
+// (`expected_wait` on /steps, from assist_turn_runs.timings). Measured 2026-12-05: p50 45 s, p90 105 s,
+// a fifth of turns over two minutes — "if this keeps up, press ■ Stop" told people to kill healthy turns.
+export const WAIT_LABEL = {
+  guide: "a walkthrough", verify_state: "a state check", submit: "a paste", fix: "a fix",
+  ask: "a question", status: "a status check", note: "a note", message: "a message",
+};
+export function fmtAbout(ms) {
+  const s = Math.max(0, Math.round((ms || 0) / 1000));
+  if (s < 50) return `about ${Math.max(5, Math.round(s / 5) * 5)} seconds`;
+  const halves = Math.max(2, Math.round(s / 30));
+  const whole = Math.floor(halves / 2), half = halves % 2 === 1;
+  if (whole === 1) return half ? "about a minute and a half" : "about a minute";
+  return `about ${whole}${half ? "½" : ""} minutes`;
+}
+// `ew` is the server's expected_wait; `key` the turn's kind as far as the page knows it (the command, then
+// the router's action); `live` whether the engine is still reporting in. "" when there is nothing honest to say.
+export function expectedWaitHint(ew, key, elapsedMs, live = true) {
+  if (!ew || typeof ew !== "object") return "";
+  const p50 = ew.p50_ms || {};
+  const known = key && Number.isFinite(p50[key]) ? key : null;
+  const ms = known ? p50[known] : ew.default_ms;
+  if (!Number.isFinite(ms) || ms <= 0) return "";
+  const what = known ? (WAIT_LABEL[known] || "this kind of turn") : "a turn";
+  const usual = `usually ${fmtAbout(ms)} for ${what}`;
+  if (live && (elapsedMs || 0) > 2 * ms) return `longer than usual (${usual}) — the engine is still reporting in`;
+  return usual;
+}
+
+// §17.2199 — the typed commands the server already routes (assist_park / assist_policy). The ⋯ More items
+// and the rail's Unpark button send exactly these; tests/test_assist_typed_commands_17_2199.py feeds them
+// to the production matchers, so a phrase the server stops understanding fails there, not in front of
+// the operator.
+export const PARK_COMMAND = "park this";
+// §17.2199 — the verbs the Ctrl/Cmd-K palette offers while a walkthrough is open (exact verb labels).
+export const PALETTE_VERBS = [
+  "✓ Done → next step", "↻ Re-show step", "🩺 Verify state", "🔧 Fix error", "⏩ Skip",
+  "⏸ Park this step…", "➕ Add a step…", "↩ Back a step",
+];
+export function unparkCommand(nk) { return `unpark ${nk}`; }
+export function addStepCommand(what) {
+  const w = String(what || "").replace(/\s+/g, " ").trim()
+    .replace(/^(?:please\s+)?add\s+(?:a\s+|another\s+)?step\s+(?:to|for)\s+/i, "").trim();
+  return w ? `add a step to ${w}` : "";
 }
 
 export const ASSIST_HELP = {
@@ -425,12 +482,22 @@ export const ASSIST_HELP = {
     "⏭ Engine finishes the rest": "Hands the whole remainder of the plan to the engine and closes this walkthrough — it works the steps itself from here and comes back to you with questions. It stops at every step that would change a machine, shows you the exact commands, and runs nothing until you approve that block; a decision comes back as a question. Before it starts it tells you how many steps are left, how many touch a machine, and which commands it is allowed to run on which machine. If no write channel is open and the plan is mostly hands-on, it refuses and says so, because the engine would only hand the plan straight back.",
     "↶ Restore a reopened step": "If a re-plan or a state check reopened a step you'd already finished, this puts it back to done with the evidence it had. It's refused once you've done more work on that step, so it can't erase real progress.",
     "⏸": "Pauses the session so nothing runs while you step away; press it again to resume right where you left off.",
+    "⏸ Park this step…": "Sets the step you're on aside when it depends on something you can't change (an ISP router, a provider's app) and moves on — the steps that don't need it carry on. It stays in your plan marked ⏸ with the reason; the reason kept is the last thing you said on this step about why it can't be done. Bring it back with the Unpark button beside it in the plan, or by typing unpark and its key.",
+    "➕ Add a step…": "Asks what the new step should do, then the engine adds it to your plan and walks you through it. Use it when something comes up that deserves its own step instead of a detour inside this one.",
+  },
+  // §17.2199 — phrases the engine understands when you TYPE them in the box (assist_park /
+  // assist_policy route them before any model call). Keyed by the phrase as the operator types it.
+  commands: {
+    "park this": "Set the step you're on aside and move on (the same as ⏸ Park this step… under ⋯).",
+    "unpark T12": "Bring a parked step back (use its key, e.g. unpark ADD4). It returns with a fresh walkthrough, because whatever blocked it has changed.",
+    "add a step to …": "Add a new step to the plan for what you describe, e.g. add a step to open port 8096 on the firewall (the same as ➕ Add a step… under ⋯).",
+    "add a step for this": "Turn what the engine just suggested into its own step — use it when a reply proposes a step under 'Needs its own step'.",
   },
   // things the engine does on its own that the operator should be able to
   // understand — the behaviours built this session that had no UI explanation.
   behaviors: [
     { title: "If the engine restarts mid-step", plain: "Nothing is lost. Every finished step and every message is saved. If a restart interrupts a message you'd sent, the engine puts your text back in the box and asks you to press Send to pick up exactly where you were." },
-    { title: "The status line above the box", plain: "A spinner means the engine is working on your step right now, with a clock counting how long. The small dot beside it blinks each time the engine reports progress; it turns grey after 45 seconds of silence and the line then tells you what to do, and red after two minutes — if it stays red, press ■ Stop and resend your message." },
+    { title: "The status line above the box", plain: "A spinner means the engine is working on your step right now, with a clock counting how long and how long that kind of turn usually takes (from the turns the engine has already run — a walkthrough is often half a minute, a paste or a fix about a minute, a state check two or more). A long turn is normal: while it works, the engine reports in at least every 10 seconds, and the small dot beside it blinks each time. The dot turns grey after 3 missed reports — the connection may have dropped — and red after 6; only if it stays red, press ■ Stop and resend your message (your turn may still finish and appear in the conversation)." },
     { title: "When the plan and reality disagree", plain: "The engine keeps a picture of your machines from what you've pasted. If a step assumes something that isn't true anymore, it says so and offers to fix the plan rather than pushing you through a step that can't work. 🩺 Verify state is how you ask it to check on purpose." },
     { title: "A plan-change proposal", plain: "When something you've told the engine changes what the plan should be, a card opens once showing the change as before → after — what the step says now and what it would say instead. Apply it, Keep the plan as-is, or Decide later. After that it collapses to a small 'Review' chip by the box and won't pop up again." },
     { title: "Why it won't invent values", plain: "The engine refuses to put an IP address, port, version or URL into an instruction unless it came from something you actually showed it. If it doesn't know a value yet, it asks you to run a command that prints it — that's deliberate, so it never sends you to the wrong place." },
@@ -446,6 +513,8 @@ export function helpSections() {
   return [
     { heading: "The buttons", kind: "controls",
       items: Object.entries(ASSIST_HELP.controls).map(([term, plain]) => ({ term, plain })) },
+    { heading: "Commands you can type", kind: "commands",
+      items: Object.entries(ASSIST_HELP.commands).map(([term, plain]) => ({ term, plain })) },
     { heading: "What the assistant does on its own", kind: "behaviors",
       items: ASSIST_HELP.behaviors.map((b) => ({ term: b.title, plain: b.plain })) },
   ];
@@ -563,6 +632,9 @@ export function railModel(steps, currentKey, { keepDone = 2, keepAhead = 4, focu
     current: x.node_key === currentKey,
     focused: !!focus && x.node_key === focus,
     inserted: /^ADD\d+$/.test(x.node_key || ""),
+    // §17.2199 — a parked step is a skip WITH a reason (§17.2196); the server sends `parked` only for one
+    // that is still skipped, so an unparked step is never shown parked.
+    parked: x.parked && typeof x.parked === "object" ? x.parked : null,
     index: i,
   }));
   // Partition by STATUS, not by position: a pending step that sits earlier in
@@ -574,16 +646,49 @@ export function railModel(steps, currentKey, { keepDone = 2, keepAhead = 4, focu
   const doneShown = expandDone ? before : before.slice(Math.max(0, before.length - keepDone));
   const aheadShown = expandAhead ? after : after.slice(0, keepAhead);
   const aheadHidden = expandAhead ? [] : after.slice(keepAhead);
-  // a focused (viewed) step that would be folded is always shown
-  const show = (arr, hid) => {
-    const f = hid.find((r) => r.focused);
-    return f ? [f, ...arr] : arr;
-  };
+  // a focused (viewed) step that would be folded is always shown — and so is a parked one (§17.2199):
+  // it is work set aside, not finished, and its Unpark button must not hide behind a "12 done" fold.
+  const pinned = (r) => r.focused || !!r.parked;
+  const show = (arr, hid) => [...hid.filter(pinned), ...arr];
   return {
-    done: show(doneShown, doneHidden), doneHidden: doneHidden.filter((r) => !r.focused).length,
+    done: show(doneShown, doneHidden), doneHidden: doneHidden.filter((r) => !pinned(r)).length,
     current: cur,
-    ahead: show(aheadShown, aheadHidden), aheadHidden: aheadHidden.filter((r) => !r.focused).length,
+    ahead: show(aheadShown, aheadHidden), aheadHidden: aheadHidden.filter((r) => !pinned(r)).length,
     total: rows.length, doneCount: rows.filter((r) => r.terminal).length,
+  };
+}
+
+// §17.2199 — the rail's icons are emoji with no words; a screen reader heard "check mark T12". Each row is
+// named by its status in words ("T12, done — Install Docker"), and a parked row carries its reason.
+const RAIL_STATUS_WORDS = {
+  committed: "done", done: "done", skipped: "skipped", handed_off: "handed to the engine",
+  presented: "in progress", awaiting_input: "waiting for your answer", pending: "not started", escalated: "escalated",
+};
+export function railStatusLabel(r) {
+  if (!r) return "";
+  if (r.current) return "current step";
+  if (r.parked) return "parked";
+  return RAIL_STATUS_WORDS[r.status] || (r.terminal ? "done" : "not started");
+}
+export function railAriaLabel(r) {
+  if (!r) return "";
+  const why = r.parked && r.parked.reason ? ` (${r.parked.reason})` : "";
+  return `${r.node_key}, ${railStatusLabel(r)}${why}${r.title ? ` — ${r.title}` : ""}`;
+}
+
+// §17.2199 — what each paste has PROVEN on a multi-goal step (§17.2193's ledger, sent on /steps only while
+// it still matches the step's text). Pure: null when the step has no ledger.
+export function goalChecklist(steps, key) {
+  const st = (Array.isArray(steps) ? steps : []).find((x) => x && x.node_key === key);
+  const g = st && st.goals;
+  if (!g || !Array.isArray(g.items) || !g.items.length) return null;
+  const items = g.items.map((i) => ({ goal: String(i.goal || ""), proven: !!i.proven, proof: i.proof || "", at: i.at || null }));
+  const n = items.filter((i) => i.proven).length;
+  return {
+    title: n === items.length
+      ? `${key}: every goal shown (${n} of ${items.length})`
+      : `${key}: what your pastes have shown (${n} of ${items.length})`,
+    items,
   };
 }
 
@@ -692,6 +797,8 @@ export function renderChat(container, sessionId, opts = {}) {
   // Operator layout: no right sidebar. The input checklist docks LEFT of the
   // chat input; session/steps/notes/facts become a card row BELOW the chat.
   const checklistPanel = el("div", { class: "composer-checklist hidden" });
+  // §17.2199 — the current step's goals, ✓ for each one a paste has proven (hover or open it for the quote)
+  const goalsPanel = el("div", { class: "composer-goals hidden", role: "group", "aria-label": "What your pastes have shown for this step" });
   const belowGrid = el("div", { class: "assist-below grid grid-3" });
   const composerText = el("textarea", {
     class: "chat-input",
@@ -1074,6 +1181,28 @@ export function renderChat(container, sessionId, opts = {}) {
         await load();
       } catch (e) { toast(errText(e), "err"); }
     }),
+    // §17.2199 — park / add a step existed only as typed phrases the server matches (assist_park,
+    // assist_policy._override); nothing on screen offered them. These send exactly those phrases, so the
+    // server's deterministic routing — not a model's reading of a button label — decides what happens.
+    verb("⏸ Park this step…", "Set this step aside — it depends on something you can't change — and move on; it stays in your plan", async () => {
+      const nk = workingKey(session, steps);
+      if (!nk) { toast("No step in flight.", "err"); return; }
+      if (guiding) { toast("The engine is still on the last turn — wait for it, or press ■ Stop first.", ""); return; }
+      const ok = await askConfirm(
+        `Set ${nk} aside and move on? The steps that don't need it carry on, and it stays in your plan marked ⏸.\n\n`
+        + "The reason kept with it is the last thing you said on this step about why it can't be done "
+        + "(e.g. “the router only lets me set DNS servers”) — if you haven't said, type that first and send it. "
+        + `Without one it is recorded as depending on something outside your control.\n\nBring it back any time with the Unpark button beside it in the plan, or by typing ${unparkCommand(nk)}.`,
+        { title: `Park ${nk}?`, confirmText: "Park it" });
+      if (ok) await sendText(PARK_COMMAND);
+    }),
+    verb("➕ Add a step…", "Add a new step to the plan — the engine drafts it from what you describe and walks you through it", async () => {
+      if (guiding) { toast("The engine is still on the last turn — wait for it, or press ■ Stop first.", ""); return; }
+      const what = await askText("What should the new step do? The engine adds it to your plan and walks you through it.", {
+        title: "Add a step", placeholder: "e.g. open port 8096 on the firewall", confirmText: "Add the step" });
+      const cmd = addStepCommand(what);
+      if (cmd) await sendText(cmd);
+    }),
     verb("⏸", "Pause / resume the session", async () => {
       const paused = session?.status === "paused";
       await api.post(`/assist/${sessionId}/${paused ? "resume" : "pause"}`);
@@ -1090,7 +1219,7 @@ export function renderChat(container, sessionId, opts = {}) {
     "div",
     { class: "chat-composer" },
     // Top row: what the engine needs (left) · step verbs (right).
-    el("div", { class: "composer-top" }, checklistPanel, el("span", { class: "spacer" }), verbsBar),
+    el("div", { class: "composer-top" }, checklistPanel, goalsPanel, el("span", { class: "spacer" }), verbsBar),
     // §17.933 — a pending re-plan is a compact chip docked with the input the
     // operator answers in, not a full card wedged above the step. Clicking it
     // reopens the modal that explains the changes.
@@ -1262,7 +1391,7 @@ export function renderChat(container, sessionId, opts = {}) {
     if (!steps.length) return null;
     const sel = el("select", { class: "step-picker", title: "Jump to a step — ✎ marks steps whose walkthrough is already written" });
     for (const st of steps) {
-      const icon = STEP_ICON[st.step_status] || "○";
+      const icon = st.parked ? "⏸" : (STEP_ICON[st.step_status] || "○");   // §17.2199 — parked is its own state
       const terminal = !["pending", "presented", "awaiting_input"].includes(st.step_status);
       const running = st.node_status === "running";
       // §17.1008 — `has_guidance` is selected by list_steps and was rendered by
@@ -1307,11 +1436,24 @@ export function renderChat(container, sessionId, opts = {}) {
   const RAIL_ICON = { committed: "✓", done: "✓", skipped: "⏭", handed_off: "🤖", presented: "📍", awaiting_input: "📍", pending: "○" };
   function railRow(r) {
     const isCur = r.current && !railFocus;
-    const cls = "follow-step" + (r.current ? " cur" : "") + (r.terminal ? " done" : "") + (r.focused ? " focused" : "") + (r.inserted ? " inserted" : "");
-    const btn = el("button", { class: cls, type: "button", title: r.title, "aria-current": isCur ? "step" : null },
-      el("span", { class: "follow-step-icon", text: r.current ? "📍" : (RAIL_ICON[r.status] || "○") }),
+    const cls = "follow-step" + (r.current ? " cur" : "") + (r.terminal ? " done" : "") + (r.focused ? " focused" : "")
+      + (r.inserted ? " inserted" : "") + (r.parked ? " parked" : "");
+    // §17.2199 — parked gets its own icon and the reason as the tooltip; every row is named in words
+    const tip = r.parked ? `Parked — ${r.parked.reason || "set aside"}${r.title ? `\n${r.title}` : ""}` : r.title;
+    const btn = el("button", { class: cls, type: "button", title: tip, "aria-label": railAriaLabel(r), "aria-current": isCur ? "step" : null },
+      el("span", { class: "follow-step-icon", "aria-hidden": "true", text: r.current ? "📍" : r.parked ? "⏸" : (RAIL_ICON[r.status] || "○") }),
       el("span", { class: "follow-step-key", text: r.node_key }),
       el("span", { class: "follow-step-title", text: r.title }));
+    const row = r.parked
+      ? el("div", { class: "follow-step-wrap" }, btn,
+          el("button", { class: "btn btn-sm btn-ghost follow-unpark", type: "button", text: "Unpark",
+            title: `Bring ${r.node_key} back with a fresh walkthrough (sends “${unparkCommand(r.node_key)}”)`,
+            "aria-label": `Unpark ${r.node_key}`,
+            onClick: async () => {
+              if (guiding) { toast("The engine is still on the last turn — wait for it, or press ■ Stop first.", ""); return; }
+              await sendText(unparkCommand(r.node_key));
+            } }))
+      : btn;
     btn.addEventListener("click", async () => {
       if (r.current) { railFocus = null; renderRail(); renderTranscript(); return; }
       if (r.terminal) {
@@ -1335,7 +1477,7 @@ export function renderChat(container, sessionId, opts = {}) {
         if (res?.guidance) appendBubble("assistant", "guide", res.guidance);
       } catch (e) { toast(errText(e), "err"); }
     });
-    return btn;
+    return row;
   }
   function railFold(n, label, onOpen) {
     return el("button", { class: "follow-fold", type: "button", text: `${n} ${label} ▸`, onClick: onOpen });
@@ -1350,7 +1492,7 @@ export function renderChat(container, sessionId, opts = {}) {
         onClick: () => { main.classList.remove("rail-open"); sheetBtn.setAttribute("aria-expanded", "false"); } }));
     sheetBtn.textContent = m.current ? `Step ${m.doneCount + 1} of ${m.total} ▾` : `${m.doneCount} of ${m.total} done ▾`;
     // a tap on a step in the sheet closes it — the conversation is the point
-    if (main.classList.contains("rail-open")) rail.addEventListener("click", (e) => { if (e.target.closest(".follow-step")) { main.classList.remove("rail-open"); sheetBtn.setAttribute("aria-expanded", "false"); } }, { once: true });
+    if (main.classList.contains("rail-open")) rail.addEventListener("click", (e) => { if (e.target.closest(".follow-step, .follow-unpark")) { main.classList.remove("rail-open"); sheetBtn.setAttribute("aria-expanded", "false"); } }, { once: true });
     const foot = rail.querySelector(".follow-rail-foot");
     const body = el("div", { class: "follow-rail-body" },
       m.doneHidden ? railFold(m.doneHidden, "done", () => { railExpandDone = true; renderRail(); }) : null,
@@ -1694,6 +1836,7 @@ export function renderChat(container, sessionId, opts = {}) {
   let systemMap = "";   // §17.1090 — the engine's joined view of the operator's machines
   // §17.938 — the plan's steps, for the step picker in the hero.
   let steps = [];
+  let expectedWait = null;   // §17.2199 — per-kind p50 turn time from /steps (the status line's hint)
 
   // §17.707 — what the engine still needs from YOU, docked left of the input
   // so it's in view exactly where you answer.
@@ -1741,6 +1884,26 @@ export function renderChat(container, sessionId, opts = {}) {
             done && value ? el("span", { class: "faint", text: ` — ${value}` }) : null));
       })
     );
+  }
+
+  // §17.2193 kept, per goal of a multi-goal step, the line of a paste that proved it — and showed the
+  // operator none of it, so after the third paste they could not tell what was still missing.
+  // §17.2199: ✓ for a proven goal (open it, or hover, for the quoted line), ○ for one still to show.
+  function renderGoals() {
+    const g = goalChecklist(steps, workingKey(session, steps));
+    if (!g) { goalsPanel.classList.add("hidden"); mount(goalsPanel); return; }
+    goalsPanel.classList.remove("hidden");
+    mount(goalsPanel,
+      el("div", { class: "side-title", text: g.title }),
+      ...g.items.map((it) => it.proven
+        ? el("details", { class: "goal-item proven" },
+            el("summary", { title: `Shown by: ${it.proof}`, "aria-label": `${it.goal} — shown` },
+              el("span", { class: "check-dot done", "aria-hidden": "true", text: "✓" }),
+              el("span", { class: "check-text", text: it.goal })),
+            el("blockquote", { class: "goal-proof mono", text: it.proof }))
+        : el("div", { class: "goal-item side-check", "aria-label": `${it.goal} — not shown yet` },
+            el("span", { class: "check-dot", "aria-hidden": "true", text: "○" }),
+            el("span", { class: "check-text", text: it.goal }))));
   }
 
   // §17.850 — pinned-values editor: KEY = value substitutions guidance must
@@ -1913,7 +2076,7 @@ export function renderChat(container, sessionId, opts = {}) {
       // a blip must not blank the needs-from-you panel mid-session.
       if (cl !== null) checklist = cl;
       if (env !== null) environment = env?.environment ?? null;
-      if (st !== null) steps = st?.steps || [];
+      if (st !== null) { steps = st?.steps || []; if (st?.expected_wait) expectedWait = st.expected_wait; }
       if (!embedded) header.querySelector(".sub").textContent = s.job_title || shortId(sessionId);
       if (!briefMounted && s.job_id) {
         briefMounted = true;
@@ -1927,6 +2090,7 @@ export function renderChat(container, sessionId, opts = {}) {
       renderStepHero();
       renderTranscript();
       renderChecklist();
+      renderGoals();   // §17.2199
       renderBelow();
     } catch (e) {
       if (!disposed) mount(transcript, errorPanel(e, () => load()));
@@ -2177,16 +2341,27 @@ export function renderChat(container, sessionId, opts = {}) {
     let statusEl = null, statusText = "", statusTimer = null, lastSign = Date.now();
     const turnT0 = Date.now();
     const fmtElapsed = (ms) => { const s = Math.max(0, Math.round(ms / 1000)); return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, "0")}s`; };
+    // §17.2199 — what kind of turn this is, as far as the page can know: the command it sent, then the
+    // router's action once the routed frame names it. A resumed run starts unknown (the overall median).
+    let waitKey = resumeRunId ? null
+      : (body && (body.command === "guide" || body.command === "verify_state") ? body.command : "message");
     const paintStatus = () => {
       if (!statusEl) return;
       const quiet = Date.now() - lastSign;
-      let tail = ` · working ${fmtElapsed(Date.now() - turnT0)}`;
-      if (quiet > 45000) tail += ` — no word from the engine for ${fmtElapsed(quiet)}; if this keeps up, press ■ Stop and resend`;
+      const elapsed = Date.now() - turnT0;
+      const state = pulseState(quiet);
+      let tail = ` · working ${fmtElapsed(elapsed)}`;
+      const hint = expectedWaitHint(expectedWait, waitKey, elapsed, state === "live");
+      if (hint) tail += ` · ${hint}`;
+      // §17.2199 — warn on MISSED PULSES, not on a long turn: the engine reports in every 10 s while it
+      // works, so silence means the connection, not the model. Stop is advised only once it is red.
+      if (state === "quiet") tail += ` — no word from the engine for ${fmtElapsed(quiet)} (it reports in every ${PULSE_EVERY_MS / 1000} s); the connection may have dropped`;
+      else if (state === "stale") tail += ` — no word from the engine for ${fmtElapsed(quiet)}; press ■ Stop and resend (the turn may still finish and appear above)`;
       statusEl.querySelector(".status-text").textContent = statusText + tail;
-      // §17.1117 (ledger U-8) — the dot the help panel describes. It exists
-      // now: live while frames arrive, quiet after 45 s, stale after 2 min.
+      // §17.1117 (ledger U-8) — the dot the help panel describes: live while frames arrive, grey after 3
+      // missed pulses, red after 6 (§17.2199).
       const dot = statusEl.querySelector(".assist-pulse");
-      if (dot) dot.dataset.state = pulseState(quiet);
+      if (dot) dot.dataset.state = state;
     };
     const setStatusLine = (t) => {
       if (!statusEl) {
@@ -2237,6 +2412,7 @@ export function renderChat(container, sessionId, opts = {}) {
     try {
       for await (const { event, data } of api.stream(...streamArgs)) {
         if (disposed) break;
+        lastSign = Date.now();   // §17.2199 — ANY frame is a sign of life, not only status and pulse frames
         switch (event) {
           case "assist_turn_started":
             break;
@@ -2245,6 +2421,7 @@ export function renderChat(container, sessionId, opts = {}) {
             break;
           case "assist_turn_routed":
             // §17.1133 — the router's decision was emitted but never shown (ledger D-5)
+            if (data?.action) waitKey = data.action;   // §17.2199 — the hint now names what the turn is
             setStatusLine(`→ ${data?.action || "…"}${data?.override ? ` (${data.override})` : ""}`);
             break;
           case "assist_turn_pulse":
@@ -2373,6 +2550,14 @@ export function renderChat(container, sessionId, opts = {}) {
     const text = composerText.value.trim();
     if (!text || guiding) return;
     composerText.value = "";
+    await sendText(text);
+  }
+
+  // §17.2199 — one send path for the box AND the menu/rail commands (park, unpark, add a step): the
+  // operator's line is shown and held exactly as a typed one is, and the server routes it the same way.
+  // The box is left alone, so a half-typed message survives a menu pick.
+  async function sendText(text) {
+    if (!text || guiding) return;
     // §17.929 — record it in BOTH places: `turns` for the immediate paint, and
     // `pendingOps` so the reconcile at the end of the turn cannot erase it.
     // `_pending` marks this as the OPTIMISTIC copy: it lives in `turns` so it
@@ -2442,8 +2627,19 @@ export function renderChat(container, sessionId, opts = {}) {
     } catch { /* transient — the next tick retries */ }
   }, 25000);
 
+  // §17.2199 — the step actions in the Ctrl/Cmd-K palette while this walkthrough is open. Each runs the
+  // SAME button (its click handler, its disabled-while-running guard), so the palette cannot drift from
+  // the menu; unregistered on unmount so no other page offers them.
+  const unregisterPalette = registerPaletteActions([
+    ...PALETTE_VERBS.filter((l) => verbBtns[l]).map((l) => ({
+      label: l, hint: "this step", run: () => { if (!disposed && !verbBtns[l].disabled) verbBtns[l].click(); },
+    })),
+    { label: "? Help — how the Assistant works", hint: "this step", run: () => { if (!disposed) toggleHelp(true); } },
+  ]);
+
   return () => {
     disposed = true;
+    unregisterPalette();
     if (helpDialog) helpDialog.close();
     helpOverlay.remove();
     clearInterval(idlePoll);

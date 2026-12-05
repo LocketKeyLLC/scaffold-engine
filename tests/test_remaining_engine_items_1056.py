@@ -170,7 +170,12 @@ async def test_blocked_submit_yields_offer_and_one_fix_with_the_nudge_inside():
     assert cap.await_args.kwargs["content"] == answers[0]["text"]   # durable copy carries it too
     src = open("app/modules/assist_turn.py", encoding="utf-8").read()
     blocked = src[src.index("elif blocked_reason is not None:"):src.index('handled["v"] = "submit"')]
-    assert "trailer=_nudge" in blocked and blocked.count("yield _ev(ASSIST_ANSWER") == 1  # offer only; no third bubble
+    assert "trailer=_nudge" in blocked
+    # offer only; no third bubble. §17.2200 — the ledger-progress reply is the fix's ALTERNATIVE (it returns before
+    # the fix flow), so a blocked submit is still at most the offer plus one answer.
+    assert blocked.count("yield _ev(ASSIST_ANSWER") == 2
+    ledger = blocked[blocked.index('"kind": "verify"'):]
+    assert ledger.index("return") < ledger.index("_fix_flow(")
 
 
 # ── §17.1059 — research convergence: a null coverage_pct must not crash ──────

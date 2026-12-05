@@ -88,7 +88,7 @@ ASSIST_TURN_STARTED = "assist_turn_started"    # {run_id} — first frame of a t
 # §17.1082 — liveness: emitted by the TAIL (not persisted) while the run row is
 # still 'running' and no frame has arrived for a while. Proves the turn is
 # alive server-side; the console shows it as "still working · Ns".
-ASSIST_TURN_PULSE = "assist_turn_pulse"        # {running_s, quiet_s}
+ASSIST_TURN_PULSE = "assist_turn_pulse"        # {running_s, quiet_s, turn_s?, stage?, stage_s?} (§17.2201)
 
 
 # ---------------------------------------------------------------------------

@@ -67,6 +67,12 @@ class RagResultDict(TypedDict):
     source_type: str
     provenance: dict[str, Any] | None
     scores: RagScoresDict
+    # §17.2203 — the reranker scored this row (a shortlist-tail row keeps its
+    # RRF score, which is not a relevance score), and it is here only because
+    # nothing cleared the confidence threshold (the top-3 fallback). Optional:
+    # a cached response from before §17.2203 has neither.
+    reranked: NotRequired[bool]
+    below_threshold: NotRequired[bool]
 
 
 class RagMetadataDict(TypedDict, total=False):

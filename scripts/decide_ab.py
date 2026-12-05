@@ -30,11 +30,14 @@ async def main() -> int:
     from app.utils.http_clients import init_clients
     init_clients()
     async with async_session() as db:
+        # §17.2202 — a message the turn routed to submit/note is that kind now (one row per input);
+        # pre-§17.2202 double records are collapsed the way the transcript does.
         rows = (await db.execute(text("""
-            SELECT id, node_key, content FROM assist_turns
-             WHERE session_id = :sid AND role = 'operator' AND kind = 'message'
-             ORDER BY id DESC LIMIT :n"""), {"sid": args.session, "n": args.n})).mappings().all()
-    rows = list(reversed(rows))
+            SELECT id, node_key, role, kind, content FROM assist_turns
+             WHERE session_id = :sid AND role = 'operator' AND kind IN ('message', 'submit', 'note')
+             ORDER BY id DESC LIMIT :n"""), {"sid": args.session, "n": args.n * 2})).mappings().all()
+    from app.modules.assist_turns import collapse_double_records
+    rows = collapse_double_records([dict(r) for r in reversed(rows)])[-args.n:]
     results = []
     for r in rows:
         row = {"turn": r["id"], "node_key": r["node_key"], "msg": (r["content"] or "")[:60].replace("\n", " ⏎ ")}

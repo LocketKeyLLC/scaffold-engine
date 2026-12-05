@@ -24,7 +24,7 @@ For setup, install, and your literal first run, see [README.md](./README.md). Fo
 | **Theater** | Watch a run stream node-by-node (SSE) with a progress bar. |
 | **Output / Compare / Library** | Compiled deliverables, side-by-side compare, GT corpus + artifacts. |
 | **Chat** | The native chat surface (the `/v1` OpenAI-compatible endpoint) — slash-commands included. |
-| **Assist** | Hands-on walkthroughs: step verbs (Next/Submit/Skip/Fix/Handoff/Pause) with the 📍 status panel. |
+| **Assist** | Hands-on walkthroughs on a job's **Run** tab (the Follow view): the plan as a rail on the left, the conversation on the right. Paste what your terminal printed and the engine judges it — closes the step and walks you into the next, or says what's still missing. **✓ Done → next step** is the one button; everything else (Back, Re-show, Verify state, Fix error, Skip, Park, Add a step, hand-offs, Pause) is under **⋯**, and the **? Help** panel explains each. See [Scenario D](#scenario-d--i-want-to-walk-through-a-project-myself-with-the-system-as-co-pilot). |
 | **Research** | Launch and watch research sessions; per-session stats + summary. |
 | **Models** | Per-role model table with provenance (override/env/default), set/reset, and live probes. |
 | **Knowledge** | RAG search with honesty flags (below-threshold, degraded, keyword fallback). |
@@ -325,7 +325,39 @@ After `/confirm` produces a DAG (job is in `planning` or `executing`), promote i
 
 The job moves to `assisted_executing`. The system replies with an `assist_session_id` and renders the first step (the prompt the LLM would have used + any upstream context).
 
-### D.2 Working through steps
+### D.2 Working through steps in the web app (the Follow view)
+
+Open the job and its **Run** tab (`#/job/<job_id>/run`). The left rail is the plan, top to bottom: finished steps fold to a count, the step you're on is marked 📍, the next few are listed, and steps the engine inserted (`ADDn`) are indented. Each row is named by its status in words for screen readers (e.g. "T12, done"). The right pane is the conversation; on a phone the rail opens from the **Step n of m ▾** button.
+
+**The loop:**
+
+1. The engine writes the step's walkthrough (it does this on its own when a step has none; **✦ Guide me** asks again).
+2. You run the commands and **paste what the terminal printed** into the box, then **Send**. You can also just describe what happened, or ask a question.
+3. The engine judges the paste. If the step is done it closes it and streams the next step's walkthrough; if not, it says what is still missing and what to do next; if the paste shows an error it diagnoses it for your machines.
+4. **✓ Done → next step** closes the step on your word: with text in the box that text is the evidence; with an empty box the conversation is. Typing `done` or `next` does the same.
+
+**⋯ More** holds everything else: ↩ Back a step (undo the last ✓, its walkthrough comes back unchanged), ↻ Re-show step, 🩺 Verify state (one read-only script compares your machines with what the plan believes, then walks the repairs), 🔧 Fix error (paste the error first), ⏩ Skip, 🤝 Engine does it, ⏭ Engine finishes the rest, ↶ Restore a reopened step, **⏸ Park this step…**, **➕ Add a step…**, and ⏸ Pause/resume. The same step actions are in the **Ctrl/⌘-K** palette while the walkthrough is open.
+
+**Park a step** when it depends on something you can't change (an ISP router, a provider's app): the steps that don't need it carry on, and it stays in the plan marked **⏸** with the reason as its tooltip and an **Unpark** button beside it. The reason kept is the last thing you said on that step about why it can't be done. Unparking brings it back with a fresh walkthrough. The engine offers to park on its own when you say a step can't be done, or repeat yourself.
+
+**Add a step** asks what the new step should do; the engine adds it to the plan and walks you through it.
+
+**Commands you can type** (the server recognises these exactly, before any model reads them):
+
+| Type | What happens |
+|---|---|
+| `park this` | Parks the step you're on (same as ⋯ → ⏸ Park this step…) |
+| `unpark T12` | Brings parked step T12 back with a fresh walkthrough |
+| `add a step to <what>` | Adds a step for that to the plan and walks you through it |
+| `add a step for this` | Turns the step the engine just proposed (under "Needs its own step") into a real one |
+
+**What each paste has proven.** A step with several goals (a "validate the whole build" step, say) keeps a checklist by the box: ✓ for each goal a paste has shown, ○ for the ones still to show. Open or hover a ✓ to see the exact line of your paste that proved it. Later pastes add up, so you don't have to show everything at once. When the step is re-planned with new text, the old checklist is dropped.
+
+**While the engine works**, a status line above the box shows a spinner, what it's doing, a clock, and how long that kind of turn usually takes (measured from the engine's own recent turns, e.g. "usually about a minute for a paste"). Long turns are normal. The engine reports in at least every 10 seconds; the small dot blinks each time. It turns grey after 3 missed reports (the connection may have dropped) and red after 6. Only press **■ Stop** and resend if it stays red. Stopping only stops *watching*: the turn finishes on the server and its result shows up in the conversation.
+
+**? Help** (rail footer) explains every button, the typed commands and what the engine does on its own; **ⓘ Session** shows your machines, pinned values, notes and the brief.
+
+### D.2b The same loop from chat or the CLI
 
 | Command | What it does |
 |---|---|

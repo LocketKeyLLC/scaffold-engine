@@ -942,7 +942,9 @@ async def assemble_step_context(
         else:
             body = (
                 f"{body}\n\n"
-                "GROUND TRUTH (use this as authoritative reference):\n"
+                # §17.2203 — parity with execution_agent: weak matches are marked.
+                "GROUND TRUTH (use this as authoritative reference; "
+                "a passage marked weak match may not apply to this task):\n"
                 + _fence_kb(grounding)   # §17.2163
             )
 

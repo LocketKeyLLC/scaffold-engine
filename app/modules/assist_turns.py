@@ -56,9 +56,84 @@ def _with_step_recap(conversation: str, recap: str) -> str:
     return "\n\n".join(parts)
 
 
+# §17.2202 — one persist per path. The turn loop captures the operator's text
+# as ``kind='message'`` at the top of every turn; when the turn then routes that
+# SAME text to /submit or /note, those endpoints captured it again — 151
+# message→submit and 8 message→note back-to-back copies in the live
+# transcript, plus 9 submit→submit copies from the §17.878 must-claim retry
+# (the first /submit captured, raised 409, the retry captured again). Each
+# copy inflated turn counts and the model's history window, and readers had
+# to special-case it (``collapse_double_records``, ``history_from_turns``,
+# ``_stuck_signal``). The turn's message row is remembered on the turn's own
+# DB session (``db.info`` — the driver opens one session per run, so the mark
+# cannot reach another turn or a standalone /submit), and a later submit/note
+# capture of the SAME text on that session RE-LABELS the row instead of
+# inserting a copy. A skip is not merged: readers drop ``kind='skip'`` rows
+# from history and recap, so re-labelling would hide the operator's words.
+_TURN_CAPTURE_KEY = "assist_turn_capture_2202"
+MERGEABLE_CAPTURE_KINDS = ("submit", "note")
+#: Kinds whose operator rows carry what the operator SAID (a merged row keeps
+#: its words under the kind it became). Readers that want "the operator's
+#: messages" read these and collapse legacy double records with
+#: ``collapse_double_records``.
+OPERATOR_WORDS_KINDS = ("message", "submit", "note")
+
+
+def _turn_capture(db) -> dict | None:
+    info = getattr(db, "info", None)
+    mark = info.get(_TURN_CAPTURE_KEY) if isinstance(info, dict) else None
+    return mark if isinstance(mark, dict) else None
+
+
+def clear_turn_capture(db) -> None:
+    """§17.2202 — forget the turn's message row (the turn is over)."""
+    info = getattr(db, "info", None)
+    if isinstance(info, dict):
+        info.pop(_TURN_CAPTURE_KEY, None)
+
+
+async def _merge_into_turn_message(
+    *, session_id: str, kind: str, content: str, node_key: str | None,
+    evidence_kind: str | None, db,
+) -> bool:
+    """§17.2202 — re-label this turn's captured message row as ``kind`` when
+    ``content`` is the text that row holds. True iff a row was re-labelled
+    (the caller then inserts nothing)."""
+    mark = _turn_capture(db)
+    if (not mark or str(mark.get("sid")) != str(session_id)
+            or (mark.get("content") or "").strip() != (content or "").strip()):
+        return False
+    res = await db.execute(
+        text("""
+            UPDATE assist_turns
+               SET kind = :kind,
+                   evidence_kind = COALESCE(:ek, evidence_kind),
+                   node_key = COALESCE(:nk, node_key)
+             WHERE id = :id AND session_id = :sid AND role = 'operator'
+        """),
+        {"kind": kind, "ek": evidence_kind, "nk": node_key,
+         "id": int(mark["id"]), "sid": session_id},
+    )
+    if not getattr(res, "rowcount", 0):
+        return False
+    await db.execute(
+        text("""
+            UPDATE assist_sessions
+               SET last_activity_at = now(), updated_at = now()
+             WHERE id = :sid
+        """),
+        {"sid": session_id},
+    )
+    await db.commit()
+    logger.info("assist_turn_capture_merged session_id=%s turn_id=%s kind=%s",
+                session_id, mark["id"], kind)
+    return True
+
+
 async def ingest_turn(
     *, session_id: str, role: str, kind: str, content: str,
     node_key: str | None = None, evidence_kind: str | None = None, db,
+    turn_message: bool = False,
 ) -> bool:
     """§17.710a — append a raw turn to the append-only ``assist_turns``
     transcript, UNCONDITIONALLY and BEFORE any intent classification.
@@ -69,7 +144,13 @@ async def ingest_turn(
     Stage B can derive ``session_memory`` from the transcript. Gated on the
     master + capture valves; commits its own insert so a later rollback in the
     caller can't lose the turn; fail-soft (never disturbs the caller). Returns
-    True iff a row was written."""
+    True iff a row was written.
+
+    §17.2202 — ``turn_message=True`` marks THE turn loop's capture of the
+    operator's message; a later operator submit/note of the same text on the
+    same DB session updates that row instead of inserting (see
+    ``_TURN_CAPTURE_KEY``). Every other capture (a standalone /submit from the
+    CLI/API, a note posted on its own) inserts as before."""
     from app.config import settings
 
     if not (settings.assist_unified_memory_enabled and settings.assist_umem_capture):
@@ -83,7 +164,14 @@ async def ingest_turn(
                                        session_id=session_id, node_key=node_key)
     if not (content or "").strip() and kind != "skip":
         return False
+    _operator = (role or "").strip().lower() == "operator"
     try:
+        if _operator and kind in MERGEABLE_CAPTURE_KINDS and await _merge_into_turn_message(
+                session_id=session_id, kind=kind, content=content, node_key=node_key,
+                evidence_kind=evidence_kind, db=db):
+            # The message capture already scheduled the derive (§17.812) — the
+            # same words are not derived twice.
+            return True
         # INSERT…SELECT pulls the session's job_id and no-ops if the session is
         # unknown (no matching row → nothing inserted).
         res = await db.execute(
@@ -92,15 +180,24 @@ async def ingest_turn(
                     (session_id, job_id, node_key, role, kind, content, evidence_kind)
                 SELECT :sid, s.job_id, :nk, :role, :kind, :content, :ek
                   FROM assist_sessions s WHERE s.id = :sid
-            """),
+            """ + (" RETURNING id" if turn_message else "")),
             {"sid": session_id, "nk": node_key, "role": role, "kind": kind,
              "content": content or "", "ek": evidence_kind},
         )
+        _new_id = res.scalar() if turn_message else None
+        if turn_message:
+            # §17.2202 — this turn's message row (a runner re-entry replaces it).
+            clear_turn_capture(db)
+            info = getattr(db, "info", None)
+            if _new_id is not None and _operator and kind == "message" and isinstance(info, dict):
+                info[_TURN_CAPTURE_KEY] = {"sid": str(session_id), "id": int(_new_id),
+                                           "content": content or ""}
         # §17.720 — a captured turn IS session activity. Without this bump an
         # actively-chatting session kept its pre-§17.710a last_activity_at, so
         # it ranked as idle (reaper staleness, reconnect recency) while the
         # operator was mid-conversation in it.
-        if getattr(res, "rowcount", 0):
+        _wrote = (_new_id is not None) if turn_message else bool(getattr(res, "rowcount", 0))
+        if _wrote:
             await db.execute(
                 text("""
                     UPDATE assist_sessions
@@ -110,7 +207,7 @@ async def ingest_turn(
                 {"sid": session_id},
             )
         await db.commit()
-        recorded = bool(getattr(res, "rowcount", 0))
+        recorded = _wrote
         # §17.812 (audit gap 1) — derive parity: the per-turn derive (§17.715)
         # fired only from POST /turn, so slash/CLI/SDK submits, notes and fixes
         # were captured but their durable plan-relevant memory never derived.
@@ -233,8 +330,9 @@ async def history_from_turns(
         if not content:
             continue
         role = "assistant" if (r.get("role") or "") == "assistant" else "user"
-        # The same paste often lands twice (a 'message' row + a 'submit' row) —
-        # collapse consecutive duplicates so the rebuilt history reads clean.
+        # The same paste often landed twice (a 'message' row + a 'submit' row;
+        # one row since §17.2202, older rows keep the pair) — collapse
+        # consecutive duplicates so the rebuilt history reads clean.
         if out and out[-1]["role"] == role and out[-1]["content"] == content:
             continue
         out.append({"role": role, "content": content})
@@ -321,7 +419,11 @@ def collapse_double_records(rows: list[dict]) -> list[dict]:
     record stays in the table (the recap renderer already collapses it the
     same way). Keep the FIRST row's id/time (it is what the SPA's optimistic
     copy retires against) and the LATER row's kind/evidence_kind (the badge
-    says what the paste became)."""
+    says what the paste became).
+
+    §17.2202 — a turn now RE-LABELS its message row instead of writing the
+    copy (one row per input, the same shape this returns), so this only
+    folds the rows written before that."""
     out: list[dict] = []
     for r in rows:
         prev = out[-1] if out else None
@@ -341,6 +443,43 @@ def collapse_double_records(rows: list[dict]) -> list[dict]:
             continue
         out.append(r)
     return out
+
+
+async def recent_operator_words(*, session_id: str, node_key: str, limit: int, db) -> list[str]:
+    """§17.2202 — the operator's own words on ``node_key``, NEWEST first, one
+    entry per input. Since one input is one row, a message the turn routed to
+    /submit or /note is stored under that kind — a ``kind = 'message'`` read
+    would lose it — so this reads every kind that carries what the operator
+    said and collapses pre-§17.2202 double records (message + the same text as
+    submit/note) the way the transcript does. Two deliberate sends of the same
+    text stay two entries (the repeat detector needs them)."""
+    rows = (await db.execute(
+        text("""
+            SELECT role, kind, content FROM assist_turns
+             WHERE session_id = :sid AND node_key = :nk AND role = 'operator'
+               AND kind = ANY(:kinds)
+             ORDER BY id DESC LIMIT :lim
+        """),
+        {"sid": session_id, "nk": node_key, "kinds": list(OPERATOR_WORDS_KINDS),
+         "lim": int(limit) * 2},   # room for legacy pairs, collapsed below
+    )).mappings().all()
+    oldest_first = collapse_double_records([dict(r) for r in reversed(rows)])
+    return [r.get("content") or "" for r in reversed(oldest_first)][:int(limit)]
+
+
+async def operator_inputs_since(*, session_id: str, since, db) -> int:
+    """§17.2202 — how many operator inputs the session has had since ``since``:
+    one per row, with pre-§17.2202 double records (a message + the same text
+    as submit/skip/note) counted once — the rule the transcript view applies."""
+    rows = (await db.execute(
+        text("""
+            SELECT role, kind, content FROM assist_turns
+             WHERE session_id = :sid AND role = 'operator' AND created_at > :since
+             ORDER BY created_at, id
+        """),
+        {"sid": session_id, "since": since},
+    )).mappings().all()
+    return len(collapse_double_records([dict(r) for r in rows]))
 
 
 def _render_node_transcript(turns: list[dict], *, max_chars: int = 12000) -> str:

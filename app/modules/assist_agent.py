@@ -2167,14 +2167,13 @@ async def reopen_denied_step(*, session_id: str, message: str, db) -> dict | Non
                 session_id, row["node_key"], float(row["age_s"] or 0))
             return None
         nk = row["node_key"]
-        turns_since = (await db.execute(
-            text("""
-                SELECT COUNT(*) FROM assist_turns
-                 WHERE session_id = :sid AND role = 'operator'
-                   AND kind <> 'submit' AND created_at > :since
-            """),
-            {"sid": session_id, "since": row["committed_at"]},
-        )).scalar() or 0
+        # §17.2202 — one per operator INPUT. `kind <> 'submit'` dropped the
+        # second copy of a message the turn submitted; one input is one row
+        # now (a submitted message IS the `submit` row), so that filter would
+        # drop the input itself.
+        from app.modules.assist_turns import operator_inputs_since
+        turns_since = await operator_inputs_since(
+            session_id=session_id, since=row["committed_at"], db=db)
         # This turn's own message is already captured, so it counts itself.
         if int(turns_since) > settings.assist_denial_reopen_max_turns:
             logger.info(
@@ -3297,6 +3296,9 @@ async def _apply_goal_ledger(verdict: dict, *, ledger: Optional[dict], evidence:
         await _write_goal_ledger(session_id=session_id, node_key=node_key, ledger=new)
     out = dict(verdict)
     out["goal_ledger"] = new
+    # §17.2200 — what THIS paste added, so the turn loop can answer an incomplete verdict that made progress
+    # from the ledger instead of running a full fix pass.
+    out["goals_proven_now"] = _gl.newly_proven(ledger, stats["proven_now"])
     if stats["all_proven"] and out.get("outcome") in ("incomplete", "unclear"):
         out["outcome"] = "succeeded"
         out["grounded_by"] = "goal_ledger"

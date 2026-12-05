@@ -737,12 +737,24 @@ _TEXT_FILL_FIELDS = ("evidence", "error_text", "query", "note_text")
 # shell-evidence gate above it. Maps to `status` — orient, never close a step
 # (advance would commit work the operator hasn't reported).
 _WHATS_NEXT_RE = re.compile(
-    r"^\s*(?:(?:so|ok(?:ay)?)[,!\s]+)*"
-    r"(?:what(?:'?s)?\s+(?:is\s+)?next"
-    r"|what\s+(?:do|should)\s+(?:i|we)\s+do(?:\s+(?:now|next))?"
-    r"|what\s+now|now\s+what"
-    r"|where\s+(?:are\s+we|am\s+i)(?:\s+at)?"
+    # §17.2200 — the rule: the WHOLE message is an orientation ask. Leading fillers that carry no result
+    # ("ok", "so", "alright", "and", "hmm") and trailing courtesy/punctuation ("now", "please", "??") are
+    # allowed; any other content fails the anchor and goes to the decision as before — a result ("i am
+    # connected via SSH! whats next?", "done, what's next" — those report the step, so they must reach
+    # submit), a specific question ("what's next after the reboot, do I run X?"). Widened to the spellings
+    # a phone keyboard produces (whats/wats/wht/whta/waht, nxt), "what's the next step", "what comes
+    # next", "where to now", "and now?".
+    r"^\s*(?:(?:so|ok(?:ay)?|k|alright|all\s+right|and|then|hm+)[,!.\s]+)*"
+    r"(?:(?:wh?at|wht|whta|waht)(?:'?s|\s+is)?\s+(?:the\s+)?(?:next|nxt)(?:\s+(?:step|one|thing|move))?"
+    r"|(?:wh?at|wht|whta|waht)(?:'?s|\s+is)?\s+up\s+next"
+    r"|(?:wh?at|wht|whta|waht)\s+comes\s+next"
+    r"|(?:wh?at|wht|whta|waht)\s+(?:do|should|shall|can)\s+(?:i|we)\s+do(?:\s+(?:now|next))?"
+    r"|(?:wh?at|wht|whta|waht)\s+now|now\s+what"
+    r"|where\s+(?:are\s+we|am\s+i|were\s+we)(?:\s+at)?"
+    r"|where\s+(?:to|do\s+(?:i|we)\s+go)\s+(?:now|next|from\s+here)"
+    r"|(?:and\s+)?now\s*\?"
     r"|next\s+steps?)"
+    r"(?:\s+(?:now|then|please|pls|plz))?"
     r"\s*[?!.\s]*$",
     re.IGNORECASE,
 )
@@ -831,6 +843,20 @@ def is_bare_add_step_request(message: str) -> bool:
     return len(rest) < 4
 
 
+# §17.2200 — the reply the engine itself offers when a step's fixes go round in circles. Anchored: the whole
+# message is the request ("different approach", "ok, try a different approach please"); a sentence that
+# merely contains the words is the decision's to read.
+_DIFFERENT_APPROACH_RE = re.compile(
+    r"^\s*(?:(?:ok(?:ay)?|yes|yeah|yep|sure|please|let'?s)[,!.\s]+)*(?:(?:try|use|take|give\s+me)\s+)?"
+    r"(?:a\s+)?(?:different|another|new)\s+(?:approach|route|method|way)(?:\s+please)?\s*[.!]*\s*$",
+    re.IGNORECASE,
+)
+
+
+def looks_like_different_approach(message: str) -> bool:
+    return bool(_DIFFERENT_APPROACH_RE.match(normalize_punct(message or "")))
+
+
 def _override(action: str, message: str, signals: dict) -> tuple[str, str | None, dict]:
     """Return (new_action, reason|None, patch). Precedence mirrors the pipeline
     cascade: shell-result (fix > submit) → pivot → help/how-to. A `None` reason
@@ -863,6 +889,11 @@ def _override(action: str, message: str, signals: dict) -> tuple[str, str | None
     from app.modules.assist_park import is_park_request
     if is_park_request(msg):
         return "skip", "park_request", {"park": True}
+    # 1b″. §17.2200 — "different approach" is the engine's own offered reply (the integrity banner, the
+    #      stalled-step footer, the going-round-in-circles choice). It asks for another fix by another
+    #      route, whatever the model said.
+    if looks_like_different_approach(msg):
+        return "fix", "different_approach", {"error_text": msg.strip()}
     if action in ("question", "ask", "note", "status", "advance", "fix") and (
         looks_like_add_step_request(msg)
         or (signals.get("last_assistant_proposed_step") and looks_like_add_step_reply(msg))
@@ -967,6 +998,36 @@ def apply_deterministic_overrides(decision: dict, message: str) -> dict:
     out["override"] = reason
     out["rationale"] = f"[deterministic:{reason}] " + (out.get("rationale") or "")
     return _normalize_add_step_impact(out)
+
+
+def deterministic_route(message: str, signals: dict, actions) -> str | None:
+    """§17.2200 — the route `apply_deterministic_overrides` would produce WHATEVER the model decided, or None.
+
+    The overrides used to run only AFTER `decide_turn`'s model call (p50 2.4 s, p90 11.8 s), although some of
+    them make the model's answer irrelevant: a shell paste carrying an error ends in `fix` from every model
+    action, "park this" in skip+park, a pure "what's next" in `status`. Rather than keep a second list of
+    those shapes (which would drift from `_override`), this asks `_override` itself: the outcome is fixed by
+    construction exactly when every action in the model's vocabulary (`actions`) lands on the same route
+    with the same reason and patch. Gates that defer to some model actions (add-step leaves a model's
+    `submit` alone; a completion claim leaves `fix` alone) are therefore never pre-routed — the model still
+    gets its vote there.
+
+    Returns the route; the caller builds the decision through `apply_deterministic_overrides` so the two
+    paths share one code path (see `assist_decide.decide_turn`)."""
+    msg = message or ""
+    sig = signals or {}
+    routes: set[str] = set()
+    stamps: set[tuple] = set()
+    for a in actions:
+        new_action, reason, patch = _override(a, msg, sig)
+        routes.add(new_action)
+        if reason is not None:
+            stamps.add((reason, tuple(sorted((k, str(v)) for k, v in patch.items()))))
+        if len(routes) > 1 or len(stamps) > 1:
+            return None
+    if len(routes) != 1 or len(stamps) != 1:
+        return None   # no gate fired at all (stamps empty): the model decides
+    return next(iter(routes))
 
 
 def _normalize_add_step_impact(decision: dict) -> dict:
@@ -1310,3 +1371,44 @@ def claims_completion_in_prose(msg: str) -> bool:
     if not prose:
         return False
     return looks_like_completion_claim(prose)
+
+
+# ── §17.2200 — when the "reply `confirm`" offer is worth its line ─────────────
+# Measured on the live corpus (session 613dd1df): the offer was on 156 of 788 assistant turns (20%), 45 of
+# them byte-identical, and it was taken ONCE in 144 offers. It was staged on EVERY blocked submit that was
+# not the engine's own look-up, so an operator mid-work, who had claimed nothing, read "If it IS done, reply
+# confirm" under almost every verdict. It is a question; it is asked when there is something to ask:
+#
+#   * the operator SAID the step is done (in their own words, evidence or not) — the question is theirs; or
+#   * the verifier has now said "incomplete" twice running on this step — the second time is when "maybe
+#     it is done and I cannot see it" becomes a real possibility — and only once per step.
+#
+# Otherwise the blocked-submit reply closes with what is still missing (the goal ledger's "Still to show"),
+# which tells the operator what the engine needs rather than asking them to overrule it.
+
+#: one verdict entry on a step's friction trail (assist_notes.record_friction, written by the submit endpoint)
+_VERDICT_ENTRY_RE = re.compile(
+    r"^\d{4}-\d\d-\d\d \d\d:\d\d (?:"
+    r"verify-blocked \((?P<blocked>\w+)\)"
+    r"|recipe-verify blocked \((?P<recipe>\w+)\)"
+    r"|verify said (?P<affirmed>\w+) but the operator explicitly affirmed"
+    r")", re.M)
+
+
+def trailing_incomplete_verdicts(friction_note: str) -> int:
+    """How many of the step's MOST RECENT verdicts, in a row, were 'incomplete'. Other friction entries
+    ("hit error: …", parks) are not verdicts and do not break the run; a 'failed' verdict or an affirmed
+    commit does."""
+    run = 0
+    for m in _VERDICT_ENTRY_RE.finditer(friction_note or ""):
+        outcome = m.group("blocked") or m.group("recipe")
+        run = run + 1 if outcome == "incomplete" else 0
+    return run
+
+
+def should_offer_completion_confirm(*, claimed: bool, incomplete_run: int, offered_on_step: bool) -> bool:
+    """§17.2200 — see above. ``incomplete_run`` counts THIS verdict (the endpoint records it before the turn
+    loop decides). A claim is always answered; the unprompted offer is made once per step."""
+    if claimed:
+        return True
+    return incomplete_run >= 2 and not offered_on_step

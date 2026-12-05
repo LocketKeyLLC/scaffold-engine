@@ -114,7 +114,11 @@ def _db(*, session=("job-1", "active"), committed=("T23", 60.0),
     results.append(_row(
         {"node_key": committed[0], "committed_at": "2026-08-31T23:13:18Z",
          "age_s": committed[1]} if committed else None))
-    results.append(_row(turns_since))
+    # §17.2202 — the operator inputs since the commit are read as rows (legacy double records collapsed)
+    _turns = _row(None)
+    _turns.mappings.return_value.all.return_value = [
+        {"role": "operator", "kind": "message", "content": f"turn {i}"} for i in range(turns_since)]
+    results.append(_turns)
     results.append(_row({"title": node[0], "output_text": node[1]} if node else None))
     # Any further calls are the UPDATEs.
     db.execute = AsyncMock(side_effect=results + [_row(None)] * 20)   # §17.2143 — lock, pre-images, downstream walk

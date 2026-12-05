@@ -6,6 +6,7 @@ import * as api from "./api.js";
 import * as router from "./router.js";
 import { el, mount, shortId, debounce } from "./util.js";
 import { PAGES } from "./nav.js";
+import { paletteActions } from "./palette_actions.js";
 
 // Every page is jumpable — derived from the shared nav model (this file used
 // to keep its own copy, which drifted to 10 of 18 views). PAGES lists the
@@ -101,10 +102,15 @@ export function mountCommandPalette() {
 
   function rebuild() {
     const q = curQuery.trim();
+    // §17.2199 — the open view's own actions (palette_actions.js) come first: on the walkthrough,
+    // Ctrl-K → "park" reaches ⏸ Park this step… without opening the ⋯ menu.
+    const actions = paletteActions().map((a) => ({ label: a.label, hint: a.hint || "this view", run: a.run, score: fuzzy(q, a.label) }))
+      .filter((c) => q === "" || c.score >= 0)
+      .sort((a, b) => b.score - a.score);
     const statics = navCommands().map((c) => ({ label: c.label, hint: "page", run: () => router.navigate(c.path), score: fuzzy(q, c.label) }))
       .filter((c) => q === "" || c.score >= 0)
       .sort((a, b) => b.score - a.score);
-    items = [...statics, ...jobItems];
+    items = [...actions, ...statics, ...jobItems];
     if (activeIdx >= items.length) activeIdx = Math.max(0, items.length - 1);
     renderList();
   }

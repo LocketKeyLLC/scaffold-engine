@@ -47,6 +47,7 @@ from app.utils.llm_retry import chat_until_nonempty
 from app.utils.tool_call_args import read_tool_args
 
 from app.utils.cost_tracking import tagged_calls, tagged_stream
+from app.utils.progress import ProgressFn, plural, progress_or_note  # §17.2201
 
 logger = logging.getLogger("scaffold.assist_guide")
 
@@ -412,6 +413,8 @@ from app.modules.assist_research_lib import (
     _EMPTY_MARKERS,
     _FAILURE_PREFIXES,
     _FLAG_UNKNOWNS_TOOL,
+    no_sources_note,  # §17.2203
+    start_research_report,  # §17.2203
 )
 from app.utils.savepoint import savepoint
 
@@ -2583,6 +2586,7 @@ async def generate_guidance(
     runner_ledger: Optional[list[dict]] = None,  # §17.1166 — already run this session
     session_id: Optional[str] = None,  # §17.1437 — the step's kept sources
     db=None,
+    progress: Optional[ProgressFn] = None,  # §17.2201 — parity with the stream guide
 ) -> dict:
     """Generate (do not persist) the human walkthrough for one step.
 
@@ -2594,6 +2598,7 @@ async def generate_guidance(
     role = settings.assist_guide_model_role
 
     sources: list[dict] = []
+    _research_rep = start_research_report() if research else None  # §17.2203
     if research:
         sources = await _research_prepass(
             task_text=ctx.base_prompt,
@@ -2612,6 +2617,7 @@ async def generate_guidance(
             # §17.912 — the guide path is the one that loses retrieval when the
             # query generator declines on a confident-sounding step.
             floor_when_empty=True,
+            progress=progress,  # §17.2201 — parity with the stream guide
         )
         await _add_blocker_research(
             sources, environment=environment, operator_notes=operator_notes,
@@ -2620,6 +2626,7 @@ async def generate_guidance(
         )
         # §17.1437 — parity with the stream guide.
         sources = await keep_and_recall(db, session_id=session_id, node_key=node_key, sources=sources)
+        progress_or_note(progress)(f"Writing the walkthrough from {plural(len(sources), 'source')}…")   # §17.2201
 
     system = _build_guide_system(ctx, verbosity, is_decision=is_decision)
     user = _build_guide_user_prompt(
@@ -2828,11 +2835,15 @@ async def generate_guidance(
     text_out = strip_operator_meta_preamble(text_out)  # §17.908
     text_out = promote_inline_commands(text_out)
     text_out += unavailable_tools_note(_tool_notes)  # §17.913
+    # §17.2203 — a walkthrough written with no source says so, in one line.
+    _no_src = no_sources_note(sources, _research_rep, what="walkthrough") if text_out else ""
+    text_out += _no_src
     status = "ready" if text_out else "failed"
     meta: dict[str, Any] = {
         "model": getattr(resp, "model", "") if resp else "",
         "tool": ctx.tool,
         "research_sources": [{"query": s["query"], "kind": s["kind"]} for s in sources],
+        "no_sources": bool(_no_src),  # §17.2203
         "refine_hint": refine_hint,
         "suggestion_enforced": suggestion_enforced,
         "status": status,
@@ -4080,6 +4091,37 @@ def guide_integrity_warning(text_out: str, user_prompt: str, failed_commands: st
             " and ".join(bits) + ". Reply \"different approach\" to force a method change.")
 
 
+def fix_rewrite_line(*, hits=(), novel=(), banned=(), reskind=(), shell=(), look=(),
+                     contra=(), redundant=()) -> str:
+    """§17.2201 — the status line a fix regeneration shows while it runs: WHY the
+    first draft is being rewritten, in the operator's words, naming the first
+    offending command or value. Same families, same order as the visible
+    warning a still-dirty regeneration carries (§17.2191)."""
+    bits: list[str] = []
+    if redundant:
+        _c = str((redundant[0] or {}).get("command") or "")[:60] if isinstance(redundant[0], dict) else ""
+        bits.append(f"it asked again for output already on file (`{_c}`)" if _c
+                    else "it asked again for output already on file")
+    if contra:
+        bits.append("it called a confirmed value fake")
+    if look:
+        bits.append("it changed the system before reading its current state")
+    if shell:
+        bits.append("a command in it would be split by the shell")
+    if reskind:
+        bits.append("it addressed the wrong resource type")
+    if hits:
+        bits.append(f"it repeated a command you already ran (`{str(hits[0])[:60]}`)")
+    if novel:
+        bits.append(f"it used a URL no source backs (`{str(novel[0])[:60]}`)")
+    if banned:
+        _v = str((banned[0] or {}).get("value") or "")[:40] if isinstance(banned[0], dict) else ""
+        bits.append(f"it used a value you ruled out (`{_v}`)" if _v else "it used a value you ruled out")
+    if not bits:
+        return "Rewriting the fix…"
+    return "Rewriting the fix: " + "; ".join(bits[:3]) + (" (and more)" if len(bits) > 3 else "") + "…"
+
+
 @tagged_calls("assist.fix.write")  # §17.2197
 async def generate_fix(
     *,
@@ -4103,6 +4145,7 @@ async def generate_fix(
     runner_ledger: Optional[list[dict]] = None,  # §17.1158 — what the local runner already ran this session
     session_id: Optional[str] = None,  # §17.1437 — the step's kept sources
     db=None,
+    progress: Optional[ProgressFn] = None,  # §17.2201 — None → the turn's status line
 ) -> dict:
     """Diagnose an operator-reported error on a step and produce corrected steps.
 
@@ -4110,8 +4153,13 @@ async def generate_fix(
     folded into the task text so unknown-detection surfaces error-specific
     lookups. Returns ``{"fix": str, "guidance_meta": dict, "status": str}``
     (``fix`` key so it can't be confused with persisted guidance). Fail-soft.
+
+    §17.2201 — every awaited stage (research, the draft, each regeneration with
+    its reason) reports one plain line through ``progress``: this function ran
+    ~27 s (p50) behind a single "Diagnosing the error…" status frame.
     """
     role = settings.assist_guide_model_role
+    say = progress_or_note(progress)
     # §17.873 — cap the pasted error like every other evidence site ([:6000]
     # house pattern) but keep the TAIL: shell errors live at the end of long
     # output. Live incident: a 9.9k-char paste interpolated UNTRUNCATED (twice
@@ -4135,6 +4183,7 @@ async def generate_fix(
     need = derive_need(error_text, title=ctx.title, step_recap=step_recap,
                        operator_notes=operator_notes)
     sources: list[dict] = []
+    _research_rep = start_research_report() if research else None  # §17.2203
     if research:
         max_q = settings.assist_guide_max_research_queries
         if escalated:
@@ -4180,6 +4229,7 @@ async def generate_fix(
             environment_block=render_research_grounding(
                 environment, operator_notes),  # §17.975 · §17.1018 hardware
             deep=True,  # §17.500 — troubleshooting wants real doc content, not snippets
+            progress=progress,  # §17.2201
         )
         # §17.882 — one DETERMINISTIC error-derived query, always. The
         # LLM query generator emitted the same generic query five fixes in a
@@ -4197,6 +4247,7 @@ async def generate_fix(
             elif eq and eq not in {s.get("query") for s in sources}:
                 logger.info("assist_fix_need_query node_key=%s kind=%s q=%r",
                             node_key, need.kind, eq[:120])
+                say(f"Researching the error itself: “{eq[:70]}”…")   # §17.2201
                 sources.extend(await _confirm_query(
                     eq, node_key=node_key, domain=domain, deep=True,
                     operator_text=error_text,  # §17.1049 — a page quoting the paste is an echo
@@ -4469,11 +4520,16 @@ async def generate_fix(
             draws=3, label="assist_fix", think_off_rescue=True,  # §17.876
         )
 
+    say(f"Drafting the fix from {plural(len(sources), 'source')}…" if sources
+        else "Drafting the fix from the step and your output (no sources found)…" if research
+        else "Drafting the fix from the step and your output…")   # §17.2201
     resp = await _draw_fix([
         {"role": "system", "content": fix_system},
         {"role": "user", "content": user},
     ])
     text_out = (resp.text or "").strip() if (resp and resp.success) else ""
+    if text_out:
+        say("Checking the draft against what you already ran and what its sources say…")   # §17.2201
 
     # §17.882/883 — CODE-ENFORCED integrity gate, two deterministic checks:
     #   repeats    — already-failed commands/URLs, exactly OR as version-guess
@@ -4598,6 +4654,9 @@ async def generate_fix(
                 len(shell_hits), len(look_hits), len(contra_hits),
                 len(redundant_hits),
             )
+            say(fix_rewrite_line(hits=hits, novel=novel, banned=banned_hits, reskind=reskind_hits,
+                                 shell=shell_hits, look=look_hits, contra=contra_hits,
+                                 redundant=redundant_hits))   # §17.2201
             directive = ["\n\n---\nREGENERATION NOTICE:"]
             if _verified:  # §17.967
                 directive.append(
@@ -4835,6 +4894,8 @@ async def generate_fix(
         if _writes:
             logger.warning("assist_check_step_fix_writes node_key=%s n=%d first=%r (regenerating)",
                            node_key, len(_writes), _writes[0][:80])
+            say(f"Rewriting the fix: this step only checks, and the draft changed the system "
+                f"(`{_writes[0][:60]}`)…")   # §17.2201
             _r = await _draw_fix([
                 {"role": "system", "content": fix_system},
                 {"role": "user", "content": user + "\n\n---\nREGENERATION NOTICE:\n" + _chk.REGEN_DIRECTIVE.format(
@@ -4886,6 +4947,7 @@ async def generate_fix(
             confirmed=_ledger_text(environment, operator_notes),  # §17.1034
             topology=_topology_of(environment),  # §17.1083b
             prerequisite_env=environment,  # §17.1091
+            progress=progress,  # §17.2201 — the grounding re-draft says why
         )
         _sourced_meta_fix = list(_vreport_fix.get("sourced_now") or [])
     # §17.897 — every command the operator is handed must be copy-pasteable,
@@ -4929,11 +4991,15 @@ async def generate_fix(
             "there, say \"different approach\" and I will work the goal from "
             "another angle instead of continuing this thread."
         )
+    # §17.2203 — a fix written with no source says so, in one line.
+    _no_src = no_sources_note(sources, _research_rep, what="fix") if text_out else ""
+    text_out += _no_src
     status = "ready" if text_out else "failed"
     meta: dict[str, Any] = {
         "model": getattr(resp, "model", "") if resp else "",
         "tool": ctx.tool,
         "research_sources": [{"query": s["query"], "kind": s["kind"]} for s in sources],
+        "no_sources": bool(_no_src),  # §17.2203
         "status": status,
         "generated_at": _utcnow_iso(),
         # §17.492 — destructive-command safety gate (fixes can carry rm/dd too).
@@ -5615,6 +5681,7 @@ async def generate_guidance_stream(
     flagged: Optional[set] = None,  # §17.1029
     runner_ledger: Optional[list[dict]] = None,  # §17.1166 — already run this session
     db,
+    progress: Optional[ProgressFn] = None,  # §17.2201 — None → the turn's status line
 ):
     """Stream a walkthrough as it generates. Yields event dicts:
 
@@ -5670,6 +5737,7 @@ async def generate_guidance_stream(
 
     # (b) research pre-pass (awaited, non-streamed).
     sources: list[dict] = []
+    _research_rep = start_research_report() if research else None  # §17.2203
     if research:
         sources = await _research_prepass(
             task_text=ctx.base_prompt, tool=ctx.tool, role=role,
@@ -5690,6 +5758,10 @@ async def generate_guidance_stream(
             # nothing recorded that it had happened. Third instance of this same
             # stream-vs-non-stream divergence after §17.854 and §17.975.
             floor_when_empty=True,
+            # §17.2201 — the walkthrough's longest silence (9 gaps > 15 s after
+            # "The saved walkthrough… from before", mean 44 s, on 613dd1df)
+            # was this awaited pass; it now reports each search.
+            progress=progress,
         )
         # §17.1012 — the blocker query the non-stream path had and this one did
         # not. Fourth instance of the same divergence (§17.854/975/976).
@@ -5700,6 +5772,7 @@ async def generate_guidance_stream(
         )
         # §17.1437 — what this step's research found on an earlier pass rides along.
         sources = await keep_and_recall(db, session_id=session_id, node_key=node_key, sources=sources)
+        progress_or_note(progress)(f"Writing the walkthrough from {plural(len(sources), 'source')}…")   # §17.2201
 
     # §17.1166 — a walkthrough must not ask for what the runner already ran.
     # Fetched HERE (this path has db + session_id) so every caller of the
@@ -5875,11 +5948,20 @@ async def generate_guidance_stream(
             logger.info("assist_stream_repairs node_key=%s applied=%d",
                         node_key, len(_stream_notes))
 
+    # §17.2203 — a walkthrough written with no source says so, in one line,
+    # streamed to the screen and kept in the stored copy (past tense: it stays
+    # true for a cached replay, and a regenerated guide writes its own).
+    _no_src = (no_sources_note(sources, _research_rep, what="walkthrough")
+               if (text_out and not stream_broken) else "")
+    if _no_src:
+        text_out += _no_src
+        yield {"type": "delta", "text": _no_src}
     status = "ready" if (text_out and not stream_broken) else "failed"  # §17.887(#7)
     meta: dict[str, Any] = {
         "model": model_used,
         "tool": ctx.tool,
         "research_sources": [{"query": s["query"], "kind": s["kind"]} for s in sources],
+        "no_sources": bool(_no_src),  # §17.2203
         "refine_hint": refine_hint,
         "suggestion_enforced": suggestion_enforced,
         "status": status,

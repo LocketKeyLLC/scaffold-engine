@@ -268,6 +268,23 @@ async def decide_turn(
     is_decision = kind == "decision"
     signals = _compute_signals(message, history)
 
+    # §17.2200 — a turn whose route the deterministic overrides fix WHATEVER the model says (a shell paste
+    # with an error → fix, "park this", a pure "what's next") skips the model call and the memory assembly
+    # it needs. Built through the same `apply_deterministic_overrides` the post-call path uses, from the
+    # same base the model-failure fallback uses, so the decision is the one the post-call override would
+    # have produced (pinned over every model action by tests/test_assist_turn_decisions_17_2200.py).
+    # plan_impact is 'none': an error paste, a park and an orientation ask are not plan changes.
+    if settings.assist_decide_deterministic_overrides:
+        _pre = assist_policy.deterministic_route(message, signals, DECIDE_ACTIONS)
+        if _pre:
+            d = assist_policy.apply_deterministic_overrides(
+                {**_fallback_decision("pre_model"), "node_key": nk, "title": ctx.title,
+                 "is_decision": is_decision, "signals": signals, "unavailable": False}, message)
+            d["pre_model"] = True
+            logger.info("decide_turn_pre_model session=%s action=%s reason=%s",
+                        session_id, d["action"], d.get("override"))
+            return d
+
     # The full "sees everything" bundle — the §17.751 one funnel.
     try:
         mem = await assist_agent.assemble_generation_memory(

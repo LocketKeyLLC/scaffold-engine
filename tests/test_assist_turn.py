@@ -492,11 +492,11 @@ async def test_incomplete_submit_continues_into_fix():
     answers = [d for n, d in ev if n == "assist_answer"]
     # §17.884 — the continuation fix is still emitted, seeded with the evidence.
     assert any("curl -L" in a["text"] for a in answers)
-    # §17.951 — and the completion OFFER now LEADS it. Ordering is the point:
-    # the operator reads the top of the reply, so "if it IS done, reply
-    # `confirm`" has to arrive before the fix, not under it.
-    assert "reply `confirm`" in answers[0]["text"]
-    assert "curl -L" in answers[1]["text"]
+    # §17.2200 — the operator claimed nothing and this is the step's first incomplete verdict, so no
+    # "reply `confirm`" offer (it led every blocked submit; taken once in 144). The offer's own ordering and
+    # persistence are pinned in test_assist_completion_confirm.py on a claimed submit.
+    assert not any("reply `confirm`" in a["text"] for a in answers)
+    assert "curl -L" in answers[0]["text"]
     assert "not complete" in captured_error["error"]
     assert "Radarr not installed" in captured_error["error"]
     assert ev[-1][1]["handled"] == "submit"
@@ -613,7 +613,7 @@ async def test_driver_installs_the_sink_and_notes_land_on_the_run_row(monkeypatc
     frames through a DETACHED session, and drains those tasks before
     finalizing the row."""
     appended = []
-    async def fake_note(run_id, text_value):
+    async def fake_note(run_id, text_value, *, t=None):   # §17.2201 — notes carry their stamp
         appended.append((run_id, text_value))
     monkeypatch.setattr(assist_turn, "_append_note_detached", fake_note)
     async def fake_run_turn(**kw):

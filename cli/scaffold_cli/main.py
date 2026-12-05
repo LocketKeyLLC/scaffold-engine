@@ -2602,6 +2602,10 @@ ASSIST_EPILOG = """
 \b
 Examples:
   scaffold assist start <job_id>                            open a session
+  scaffold assist say <sid> "how do I open the router page?"  talk to the engine
+  scaffold assist say <sid> "park this"                     typed commands too:
+  scaffold assist say <sid> "unpark T37"                      park/unpark a step,
+  scaffold assist say <sid> "add a step to back up configs"   add a step, a paste…
   scaffold assist next <session_id>                         claim next step
   scaffold assist submit <sid> <node> --output "ran ok"     record evidence
   scaffold assist submit <sid> <node> --file diff.patch     evidence from file
@@ -2614,6 +2618,12 @@ Examples:
   scaffold assist friction add <sid> <node> "took 3 tries"  log a note
   scaffold assist friction list <sid>                       show all notes
   scaffold assist status <sid>                              session + step rollup
+
+`say` is the same conversational turn the web UI's message box sends: the
+engine decides what your words mean (a question, a result to verify, a
+correction, a typed command) and the command prints its progress lines and
+reply until the turn ends. Paste command output with `--file out.txt` or
+`--file -` (stdin).
 
 The OWUI ``/assist`` chat surface is stateless — paste the session_id in every
 subcommand. CLI mirrors that contract for parity.
@@ -2697,6 +2707,108 @@ def assist_status(ctx: click.Context, session_id: str, as_json: bool) -> None:
     counts = data.get("step_counts") or {}
     if counts:
         click.echo(f"  steps:  {counts}")
+
+
+def _follow_assist_turn(api_url: str, api_key: str | None, session_id: str, body: dict) -> int:
+    """§17.2202 — POST /assist/{sid}/message (the turn the web UI sends) and
+    print its frames until the turn ends, the way the OWUI pipeline renders
+    them (assist_server_turn): status lines once each, answers verbatim, the
+    streamed walkthrough under a heading, a step outcome as one line. Returns
+    the exit code: 0 when the turn finished, 1 on an error or a cut stream."""
+    import asyncio
+    from scaffold_client import AsyncClient, ConflictError
+
+    async def _run() -> int:
+        last_status = ""
+        guide_open = False
+        async with AsyncClient(api_url, api_key=api_key, timeout=3600.0) as c:
+            try:
+                async for evt in c._stream("POST", f"/assist/{session_id}/message", json=body):
+                    name = evt.get("event") or ""
+                    data = evt.get("data")
+                    data = data if isinstance(data, dict) else {}
+                    if name == "assist_guide_delta":
+                        if not guide_open:
+                            click.secho("\n## How to do this step\n", bold=True)
+                            guide_open = True
+                        click.echo(data.get("text", ""), nl=False)
+                    elif name == "assist_guide_replace":
+                        click.secho(f"\n--- {data.get('reason') or 'Rewritten.'} "
+                                    "Ignore the draft above — this is the walkthrough:\n", fg="yellow")
+                        click.echo(data.get("text", ""))
+                    elif name == "assist_guide_done":
+                        if guide_open:
+                            click.echo("")
+                        guide_open = False
+                    elif name == "assist_turn_status":
+                        txt = (data.get("text") or "").strip()
+                        if txt and txt != last_status:
+                            last_status = txt
+                            click.secho(f"· {txt}", dim=True)
+                    elif name == "assist_answer":
+                        txt = (data.get("text") or "").rstrip()
+                        if txt:
+                            click.echo(f"\n{txt}\n")
+                    elif name == "assist_step_outcome":
+                        st, nk = data.get("status") or "", data.get("node_key") or ""
+                        if st == "committed":
+                            click.secho(f"✓ Step {nk} committed.", fg="green")
+                        elif st == "skipped":
+                            click.secho(f"⏩ Step {nk} skipped.", fg="yellow")
+                        elif data.get("verify_reason"):
+                            click.secho(f"⚠ Not committed — {data['verify_reason']}", fg="yellow")
+                    elif name == "assist_replan_proposal":
+                        click.secho("A plan-change proposal is waiting — open this session in the "
+                                    "web UI to apply or dismiss it.", fg="cyan")
+                    elif name == "assist_turn_pulse":
+                        click.secho(f"· …still working ({data.get('running_s', 0)}s)", dim=True)
+                    elif name == "error":
+                        click.secho(f"error: {data.get('detail') or 'the turn failed'}", fg="red", err=True)
+                        return 1
+                    elif name == "assist_turn_done":
+                        return 0
+            except ConflictError as exc:
+                # §17.2145 — another turn (a different message) is still running on this session.
+                click.secho(f"{exc}\nWait for it to finish (`scaffold assist status {session_id}`), "
+                            "then send yours again.", fg="red", err=True)
+                return 1
+        click.secho("the stream ended before the turn finished — it may still complete on the "
+                    "server; check the transcript in the web UI.", fg="yellow", err=True)
+        return 1
+
+    try:
+        return asyncio.run(_run())
+    except KeyboardInterrupt:
+        click.secho("\nstopped following — the turn keeps running on the server.", fg="yellow")
+        return 130
+    except Exception as exc:
+        click.secho(f"stream error: {exc}", fg="red", err=True)
+        return 1
+
+
+@assist.command("say", help="Send a conversational turn (a question, a paste, a typed "
+                            "command such as 'park this', 'unpark T37' or 'add a step "
+                            "to …') and print the engine's reply.")
+@click.argument("session_id")
+@click.argument("text", nargs=-1)
+@click.option("--file", default=None,
+              help="Read the message from a file (use '-' for stdin) — for pasted output.")
+@click.option("--node", "node_key", default=None,
+              help="The step this is about (default: the session's current step).")
+@click.pass_context
+def assist_say(ctx: click.Context, session_id: str, text: tuple[str, ...],
+               file: str | None, node_key: str | None) -> None:
+    cfg = ctx.obj["cfg"]
+    message = _read_evidence(" ".join(text) if text else None, file).strip()
+    if not message:
+        raise click.UsageError('say what you want to tell the engine, e.g. '
+                               f'scaffold assist say {session_id} "what is next?"')
+    body: dict = {"message": message, "command": "message", "history": []}
+    if node_key:
+        body["node_key"] = node_key
+    code = _follow_assist_turn(cfg.api_url, cfg.api_key, session_id, body)
+    if code:
+        sys.exit(code)
 
 
 @assist.command("next", help="Claim the next pending step + assembled prompt.")
