@@ -811,6 +811,14 @@ app = FastAPI(
     # function names, tags, response_models all preserved verbatim.
     version="1.7.0",
     lifespan=lifespan,
+    # §17.2129 — FastAPI serves /docs, /redoc and /openapi.json as plain
+    # Starlette routes, OUTSIDE the app-level require_api_key dependency, so
+    # the whole API map was readable without a key. The browser UIs cannot
+    # send X-API-Key, so they are off; the schema itself is served below as an
+    # ordinary (gated) route. app.openapi() is unaffected (snapshot, tests).
+    docs_url=None,
+    redoc_url=None,
+    openapi_url=None,
 )
 
 
@@ -855,6 +863,13 @@ def _openapi_with_path_id_formats() -> dict:
 
 
 app.openapi = _openapi_with_path_id_formats  # type: ignore[method-assign]
+
+
+@app.get("/openapi.json", include_in_schema=False)
+async def openapi_schema_endpoint() -> dict:
+    """§17.2129 — the API schema, behind the app-level key check like every
+    other API route (FastAPI's built-in /openapi.json bypassed it)."""
+    return app.openapi()
 
 # Middleware executes in reverse registration order: incoming request
 # flows RequestId (outermost) -> Performance -> ErrorLogging (innermost) ->

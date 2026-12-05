@@ -65,10 +65,8 @@ _REDACT_KV = re.compile(
 def _redact_secrets(text_in: str) -> str:
     """Scrub common credential-shaped patterns from a string.
 
-    Applied to wire 500 responses and to log lines. The DB record keeps
-    the raw exception text — error_logs is operator-gated via
-    /observability/errors, so the raw signal stays available for
-    debugging while the broader-surface wire echo gets redacted.
+    Applied to wire 500 responses, to log lines and (§17.2121) to the
+    error_logs row via ``_redact_for_row``.
     """
     if not text_in:
         return text_in
@@ -76,6 +74,26 @@ def _redact_secrets(text_in: str) -> str:
     out = _REDACT_BEARER.sub("[REDACTED]", out)
     out = _REDACT_URL_CREDS.sub("://[REDACTED]@", out)
     out = _REDACT_KV.sub(lambda m: m.group(1) + "[REDACTED]", out)
+    return out
+
+
+def _redact_for_row(text_in: str) -> str:
+    """§17.2121 — what the error_logs row stores.
+
+    The row used to keep the raw message + traceback on the premise that
+    /observability/errors was admin-only; it was not (any scoped key read it),
+    and a row outlives the request. Now the row gets this middleware's
+    patterns AND the engine's capture-funnel redaction
+    (``app.modules.redaction.redact_secrets``). Fail-soft: a redactor fault
+    falls back to the local patterns, never to the raw text."""
+    out = _redact_secrets(text_in)
+    if not out:
+        return out
+    try:
+        from app.modules.redaction import redact_secrets as _engine_redact
+        out, _kinds = _engine_redact(out)
+    except Exception:  # the local patterns already ran
+        pass
     return out
 
 
@@ -149,9 +167,8 @@ class ErrorLoggingMiddleware(BaseHTTPMiddleware):
             )
 
             # Persist to error_logs (fire-and-forget, don't let logging fail
-            # the response). DB record keeps the raw message + raw traceback —
-            # /observability/errors is auth-gated, so operator debugging
-            # retains full fidelity while wire + journald see redacted form.
+            # the response). §17.2121 — the row is redacted too: it outlives
+            # the request and was readable by any key.
             try:
                 async with asyncio.timeout(row_budget):
                     async with async_session() as session:
@@ -164,8 +181,8 @@ class ErrorLoggingMiddleware(BaseHTTPMiddleware):
                             """),
                             {
                                 "error_type": error_type,
-                                "error_message": error_msg_raw,
-                                "stack_trace": tb,
+                                "error_message": _redact_for_row(error_msg_raw),
+                                "stack_trace": _redact_for_row(tb),
                             },
                         )
                         await session.commit()

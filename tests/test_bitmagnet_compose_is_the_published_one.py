@@ -97,11 +97,11 @@ def _egress_env(tmp_path, ct_ip, in_ip):
 def test_the_egress_check_both_ways(tmp_path):
     s = subprocess.run(["bash", "-c", "eval \"set -- ${0#*sh -c }\"; printf '%s' \"$1\"",
                         bc.start_block(T13, ["bash /tmp/in_ct_109.sh start"])[0][9]], capture_output=True, text=True).stdout
-    same = subprocess.run(["sh", "-c", s], capture_output=True, text=True, env=_egress_env(tmp_path, "146.70.226.122", "146.70.226.122"))
+    same = subprocess.run(["sh", "-c", s], capture_output=True, text=True, env=_egress_env(tmp_path, "203.0.113.10", "203.0.113.10"))
     assert same.returncode == 0 and "THROUGH THE TUNNEL" in same.stdout
-    leak = subprocess.run(["sh", "-c", s], capture_output=True, text=True, env=_egress_env(tmp_path, "146.70.226.122", "67.240.32.243"))
+    leak = subprocess.run(["sh", "-c", s], capture_output=True, text=True, env=_egress_env(tmp_path, "203.0.113.10", "198.51.100.20"))
     assert leak.returncode == 1 and "FAILED" in leak.stdout
-    none = subprocess.run(["sh", "-c", s], capture_output=True, text=True, env=_egress_env(tmp_path, "146.70.226.122", ""))
+    none = subprocess.run(["sh", "-c", s], capture_output=True, text=True, env=_egress_env(tmp_path, "203.0.113.10", ""))
     assert none.returncode == 0 and "NOT TESTED" in none.stdout
 
 

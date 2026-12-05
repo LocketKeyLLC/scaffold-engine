@@ -24,9 +24,10 @@ from app.authz import (
     assert_visible,
     assert_visible_by_query,
     get_principal,
+    require_admin_for,
 )
 from app.config import settings
-from app.database import get_db
+from app.database import async_session, get_db
 from app.utils.savepoint import savepoint
 from app.modules import assist_agent, assist_policy, assist_session_map
 from app.utils.ids import UuidPath, is_uuid
@@ -43,7 +44,9 @@ logger = logging.getLogger("scaffold")
 # own ownership where relevant. Admin / single-user installs no-op (no query).
 async def _require_assist_session_visible(
     request: Request,
-    db=Depends(get_db),
+    # §17.2127 — function scope: the guard's session closes when the handler
+    # returns, not when a minutes-long SSE response finishes (idle in txn).
+    db=Depends(get_db, scope="function"),
     principal: Principal = Depends(get_principal),
 ) -> None:
     sid = request.path_params.get("session_id")
@@ -284,8 +287,31 @@ async def assist_chatmap_put(
     return {"chat_id": chat_id, "stored": True}
 
 
+_CHATMAP_SESSION_OWNER_SQL = (
+    "SELECT j.owner FROM assist_sessions s JOIN jobs j "
+    "ON j.id = s.job_id WHERE s.id = :sid"
+)
+
+
+async def _chatmap_session_visible(db, principal: Principal, chat_id: str, sid) -> None:
+    """§17.2128 — the GET/DELETE twin of the §17.854 C7 PUT check: a chat map
+    entry is visible only to the owner of the session it names. A non-owner
+    (or an entry naming no readable session) gets the same 404 as no entry."""
+    if principal.is_admin:
+        return
+    if not sid or not is_uuid(str(sid)):
+        raise HTTPException(status_code=404, detail=f"no chat map for {chat_id}")
+    await assert_visible_by_query(
+        db, principal, _CHATMAP_SESSION_OWNER_SQL, {"sid": str(sid)},
+        detail=f"no chat map for {chat_id}",
+    )
+
+
 @router.get("/assist/_chatmap/{chat_id}")
-async def assist_chatmap_get(chat_id: str, db=Depends(get_db)):
+async def assist_chatmap_get(
+    chat_id: str, db=Depends(get_db),
+    principal: Principal = Depends(get_principal),
+):
     entry = await assist_session_map.recall(chat_id)
     if entry is None:
         # §17.538 — Redis miss (typically LRU eviction). Recover the durable
@@ -311,6 +337,7 @@ async def assist_chatmap_get(chat_id: str, db=Depends(get_db)):
         if row is None:
             raise HTTPException(status_code=404, detail=f"no chat map for {chat_id}")
         sid = str(row["id"])
+        await _chatmap_session_visible(db, principal, chat_id, sid)
         last_node_key = row["current_node_key"]
         await assist_session_map.remember(
             chat_id, session_id=sid, last_node_key=last_node_key,
@@ -325,6 +352,7 @@ async def assist_chatmap_get(chat_id: str, db=Depends(get_db)):
     # row yields status=None, which the pipeline treats as "don't auto-route".
     status = None
     sid = entry.get("session_id")
+    await _chatmap_session_visible(db, principal, chat_id, sid)
     if sid:
         try:
             row = (await db.execute(
@@ -338,7 +366,14 @@ async def assist_chatmap_get(chat_id: str, db=Depends(get_db)):
 
 
 @router.delete("/assist/_chatmap/{chat_id}")
-async def assist_chatmap_delete(chat_id: str):
+async def assist_chatmap_delete(
+    chat_id: str, db=Depends(get_db),
+    principal: Principal = Depends(get_principal),
+):
+    if not principal.is_admin:
+        entry = await assist_session_map.recall(chat_id)
+        if entry is not None:   # nothing mapped → nothing to clear (idempotent)
+            await _chatmap_session_visible(db, principal, chat_id, entry.get("session_id"))
     await assist_session_map.forget(chat_id)
     return {"chat_id": chat_id, "cleared": True}
 
@@ -503,7 +538,8 @@ class AssistMessageInput(BaseModel):
 
 @router.post("/assist/{session_id}/message")
 async def assist_message(
-    session_id: UuidPath, body: AssistMessageInput, request: Request, db=Depends(get_db),
+    session_id: UuidPath, body: AssistMessageInput, request: Request,
+    db=Depends(get_db, scope="function"),   # §17.2127 — released before the stream
 ):
     """§17.868 — the server-side turn loop: ONE stream owns capture → gates →
     decide → dispatch → claim/premise → guidance, with a status frame at every
@@ -538,7 +574,7 @@ async def assist_message(
 
     async def _gen():
         try:
-            async for name, data in assist_turn.tail_turn_run(run_id):
+            async for name, data in assist_turn.tail_turn_run(run_id, session_id=session_id):
                 yield assist_agent._sse(name, data)
         except Exception as exc:  # surface tail errors as an SSE frame
             yield assist_agent._sse("error", {"detail": str(exc)})
@@ -560,7 +596,10 @@ class AssistRunInput(BaseModel):
 
 
 @router.post("/assist/{session_id}/run")
-async def assist_run_block(session_id: UuidPath, body: AssistRunInput, request: Request, db=Depends(get_db)):
+async def assist_run_block(
+    session_id: UuidPath, body: AssistRunInput, request: Request, db=Depends(get_db),
+    principal: Principal = Depends(get_principal),
+):
     """§17.1185 — run an approved block on the operator's machine.
 
     This call IS the approval: it names the exact block and is authenticated
@@ -574,7 +613,12 @@ async def assist_run_block(session_id: UuidPath, body: AssistRunInput, request: 
 
     409: no runner, or one without the supervised channel; 422: the block has
     no commands; 200 ``{refused:[…], executed:[]}`` when the gate refused.
+
+    §17.2124 — 403 for a non-admin key: the local runner is the OPERATOR's
+    machine, shared by the whole engine, so owning a session is not enough to
+    run commands on it.
     """
+    require_admin_for(principal, True, "run commands on the engine's shared local runner")
     from app.modules import assist_local_runner as _lr
     from app.modules import assist_supervised as _sw
     from app.modules import assist_turn
@@ -629,19 +673,28 @@ async def assist_message_active(session_id: UuidPath, db=Depends(get_db)):
 
 @router.get("/assist/{session_id}/message/{run_id}/tail")
 async def assist_message_tail(
-    session_id: UuidPath, run_id: UuidPath, request: Request, db=Depends(get_db),
+    session_id: UuidPath, run_id: UuidPath, request: Request,
+    db=Depends(get_db, scope="function"),   # §17.2127 — released before the stream
 ):
     """§17.869 — (re)attach to a turn run: replays every frame from the start,
     then follows live until the run finishes."""
     sess = await assist_agent.get_session(session_id=session_id, db=db)
     if not sess:
         raise HTTPException(status_code=404, detail=f"assist session not found: {session_id}")
+    # §17.2126 — the run must be THIS session's (the router guard checked the
+    # caller owns session_id, not run_id). Same 404 as a missing run.
+    owned = (await db.execute(
+        text("SELECT 1 FROM assist_turn_runs WHERE id = :rid AND session_id = :sid"),
+        {"rid": run_id, "sid": session_id},
+    )).first()
+    if owned is None:
+        raise HTTPException(status_code=404, detail=f"turn run not found: {run_id}")
     from app.modules import assist_turn
     from app.utils.sse import _sse_with_disconnect_watch
 
     async def _gen():
         try:
-            async for name, data in assist_turn.tail_turn_run(run_id):
+            async for name, data in assist_turn.tail_turn_run(run_id, session_id=session_id):
                 yield assist_agent._sse(name, data)
         except Exception as exc:
             yield assist_agent._sse("error", {"detail": str(exc)})
@@ -681,7 +734,8 @@ async def assist_guide(session_id: UuidPath, body: AssistGuideInput, db=Depends(
 
 @router.post("/assist/{session_id}/guide/stream")
 async def assist_guide_stream(
-    session_id: UuidPath, body: AssistGuideInput, request: Request, db=Depends(get_db),
+    session_id: UuidPath, body: AssistGuideInput, request: Request,
+    db=Depends(get_db, scope="function"),   # §17.2127 — validation only
 ):
     """§17.493 — streaming variant of `/guide`. SSE: one `assist_guide_delta`
     per content chunk, then a single `assist_guide_done` with status +
@@ -701,22 +755,25 @@ async def assist_guide_stream(
     from app.sse_events import ASSIST_GUIDE_DELTA, ASSIST_GUIDE_DONE, ASSIST_GUIDE_REPLACE
 
     async def _gen():
+        # §17.2127 — the stream's own session (the §17.855 /advance pattern):
+        # the request session above is closed once this handler returns.
         try:
-            async for ev in assist_agent.generate_step_guidance_stream(
-                session_id=session_id, node_key=body.node_key, refine=body.refine,
-                research=body.research, force=body.force, history=body.history, db=db,
-            ):
-                if ev.get("type") == "delta":
-                    yield assist_agent._sse(ASSIST_GUIDE_DELTA, {"text": ev["text"]})
-                elif ev.get("type") == "replace":   # §17.1165
-                    yield assist_agent._sse(ASSIST_GUIDE_REPLACE, {"text": ev.get("text") or "", "reason": ev.get("reason") or ""})
-                else:
-                    yield assist_agent._sse(ASSIST_GUIDE_DONE, {
-                        "status": ev.get("status"),
-                        "node_key": nk,
-                        "guidance_meta": ev.get("guidance_meta") or {},
-                        "cached": ev.get("cached", False),
-                    })
+            async with async_session() as sdb:
+                async for ev in assist_agent.generate_step_guidance_stream(
+                    session_id=session_id, node_key=body.node_key, refine=body.refine,
+                    research=body.research, force=body.force, history=body.history, db=sdb,
+                ):
+                    if ev.get("type") == "delta":
+                        yield assist_agent._sse(ASSIST_GUIDE_DELTA, {"text": ev["text"]})
+                    elif ev.get("type") == "replace":   # §17.1165
+                        yield assist_agent._sse(ASSIST_GUIDE_REPLACE, {"text": ev.get("text") or "", "reason": ev.get("reason") or ""})
+                    else:
+                        yield assist_agent._sse(ASSIST_GUIDE_DONE, {
+                            "status": ev.get("status"),
+                            "node_key": nk,
+                            "guidance_meta": ev.get("guidance_meta") or {},
+                            "cached": ev.get("cached", False),
+                        })
         except Exception as exc:  # surface mid-stream errors as an SSE error frame
             yield assist_agent._sse("error", {"detail": str(exc)})
 
