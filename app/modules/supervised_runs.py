@@ -201,10 +201,9 @@ def resume_when_runner_answers(job_id: str, *, window: Optional[float] = None) -
                     logger.info("runner_resume_dropped job=%s reason=%s", job_id, state)
                     return
                 from app.modules import run_broker
-                from app.modules.execution_agent import execute_all_nodes
                 from app.modules.profiles import resolve_job_overrides
                 overrides = await resolve_job_overrides(job_id, None)
-                run_broker.start(job_id, lambda: execute_all_nodes(job_id, model_overrides=overrides))
+                run_broker.start_job(job_id, model_overrides=overrides)
                 logger.info("runner_resume_started job=%s runner=%s", job_id, why)
                 return
             logger.info("runner_resume_dropped job=%s reason=window_elapsed", job_id)

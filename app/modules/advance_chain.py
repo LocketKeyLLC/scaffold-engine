@@ -166,9 +166,9 @@ async def _run_chain(job_id: str, *, feedback: Optional[str], model_overrides: O
                 await assist_agent.start_assist_session(job_id=job_id, db=db)
         elif execute and st["node_count"] > 0 and st["status"] == "executing":
             await _mark(job_id, phase="execute")
-            from app.modules.execution_agent import execute_all_nodes
-            async for _chunk in execute_all_nodes(job_id, model_overrides=model_overrides):
-                pass
+            # §17.2130 — through the broker: cancellable by POST /jobs/{id}/cancel and stopped by shutdown_all.
+            from app.modules import run_broker
+            await run_broker.run_job(job_id, model_overrides=model_overrides)
 
         await _mark(job_id, phase="done")
         logger.info("advance_chain_done job_id=%s assist=%s execute=%s", job_id, assist, execute)

@@ -139,7 +139,7 @@ class TestResurrectionGuard:
         rac = AsyncMock(return_value=phase2)
         monkeypatch.setattr(dc, "research_and_compile", rac)
         ean = MagicMock()  # must NOT be called on the failure paths
-        monkeypatch.setattr(dc, "execute_all_nodes", ean)
+        monkeypatch.setattr("app.modules.execution_agent.execute_all_nodes", ean)
         roll = AsyncMock()
         monkeypatch.setattr(dc, "_rollup_umbrella", roll)
         return rac, ean, roll
@@ -182,7 +182,7 @@ class TestResurrectionGuard:
             called["n"] += 1
             if False:        # async generator that yields nothing
                 yield
-        monkeypatch.setattr(dc, "execute_all_nodes", fake_ean)
+        monkeypatch.setattr("app.modules.execution_agent.execute_all_nodes", fake_ean)
         roll = AsyncMock()
         monkeypatch.setattr(dc, "_rollup_umbrella", roll)
         await dc.run_component_pipeline(

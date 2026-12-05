@@ -51,6 +51,11 @@ Scope and limits, stated plainly
   serves it from ``GET /exec/events/{job_id}``, so the record survives even
   though the run does not. Redis being down costs the replay and nothing else:
   every path below works exactly as it did without it.
+* **The only entry (§17.2130).** ``start_job`` / ``run_job`` are how a job's
+  ``execute_all_nodes`` runs; a ratchet test forbids naming it anywhere else.
+  A graceful shutdown (§17.2131) leaves its runs ``running`` for crash-resume.
+* **Resumable streams (§17.2134).** Each data frame carries ``id: <epoch>-<seq>``;
+  ``subscribe(last_event_id=...)`` resumes after the client's Last-Event-ID.
 * **Bounded.** ``MAX_FRAMES`` per run, and finished runs are evicted after
   ``RETAIN_AFTER_END_S`` so a late attacher still sees the terminal frame.
 """
@@ -59,6 +64,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+import uuid
 from collections import deque
 from typing import AsyncGenerator, AsyncIterator, Callable, Iterable
 
@@ -86,40 +92,74 @@ RETAIN_AFTER_END_S = 300.0
 CANCEL_WAIT_S = 10.0
 
 
-class _Run:
-    """One detached run: the task, its frames, and whoever is listening."""
+def _is_comment(frame: str) -> bool:
+    """A frame of SSE comment lines only (``: keepalive``) — no event, no data.
 
-    __slots__ = ("job_id", "task", "frames", "subscribers", "done", "ended_at")
+    §17.2134 — these are transport, not record: the generator's keepalives used
+    to be stored in the replay buffer beside real events, so they filled it,
+    wrapped it, and threw off every count a reconnecting client made. A
+    subscriber gets its keepalives from ``subscribe`` itself now."""
+    lines = [ln for ln in frame.splitlines() if ln.strip()]
+    return bool(lines) and all(ln.startswith(":") for ln in lines)
+
+
+class _Run:
+    """One detached run: the task, its frames, and whoever is listening.
+
+    §17.2133 — frames carry a sequence number and every subscriber reads them
+    through its own cursor. There used to be a bounded queue per subscriber,
+    and a subscriber that fell ``MAX_FRAMES`` behind was dropped from the set
+    with nothing on its queue: ``subscribe`` then waited on ``queue.get()``
+    forever and the tab showed "running" until it was closed. A cursor cannot
+    overflow; a subscriber that falls off the back of the buffer is told how
+    many frames it missed and carries on from the oldest one kept.
+    """
+
+    __slots__ = ("job_id", "task", "frames", "seq", "epoch", "subscribers",
+                 "done", "ended_at", "cancelling")
 
     def __init__(self, job_id: str) -> None:
         self.job_id = job_id
         self.task: asyncio.Task | None = None
-        self.frames: deque[str] = deque(maxlen=MAX_FRAMES)
-        self.subscribers: set[asyncio.Queue[str | None]] = set()
+        self.frames: deque[tuple[int, str]] = deque(maxlen=MAX_FRAMES)
+        self.seq = 0
+        # §17.2134 — event ids are ``<epoch>-<seq>``. The epoch tells a
+        # reconnecting client's Last-Event-ID from another run of the same job
+        # (a later run, or one after an engine restart), whose sequence starts
+        # again at 1 and must be replayed whole rather than skipped.
+        self.epoch = uuid.uuid4().hex[:8]
+        self.subscribers: set[asyncio.Event] = set()
         self.done = asyncio.Event()
         self.ended_at: float | None = None
+        self.cancelling = False
 
     def publish(self, frame: str) -> None:
-        self.frames.append(frame)
-        _persist(self.job_id, frame)
-        for q in list(self.subscribers):
-            try:
-                q.put_nowait(frame)
-            except asyncio.QueueFull:
-                # A subscriber too slow to keep up is dropped rather than
-                # allowed to stall the RUN. It can reattach; the run is the
-                # thing that must not be held back by a browser.
-                logger.warning("run_broker_subscriber_dropped job=%s", self.job_id)
-                self.subscribers.discard(q)
+        if _is_comment(frame):
+            return
+        self.seq += 1
+        framed = f"id: {self.epoch}-{self.seq}\n{frame}"
+        self.frames.append((self.seq, framed))
+        _persist(self.job_id, framed)
+        self._wake()
 
     def finish(self) -> None:
         self.ended_at = time.monotonic()
         self.done.set()
-        for q in list(self.subscribers):
-            try:
-                q.put_nowait(None)  # sentinel: stream over
-            except asyncio.QueueFull:
-                pass
+        self._wake()
+
+    def _wake(self) -> None:
+        for wake in list(self.subscribers):
+            wake.set()
+
+    def cursor_after(self, last_event_id: str | None) -> int:
+        """The sequence a subscriber resumes after: the one in its Last-Event-ID
+        when that id belongs to THIS run, else 0 (replay everything kept)."""
+        if not last_event_id:
+            return 0
+        epoch, _, seq = str(last_event_id).strip().partition("-")
+        if epoch != self.epoch or not seq.isdigit():
+            return 0
+        return min(int(seq), self.seq)
 
 
 _runs: dict[str, _Run] = {}
@@ -211,6 +251,28 @@ async def replay(job_id: str) -> list[str]:
         return []
 
 
+def frames_after(frames: list[str], last_event_id: str | None) -> list[str]:
+    """§17.2134 — persisted frames (``replay``) after a client's Last-Event-ID.
+
+    The replay of a run that has ended carries the same ``id: <epoch>-<seq>``
+    lines the live stream did, so a client that reconnects just after the run
+    ended is not shown again what it already rendered. An id from another run
+    (or none) keeps every frame."""
+    epoch, _, seq = str(last_event_id or "").strip().partition("-")
+    if not epoch or not seq.isdigit():
+        return list(frames)
+    last = int(seq)
+    out: list[str] = []
+    for frame in frames:
+        head = frame.split("\n", 1)[0]
+        if head.startswith("id: "):
+            f_epoch, _, f_seq = head[4:].partition("-")
+            if f_epoch == epoch and f_seq.isdigit() and int(f_seq) <= last:
+                continue
+        out.append(frame)
+    return out
+
+
 def _evict_stale() -> None:
     """Drop finished runs past their retention window. Called on each start —
     no timer to own, and the registry only grows when runs are actually made."""
@@ -262,47 +324,84 @@ def start(job_id: str, source_factory: Callable[[], AsyncIterator[str]]) -> _Run
 
     run = _Run(job_id)
     _runs[job_id] = run
+    _stopped_for_shutdown.discard(job_id)
     run.task = asyncio.create_task(_pump(run, source_factory()))
     logger.info("run_broker_started job=%s", job_id)
     return run
 
 
-async def subscribe(run: _Run) -> AsyncGenerator[str, None]:
+def _keepalive_seconds() -> float:
+    try:
+        from app.config import settings
+        return float(settings.sse_keepalive_seconds)
+    except Exception:
+        return 15.0
+
+
+async def subscribe(run: _Run, *, last_event_id: str | None = None,
+                    keepalive_s: float | None = None) -> AsyncGenerator[str, None]:
     """Yield the run's frames: the backlog first, then live ones.
 
     Replaying the backlog is what makes a reconnect useful rather than a blank
     event log. It is bounded by ``MAX_FRAMES``; the authoritative node state a
     client needs on attach comes from ``/exec/status``, not from here.
+
+    §17.2134 — ``last_event_id`` (the client's ``Last-Event-ID``) resumes after
+    the last frame that client rendered, so a reconnect neither repeats nor
+    skips events. Counting frames on the client could not do this: the buffer
+    held keepalive comments the client never counted, and once it wrapped the
+    count pointed at the wrong frame. A ``: keepalive`` comment is sent after
+    ``keepalive_s`` of quiet so a client can tell a quiet run from a dead
+    connection.
     """
-    queue: asyncio.Queue[str | None] = asyncio.Queue(maxsize=MAX_FRAMES)
-    backlog = list(run.frames)
-    run.subscribers.add(queue)
+    cursor = run.cursor_after(last_event_id)
+    wait_s = _keepalive_seconds() if keepalive_s is None else keepalive_s
+    wake = asyncio.Event()
+    run.subscribers.add(wake)
     try:
-        for frame in backlog:
-            yield frame
-        if run.done.is_set() and queue.empty():
-            return
         while True:
-            frame = await queue.get()
-            if frame is None:
+            wake.clear()
+            pending = [(s, f) for s, f in list(run.frames) if s > cursor]
+            if cursor and pending and pending[0][0] > cursor + 1:
+                # Fell off the back of the bounded buffer (§17.2133): say so in
+                # the stream and carry on from the oldest frame kept.
+                missed = pending[0][0] - cursor - 1
+                logger.warning("run_broker_subscriber_lagged job=%s missed=%d", run.job_id, missed)
+                yield f": {missed} earlier frame(s) no longer buffered\n\n"
+            for s, frame in pending:
+                cursor = s
+                yield frame
+            if run.done.is_set() and cursor >= run.seq:
                 return
-            yield frame
+            try:
+                await asyncio.wait_for(wake.wait(), timeout=wait_s)
+            except asyncio.TimeoutError:
+                yield ": keepalive\n\n"
     finally:
         # A disconnect lands HERE — dropping this subscriber and nothing else.
         # That is the whole change: the run does not notice.
-        run.subscribers.discard(queue)
+        run.subscribers.discard(wake)
 
 
 async def cancel(job_id: str) -> bool:
     """Stop a detached run on purpose. Returns True if one was cancelled.
 
     With the run no longer tied to the response, closing a tab cannot stop it —
-    so stopping needs a verb. This is what ``POST /jobs/{id}/cancel`` calls, and
-    what shutdown calls for every run still in flight.
+    so stopping needs a verb. This is what ``POST /jobs/{id}/cancel`` calls.
+
+    §17.2132 — the run stays live until its task has actually exited. This used
+    to call ``finish()`` after the bounded wait whether or not the task had
+    unwound, so ``is_running`` said False while the generator was still doing
+    its DB cleanup — and a Run pressed in that window started a SECOND run of
+    the job beside the dying one. A slow unwind is now reported as
+    ``cancelling`` (``run.cancelling``, ``is_cancelling``) and a start in that
+    window attaches to the dying run; ``_pump``'s finally is the only place a
+    run ends.
     """
     run = _runs.get(job_id)
     if not run or run.done.is_set() or run.task is None:
         return False
+    run.cancelling = True
     run.task.cancel()
     try:
         # Bounded: `POST /jobs/{id}/cancel` is a request an operator is waiting
@@ -312,14 +411,47 @@ async def cancel(job_id: str) -> bool:
         # execution_agent, by design) still completes on its own.
         await asyncio.wait_for(asyncio.shield(run.task), timeout=CANCEL_WAIT_S)
     except asyncio.TimeoutError:
-        logger.warning("run_broker_cancel_slow job=%s — unwinding in background", job_id)
+        logger.warning("run_broker_cancel_slow job=%s — cancelling, unwinding in background", job_id)
     except asyncio.CancelledError:
         pass          # the expected outcome: the task honoured the cancel
     except Exception:
         pass
-    run.finish()       # release subscribers even if the task is still unwinding
-    logger.info("run_broker_cancel_requested job=%s", job_id)
+    logger.info("run_broker_cancel_requested job=%s state=%s", job_id,
+                "cancelled" if run.done.is_set() else "cancelling")
     return True
+
+
+def is_cancelling(job_id: str) -> bool:
+    """§17.2132 — a cancel was delivered and the task has not exited yet."""
+    run = _runs.get(job_id)
+    return bool(run and run.cancelling and not run.done.is_set())
+
+
+# ── The one way a job's DAG runs (§17.2130) ───────────────────────────
+def start_job(job_id: str, *, model_overrides: dict | None = None) -> _Run:
+    """Start (or attach to) the detached run of a job's DAG.
+
+    §17.2130 — every caller that runs ``execute_all_nodes`` goes through here.
+    Six call sites used to drive the generator themselves — the resume and
+    advance SSE responses, the crash-resume drain, the advance chain, the
+    decomposition children, the MCP ``run_job`` tool, the assist all-remaining
+    handoff — so a closed tab cancelled their run (§17.1007 again), ``POST
+    /jobs/{id}/cancel`` could not stop it, ``shutdown_all`` never saw it, and a
+    second start on the same job ran the DAG twice. A ratchet
+    (tests/test_run_broker_is_the_only_entry_17_2130.py) keeps it that way.
+    """
+    from app.modules import execution_agent
+
+    return start(job_id, lambda: execution_agent.execute_all_nodes(job_id, model_overrides=model_overrides))
+
+
+async def run_job(job_id: str, *, model_overrides: dict | None = None) -> _Run:
+    """``start_job`` and wait for the run to end — for background callers that
+    used to drain the generator inline. Cancelling the caller does not cancel
+    the run (that is ``cancel``'s job)."""
+    run = start_job(job_id, model_overrides=model_overrides)
+    await run.done.wait()
+    return run
 
 
 async def reconcile_on_startup(*, exclude: Iterable[str] = ()) -> None:
@@ -401,12 +533,43 @@ async def reconcile_on_startup(*, exclude: Iterable[str] = ()) -> None:
         logger.exception("run_broker_reconcile_on_startup_failed")
 
 
+#: §17.2131 — keys whose run ``shutdown_all`` stopped. Per run, not a process
+#: flag: a test (or any lifespan) that shuts down must not turn every later
+#: cancel in the same process into a "shutdown"; ``start`` clears the key.
+_stopped_for_shutdown: set[str] = set()
+
+
+def stopped_for_shutdown(job_id: str) -> bool:
+    """§17.2131 — True when this job's run is being stopped by a graceful
+    restart (``shutdown_all``), not by anyone's choice."""
+    return job_id in _stopped_for_shutdown
+
+
 async def shutdown_all() -> None:
-    """Cancel every in-flight run at process shutdown, so each generator's
-    ``finally`` gets to move its job out of ``running`` instead of leaving it
-    for the stale-job reaper."""
-    for job_id in list(_runs):
-        await cancel(job_id)
+    """Stop every in-flight run at process shutdown — WITHOUT settling it.
+
+    §17.2131 — this used to cancel each run the way an operator does, so the
+    generator's cleanup moved the job to ``cancelled``: every deploy stranded
+    the runs it caught as cancelled, while a hard crash (no cleanup) left them
+    ``running`` and crash-resume (§17.774) relaunched them on boot. A graceful
+    restart is now no worse than a crash: each run is marked
+    ``stopped_for_shutdown`` before its task is cancelled, ``execute_all_nodes``
+    names its exit ``shutdown``, its cleanup leaves the job ``running``, and
+    the next boot's crash-resume relaunches it (the boot sweep resets the step
+    that was running to pending).
+
+    All runs are cancelled at once and waited on together — one bounded wait,
+    not ``CANCEL_WAIT_S`` per run.
+    """
+    live = [r for r in _runs.values() if r.task is not None and not r.done.is_set()]
+    for run in live:
+        _stopped_for_shutdown.add(run.job_id)
+        run.cancelling = True
+        run.task.cancel()  # type: ignore[union-attr]
+    if live:
+        _done, pending = await asyncio.wait([r.task for r in live if r.task is not None], timeout=CANCEL_WAIT_S)
+        if pending:
+            logger.warning("run_broker_shutdown_slow: %d run(s) still unwinding", len(pending))
     _runs.clear()
     global _redis_client
     if _redis_client is not None:

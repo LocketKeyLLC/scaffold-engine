@@ -192,7 +192,7 @@ def test_resume_endpoint_streams_on_success(client, patch_models_ok):
             "job_id": job_id,
             "prior_status": "cancelled",
         }),
-    ), patch("app.routers.jobs.execute_all_nodes", new=_fake_stream):
+    ), patch("app.modules.execution_agent.execute_all_nodes", new=_fake_stream):
         r = client.post(f"/jobs/{job_id}/resume", json={})
 
     assert r.status_code == 200
@@ -219,7 +219,7 @@ def test_resume_endpoint_passes_model_overrides(client, patch_models_ok):
             "job_id": job_id,
             "prior_status": "cancelled",
         }),
-    ), patch("app.routers.jobs.execute_all_nodes", new=_fake_stream):
+    ), patch("app.modules.execution_agent.execute_all_nodes", new=_fake_stream):
         r = client.post(
             f"/jobs/{job_id}/resume",
             json={"model_overrides": {"model_general": "custom:7b"}},
@@ -255,3 +255,51 @@ def test_resume_endpoint_validates_models_before_db(client):
 
     assert r.status_code == 422
     assert db_called is False
+
+
+# ---------------------------------------------------------------------------
+# §17.2130 — the resumed run is a detached broker run
+# ---------------------------------------------------------------------------
+
+def _finished_run(job_id: str, n: int):
+    from app.modules import run_broker
+    run = run_broker._Run(job_id)
+    for i in range(n):
+        run.publish(f"event: node_done\ndata: {{\"n\": {i}}}\n\n")
+    run.finish()
+    return run
+
+
+def test_a_resumed_run_is_started_through_the_broker(client, patch_models_ok):
+    """Before §17.2130 the response body WAS the run: a closed tab cancelled it
+    and POST /jobs/{id}/cancel could not reach it."""
+    from app.modules import run_broker
+    job_id = str(uuid4())
+
+    async def _fake_stream(job_id_arg, model_overrides=None):
+        yield "event: node_done\ndata: {}\n\n"
+
+    real_start_job = run_broker.start_job
+    with patch("app.routers.jobs.resume_cancelled_job",
+               new=AsyncMock(return_value={"outcome": "resumed", "job_id": job_id, "prior_status": "cancelled"})), \
+         patch("app.modules.execution_agent.execute_all_nodes", new=_fake_stream), \
+         patch("app.routers.jobs.run_broker.start_job", side_effect=real_start_job) as start_job:
+        r = client.post(f"/jobs/{job_id}/resume", json={})
+    assert r.status_code == 200
+    assert start_job.call_args.args[0] == job_id
+    assert "\nevent: node_done" in r.text and r.text.startswith("id: "), r.text
+
+
+def test_resume_reattaches_to_a_live_run_instead_of_409(client, patch_models_ok):
+    """The theater re-posts /resume for a job it last saw cancelled; once the
+    resume flipped it to executing that was a 409 with no frames."""
+    job_id = str(uuid4())
+    run = _finished_run(job_id, 3)
+    resume = AsyncMock(return_value={"outcome": "wrong_status", "job_id": job_id, "current_status": "running"})
+    with patch("app.routers.jobs.resume_cancelled_job", new=resume), \
+         patch("app.routers.jobs.run_broker.get_run", return_value=run):
+        r = client.post(f"/jobs/{job_id}/resume", json={},
+                        headers={"Last-Event-ID": f"{run.epoch}-2"})
+    assert r.status_code == 200, r.text
+    assert resume.await_count == 0
+    assert '"n": 2' in r.text and '"n": 1' not in r.text, "the reattach must resume after Last-Event-ID"
