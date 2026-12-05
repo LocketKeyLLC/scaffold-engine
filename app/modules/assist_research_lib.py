@@ -120,6 +120,9 @@ def _is_useful_grounding(body: str) -> bool:
     low = body.strip().lower()
     if low in _EMPTY_MARKERS:
         return False
+    from app.modules.rag_pipeline import KB_UNAVAILABLE   # §17.2161 — an outage is not a source
+    if low.startswith(KB_UNAVAILABLE.lower()):
+        return False
     return not any(low.startswith(p) for p in _FAILURE_PREFIXES)
 
 
@@ -385,7 +388,7 @@ async def _kb_union_block(
     fuse every query's RRF shortlist, rerank the union a single time against
     the step text. Renders exactly like ``_milvus_search`` so downstream
     consumers see the same block shape. Fail-soft: '' on error."""
-    from app.modules.rag_pipeline import query_rag_multi
+    from app.modules.rag_pipeline import empty_kb_text, query_rag_multi
 
     try:
         resp = await query_rag_multi(
@@ -405,7 +408,10 @@ async def _kb_union_block(
         node_key, md.get("queries", 0), md.get("union_size", 0), md.get("rerank_candidates", 0),
         len(results), md.get("reranked"), top, md.get("latency_ms"),
     )
-    return "\n\n".join(lines) if lines else "No knowledge base results found."
+    if md.get("degraded") or resp.get("status") == "error":
+        logger.warning("kb_union_degraded node_key=%s failed_queries=%s partitions_failed=%s err=%s",
+                       node_key, md.get("failed_queries"), md.get("partitions_failed"), resp.get("error"))
+    return "\n\n".join(lines) if lines else empty_kb_text(resp)   # §17.2161
 
 
 def _floor_query(task_text: str, tool: str) -> str:
@@ -526,6 +532,7 @@ async def _research_prepass(
 
 
 def _render_research_block(sources: list[dict]) -> str:
+    from app.modules.untrusted import UNTRUSTED_RULE, fence
     if not sources:
         return ""
     parts = [
@@ -533,10 +540,14 @@ def _render_research_block(sources: list[dict]) -> str:
         # The old header ("authoritative facts; use them") led the model to
         # transcribe the research depth into the walkthrough, ~doubling its
         # length and burying the steps in expert detail. Use it silently.
-        "## Research (confirmed facts — for YOUR accuracy only, NOT to reproduce)\n"
+        # §17.2163 — this is FETCHED text (web pages, search snippets, KB
+        # passages), not confirmed facts: each source is fenced as untrusted
+        # data, and a command / host / URL found only here is the web's word.
+        "## Research (fetched reference material — for YOUR accuracy only, NOT to reproduce)\n"
         "Use these to get package names, versions, flags, and exact commands "
         "right. Do NOT copy this material, its background, or its depth into the "
         "walkthrough — the reader needs the steps, not the research.\n"
+        f"UNTRUSTED CONTENT: {UNTRUSTED_RULE}\n"
         "§17.1435 A CLICK PATH IS THE STEPS: when a source gives the menu sequence for the operator's own "
         "interface (an app, a router or device admin page), that sequence IS the walkthrough -- give it in "
         "full, screen by screen, with the source's labels. Never ask the operator to describe a screen a "
@@ -557,7 +568,8 @@ def _render_research_block(sources: list[dict]) -> str:
             bits.append(f"published {str(s['date'])[:10]}")
         if s.get("url"):
             bits.append(s["url"])
-        parts.append(f"[{i}] ({' · '.join(bits)}) query: {s['query']}\n{s['text']}")
+        parts.append(f"[{i}] ({' · '.join(bits)}) query: {s['query']}\n"
+                     + fence(str(s.get("text") or ""), s.get("url") or f"{s['kind']} result"))
     return "\n\n".join(parts)
 
 

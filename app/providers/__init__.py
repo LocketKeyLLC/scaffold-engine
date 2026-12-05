@@ -67,6 +67,74 @@ def get_provider(name: str) -> LLMProvider:
     return p
 
 
+# ---------------------------------------------------------------------------
+# §17.2163 — a connection the operator switched OFF (Settings → Connections,
+# ``enabled=False``) is honoured at dispatch. The flag was stored and listed but
+# never read, so a disabled provider kept serving (and billing) every role
+# routed to it. ``provider_connections`` keeps this set in step with the table.
+# ---------------------------------------------------------------------------
+
+_DISABLED: set[str] = set()
+
+
+def set_provider_enabled(name: str, enabled: bool) -> None:
+    """Record whether the operator's connection for ``name`` is enabled."""
+    if enabled:
+        _DISABLED.discard(name)
+    else:
+        _DISABLED.add(name)
+
+
+def is_provider_disabled(name: str) -> bool:
+    return name in _DISABLED
+
+
+class DisabledProvider:
+    """Stands in for a provider the operator disabled: every call fails with a
+    message naming the switch, once (no retry cascade: it is declared as owning
+    its retries), instead of reaching the backend."""
+
+    def __init__(self, inner: LLMProvider) -> None:
+        self._inner = inner
+        self.name = inner.name
+        self.supports_chat = inner.supports_chat
+        self.supports_embeddings = inner.supports_embeddings
+        self.supports_streaming = inner.supports_streaming
+        self.supports_native_tools = inner.supports_native_tools
+        self.supports_structured_outputs = inner.supports_structured_outputs
+        self.retries_internally = frozenset({"generate", "chat_completion", "tool_call"})
+
+    def _why(self) -> str:
+        return (f"provider {self.name!r} is disabled in Settings -> Connections; "
+                f"enable it or route the role to another provider")
+
+    def _failed(self, model: str) -> ModelResponse:
+        return ModelResponse(model=model, success=False, error=self._why(), provider=self.name)
+
+    async def chat_completion(self, model, messages, **_kw) -> ModelResponse:
+        return self._failed(model)
+
+    async def generate(self, model, prompt, **_kw) -> ModelResponse:
+        return self._failed(model)
+
+    async def tool_call(self, model, messages, tools, **_kw) -> ModelResponse:
+        return self._failed(model)
+
+    async def embed(self, model, texts, **_kw):
+        raise ProviderUnavailableError(self._why())
+
+    async def stream_chat(self, model, messages, **_kw):
+        for _never in ():           # makes this an async generator that yields nothing
+            yield _never
+        raise ProviderUnavailableError(self._why())
+
+    async def list_models(self) -> list[str]:
+        return []
+
+    async def health_check(self) -> dict:
+        return {"ok": False, "provider": self.name, "error": self._why()}
+
+
 def available_providers() -> list[str]:
     """List all registered provider names."""
     return sorted(_PROVIDERS.keys())
@@ -87,18 +155,12 @@ def provider_for_role(role: str, overrides: dict | None = None) -> LLMProvider:
     ``ProviderCapabilityError`` so misconfiguration fails fast at boot
     rather than silently mid-pipeline.
     """
-    from app.config import settings
+    from app.config import role_provider_name
 
-    key = f"{role}_provider"
-    name: str | None = None
-    if overrides and key in overrides:
-        name = overrides[key]
-    if not name:
-        name = getattr(settings, key, None)
-    if not name:
-        # §17.900 — the global default, so "move everything to Claude" is one
-        # switch instead of eleven. Still falls back to ollama if unset.
-        name = getattr(settings, "model_default_provider", None) or "ollama"
+    # §17.900 / §17.2157 — the one shared resolution (override → role setting →
+    # global default → ollama); the role settings default to None so the global
+    # default is actually reached.
+    name = role_provider_name(role, overrides)
 
     provider = get_provider(name)
 
@@ -114,6 +176,8 @@ def provider_for_role(role: str, overrides: dict | None = None) -> LLMProvider:
         raise ProviderCapabilityError(
             f"role {role!r} requires chat support; provider {name!r} does not"
         )
+    if name in _DISABLED:
+        return DisabledProvider(provider)  # type: ignore[return-value]  # §17.2163
     return provider
 
 

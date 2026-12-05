@@ -60,7 +60,8 @@ def is_cloud_tag(model: str) -> bool:
 
 
 def _role_provider(role: str) -> str:
-    return getattr(settings, f"{role}_provider", None) or "ollama"
+    from app.config import role_provider_name
+    return role_provider_name(role)   # §17.2157 — incl. the global default
 
 
 def cloud_role_tags() -> set[str]:

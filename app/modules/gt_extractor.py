@@ -613,9 +613,10 @@ async def distill_entries(
     """
     if not results:
         return []
+    from app.modules.untrusted import fence   # §17.2163 — fetched text is data
     results_text = "\n\n".join(
-        f"Title: {r.get('title', '')}\nURL: {r.get('url', '')}\n"
-        f"Snippet: {r.get('content', '')}"
+        f"URL: {r.get('url', '')}\n"
+        + fence(f"Title: {r.get('title', '')}\nSnippet: {r.get('content', '')}", r.get('url', '') or "web result")
         for r in results[:max_results]
     )
     route = route or {"role": "model_router"}
@@ -768,8 +769,9 @@ async def extract_ground_truths(
             unique_results.append(r)
 
     # Distill via LLM (model_router / 4b — snippet-level distillation)
+    from app.modules.untrusted import fence   # §17.2163 — fetched text is data
     results_text = "\n\n".join(
-        f"Title: {r['title']}\nURL: {r['url']}\nSnippet: {r['content']}"
+        f"URL: {r['url']}\n" + fence(f"Title: {r['title']}\nSnippet: {r['content']}", r['url'] or "web result")
         for r in unique_results[:15]
     )
 

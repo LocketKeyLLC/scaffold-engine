@@ -316,7 +316,7 @@ async def test_research_prepass_collects_and_injects_sources():
     assert res["guidance_meta"]["research_sources"] == [
         {"query": "nginx install ubuntu", "kind": "searxng"}
     ]
-    assert "## Research (confirmed" in captured["user"]
+    assert "## Research (fetched reference material" in captured["user"]   # §17.2163 — not "confirmed facts"
     assert "apt install nginx" in captured["user"]
 
 

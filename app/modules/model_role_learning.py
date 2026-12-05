@@ -318,7 +318,9 @@ async def accept_proposal(pid: int, db) -> dict | None:
     if prop is None or prop.get("status") != "open":
         return None
     role, model = prop["role"], prop["candidate_model"]
-    await set_override(role, model, db)     # validates, persists, commits, mutates settings
+    # §17.2158 — the A/B harness scores Ollama tags: the winner is served by Ollama,
+    # never by a cloud provider a role happened to be pinned to.
+    await set_override(role, model, db, provider="ollama")
     await db.execute(_MARK, {"id": pid, "status": "accepted"})
     await db.commit()
     logger.info(

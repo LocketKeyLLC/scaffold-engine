@@ -933,13 +933,17 @@ async def assemble_step_context(
     body = base_prompt
     if grounding:
         if grounding_kind == "milvus":
-            body = f"{body}\n\n## Knowledge Base Results\n{grounding}"
+            # §17.2163 — retrieved text is fenced as data (the web branch is
+            # fenced per source by its renderer).
+            from app.modules.untrusted import fence
+            body = f"{body}\n\n## Knowledge Base Results\n{fence(grounding, 'knowledge base')}"
         elif grounding_kind == "searxng":
             body = f"{body}\n\n## Web Search Results\n{grounding}"
         else:
             body = (
                 f"{body}\n\n"
-                f"GROUND TRUTH (use this as authoritative reference):\n{grounding}"
+                "GROUND TRUTH (use this as authoritative reference):\n"
+                + _fence_kb(grounding)   # §17.2163
             )
 
     upstream_block = render_upstream_block(upstream)
@@ -1013,3 +1017,9 @@ async def assemble_job_digest(
     for nk, body in outputs.items():
         parts.append(f"### {titles.get(nk, nk)} ({nk})\n{body}")
     return "\n\n".join(parts)
+
+
+def _fence_kb(text: str) -> str:
+    """§17.2163 — knowledge-base grounding, fenced as untrusted data."""
+    from app.modules.untrusted import fence
+    return fence(text, "knowledge base")

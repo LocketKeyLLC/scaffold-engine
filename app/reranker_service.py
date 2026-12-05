@@ -17,6 +17,7 @@ import time
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field
 
+from app import rerankers
 from app.rerankers import _get_cross_encoder, predict_raw
 
 logger = logging.getLogger("scaffold")
@@ -38,12 +39,16 @@ async def _warm() -> None:
 
 @app.get("/health")
 async def health() -> dict:
-    return {"status": "ok" if _get_cross_encoder() is not None else "loading"}
+    # §17.2163 — read the loaded model, never load it here: `_get_cross_encoder`
+    # takes a threading lock the warm-up holds for the whole ~13 s load, so a
+    # health probe during warm-up froze the event loop (and every request).
+    return {"status": "ok" if rerankers._cross_encoder is not None else "loading"}
 
 
 @app.post("/rerank")
 async def rerank(req: RerankRequest) -> list[dict]:
-    model = _get_cross_encoder()
+    # §17.2163 — the (possibly blocking) first load runs off the event loop.
+    model = await asyncio.to_thread(_get_cross_encoder)
     if model is None:
         raise HTTPException(status_code=503, detail="reranker model not loaded")
     if not req.texts:

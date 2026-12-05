@@ -242,7 +242,8 @@ async def apply_profile(name: str, db) -> dict:
 
     # Models → per-role override table (persist + startup replay for free).
     for role, tag in prof.models.items():
-        await set_override(role, tag, db)   # validates + commits per role
+        # §17.2158 — profile tags are Ollama(-Cloud) tags; pin the backend that serves them.
+        await set_override(role, tag, db, provider="ollama")   # validates + commits per role
 
     # Knobs → live settings.
     for knob, value in prof.settings.items():
