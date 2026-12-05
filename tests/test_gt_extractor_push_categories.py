@@ -170,7 +170,7 @@ class TestPushToGithubFailureCategories:
 
     async def test_missing_token_returns_config_category(self, monkeypatch):
         monkeypatch.setattr(gt_extractor.settings, "github_token", SecretStr(""))
-        out = await push_to_github(rows=["row1"], file_path="k/x.toon", topic="x")
+        out = await push_to_github(rows=["row1"], file_path="knowledge/x.toon", topic="x")
         assert out == {
             "pushed": False,
             "category": "config",
@@ -201,7 +201,7 @@ class TestPushToGithubFailureCategories:
         client.put = AsyncMock(return_value=_resp(201))                # PUT contents
         with patch.object(gt_extractor, "get_github_client", return_value=client), \
              patch.object(gt_extractor, "check_github_rate_limit", lambda r: None):
-            out = await push_to_github(rows=["row1"], file_path="k/x.toon", topic="x")
+            out = await push_to_github(rows=["row1"], file_path="knowledge/x.toon", topic="x")
         assert out["pushed"] is True
         assert out.get("pr_number") == 7
 
@@ -214,7 +214,7 @@ class TestPushToGithubFailureCategories:
         ])
         with patch.object(gt_extractor, "get_github_client", return_value=client), \
              patch.object(gt_extractor, "check_github_rate_limit", lambda r: None):
-            out = await push_to_github(rows=["row1"], file_path="k/x.toon", topic="x")
+            out = await push_to_github(rows=["row1"], file_path="knowledge/x.toon", topic="x")
         assert out["category"] == _PUSH_CATEGORY_SERVER
         assert out["detail"].startswith("GitHub GET failed:")
         # Reason preserved for backward compat.
@@ -229,7 +229,7 @@ class TestPushToGithubFailureCategories:
         ])
         with patch.object(gt_extractor, "get_github_client", return_value=client), \
              patch.object(gt_extractor, "check_github_rate_limit", lambda r: None):
-            out = await push_to_github(rows=["row1"], file_path="k/x.toon", topic="x")
+            out = await push_to_github(rows=["row1"], file_path="knowledge/x.toon", topic="x")
         assert out["category"] == _PUSH_CATEGORY_AUTH
 
     async def test_rate_limit_error_returns_rate_limit_category(self, _force_token):
@@ -239,7 +239,7 @@ class TestPushToGithubFailureCategories:
         client = AsyncMock()
         client.get = AsyncMock(side_effect=GitHubRateLimitError("quota exhausted"))
         with patch.object(gt_extractor, "get_github_client", return_value=client):
-            out = await push_to_github(rows=["row1"], file_path="k/x.toon", topic="x")
+            out = await push_to_github(rows=["row1"], file_path="knowledge/x.toon", topic="x")
         assert out["category"] == _PUSH_CATEGORY_RATE_LIMIT
         assert "rate_limit:" in out["reason"]
         assert "quota exhausted" in out["detail"]
@@ -248,7 +248,7 @@ class TestPushToGithubFailureCategories:
         client = AsyncMock()
         client.get = AsyncMock(side_effect=GitHubRepoNotFoundError("o/r not found"))
         with patch.object(gt_extractor, "get_github_client", return_value=client):
-            out = await push_to_github(rows=["row1"], file_path="k/x.toon", topic="x")
+            out = await push_to_github(rows=["row1"], file_path="knowledge/x.toon", topic="x")
         assert out["category"] == _PUSH_CATEGORY_NOT_FOUND
         assert "not_found:" in out["reason"]
 
@@ -256,14 +256,14 @@ class TestPushToGithubFailureCategories:
         client = AsyncMock()
         client.get = AsyncMock(side_effect=httpx.ConnectError("refused"))
         with patch.object(gt_extractor, "get_github_client", return_value=client):
-            out = await push_to_github(rows=["row1"], file_path="k/x.toon", topic="x")
+            out = await push_to_github(rows=["row1"], file_path="knowledge/x.toon", topic="x")
         assert out["category"] == _PUSH_CATEGORY_NETWORK
 
     async def test_unknown_exception_returns_unknown_category(self, _force_token):
         client = AsyncMock()
         client.get = AsyncMock(side_effect=ValueError("synthetic"))
         with patch.object(gt_extractor, "get_github_client", return_value=client):
-            out = await push_to_github(rows=["row1"], file_path="k/x.toon", topic="x")
+            out = await push_to_github(rows=["row1"], file_path="knowledge/x.toon", topic="x")
         assert out["category"] == _PUSH_CATEGORY_UNKNOWN
 
 

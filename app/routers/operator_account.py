@@ -12,21 +12,26 @@ Security posture (operator-picked):
   bootstrap pairing link signed the browser in. No first-visitor-claims race.
 - ``POST /auth/login`` and ``GET /auth/account/status`` are auth-exempt
   (added to ``_AUTH_EXEMPT_PATHS`` — exact paths, so the authed setup
-  endpoint stays protected). Login is throttled in-process: 5 consecutive
-  failures lock it for 30s, doubling up to 5 min (single-worker uvicorn, so
-  a module-level counter is the whole story).
+  endpoint stays protected). Login is throttled in-process (single-worker
+  uvicorn, so module-level state is the whole story). §17.2125 — per client
+  IP: 5 consecutive failures lock THAT address for 30s, doubling up to 5 min,
+  so an attacker cannot lock the operator out; a global ceiling (failures per
+  minute, never escalating) bounds a many-address guesser. An attempt reserves
+  its slot BEFORE the first await, so N concurrent wrong logins get at most
+  the remaining slots, not N guesses; scrypt runs off the event loop.
 - In multi-user installs running WITHOUT a master key (§17.807) there is no
   console credential to hand out — login reports unavailable (409).
 """
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import hmac
 import secrets
 import time
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -89,27 +94,86 @@ def _login_available() -> bool:
 
 
 # ── Login throttle (module state; single-worker uvicorn) ─────────────────────
-_throttle = {"failures": 0, "locked_until": 0.0, "lock_secs": 30.0}
+# §17.2125 — keyed per client address; ``_global`` is the ceiling across all
+# addresses. ``inflight`` counts attempts that reserved a slot and have not
+# finished: a slot is taken synchronously in _throttle_reserve (no await
+# between the check and the take), so concurrent attempts cannot all pass a
+# check that only counts finished failures.
 _LOCK_AFTER = 5
 _LOCK_MAX_SECS = 300.0
+_LOCK_BASE_SECS = 30.0
+_GLOBAL_WINDOW_SECS = 60.0
+_GLOBAL_MAX_FAILS = 30          # failures per window across every address
+_GLOBAL_MAX_INFLIGHT = 4        # concurrent verifications (each is ~50ms scrypt)
+_MAX_TRACKED = 4096             # bound on remembered addresses
+
+_throttle: dict[str, dict] = {}
+_global = {"fails": [], "inflight": 0}
 
 
-def _throttle_check() -> None:
-    remaining = _throttle["locked_until"] - time.monotonic()
+def _bucket(ip: str) -> dict:
+    b = _throttle.get(ip)
+    if b is None:
+        if len(_throttle) >= _MAX_TRACKED:
+            now = time.monotonic()
+            for k in [k for k, v in _throttle.items()
+                      if v["inflight"] == 0 and v["failures"] == 0 and v["locked_until"] <= now]:
+                del _throttle[k]
+        b = _throttle[ip] = {"failures": 0, "locked_until": 0.0,
+                             "lock_secs": _LOCK_BASE_SECS, "inflight": 0}
+    return b
+
+
+def _too_many(retry_in: float) -> HTTPException:
+    return HTTPException(429, f"Too many attempts — retry in {int(retry_in) + 1}s")
+
+
+def _throttle_reserve(ip: str) -> dict:
+    """Check AND take a slot for ``ip`` in one synchronous step (429 if none)."""
+    now = time.monotonic()
+    b = _bucket(ip)
+    remaining = b["locked_until"] - now
     if remaining > 0:
-        raise HTTPException(429, f"Too many attempts — retry in {int(remaining) + 1}s")
+        raise _too_many(remaining)
+    if b["failures"] + b["inflight"] >= _LOCK_AFTER:
+        raise _too_many(1)
+    _global["fails"] = [t for t in _global["fails"] if now - t < _GLOBAL_WINDOW_SECS]
+    if len(_global["fails"]) >= _GLOBAL_MAX_FAILS:
+        raise _too_many(_GLOBAL_WINDOW_SECS - (now - _global["fails"][0]))
+    if _global["inflight"] >= _GLOBAL_MAX_INFLIGHT:
+        raise _too_many(1)
+    b["inflight"] += 1
+    _global["inflight"] += 1
+    return b
 
 
-def _throttle_fail() -> None:
-    _throttle["failures"] += 1
-    if _throttle["failures"] >= _LOCK_AFTER:
-        _throttle["locked_until"] = time.monotonic() + _throttle["lock_secs"]
-        _throttle["lock_secs"] = min(_throttle["lock_secs"] * 2, _LOCK_MAX_SECS)
-        _throttle["failures"] = 0
+def _throttle_release(b: dict) -> None:
+    b["inflight"] = max(0, b["inflight"] - 1)
+    _global["inflight"] = max(0, _global["inflight"] - 1)
+
+
+def _throttle_fail(b: dict) -> None:
+    b["failures"] += 1
+    _global["fails"].append(time.monotonic())
+    if b["failures"] >= _LOCK_AFTER:
+        b["locked_until"] = time.monotonic() + b["lock_secs"]
+        b["lock_secs"] = min(b["lock_secs"] * 2, _LOCK_MAX_SECS)
+        b["failures"] = 0
+
+
+def _throttle_success(b: dict) -> None:
+    b.update(failures=0, locked_until=0.0, lock_secs=_LOCK_BASE_SECS)
 
 
 def _throttle_reset() -> None:
-    _throttle.update(failures=0, locked_until=0.0, lock_secs=30.0)
+    """Forget every address and the global window (tests, operator reset)."""
+    _throttle.clear()
+    _global.update(fails=[], inflight=0)
+
+
+def _client_ip(request: Request) -> str:
+    client = getattr(request, "client", None)
+    return (getattr(client, "host", None) or "unknown") if client else "unknown"
 
 
 # ── Endpoints ────────────────────────────────────────────────────────────────
@@ -158,19 +222,28 @@ async def account_setup(body: AccountSetup, db: AsyncSession = Depends(get_db)) 
 
 
 @router.post("/auth/login")
-async def login(body: LoginRequest, db: AsyncSession = Depends(get_db)) -> dict:
+async def login(
+    body: LoginRequest, request: Request, db: AsyncSession = Depends(get_db),
+) -> dict:
     """Password → console credential (the master key, exactly what the paste
-    gate stores). Auth-exempt; throttled; 404 unclaimed / 409 no-master."""
-    _throttle_check()
-    acct = await _get_account(db)
-    if acct is None:
-        raise HTTPException(404, "No admin account exists — sign in with your API key")
-    if not _login_available():
-        raise HTTPException(409, "Password login unavailable (no master key configured)")
-    if not verify_password(body.password, acct.get("password_hash") or ""):
-        _throttle_fail()
-        raise HTTPException(401, "Wrong password")
-    _throttle_reset()
+    gate stores). Auth-exempt; throttled per address; 404 unclaimed / 409
+    no-master."""
+    slot = _throttle_reserve(_client_ip(request))   # before any await
+    try:
+        acct = await _get_account(db)
+        if acct is None:
+            raise HTTPException(404, "No admin account exists — sign in with your API key")
+        if not _login_available():
+            raise HTTPException(409, "Password login unavailable (no master key configured)")
+        ok = await asyncio.to_thread(
+            verify_password, body.password, acct.get("password_hash") or "",
+        )
+        if not ok:
+            _throttle_fail(slot)
+            raise HTTPException(401, "Wrong password")
+        _throttle_success(slot)
+    finally:
+        _throttle_release(slot)
     return {
         "api_key": settings.scaffold_api_key.get_secret_value(),
         "display_name": acct.get("display_name"),

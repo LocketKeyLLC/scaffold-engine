@@ -79,15 +79,29 @@ async def test_proposes_sell_for_flat_signal():
                 day_start_equity=Decimal("1000"),
                 orders_today=0,
                 db=db,
+                positions={"AAPL": Decimal("2")},
             )
 
     assert len(result) == 1
     proposal = result[0]
     assert proposal["side"] == "sell"
     assert proposal["signal_id"] == 1
-    assert Decimal(proposal["quantity"]) > 0
+    assert Decimal(proposal["quantity"]) == Decimal("2")     # §17.2164: flat sells what is held, never more
     assert Decimal(proposal["limit_price"]) > 0
     assert proposal["rationale"] == "model sell"
+
+
+@pytest.mark.asyncio
+async def test_a_flat_signal_without_a_position_proposes_nothing():
+    """§17.2164 — a flat signal sold 100 shares the account did not hold (a short)."""
+    async with async_session() as db:
+        with patch("app.modules.paper_trade_proposer.generate_json",
+                   new=AsyncMock(side_effect=RuntimeError("model down"))):
+            result = await propose_trades(
+                [_signal(direction="flat"), _signal(signal_id=2, ticker="MSFT", direction="flat")],
+                equity=Decimal("1000"), day_start_equity=Decimal("1000"), orders_today=0, db=db,
+                positions={"MSFT": Decimal("1.5")}, prices={"MSFT": Decimal("400")})
+    assert [(p["ticker"], p["side"], p["quantity"]) for p in result] == [("MSFT", "sell", "1.5")]
 
 
 @pytest.mark.asyncio

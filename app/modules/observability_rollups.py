@@ -29,7 +29,20 @@ from typing import Any
 
 from sqlalchemy import text
 
+from app.authz import Principal, owner_filter
+
 logger = logging.getLogger("scaffold.observability")
+
+
+def _scope(principal: Principal | None, column: str) -> tuple[str, dict]:
+    """§17.2121 — the owner predicate for a job-derived rollup.
+
+    ``None`` (an in-process system caller such as the threshold tick) and an
+    admin principal see every row; a non-admin key sees only rows of jobs it
+    owns. ``column`` is a code constant, never user input."""
+    if principal is None:
+        return "", {}
+    return owner_filter(principal, column=column)
 
 
 # ── 1. LLM rollup ────────────────────────────────────────────────────
@@ -55,6 +68,7 @@ _LLM_ROLLUP_SQL = """
     WHERE created_at >= NOW() - make_interval(mins => :window_minutes)
       AND (CAST(:provider_filter AS TEXT) IS NULL OR provider = CAST(:provider_filter AS TEXT))
       AND (CAST(:model_filter    AS TEXT) IS NULL OR model    = CAST(:model_filter    AS TEXT))
+      {owner_clause}
     GROUP BY provider, model
     ORDER BY cost_usd DESC, calls DESC
 """
@@ -66,8 +80,12 @@ async def llm_rollup(
     provider: str | None = None,
     model: str | None = None,
     db,
+    principal: Principal | None = None,
 ) -> dict[str, Any]:
     """Aggregate llm_call_logs by (provider, model) over a time window.
+
+    §17.2121 — a non-admin ``principal`` sees only calls of jobs it owns
+    (calls with no job — system work — are an admin view).
 
     Returns a dict with ``window_minutes``, ``total_calls``,
     ``total_cost_usd``, and ``by_model`` list. Fail-open: empty list
@@ -75,12 +93,17 @@ async def llm_rollup(
     """
     data_source = "ok"
     try:
+        frag, oparams = _scope(principal, "j.owner")
+        owner_clause = (
+            f"AND job_id IN (SELECT j.id FROM jobs j WHERE TRUE{frag})" if frag else ""
+        )
         rows = await db.execute(
-            text(_LLM_ROLLUP_SQL),
+            text(_LLM_ROLLUP_SQL.format(owner_clause=owner_clause)),
             {
                 "window_minutes": window_minutes,
                 "provider_filter": provider,
                 "model_filter": model,
+                **oparams,
             },
         )
         records = rows.mappings().all()
@@ -233,7 +256,7 @@ _JOBS_COSTS_SQL = """
         COALESCE(SUM(c.latency_ms), 0)          AS latency_ms
     FROM jobs j
     LEFT JOIN llm_call_logs c ON c.job_id = j.id
-    WHERE j.created_at >= NOW() - make_interval(mins => :window_minutes)
+    WHERE j.created_at >= NOW() - make_interval(mins => :window_minutes){owner_clause}
     GROUP BY j.id
     ORDER BY cost_usd DESC NULLS LAST, j.created_at DESC
     LIMIT :limit
@@ -261,7 +284,7 @@ _NODE_QUALITY_SQL = """
         COALESCE(AVG(n.retry_count), 0)                AS avg_retry_count
     FROM dag_nodes n
     JOIN jobs j ON j.id = n.job_id
-    WHERE j.created_at >= NOW() - make_interval(mins => :window_minutes)
+    WHERE j.created_at >= NOW() - make_interval(mins => :window_minutes){owner_clause}
     GROUP BY n.tool, n.node_type
     ORDER BY total DESC
 """
@@ -279,7 +302,7 @@ _GROUNDING_DIST_SQL = """
         )                                                              AS below_threshold
     FROM jobs
     WHERE metadata ? 'grounding'
-      AND created_at >= NOW() - make_interval(mins => :window_minutes)
+      AND created_at >= NOW() - make_interval(mins => :window_minutes){owner_clause}
 """
 
 
@@ -288,6 +311,7 @@ async def quality_rollup(
     window_minutes: int,
     grounding_threshold: float = 0.7,
     db,
+    principal: Principal | None = None,
 ) -> dict[str, Any]:
     """Execution-quality rollup over recent jobs' nodes + grounding scores.
 
@@ -301,13 +325,17 @@ async def quality_rollup(
     node_records: list = []
     grounding_row: dict | None = None
     try:
+        # §17.2121 — a non-admin key's rollup covers only its own jobs.
+        nfrag, oparams = _scope(principal, "j.owner")
+        gfrag, _ = _scope(principal, "owner")
         rows = await db.execute(
-            text(_NODE_QUALITY_SQL), {"window_minutes": window_minutes},
+            text(_NODE_QUALITY_SQL.format(owner_clause=nfrag)),
+            {"window_minutes": window_minutes, **oparams},
         )
         node_records = rows.mappings().all()
         grow = await db.execute(
-            text(_GROUNDING_DIST_SQL),
-            {"window_minutes": window_minutes, "min_score": grounding_threshold},
+            text(_GROUNDING_DIST_SQL.format(owner_clause=gfrag)),
+            {"window_minutes": window_minutes, "min_score": grounding_threshold, **oparams},
         )
         grounding_row = grow.mappings().first()
     except Exception as exc:
@@ -355,6 +383,7 @@ async def recent_jobs_costs(
     window_minutes: int,
     limit: int = 25,
     db,
+    principal: Principal | None = None,
 ) -> dict[str, Any]:
     """Recent jobs with their LLM cost/latency totals. Sort by cost DESC
     so the expensive-jobs view is first. Useful for "what's been
@@ -362,9 +391,11 @@ async def recent_jobs_costs(
     """
     data_source = "ok"
     try:
+        # §17.2121 — a non-admin key lists only its own jobs.
+        frag, oparams = _scope(principal, "j.owner")
         rows = await db.execute(
-            text(_JOBS_COSTS_SQL),
-            {"window_minutes": window_minutes, "limit": limit},
+            text(_JOBS_COSTS_SQL.format(owner_clause=frag)),
+            {"window_minutes": window_minutes, "limit": limit, **oparams},
         )
         records = rows.mappings().all()
     except Exception as exc:

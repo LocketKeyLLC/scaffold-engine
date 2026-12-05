@@ -35,6 +35,18 @@ logger = logging.getLogger("scaffold.gt")
 # TOON topic map
 # ---------------------------------------------------------------------------
 
+# §17.2124 — the only shape a TOON target may take: one file directly under
+# knowledge/ (the default target below is always of this shape). Checked at
+# the router AND at push_to_github, the write itself.
+_TARGET_FILE_RE = re.compile(r"knowledge/[A-Za-z0-9_-]+\.toon")
+
+
+def valid_target_file(path: str) -> bool:
+    """True when ``path`` is a ``knowledge/<name>.toon`` file (no subdirs, no
+    ``..``, no leading slash, nothing outside knowledge/)."""
+    return isinstance(path, str) and _TARGET_FILE_RE.fullmatch(path) is not None
+
+
 TOPIC_MAP = {
     1: "llm-research",
     2: "rag-systems",
@@ -365,6 +377,12 @@ async def push_to_github(
     Kwargs default to settings.gt_github_{owner,repo,branch}, keeping the
     positional signature backward-compatible with existing callers.
     """
+    if not valid_target_file(file_path):
+        return _push_failure(
+            _PUSH_CATEGORY_CONFIG,
+            "target_file must look like knowledge/<name>.toon",
+            reason="invalid target_file",
+        )
     if not settings.github_token.get_secret_value():
         return _push_failure(
             _PUSH_CATEGORY_CONFIG,

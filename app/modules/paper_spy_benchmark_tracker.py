@@ -13,6 +13,7 @@ from datetime import datetime, timezone
 from typing import Any, Optional
 
 from app.modules.paper_alpaca_paper_client import AlpacaPaperClient
+from app.modules.paper_run_evidence import why_not_run
 
 logger = logging.getLogger("scaffold")
 
@@ -137,8 +138,23 @@ async def get_spy_benchmark(
     Returns a dict with keys:
         start_date, end_date, buy_and_hold_return, max_drawdown,
         sharpe_ratio, turnover, num_prices
+
+    §17.2169 -- an empty bar list is no benchmark: the figures are None and
+    ``no_data`` says why (it read as a 0.0 return, a flat SPY).
     """
     prices = await _fetch_spy_prices(start_date, end_date, db=db)
+    missing = why_not_run(bars=len(prices))
+    if missing is not None:
+        return {
+            "start_date": start_date.isoformat(),
+            "end_date": end_date.isoformat(),
+            "buy_and_hold_return": None,
+            "max_drawdown": None,
+            "sharpe_ratio": None,
+            "turnover": None,
+            "num_prices": 0,
+            "no_data": f"SPY: {missing}",
+        }
 
     return {
         "start_date": start_date.isoformat(),

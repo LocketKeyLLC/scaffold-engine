@@ -80,11 +80,24 @@ def _step_text(node: dict | None) -> str:
     return " ".join(str(n.get(k) or "") for k in keys)
 
 
-def names_in_text(node: dict | None) -> list[str]:
-    """The secret names the step's own words carry, in order (placeholders like `<JELLYFIN_API_KEY>` are not names)."""
+#: §17.2119 — the shape of a credential's NAME. Every UPPER_SNAKE word used to count as a secret to wait on, so a
+#: keys question whose text also said "see FILL_INTERVAL_SEC" waited forever on a value nobody stores.
+_CRED_NAME_RE = re.compile(
+    r"(?:^|_)(?:KEY|KEYS|TOKEN|SECRET|PASSWORD|PASSWD|PASS|PW|PASSPHRASE|CREDENTIALS?|USERNAME|USER|DSN|PAT)$"
+    r"|_(?:KEY|CLIENT|ACCOUNT|APP|API)_ID$|(?:^|_)(?:API_KEY|SECRET|TOKEN|PASSWORD)_")
+
+
+def _all_names(node: dict | None) -> list[str]:
     from app.modules.runner_secrets import valid_name
-    t = _step_text(node)
-    return [n for n in dict.fromkeys(_NAME_RE.findall(t)) if valid_name(n) and n not in _NOT_NAMES]
+    return [n for n in dict.fromkeys(_NAME_RE.findall(_step_text(node))) if valid_name(n) and n not in _NOT_NAMES]
+
+
+def names_in_text(node: dict | None, code_names: list[str] | None = None) -> list[str]:
+    """The secret names the step's own words carry, in order (placeholders like `<JELLYFIN_API_KEY>` are not names).
+    §17.2119 — a name counts when it is credential-shaped (`…_API_KEY`, `…_SECRET`, `…_KEY_ID`) or the job's code
+    reads it as a secret (`code_names`); any other UPPER_SNAKE word (a setting, a constant) is not waited on."""
+    code = set(code_names or [])
+    return [n for n in _all_names(node) if _CRED_NAME_RE.search(n) or n in code]
 
 
 async def names_the_code_reads(db: AsyncSession, job_id: str) -> list[str]:
@@ -113,7 +126,7 @@ def names_for(node: dict | None, code_names: list[str]) -> list[str]:
     names are not added), else the code-read names narrowed to the step (`about_the_step`); [] for any other step."""
     if not asks_if_stored(node):
         return []
-    return names_in_text(node) or about_the_step(node, code_names)
+    return names_in_text(node, code_names) or about_the_step(node, code_names)
 
 
 async def names_asked(db: AsyncSession, job_id: str, node: dict | None) -> list[str]:
@@ -121,14 +134,15 @@ async def names_asked(db: AsyncSession, job_id: str, node: dict | None) -> list[
     found for). The job's code is read only for a step whose own text names no secret (§17.2093)."""
     if not asks_if_stored(node):
         return []
-    if names_in_text(node):
+    own = names_in_text(node)
+    if own and len(own) == len(_all_names(node)):   # every name it carries is credential-shaped: no code read needed
         return names_for(node, [])
-    try:
+    try:                                            # §17.2119 — a name of another shape counts if the code reads it
         return names_for(node, await names_the_code_reads(db, job_id))
     except Exception as exc:                        # no name -> the step is asked as before; the miss is logged
         logger.error("secret_question_code_names_failed job=%s node=%s err=%r", job_id,
                      (node or {}).get("node_key"), exc)
-        return []
+        return names_for(node, []) if own else []
 
 
 async def names_waited_on(db: AsyncSession, job_id: str, asked: dict | None) -> list[str]:
