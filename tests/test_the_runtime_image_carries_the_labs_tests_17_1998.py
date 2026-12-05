@@ -31,5 +31,11 @@ def test_the_runtime_image_carries_the_labs_tests_beside_its_app():
     assert copies.get("app") == "/code/app" and copies.get("tests/labs") == "/code/tests/labs", copies
 
 
+#: §17.2204 — the only other things under tests/ the runtime needs: the golden DATA sets role→model learning scores
+#: candidates on (scripts/model_ab.py). JSON, no test code; see tests/test_runtime_image_ships_goldens_17_2204.py.
+_RUNTIME_DATA_UNDER_TESTS = {"tests/labs", "tests/fixtures/*_goldens.json"}
+
+
 def test_the_runtime_image_carries_no_other_tests():
-    assert not any(src == "tests" or (src.startswith("tests/") and src != "tests/labs") for src in _runtime_copies())
+    assert not any(src == "tests" or (src.startswith("tests/") and src not in _RUNTIME_DATA_UNDER_TESTS)
+                   for src in _runtime_copies())

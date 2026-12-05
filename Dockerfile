@@ -153,6 +153,9 @@ COPY --chown=root:root cli/scaffold_cli/          /code/cli/scaffold_cli/
 # file holds (§17.1992 `engine_source.module_tests` reads them here). Without them a follow-up job, whose own steps
 # never wrote the file, was told of none, and its fix step dropped all 8 (69fe61c4 T8, 2026-11-22).
 COPY --chown=root:root tests/labs/                /code/tests/labs/
+# §17.2204 — the golden sets role→model learning (§17.803) scores candidates on (scripts/model_ab.py TASKS). The
+# runtime image had no tests/, so every role's cycle failed "No such file" (first run 2026-12-05 22:08, 8 of 8).
+COPY --chown=root:root tests/fixtures/*_goldens.json /code/tests/fixtures/
 
 # Pre-create the log mount point with scaffold ownership so a fresh
 # scaffold-logs named volume is created writable for UID 10001. /code

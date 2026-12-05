@@ -1300,7 +1300,7 @@ async def _run_turn_inner(
         handled["v"] = "submit"
         return
     if confident and action == "skip" and d.get("park"):   # §17.2196
-        async for e in _park_flow(session_id, nk, history, db):
+        async for e in _park_flow(session_id, nk, history, db, request=text_):
             yield e
         handled["v"] = "park"
         return
@@ -1987,21 +1987,22 @@ async def _stuck_signal(session_id: str, nk, text_: str, db) -> tuple[dict | Non
         return None, None
 
 
-async def _park_flow(session_id: str, nk, history, db) -> AsyncIterator[_Event]:
+async def _park_flow(session_id: str, nk, history, db, request: str = "") -> AsyncIterator[_Event]:
     """§17.2196 — set the step aside: the ordinary skip (dependents may proceed) plus WHY, kept on the step
     and in its friction trail, and a durable reply that says how to bring it back."""
     from app.modules import assist_agent
     from app.modules import assist_park as _park
     from app.routers.assist import AssistSubmitInput, assist_submit
     from app.utils.savepoint import savepoint
-    reason = ""
-    try:
-        async with savepoint(db):
-            from app.modules.assist_turns import recent_operator_words   # §17.2202 — every kind, one per input
-            rows = await recent_operator_words(session_id=session_id, node_key=nk, limit=12, db=db)
-        reason = next((r.strip() for r in rows if _park.says_not_possible(r or "")), "")
-    except Exception as exc:
-        logger.warning("assist_park_reason_failed sid=%s err=%r", session_id, exc)
+    reason = _park.park_reason(request) or ""   # §17.2204 — a reason given with the request wins
+    if not reason:
+        try:
+            async with savepoint(db):
+                from app.modules.assist_turns import recent_operator_words   # §17.2202 — every kind, one per input
+                rows = await recent_operator_words(session_id=session_id, node_key=nk, limit=12, db=db)
+            reason = next((r.strip() for r in rows if _park.says_not_possible(r or "")), "")
+        except Exception as exc:
+            logger.warning("assist_park_reason_failed sid=%s err=%r", session_id, exc)
     reason = (reason or "set aside by the operator — it depends on something outside their control")[:400]
     try:
         yield _ev(ASSIST_TURN_STATUS, {"text": f"⏸ Parking {nk}…"})

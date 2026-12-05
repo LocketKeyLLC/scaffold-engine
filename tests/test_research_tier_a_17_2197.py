@@ -275,3 +275,37 @@ async def test_the_trace_row_uses_the_shared_resolver(monkeypatch):
     await ns["distill"]()
     assert captured.get("call_kind") == "auto:gt_extractor.distill"
     json.dumps(captured, default=str)
+
+
+# ── §17.2204 — the cycle can actually run in the runtime image, and a failed one retries soon ───────────────
+
+async def test_a_cycle_where_every_role_failed_retries_in_a_day(monkeypatch):
+    from app.database import async_session
+    monkeypatch.setattr(settings, "model_role_learning_interval_seconds", 604800)
+    await _clear_flag()
+    roles = list(mrl.ROLE_TASKS)
+    cycle = AsyncMock(return_value={"staged": [], "skipped": roles[:1], "failed": roles[1:]})
+    try:
+        with patch.object(mrl, "run_learning_cycle", cycle):
+            await mrl.tick()
+        now = datetime.now(timezone.utc)
+        async with async_session() as db:
+            assert await mrl.due(db, now=now + timedelta(hours=23)) is False
+            assert await mrl.due(db, now=now + timedelta(hours=25)) is True
+    finally:
+        await _clear_flag()
+
+
+async def test_a_cycle_with_any_scored_role_waits_the_full_interval(monkeypatch):
+    from app.database import async_session
+    monkeypatch.setattr(settings, "model_role_learning_interval_seconds", 604800)
+    await _clear_flag()
+    roles = list(mrl.ROLE_TASKS)
+    cycle = AsyncMock(return_value={"staged": [], "skipped": [], "failed": roles[1:]})   # roles[0] scored
+    try:
+        with patch.object(mrl, "run_learning_cycle", cycle):
+            await mrl.tick()
+        async with async_session() as db:
+            assert await mrl.due(db, now=datetime.now(timezone.utc) + timedelta(days=2)) is False
+    finally:
+        await _clear_flag()

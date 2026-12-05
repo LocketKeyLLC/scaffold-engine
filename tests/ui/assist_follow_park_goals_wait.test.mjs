@@ -93,6 +93,11 @@ test("the expected wait is said in words, per kind, and fails soft", () => {
 
 test("the menu's commands are the phrases the server routes", () => {
   assert.equal(A.PARK_COMMAND, "park this");
+  // §17.2204 — the dialog's reason rides with the request; a blank keeps the bare command
+  assert.equal(A.parkCommand("  the router only lets\n me set DNS "), "park this — the router only lets me set DNS");
+  assert.equal(A.parkCommand(""), "park this");
+  assert.equal(A.parkCommand(null), "park this");
+  assert.equal(A.parkCommand("x".repeat(500)).length, "park this — ".length + 400);
   assert.equal(A.unparkCommand("ADD4"), "unpark ADD4");
   assert.equal(A.addStepCommand("  open port 8096\n on the firewall "), "add a step to open port 8096 on the firewall");
   assert.equal(A.addStepCommand("add a step to open port 8096"), "add a step to open port 8096");   // not doubled
