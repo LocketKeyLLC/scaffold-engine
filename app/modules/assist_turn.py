@@ -981,7 +981,8 @@ async def _run_turn_inner(
         recipe_blocked = False
         recipe_exhausted = False
         elsewhere = False   # §17.1101 — the paste completed other pending step(s)
-        async for e in _submit(session_id, d, text_, nk, history, db):
+        _sub: dict = {}
+        async for e in _submit(session_id, d, text_, nk, history, db, out=_sub):
             if e[0] == ASSIST_STEP_OUTCOME:
                 if e[1].get("status") == "committed":
                     done = True
@@ -1077,10 +1078,22 @@ async def _run_turn_inner(
             # shows"): 25 of 60 clean post-fix pastes on the native surface were answered "If it IS done,
             # reply confirm" — to output the engine had asked for, not a claim.
             from app.modules.assist_runner_lookup import is_own_lookup
-            _own_lookup = is_own_lookup(text_) or bool(
-                assist_policy._compute_signals(text_ or "", history)["last_assistant_was_fix"])
+            # §17.2200 — the offer is a question, asked when there is one: the operator said it is done, or
+            # the verifier has said "incomplete" twice running on this step (then once per step). An
+            # operator's own claim is answered even right after a fix (§17.1447 is about a paste that
+            # ANSWERS the fix — it claims nothing).
+            _claimed = (assist_policy.claims_completion_in_prose(text_)
+                        or assist_policy.hedged_completion_report(text_))
+            _own_lookup = is_own_lookup(text_) or (not _claimed and bool(
+                assist_policy._compute_signals(text_ or "", history)["last_assistant_was_fix"]))
+            _run, _offered = await _confirm_offer_state(session_id, nk, db)
+            _worth_asking = assist_policy.should_offer_completion_confirm(
+                claimed=_claimed, incomplete_run=_run, offered_on_step=_offered)
             if _own_lookup:
                 logger.info("completion_confirm_offer_skipped_answers_engine sid=%s nk=%s", session_id, nk)
+            elif not _worth_asking:
+                logger.info("completion_confirm_offer_skipped_not_asked sid=%s nk=%s incomplete_run=%d "
+                            "offered_on_step=%s", session_id, nk, _run, _offered)
             else:
                 try:
                     from app.modules import assist_notes
@@ -1129,6 +1142,32 @@ async def _run_turn_inner(
             _nudge = ("↩︎ Or — if this step is in fact already done on "
                       "your machine, reply `confirm` and I'll mark it "
                       "complete and move to the next one.") if _offer_made else None
+            # §17.2200 — without the offer, a step with a goal ledger closes on what is still missing.
+            from app.modules import assist_goal_ledger as _gl
+            _verdict = _sub.get("verdict") or {}
+            _ledger = _verdict.get("goal_ledger") if isinstance(_verdict.get("goal_ledger"), dict) else None
+            if _nudge is None and _ledger:
+                _nudge = _gl.progress_line(_ledger) or None
+            # §17.2200 — an 'incomplete' verdict on a paste that PROVED a new goal of a multi-goal step is
+            # answered from the ledger: what is proven, what is left, and the verifier's own next move. A
+            # full fix pass (research + diagnosis, ~32 s and ~7 model calls measured) runs on a 'failed'
+            # verdict, or when an incomplete paste moved nothing.
+            _new = [g for g in (_verdict.get("goals_proven_now") or []) if isinstance(g, str)]
+            _left = _gl.missing(_ledger)
+            if _verdict.get("outcome") == "incomplete" and _ledger and _left and _new:
+                _reply = ledger_progress_reply(nk, _ledger, _new, _verdict.get("suggestion") or "")
+                if _offer_made and _nudge:
+                    _reply = _reply.rstrip() + "\n\n---\n" + _nudge
+                yield _ev(ASSIST_ANSWER, {"kind": "verify", "text": _reply})
+                try:   # §17.873 — answers outlive the run row
+                    await assist_agent.capture_assistant_reply(
+                        session_id=session_id, node_key=nk, kind="verify", content=_reply, db=db)
+                except Exception:
+                    logger.warning("ledger_progress_capture_failed sid=%s", session_id)
+                logger.info("assist_incomplete_answered_from_ledger sid=%s nk=%s new=%d left=%d",
+                            session_id, nk, len(_new), len(_left))
+                handled["v"] = "submit_ledger_progress"
+                return
             async for e in _fix_flow(
                 session_id, nk,
                 (f"{text_}\n\n[Progress noted, but the step is not complete "
@@ -1286,11 +1325,17 @@ async def _run_turn_inner(
         # derive from up-to-date information. Costs ~a minute; the status
         # frame carries it.
         _stuck, _prev = await _stuck_signal(session_id, nk, text_, db)   # §17.2196
+        if d.get("override") == "different_approach":   # §17.2200 — the operator took the offered choice
+            text_ = (text_ + "\n\n[Engine note (§17.2200): the operator asked for a DIFFERENT APPROACH after "
+                     "this step's fixes went round in circles. Do not continue the previous line of commands "
+                     "or a variation of it; work the step's goal by another mechanism or route, and say in one "
+                     "line why the earlier one could not get there.]")
         async for e in _fix_flow(
             session_id, nk, text_ + (_park.engine_note(_stuck) if _stuck else ""),  # §17.886(#4) — full paste
             history, db,
             status_text="Diagnosing the error — researching current, up-to-date fixes for it (this can take a minute or two)…",
             park=(_stuck, _prev) if _stuck else None,
+            circles_ok=d.get("override") != "different_approach",   # §17.2200
         ):
             yield e
         if impact == "surface":
@@ -1909,7 +1954,7 @@ async def _unpark_flow(session_id: str, nk: str, history, db) -> AsyncIterator[_
 
 async def _fix_flow(session_id: str, nk, error_text: str, history, db,
                     *, status_text: str, trailer: str | None = None,
-                    park: tuple | None = None) -> AsyncIterator[_Event]:
+                    park: tuple | None = None, circles_ok: bool = True) -> AsyncIterator[_Event]:
     """§17.874/884 — the research-backed fix sequence, shared by the fix
     dispatch branch and the incomplete-submit continuation."""
     from app.modules import assist_agent
@@ -1930,12 +1975,19 @@ async def _fix_flow(session_id: str, nk, error_text: str, history, db,
             async for e in _claim_and_guide(session_id, _reach["step"], history, db, orient=False):
                 yield e
         return
+    # §17.2200 — the step's fix streak BEFORE this fix (run_step_fix is told not to persist, so the new
+    # one is not in it yet). Fail-soft 0.
+    _streak = 0
+    if nk:
+        try:
+            _streak, _ = await assist_agent._fix_failure_streak(session_id=session_id, node_key=nk, db=db)
+        except Exception as exc:
+            logger.warning("fix_streak_read_failed sid=%s err=%r", session_id, exc)
     # §17.1050 — after several fixes on one step, offer the state check BEFORE
     # yet another fix (never forced: the fix still follows).
     try:
         if settings.assist_state_check_enabled and nk:
             from app.modules import assist_state_check as _sc
-            _streak, _ = await assist_agent._fix_failure_streak(session_id=session_id, node_key=nk, db=db)
             if _streak >= settings.assist_state_check_after_fixes and \
                     not await _sc.state_check_done_on_step(db=db, session_id=session_id, node_key=nk):
                 _offer = _sc.offer_text(_streak)
@@ -1958,6 +2010,22 @@ async def _fix_flow(session_id: str, nk, error_text: str, history, db,
         "retry (research is re-run fresh), or paste just the last "
         "~50 lines of the error output to tighten the context."
     )
+    # §17.2200 — going round in circles. Measured: 28% of fixes carried the "Check before you run this"
+    # banner and the next reply was another fix 48% of the time (50% without it) — the banner changed
+    # nothing; 75 of the 90 were the two classes below, which survive the regeneration exactly when the
+    # model has no other route in view. Once the step has burned `assist_fix_streak_threshold` fixes, such a
+    # draft is not sent: the operator chooses how to go on. Below the streak, today's banner stands; the
+    # gates themselves are untouched (they still decide what is a repeat).
+    # Never twice running, and never on the fix the operator asked for by choosing "different approach":
+    # the choice is offered once, and the operator's answer to it is honoured.
+    _choice = circles_choice(nk, (fix or {}).get("guidance_meta") or {}, _streak) \
+        if (circles_ok and (fix or {}).get("fix")) else None
+    if _choice and CIRCLES_MARK in (await _last_reply_on_step(session_id, nk, db)):
+        _choice = None
+    _kind = "fix"
+    if _choice:   # it replaces the draft (and its trailer / park line — the choice carries the park offer)
+        logger.info("assist_fix_circles_choice sid=%s nk=%s streak=%d", session_id, nk, _streak)
+        fix_text, _kind, trailer, park = _choice, "ask", None, None
     if (trailer or "").strip():
         # §17.1056 — the §17.953 closing nudge rides INSIDE the fix (its last
         # line) instead of a third bubble; same words, same place the eye
@@ -1968,14 +2036,62 @@ async def _fix_flow(session_id: str, nk, error_text: str, history, db,
         fix_text, _rep = _park.with_offer(fix_text, node_key=nk, previous_reply=park[1])
         logger.info("assist_park_offered sid=%s nk=%s kind=%s repeated_lead=%s path=fix",
                     session_id, nk, park[0]["kind"], _rep)
-    yield _ev(ASSIST_ANSWER, {"kind": "fix", "text": fix_text})
+    yield _ev(ASSIST_ANSWER, {"kind": _kind, "text": fix_text})
     try:  # §17.873 — answers must outlive the run row
         await assist_agent.capture_assistant_reply(
-            session_id=session_id, node_key=nk, kind="fix",
+            session_id=session_id, node_key=nk, kind=_kind,
             content=fix_text, db=db,
         )
     except Exception:
         logger.warning("turn_loop_fix_capture_failed sid=%s", session_id)
+
+
+#: §17.2200 — the opening words of the going-round-in-circles choice (its own repeat guard reads them).
+CIRCLES_MARK = "We're going round in circles on"
+
+
+async def _last_reply_on_step(session_id: str, nk, db) -> str:
+    """The engine's most recent reply on this step (fail-soft "")."""
+    from app.utils.savepoint import savepoint
+    try:
+        async with savepoint(db):
+            v = (await db.execute(_sqltext("""
+                SELECT content FROM assist_turns
+                 WHERE session_id = :sid AND node_key = :nk AND role = 'assistant'
+                 ORDER BY id DESC LIMIT 1
+            """), {"sid": session_id, "nk": nk})).scalar()
+        return v if isinstance(v, str) else ""
+    except Exception as exc:
+        logger.warning("last_reply_on_step_failed sid=%s err=%r", session_id, exc)
+        return ""
+
+
+def circles_choice(nk, meta: dict, streak: int) -> str | None:
+    """§17.2200 — the reply that replaces a fix whose integrity banner says it repeats what this step already
+    tried, or re-asks for output the engine already has, once the step's fix streak has reached
+    ``assist_fix_streak_threshold``. None otherwise (the fix is sent as before)."""
+    if not nk or streak < settings.assist_fix_streak_threshold:
+        return None
+    repeats = [str(h) for h in (meta.get("repeat_violations") or []) if h]
+    reasks = [h for h in (meta.get("redundant_discovery_violations") or [])
+              if isinstance(h, dict) and h.get("kind") != "dead_channel" and h.get("command")]
+    if not repeats and not reasks:
+        return None
+    why = []
+    if repeats:
+        why.append(f"repeat `{repeats[0][:80]}`, which was already tried here without fixing it")
+    if reasks:
+        why.append(f"ask you to re-run `{str(reasks[0]['command'])[:80]}`, whose answer I already have")
+    from app.modules.assist_park import park_offer
+    return (
+        f"🔁 **{CIRCLES_MARK} {nk}.** After {streak} fixes on this step, my next one would "
+        + " and ".join(why) + " — so I'm not sending it. How do you want to go on?\n\n"
+        "- reply **different approach** — I drop this line of commands and work the step's goal by another "
+        "route;\n"
+        f"- {park_offer(nk).removeprefix('⏸ ')}\n"
+        "- reply **add a step to** followed by what's in the way (for example \"add a step to fix DNS in the "
+        "container\") — the blocker becomes its own step, done first, and then we come back here."
+    )
 
 
 def _is_must_claim_first(exc) -> bool:
@@ -1986,7 +2102,10 @@ def _is_must_claim_first(exc) -> bool:
     )
 
 
-async def _submit(session_id: str, d: dict, text_: str, nk, history, db) -> AsyncIterator[_Event]:
+async def _submit(session_id: str, d: dict, text_: str, nk, history, db,
+                  out: dict | None = None) -> AsyncIterator[_Event]:
+    """``out['verdict']`` receives the verifier's verdict (§17.2200 — the blocked-submit reply reads its
+    outcome, suggestion and goal ledger)."""
     yield _ev(ASSIST_TURN_STATUS, {"text": "Recording the result and verifying the step…"})
     from app.routers.assist import AssistSubmitInput, assist_submit, assist_next
 
@@ -2020,6 +2139,8 @@ async def _submit(session_id: str, d: dict, text_: str, nk, history, db) -> Asyn
             await assist_next(session_id, db=db)
             res = await _try_submit()
         _sv = (res or {}).get("success_verdict") or {}
+        if out is not None:
+            out["verdict"] = _sv
         yield _ev(ASSIST_STEP_OUTCOME, {
             "node_key": nk, "status": (res or {}).get("status") or "recorded",
             # §17.884 — the verifier's reason rides the outcome frame so the
@@ -2077,6 +2198,47 @@ async def _submit(session_id: str, d: dict, text_: str, nk, history, db) -> Asyn
                 yield e
         except Exception:
             logger.warning("turn_loop_refused_submit_orient_failed sid=%s", session_id)
+
+
+#: §17.2200 — the words every completion offer carries (the bubble and its closing nudge).
+CONFIRM_OFFER_MARK = "reply `confirm`"
+
+
+async def _confirm_offer_state(session_id: str, nk, db) -> tuple[int, bool]:
+    """§17.2200 — ``(incomplete verdicts in a row on this step, offer already made on this step)``, read from
+    what is already recorded: the step's friction trail (the submit endpoint writes each verdict there before
+    the turn loop decides) and the transcript. Fail-soft ``(0, False)`` — the offer is then not made
+    unprompted."""
+    if not nk:
+        return 0, False
+    from app.utils.savepoint import savepoint
+    try:
+        async with savepoint(db):
+            note = (await db.execute(_sqltext(
+                "SELECT friction_note FROM assist_steps WHERE session_id = :sid AND node_key = :nk"),
+                {"sid": session_id, "nk": nk})).scalar()
+            offered = (await db.execute(_sqltext("""
+                SELECT EXISTS (SELECT 1 FROM assist_turns
+                                WHERE session_id = :sid AND node_key = :nk AND role = 'assistant'
+                                  AND position(:mark in content) > 0)
+            """), {"sid": session_id, "nk": nk, "mark": CONFIRM_OFFER_MARK})).scalar()
+    except Exception as exc:
+        logger.warning("completion_confirm_state_failed sid=%s nk=%s err=%r", session_id, nk, exc)
+        return 0, False
+    return (assist_policy.trailing_incomplete_verdicts(note if isinstance(note, str) else ""),
+            offered is True)
+
+
+def ledger_progress_reply(nk, ledger: dict, proven_now: list, suggestion: str) -> str:
+    """§17.2200 — the reply to an incomplete verdict that made progress: what this paste proved, where the
+    step stands (the ledger's own line), and ONE next move — the verifier's suggestion, else the first goal
+    still to show."""
+    from app.modules import assist_goal_ledger as _gl
+    left = _gl.missing(ledger)
+    nxt = (suggestion or "").strip() or (f"paste the output that shows: {left[0]}." if left else "")
+    return (f"✅ **Progress on {nk}** — this paste proved: {'; '.join(proven_now)}.\n\n"
+            f"{_gl.progress_line(ledger)}\n\n"
+            f"👉 **Next:** {nxt}")
 
 
 async def _durable_note(session_id: str, nk, text_: str, db) -> AsyncIterator[_Event]:

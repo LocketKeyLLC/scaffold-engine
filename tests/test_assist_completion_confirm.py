@@ -200,7 +200,9 @@ async def _drive_blocked_submit(**extra_patches):
     try:
         out = []
         async for name, data in assist_turn.run_turn(
-            session_id=_OFFER_SID, message="all of that was downloaded",
+            # §17.2200 — the offer is asked when the operator CLAIMS the step in prose (the §17.970 shape:
+            # a claim with the evidence pasted under it); a bare report no longer gets it on a first verdict.
+            session_id=_OFFER_SID, message="all of that was downloaded, its done\nroot@pve:~# ls /opt\njupyter",
             command="message", node_key="T29", history=[], db=AsyncMock(),
         ):
             out.append((name, data))
