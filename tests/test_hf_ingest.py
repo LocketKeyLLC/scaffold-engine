@@ -392,6 +392,22 @@ async def test_fetch_hf_dispatches_by_kind(fake_cache_miss):
 # fetch_hf_doc (§17.122)
 # ---------------------------------------------------------------------------
 
+def _mt_client(status: int, body):
+    """§17.2153 — a real httpx client over MockTransport (the fetch is streamed
+    through safe_fetch.bounded_fetch now, not client.get)."""
+    import httpx
+    content = body if isinstance(body, bytes) else body.encode()
+
+    def handler(request):
+        return httpx.Response(status, content=content)
+    return httpx.AsyncClient(transport=httpx.MockTransport(handler))
+
+
+def _public():
+    """The test host is public (no live DNS in the test)."""
+    return patch("app.utils.net_guard._is_public_host", return_value=(True, "public_host"))
+
+
 _FAKE_HF_DOC_HTML = """
 <!DOCTYPE html>
 <html><body>
@@ -411,14 +427,9 @@ async def test_fetch_hf_doc_happy_path(fake_cache_miss):
     """Live HTML → trafilatura extract → one entry tagged official_docs."""
     from app.utils import hf_ingest
 
-    mock_resp = MagicMock()
-    mock_resp.status_code = 200
-    mock_resp.text = _FAKE_HF_DOC_HTML
-    mock_resp.raise_for_status = MagicMock()
-    client = MagicMock()
-    client.get = AsyncMock(return_value=mock_resp)
+    client = _mt_client(200, _FAKE_HF_DOC_HTML)
 
-    with patch("app.utils.http_clients.get_generic_http_client", return_value=client):
+    with _public(), patch("app.utils.http_clients.get_generic_http_client", return_value=client):
         out = await hf_ingest.fetch_hf_doc("transformers/installation")
 
     assert len(out) == 1
@@ -433,11 +444,8 @@ async def test_fetch_hf_doc_happy_path(fake_cache_miss):
 @pytest.mark.asyncio
 async def test_fetch_hf_doc_404_returns_empty(fake_cache_miss):
     from app.utils import hf_ingest
-    mock_resp = MagicMock()
-    mock_resp.status_code = 404
-    client = MagicMock()
-    client.get = AsyncMock(return_value=mock_resp)
-    with patch("app.utils.http_clients.get_generic_http_client", return_value=client):
+    client = _mt_client(404, "")
+    with _public(), patch("app.utils.http_clients.get_generic_http_client", return_value=client):
         out = await hf_ingest.fetch_hf_doc("nope/page")
     assert out == []
 
@@ -473,13 +481,8 @@ async def test_fetch_hf_doc_uses_cache_on_hit():
 async def test_fetch_hf_doc_empty_extract_returns_empty(fake_cache_miss):
     """trafilatura returning empty → entry dropped, no cache write."""
     from app.utils import hf_ingest
-    mock_resp = MagicMock()
-    mock_resp.status_code = 200
-    mock_resp.text = "<html><body></body></html>"
-    mock_resp.raise_for_status = MagicMock()
-    client = MagicMock()
-    client.get = AsyncMock(return_value=mock_resp)
-    with patch("app.utils.http_clients.get_generic_http_client", return_value=client):
+    client = _mt_client(200, "<html><body></body></html>")
+    with _public(), patch("app.utils.http_clients.get_generic_http_client", return_value=client):
         out = await hf_ingest.fetch_hf_doc("trans/empty")
     assert out == []
 

@@ -8,9 +8,12 @@
 #
 # Same python:3.12.13-slim base digest as the orchestrator + EDA sidecars so
 # the host pulls one image. Runtime hardening (cap_drop ALL, no-new-privileges,
-# read_only rootfs, exec tmpfs, mem/pids limits, no egress) is in
-# docker-compose.yml; the strong isolation upgrade is the gVisor `runsc`
-# runtime (operator step — see the §17.433 OVERVIEW entry).
+# read_only rootfs, exec tmpfs, mem/pids limits, an INTERNAL network with no
+# route out) is in docker-compose.yml; the strong isolation upgrade is the
+# gVisor `runsc` runtime (operator step — see the §17.433 OVERVIEW entry).
+# §17.2176 — the image's default user stays the unprivileged `coderunner`
+# (runs share its uid: isolation.mode() says so). docker-compose.yml runs it
+# as root with ONLY CAP_SETUID/SETGID/CHOWN so each run gets its own uid.
 FROM python:3.14.9-slim@sha256:35caba83af2fe6da9a5d922f9b0156f21d1246a48278c58a08bd253303ba42e8 AS runtime
 
 ENV DEBIAN_FRONTEND=noninteractive
@@ -29,7 +32,7 @@ COPY requirements.txt /tmp/requirements.txt
 RUN pip install --no-cache-dir -r /tmp/requirements.txt \
     && rm /tmp/requirements.txt
 
-COPY --chown=root:root server.py /code/server.py
+COPY --chown=root:root server.py isolation.py /code/
 
 USER coderunner:coderunner
 EXPOSE 8010

@@ -51,6 +51,17 @@ def _ev(name: str, data: dict) -> _Event:
     return (name, data)
 
 
+def _cancel_if_pending(task) -> None:
+    """§17.2147 — a turn's sub-task (runner look-up, state-check build, probe
+    batch) dies with the turn. The generator polls it between yields; when the
+    generator is closed mid-poll (the driver failed, the run was torn down) the
+    task kept running unowned — still writing to the session and the operator's
+    machine after the turn that started it was gone. Called from each poll
+    loop's ``finally``."""
+    if task is not None and not task.done():
+        task.cancel()
+
+
 # ── §17.869 — detached turn runs ─────────────────────────────────────────────
 # The §17.868 loop still died with the browser: a multi-minute turn (decide →
 # verify → premise → guide) was killed mid-flight when the operator reloaded
@@ -68,20 +79,57 @@ from sqlalchemy import text as _sqltext
 from app.utils.cost_tracking import current_job_id
 
 
+class TurnAlreadyRunning(RuntimeError):
+    """§17.2145 — the session already has a turn running; ``run_id`` is it."""
+
+    def __init__(self, run_id: str | None):
+        self.run_id = str(run_id) if run_id else None
+        super().__init__(f"a turn is already running for this session (run {self.run_id})")
+
+
 async def start_turn_run(
     *, session_id: str, message: str | None, command: str,
     node_key: str | None, history: list[dict],
 ) -> str:
     """Create the durable run row and spawn the background driver. Returns the
-    run id immediately — the caller tails it."""
-    from app.database import async_session
+    run id immediately — the caller tails it.
 
-    async with async_session() as db:
-        run_id = (await db.execute(
-            _sqltext("INSERT INTO assist_turn_runs (session_id) VALUES (:sid) RETURNING id"),
-            {"sid": session_id},
-        )).scalar()
-        await db.commit()
+    §17.2145 — ONE running turn per session. Nothing stopped a second one:
+    Stop only detaches the tail, /run could start a turn while /message's
+    was live, and the SPA and the OWUI pipeline can both drive one session —
+    two drivers then interleaved claims, submits and guides on the same
+    cursor. A live run refuses the new one (`TurnAlreadyRunning` → 409 with
+    its run id, which the clients re-attach to); the partial unique index
+    `uq_assist_turn_runs_one_running` (Alembic 0011) makes the check atomic
+    where two starts race past it. A run older than the zombie age
+    (`queue_zombie_run_max_age_minutes`, the periodic sweep's own criterion)
+    is closed here rather than locking the session out until the next sweep."""
+    from app.database import async_session
+    from sqlalchemy.exc import IntegrityError
+
+    for _attempt in (0, 1):
+        async with async_session() as db:
+            active = (await db.execute(
+                _sqltext("SELECT id, created_at < now() - make_interval(mins => :mins) AS stale "
+                         "FROM assist_turn_runs WHERE session_id = :sid AND status = 'running' "
+                         "ORDER BY created_at DESC LIMIT 1"),
+                {"sid": session_id, "mins": int(settings.queue_zombie_run_max_age_minutes)},
+            )).mappings().first()
+            if active and not active["stale"]:
+                raise TurnAlreadyRunning(active["id"])
+            if active and _attempt == 0:
+                await sweep_zombie_runs(older_than_minutes=int(settings.queue_zombie_run_max_age_minutes))
+                continue
+            try:
+                run_id = (await db.execute(
+                    _sqltext("INSERT INTO assist_turn_runs (session_id) VALUES (:sid) RETURNING id"),
+                    {"sid": session_id},
+                )).scalar()
+                await db.commit()
+            except IntegrityError:
+                await db.rollback()
+                raise TurnAlreadyRunning(await get_active_run(session_id)) from None
+        break
     run_id = str(run_id)
     # §17.888 (audit #13) — hold a STRONG reference: a bare create_task can be
     # GC'd mid-turn (never reaching its finalizer → §17.875-style zombie run).
@@ -512,11 +560,14 @@ async def _auto_lookup(session_id: str, reply_text: str, db, ran: set | None = N
     async def _p(i: int, n: int) -> None:
         await q.put(f"🔁 Local runner: {i} of {n} commands done…")
     task = asyncio.create_task(_rl.run_lookup(spec, commands, on_progress=_p))
-    while not task.done():
-        try:
-            yield _ev(ASSIST_TURN_STATUS, {"text": await asyncio.wait_for(q.get(), timeout=1.0)})
-        except asyncio.TimeoutError:
-            continue
+    try:
+        while not task.done():
+            try:
+                yield _ev(ASSIST_TURN_STATUS, {"text": await asyncio.wait_for(q.get(), timeout=1.0)})
+            except asyncio.TimeoutError:
+                continue
+    finally:
+        _cancel_if_pending(task)
     try:
         pasted, executed = task.result()
     except Exception as exc:
@@ -1402,9 +1453,12 @@ async def _track_then_continue(session_id: str, text_: str, nk, history, db) -> 
     except Exception as exc:
         logger.error("turn_loop_track_failed sid=%s err=%r", session_id, exc)
     act = tr.get("action")
-    if act in ("advanced", "finalized"):
+    # §17.2144 — a committed outcome names the step the tracker ACTUALLY
+    # retired; never the operator's step by default (a refused retire is no
+    # commit, and the frame told the SPA it was).
+    if act in ("advanced", "finalized") and tr.get("retired_prior_step"):
         yield _ev(ASSIST_STEP_OUTCOME, {
-            "node_key": tr.get("retired_prior_step") or nk, "status": "committed",
+            "node_key": tr["retired_prior_step"], "status": "committed",
         })
     if act == "finalized":
         yield _ev(ASSIST_TURN_STATUS, {"text": "🎉 That was the last step — the project is complete! Compiling the summary is available via the session's Done view."})
@@ -1525,7 +1579,18 @@ async def _start_state_check(session_id: str, nk, db) -> AsyncIterator[_Event]:
     async def _progress(batch_i: int, batches: int, so_far: int) -> None:
         await progress_q.put(f"🩺 Building the checks… batch {batch_i} of {batches} ({so_far} so far)")
 
-    task = asyncio.create_task(_sc.start_state_check(db=db, session_id=session_id, node_key=nk, on_progress=_progress))
+    # §17.2146 — the build runs CONCURRENTLY with this generator, whose frames
+    # the driver flushes on the turn's own session (`_append_frames`); one
+    # AsyncSession used by two tasks at once is asyncpg's "another operation
+    # is in progress". The build gets its own session (it commits its own
+    # staged check), the turn's stays the driver's.
+    async def _build_on_own_session() -> dict:
+        from app.database import async_session
+        async with async_session() as _scdb:
+            return await _sc.start_state_check(db=_scdb, session_id=session_id, node_key=nk,
+                                               on_progress=_progress)
+
+    task = asyncio.create_task(_build_on_own_session())
     try:
         while not task.done():
             try:
@@ -1537,6 +1602,8 @@ async def _start_state_check(session_id: str, nk, db) -> AsyncIterator[_Event]:
     except Exception as exc:
         yield _ev(ASSIST_ANSWER, {"kind": "ask", "text": f"I couldn't start the state check ({exc}). Tell me in your own words what is and is not working."})
         return
+    finally:
+        _cancel_if_pending(task)
     # §17.1077 — the opt-in local runner closes the loop: run the probes,
     # record them as the operator turn a paste would have been, judge.
     try:
@@ -1551,11 +1618,14 @@ async def _start_state_check(session_id: str, nk, db) -> AsyncIterator[_Event]:
         async def _lp(i: int, n: int) -> None:
             await _pq.put(f"🩺 Local runner: {i} of {n} checks done…")
         _t = asyncio.create_task(_lr.run_probes(_spec, res["probes"], on_progress=_lp))
-        while not _t.done():
-            try:
-                yield _ev(ASSIST_TURN_STATUS, {"text": await asyncio.wait_for(_pq.get(), timeout=1.0)})
-            except asyncio.TimeoutError:
-                continue
+        try:
+            while not _t.done():
+                try:
+                    yield _ev(ASSIST_TURN_STATUS, {"text": await asyncio.wait_for(_pq.get(), timeout=1.0)})
+                except asyncio.TimeoutError:
+                    continue
+        finally:
+            _cancel_if_pending(_t)
         while not _pq.empty():          # frames the fast tail of the loop left behind
             yield _ev(ASSIST_TURN_STATUS, {"text": _pq.get_nowait()})
         pasted, executed = _t.result()
@@ -1601,11 +1671,14 @@ async def _start_state_check(session_id: str, nk, db) -> AsyncIterator[_Event]:
                 _batches += 1
                 yield _ev(ASSIST_TURN_STATUS, {"text": f"🩺 Batch {_batches}: running {len(_todo)} more read-only checks through your local runner…"})
                 _t2 = asyncio.create_task(_lr.run_probes(_spec, _todo, on_progress=_lp))
-                while not _t2.done():
-                    try:
-                        yield _ev(ASSIST_TURN_STATUS, {"text": await asyncio.wait_for(_pq.get(), timeout=1.0)})
-                    except asyncio.TimeoutError:
-                        continue
+                try:
+                    while not _t2.done():
+                        try:
+                            yield _ev(ASSIST_TURN_STATUS, {"text": await asyncio.wait_for(_pq.get(), timeout=1.0)})
+                        except asyncio.TimeoutError:
+                            continue
+                finally:
+                    _cancel_if_pending(_t2)
                 while not _pq.empty():
                     yield _ev(ASSIST_TURN_STATUS, {"text": _pq.get_nowait()})
                 pasted, executed = _t2.result()
@@ -1941,6 +2014,15 @@ async def _claim_and_guide(
                 })
                 nk = None
         except Exception as exc:
+            # §17.2147 — the repair ran on the TURN'S session; a failure inside
+            # it (a raised claim, a lock error) left that transaction aborted,
+            # and every later statement of the turn — the guide, the frame
+            # flushes — failed with it. The repair commits its own work, so a
+            # rollback discards only what failed.
+            try:
+                await db.rollback()
+            except Exception:
+                pass
             logger.warning("turn_loop_claim_repair_failed sid=%s err=%r", session_id, exc)
     if not nk:
         yield _ev(ASSIST_TURN_STATUS, {"text": "Finding the next step and verifying it against what we know…"})

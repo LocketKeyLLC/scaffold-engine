@@ -108,7 +108,9 @@ def test_paste_verdict_finds_the_issued_block_and_reports_a_partial_run():
 def test_wiring_verifier_turn_loop_fix_prompt_scribe_and_ledger():
     import inspect
     from app.modules import assist_agent, assist_guide, assist_turn, assist_runner_lookup
-    v = inspect.getsource(assist_agent.verify_submit_outcome)
+    # §17.2141 — the verdict body is shared with the evidence match
+    assert "_judge_step_evidence(" in inspect.getsource(assist_agent.verify_submit_outcome)
+    v = inspect.getsource(assist_agent._judge_step_evidence)
     assert "paste_verdict(evidence, _texts)" in v and '"grounded_by": "paste_parser"' in v and "paste_pairs=paste_pairs" in v
     assert v.index("paste_verdict(") < v.index("verify_step_success(")                # deterministic partial-run verdict first
     g = inspect.getsource(assist_guide.verify_step_success)

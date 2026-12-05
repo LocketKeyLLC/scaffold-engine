@@ -144,79 +144,107 @@ def test_verify_endpoint_rejects_non_uuid():
 # §17.121 — recheck_upstream
 # ---------------------------------------------------------------------------
 
+def _mt(routes: dict):
+    """§17.2152 — a real httpx client over MockTransport; ``seen`` records every
+    (method, url) actually sent. ``routes`` maps (method, path) → Response or
+    callable; anything else 404s."""
+    import httpx
+    seen: list[tuple[str, str]] = []
+
+    def handler(request):
+        seen.append((request.method, str(request.url)))
+        r = routes.get((request.method, request.url.path))
+        if callable(r):
+            return r(request)
+        return r if r is not None else httpx.Response(404)
+    return httpx.AsyncClient(transport=httpx.MockTransport(handler), follow_redirects=True), seen
+
+
+def _ok_host():
+    return patch("app.modules.research_extractors._is_public_host",
+                 side_effect=lambda u: (not any(p in u for p in ("10.", "127.", "192.168.")), "t"))
+
+
 @pytest.mark.asyncio
 async def test_recheck_one_url_reachable():
     """200 → reachable."""
+    import httpx
     from app.modules import research_verify as rv
-    client = MagicMock()
-    resp = MagicMock()
-    resp.status_code = 200
-    client.head = AsyncMock(return_value=resp)
-    with patch.object(rv, "_is_public_host", create=True, return_value=(True, "ok")):
-        # _is_public_host is imported INSIDE _recheck_one_url, so patch
-        # at the import site instead.
-        pass
-    with patch("app.modules.research_extractors._is_public_host",
-               return_value=(True, "ok")):
+    client, seen = _mt({("HEAD", "/a"): httpx.Response(200)})
+    with _ok_host():
         out = await rv._recheck_one_url(client, "https://example.com/a")
     assert out["state"] == "reachable" and out["status"] == 200
+    assert seen == [("HEAD", "https://example.com/a")]
 
 
 @pytest.mark.asyncio
 async def test_recheck_one_url_missing_404():
     from app.modules import research_verify as rv
-    client = MagicMock()
-    resp = MagicMock()
-    resp.status_code = 404
-    client.head = AsyncMock(return_value=resp)
-    with patch("app.modules.research_extractors._is_public_host",
-               return_value=(True, "ok")):
+    client, _ = _mt({})
+    with _ok_host():
         out = await rv._recheck_one_url(client, "https://example.com/x")
     assert out["state"] == "missing" and out["status"] == 404
 
 
 @pytest.mark.asyncio
 async def test_recheck_one_url_forbidden_403():
+    import httpx
     from app.modules import research_verify as rv
-    client = MagicMock()
-    resp = MagicMock()
-    resp.status_code = 403
-    client.head = AsyncMock(return_value=resp)
-    with patch("app.modules.research_extractors._is_public_host",
-               return_value=(True, "ok")):
+    client, _ = _mt({("HEAD", "/x"): httpx.Response(403)})
+    with _ok_host():
         out = await rv._recheck_one_url(client, "https://example.com/x")
     assert out["state"] == "forbidden" and out["status"] == 403
 
 
 @pytest.mark.asyncio
 async def test_recheck_one_url_head_405_falls_back_to_get():
-    """405 Method Not Allowed → fall back to GET. arxiv.org does this."""
+    """405 Method Not Allowed → fall back to GET. arxiv.org does this.
+    §17.2153 — the GET's body is never read (it was buffered whole)."""
+    import httpx
     from app.modules import research_verify as rv
-    client = MagicMock()
-    head_resp = MagicMock()
-    head_resp.status_code = 405
-    get_resp = MagicMock()
-    get_resp.status_code = 200
-    client.head = AsyncMock(return_value=head_resp)
-    client.get = AsyncMock(return_value=get_resp)
-    with patch("app.modules.research_extractors._is_public_host",
-               return_value=(True, "ok")):
+    pulled = {"n": 0}
+
+    async def endless():
+        while True:
+            pulled["n"] += 1
+            yield b"z" * 65536
+
+    client, seen = _mt({("HEAD", "/x"): httpx.Response(405),
+                        ("GET", "/x"): lambda req: httpx.Response(200, content=endless())})
+    with _ok_host():
         out = await rv._recheck_one_url(client, "https://example.com/x")
     assert out["state"] == "reachable" and out["status"] == 200
-    client.get.assert_called_once()
+    assert [m for m, _ in seen] == ["HEAD", "GET"]
+    assert pulled["n"] <= 1
 
 
 @pytest.mark.asyncio
 async def test_recheck_one_url_ssrf_blocked():
     """Private-IP URL → error state, no HTTP call."""
     from app.modules import research_verify as rv
-    client = MagicMock()
-    client.head = AsyncMock()
+    client, seen = _mt({})
     with patch("app.modules.research_extractors._is_public_host",
                return_value=(False, "private_ip")):
         out = await rv._recheck_one_url(client, "http://10.0.0.1/x")
     assert out["state"] == "error" and out["status"] is None
-    client.head.assert_not_called()
+    assert seen == []
+
+
+@pytest.mark.asyncio
+async def test_recheck_one_url_redirect_to_private_is_never_requested():
+    """§17.2152 — follow_redirects=True sent the private hop's request and the
+    final URL was checked after; now each hop is checked BEFORE it is sent."""
+    import httpx
+    from app.modules import research_verify as rv
+    client, seen = _mt({
+        ("HEAD", "/r"): httpx.Response(302, headers={"location": "http://10.0.0.9/admin"}),
+        ("GET", "/r"): httpx.Response(302, headers={"location": "http://192.168.1.1/"}),
+    })
+    with _ok_host():
+        head = await rv._recheck_one_url(client, "https://example.com/r")
+        body = await rv._recheck_one_url(client, "https://example.com/r", fetch_body=True)
+    assert head["state"] == body["state"] == "error"
+    assert seen == [("HEAD", "https://example.com/r"), ("GET", "https://example.com/r")]
 
 
 @pytest.mark.asyncio
@@ -231,10 +259,11 @@ async def test_recheck_one_url_empty_url_skipped():
 async def test_recheck_one_url_timeout_returns_error():
     from app.modules import research_verify as rv
     import httpx
-    client = MagicMock()
-    client.head = AsyncMock(side_effect=httpx.TimeoutException("slow"))
-    with patch("app.modules.research_extractors._is_public_host",
-               return_value=(True, "ok")):
+
+    def slow(request):
+        raise httpx.ReadTimeout("slow", request=request)
+    client, _ = _mt({("HEAD", "/x"): slow})
+    with _ok_host():
         out = await rv._recheck_one_url(client, "https://example.com/x")
     assert out["state"] == "error" and out["status"] is None
 
@@ -302,19 +331,28 @@ async def test_verify_session_without_recheck_omits_recheck_fields():
 @pytest.mark.asyncio
 async def test_recheck_one_url_fetch_body_returns_body():
     """When fetch_body=True, GET the URL and include body bytes in result."""
+    import httpx
     from app.modules import research_verify as rv
-    client = MagicMock()
-    resp = MagicMock()
-    resp.status_code = 200
-    resp.content = b"hello body"
-    client.get = AsyncMock(return_value=resp)
-    with patch("app.modules.research_extractors._is_public_host",
-               return_value=(True, "ok")):
+    client, seen = _mt({("GET", "/x"): httpx.Response(200, content=b"hello body")})
+    with _ok_host():
         out = await rv._recheck_one_url(client, "https://example.com/x", fetch_body=True)
     assert out["state"] == "reachable"
     assert out["status"] == 200
     assert out["body"] == b"hello body"
-    client.get.assert_called_once()
+    assert seen == [("GET", "https://example.com/x")]
+
+
+@pytest.mark.asyncio
+async def test_recheck_one_url_fetch_body_is_capped():
+    """§17.2153 — r.content buffered any size; the body is now streamed against a cap."""
+    import httpx
+    from app.config import settings
+    from app.modules import research_verify as rv
+    client, _ = _mt({("GET", "/big"): httpx.Response(200, content=b"x" * 5000)})
+    with _ok_host(), patch.object(settings, "research_max_url_bytes", 1024), \
+         patch.object(settings, "research_max_pdf_bytes", 2048):
+        out = await rv._recheck_one_url(client, "https://example.com/big", fetch_body=True)
+    assert out["state"] == "error" and out["body"] is None
 
 
 @pytest.mark.asyncio

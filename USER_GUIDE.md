@@ -291,7 +291,7 @@ PDFs are uploaded via the orchestrator's HTTP endpoint, not chat (the chat path 
 curl -F file=@spec.pdf -H "X-API-Key: $SCAFFOLD_API_KEY" http://localhost:8000/research/pdf
 ```
 
-Or open `http://localhost:8000/research/pdf` in a browser — the orchestrator serves a drag-and-drop form there. Either way, the response streams SSE events through to the caller.
+Or use the operator UI: **Knowledge → Research → Ingest PDF** (`http://localhost:8000/research/pdf` redirects there). Either way, the response streams SSE events through to the caller.
 
 The extractor defaults to `auto`: tries `pypdf` first, falls back to `pdfplumber` if pypdf returns empty (scanned PDFs typically need plumber). Pin one explicitly with `?extractor=pypdf` or `?extractor=plumber` in the URL.
 
@@ -736,7 +736,7 @@ docker logs --tail 200 -f scaffold-orchestrator | jq -r '"\(.timestamp) [\(.leve
 | What | Where |
 |---|---|
 | Chat UI | <http://localhost:3000> |
-| PDF upload form | <http://localhost:8000/research/pdf> |
+| PDF upload (operator UI, Knowledge → Research) | <http://localhost:8000/ui/#/research> |
 | Health check (no auth) | <http://localhost:8000/health> |
 | OpenAPI contract | `~/scaffold-engine/docs/openapi.json` |
 | Pipeline code | `~/scaffold-engine/pipelines/scaffold_router.py` |

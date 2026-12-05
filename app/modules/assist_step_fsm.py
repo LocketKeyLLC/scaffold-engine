@@ -37,6 +37,11 @@ TRANSITIONS = [
     {"trigger": "escalate",       "source": ["presented", "awaiting_input"],                  "dest": "escalated"},
     # a reopen requires a pre-image (§17.1056) and is the ONLY way out of a terminal state
     {"trigger": "reopen",         "source": list(TERMINAL),                                   "dest": "pending"},
+    # §17.2142 — ↩ Back a step (§17.901) reopens STRAIGHT to presented, keeping the
+    # walkthrough the operator was working from. `_reopen_step_mirrored` asked the
+    # oracle for this move on every step-back and the machine did not declare it:
+    # each one logged step_fsm_violation, and under assist_step_fsm_strict it raised.
+    {"trigger": "reopen",         "source": list(TERMINAL),                                   "dest": "presented"},
     # restore = undo a reopen from its pre-image (§17.1056)
     {"trigger": "restore",        "source": ["pending", "presented"],                         "dest": "committed"},
     # §17.878 pointer heal / stale-guidance bust: presented → pending is a deliberate un-claim

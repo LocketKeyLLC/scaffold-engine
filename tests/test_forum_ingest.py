@@ -444,6 +444,22 @@ async def test_fetch_arxiv_bad_mode_raises():
 # fetch_arxiv_full (§17.123)
 # ---------------------------------------------------------------------------
 
+def _mt_client(status: int, body):
+    """§17.2153 — a real httpx client over MockTransport (the fetch is streamed
+    through safe_fetch.bounded_fetch now, not client.get)."""
+    import httpx
+    content = body if isinstance(body, bytes) else body.encode()
+
+    def handler(request):
+        return httpx.Response(status, content=content)
+    return httpx.AsyncClient(transport=httpx.MockTransport(handler))
+
+
+def _public():
+    """The test host is public (no live DNS in the test)."""
+    return patch("app.utils.net_guard._is_public_host", return_value=(True, "public_host"))
+
+
 def _make_minimal_pdf_bytes(text: str) -> bytes:
     """Build a 1-page PDF containing ``text`` via pypdf."""
     import io
@@ -461,11 +477,7 @@ async def test_fetch_arxiv_full_happy_path(fake_cache_miss):
     """Full-PDF mode → fetch bytes → pypdf extract → chunked entries."""
     from app.utils import forum_ingest
 
-    mock_resp = MagicMock()
-    mock_resp.status_code = 200
-    mock_resp.content = b"%PDF-1.4 fake bytes"
-    client = MagicMock()
-    client.get = AsyncMock(return_value=mock_resp)
+    client = _mt_client(200, b"%PDF-1.4 fake bytes")
 
     # Mock pypdf to return a known multi-page text.
     fake_page1 = MagicMock()
@@ -475,7 +487,7 @@ async def test_fetch_arxiv_full_happy_path(fake_cache_miss):
     fake_reader = MagicMock()
     fake_reader.pages = [fake_page1, fake_page2]
 
-    with patch("app.utils.forum_ingest.get_generic_http_client", return_value=client), \
+    with _public(), patch("app.utils.forum_ingest.get_generic_http_client", return_value=client), \
          patch("app.modules.research_extractors.PdfReader", return_value=fake_reader):
         out = await forum_ingest.fetch_arxiv_full("2310.06825")
 
@@ -499,16 +511,12 @@ async def test_fetch_arxiv_full_extract_timeout_returns_empty(fake_cache_miss):
     catches and turns into an empty result instead of hanging the loop."""
     from app.utils import forum_ingest
 
-    mock_resp = MagicMock()
-    mock_resp.status_code = 200
-    mock_resp.content = b"%PDF-1.4 fake bytes"
-    client = MagicMock()
-    client.get = AsyncMock(return_value=mock_resp)
+    client = _mt_client(200, b"%PDF-1.4 fake bytes")
 
     async def _boom(fn, pdf_bytes):
         raise RuntimeError("PDF text extraction exceeded 120s")
 
-    with patch("app.utils.forum_ingest.get_generic_http_client", return_value=client), \
+    with _public(), patch("app.utils.forum_ingest.get_generic_http_client", return_value=client), \
          patch("app.modules.research_extractors._bounded_extract", _boom):
         out = await forum_ingest.fetch_arxiv_full("2310.06825")
 
@@ -518,11 +526,8 @@ async def test_fetch_arxiv_full_extract_timeout_returns_empty(fake_cache_miss):
 @pytest.mark.asyncio
 async def test_fetch_arxiv_full_404_returns_empty(fake_cache_miss):
     from app.utils import forum_ingest
-    mock_resp = MagicMock()
-    mock_resp.status_code = 404
-    client = MagicMock()
-    client.get = AsyncMock(return_value=mock_resp)
-    with patch("app.utils.forum_ingest.get_generic_http_client", return_value=client):
+    client = _mt_client(404, b"")
+    with _public(), patch("app.utils.forum_ingest.get_generic_http_client", return_value=client):
         out = await forum_ingest.fetch_arxiv_full("0000.0000")
     assert out == []
 
@@ -531,12 +536,8 @@ async def test_fetch_arxiv_full_404_returns_empty(fake_cache_miss):
 async def test_fetch_arxiv_full_oversized_pdf_rejected(fake_cache_miss):
     from app.utils import forum_ingest
     from app.config import settings
-    mock_resp = MagicMock()
-    mock_resp.status_code = 200
-    mock_resp.content = b"X" * (settings.research_max_pdf_bytes + 1)
-    client = MagicMock()
-    client.get = AsyncMock(return_value=mock_resp)
-    with patch("app.utils.forum_ingest.get_generic_http_client", return_value=client):
+    client = _mt_client(200, b"X" * (settings.research_max_pdf_bytes + 1))
+    with _public(), patch("app.utils.forum_ingest.get_generic_http_client", return_value=client):
         out = await forum_ingest.fetch_arxiv_full("9999.9999")
     assert out == []
 
@@ -585,11 +586,7 @@ async def test_fetch_arxiv_full_stamps_raw_upstream_hash(fake_cache_miss):
     from app.utils import forum_ingest
 
     pdf_bytes = b"%PDF-1.4 fake bytes for hash test"
-    mock_resp = MagicMock()
-    mock_resp.status_code = 200
-    mock_resp.content = pdf_bytes
-    client = MagicMock()
-    client.get = AsyncMock(return_value=mock_resp)
+    client = _mt_client(200, pdf_bytes)
 
     fake_page1 = MagicMock()
     fake_page1.extract_text = MagicMock(return_value="Page 1 text.")
@@ -598,7 +595,7 @@ async def test_fetch_arxiv_full_stamps_raw_upstream_hash(fake_cache_miss):
     fake_reader = MagicMock()
     fake_reader.pages = [fake_page1, fake_page2]
 
-    with patch("app.utils.forum_ingest.get_generic_http_client", return_value=client), \
+    with _public(), patch("app.utils.forum_ingest.get_generic_http_client", return_value=client), \
          patch("app.modules.research_extractors.PdfReader", return_value=fake_reader):
         out = await forum_ingest.fetch_arxiv_full("2310.06825")
 

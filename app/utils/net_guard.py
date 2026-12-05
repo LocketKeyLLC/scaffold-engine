@@ -28,15 +28,85 @@ _PRIVATE_HOSTNAMES = frozenset({
 })
 
 
+_NAT64_WKP = ipaddress.ip_network("64:ff9b::/96")
+
+
+def _ip_reject_reason(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> str | None:
+    """None when ``ip`` is a public unicast address; else the flags that refuse it.
+
+    §17.2152 — the test is ``ip.is_global`` (IANA special-purpose registry), not a
+    list of private-ish flags: the flag list missed 100.64.0.0/10 (CGNAT, and the
+    Tailscale tailnet addresses — is_private is False there) and 198.18.0.0/15.
+    Multicast is refused separately (the 224/4 block counts as global).
+    An IPv6 address that embeds an IPv4 one (NAT64 64:ff9b::/96, IPv4-mapped,
+    6to4) is refused when the embedded address is — 64:ff9b::a00:1 reaches
+    10.0.0.1 through a NAT64 gateway, yet is_global is True for it.
+    """
+    embedded: ipaddress.IPv4Address | None = None
+    if isinstance(ip, ipaddress.IPv6Address):
+        if ip.ipv4_mapped is not None:
+            embedded = ip.ipv4_mapped
+        elif ip.sixtofour is not None:
+            embedded = ip.sixtofour
+        elif ip in _NAT64_WKP:
+            embedded = ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
+    if embedded is not None:
+        inner = _ip_reject_reason(embedded)
+        if inner is not None:
+            return f"embedded_ipv4={embedded} {inner}"
+    if ip.is_global and not ip.is_multicast:
+        return None
+    return (
+        f"flags=private:{ip.is_private},loopback:{ip.is_loopback},"
+        f"link_local:{ip.is_link_local},global:{ip.is_global},"
+        f"multicast:{ip.is_multicast}"
+    )
+
+
+def resolve_public_ips(host: str) -> tuple[list[str], str]:
+    """Resolve ``host`` and return (ips, reason): every address it resolves to,
+    or ``[]`` and the refusal reason when ANY of them is not public. Blocking
+    (getaddrinfo) — call it off the event loop.
+
+    §17.2152 — the one resolution both the URL check (``_is_public_host``) and
+    the connection pin (``app.utils.safe_fetch``) use, so what is checked is
+    what is connected to.
+    """
+    host = (host or "").lower().strip().strip("[]")
+    if not host:
+        return [], "empty_hostname"
+    if host in _PRIVATE_HOSTNAMES:
+        return [], f"literal_private_hostname: {host!r}"
+    try:
+        infos = socket.getaddrinfo(host, None, proto=socket.IPPROTO_TCP)
+    except socket.gaierror as e:
+        return [], f"dns_resolve_failed: {e}"
+    ips: list[str] = []
+    for _fam, _stype, _proto, _canon, sockaddr in infos:
+        ip_str = sockaddr[0]
+        try:
+            ip = ipaddress.ip_address(ip_str.split("%", 1)[0])
+        except ValueError:
+            return [], f"unparseable_resolved_ip: {ip_str!r}"
+        why = _ip_reject_reason(ip)
+        if why is not None:
+            return [], f"resolved_to_private_ip: host={host!r} ip={ip_str!r} {why}"
+        if ip_str not in ips:
+            ips.append(ip_str)
+    if not ips:
+        return [], f"dns_resolve_failed: no addresses for {host!r}"
+    return ips, "public_host"
+
+
 def _is_public_host(url: str) -> tuple[bool, str]:
     """§17.93 SSRF guard — return (ok, reason) for a target URL.
 
     Rejects:
       - non-http(s) schemes (file://, gopher://, etc.)
       - literal private hostnames (localhost, 0.0.0.0, ip6-loopback)
-      - hostnames that resolve to any IPv4/IPv6 address in:
-        loopback, link-local, private (RFC1918, ULA), unspecified,
-        reserved, or multicast space.
+      - hostnames that resolve to ANY address that is not public unicast
+        (§17.2152: ``not ip.is_global`` or multicast, plus IPv6 forms that
+        embed a non-public IPv4 — see ``_ip_reject_reason``).
 
     ``settings.research_allow_private_hosts`` (default False) opts
     out for local-development scenarios. The opt-out applies to the
@@ -54,25 +124,5 @@ def _is_public_host(url: str) -> tuple[bool, str]:
         return False, "empty_hostname"
     if settings.research_allow_private_hosts:
         return True, "private_hosts_allowed_by_setting"
-    if host in _PRIVATE_HOSTNAMES:
-        return False, f"literal_private_hostname: {host!r}"
-    try:
-        infos = socket.getaddrinfo(host, None, proto=socket.IPPROTO_TCP)
-    except socket.gaierror as e:
-        return False, f"dns_resolve_failed: {e}"
-    for fam, _stype, _proto, _canon, sockaddr in infos:
-        ip_str = sockaddr[0]
-        try:
-            ip = ipaddress.ip_address(ip_str)
-        except ValueError:
-            return False, f"unparseable_resolved_ip: {ip_str!r}"
-        if (
-            ip.is_private or ip.is_loopback or ip.is_link_local
-            or ip.is_reserved or ip.is_multicast or ip.is_unspecified
-        ):
-            return False, (
-                f"resolved_to_private_ip: host={host!r} ip={ip_str!r} "
-                f"flags=private:{ip.is_private},loopback:{ip.is_loopback},"
-                f"link_local:{ip.is_link_local}"
-            )
-    return True, "public_host"
+    ips, reason = resolve_public_ips(host)
+    return bool(ips), reason

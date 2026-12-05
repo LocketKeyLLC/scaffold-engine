@@ -21,7 +21,7 @@ def test_machine_builds_and_every_transition_is_legal_by_construction():
             assert fsm.legal(s, t["dest"]), (s, t["dest"])
 
 
-@pytest.mark.parametrize("src,dst", [("committed", "presented"), ("skipped", "committed"),
+@pytest.mark.parametrize("src,dst", [("escalated", "committed"), ("skipped", "committed"),
                                      ("pending", "escalated"), ("committed", "skipped")])
 def test_illegal_moves_are_refused(src, dst):
     assert not fsm.legal(src, dst)
@@ -33,6 +33,14 @@ def test_the_trigger_keeps_the_oracle_sharp():
     assert fsm.legal("committed", "pending", "reopen") and not fsm.legal("committed", "pending", "unclaim")
 
 
+def test_step_back_reopens_straight_to_presented():
+    """§17.2142 — ↩ Back a step asks the oracle for terminal → presented (reopen).
+    Undeclared, every step-back logged step_fsm_violation and raised under strict."""
+    for src in ("committed", "skipped", "handed_off"):
+        assert fsm.legal(src, "presented", "reopen"), src
+        assert not fsm.legal(src, "presented", "goto"), src   # a goto never un-completes (§17.938)
+
+
 def test_mirror_invariant_pairs():
     assert fsm.mirror_ok("committed", "done") and not fsm.mirror_ok("committed", "pending")
     assert fsm.mirror_ok("presented", "pending") and not fsm.mirror_ok("presented", "done")   # the §17.880 shape
@@ -42,7 +50,7 @@ def test_mirror_invariant_pairs():
 
 def test_check_logs_by_default_and_raises_when_strict(monkeypatch, caplog):
     monkeypatch.setattr(settings, "assist_step_fsm_strict", False, raising=False)
-    assert fsm.check("t", src="committed", dst="presented", node_status="pending") is False
+    assert fsm.check("t", src="committed", dst="awaiting_input", node_status="pending") is False
     assert any("step_fsm_violation" in r.getMessage() for r in caplog.records)
     monkeypatch.setattr(settings, "assist_step_fsm_strict", True, raising=False)
     with pytest.raises(RuntimeError):
@@ -88,7 +96,7 @@ def test_mermaid_renders_every_transition():
 import re as _re
 
 _STEP_STATUS_WRITE = _re.compile(r"UPDATE\s+assist_steps\b(?:(?!\bWHERE\b)[\s\S]){0,400}?\bstatus\s*=\s*'")
-_UNCHECKED_CEILING = 10   # 2026-09-19 §17.1112: 19 sites, 10 unchecked (was 16 unchecked before goto/reopen/retire)
+_UNCHECKED_CEILING = 9    # §17.2141: the evidence-match claim runs the oracle (was 10 after §17.1112's goto/reopen/retire)
 
 
 def _unchecked_step_status_writes() -> list[tuple[str, int]]:

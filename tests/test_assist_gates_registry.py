@@ -235,3 +235,29 @@ def test_corpus_has_a_hit_and_a_non_hit_for_every_gate_it_covers():
     assert seen.get("ingress_prerequisite") == {"hit", "none"}
     assert seen.get("single_action") == {"hit", "none"}
     assert seen.get("no_self_contradiction") == {"hit", "none"}
+
+
+# ── §17.2147 — the FIX surface's gates run through the runner ──
+
+_FIX_DETECTORS = ("find_repeated_failed", "_repeats_in_primary_action", "find_retested_hypothesis",
+                  "find_verified_file_rewrites", "find_novel_urls", "find_banned_values",
+                  "find_resource_kind_violations", "find_shell_unsafe_commands", "find_guess_before_look",
+                  "find_contradicted_facts", "find_redundant_discovery", "find_repeated_lookups",
+                  "find_dead_channel_commands")
+
+
+def test_every_fix_gate_is_called_through_run_gate():
+    """§17.2147 — `generate_fix`'s `_gate` called its detectors bare, so one that
+    raised escaped into the fix turn (the generate_fix call site has no try)
+    and /health never showed the crash. Every FIX gate in the registry must be
+    run as `run_gate("<name>", …)` there, and no detector may be called bare."""
+    fname, start, end = ag.SURFACE_CODE[ag.FIX]
+    region = _region(MOD / fname, start, end)
+    fix_gates = [g for g in ag.GATES if ag.FIX in g.surfaces and g.module != "assist_coherence"
+                 and g.symbol != "verify_answer" and g.kind == "answer" and g.module in ("assist_guide", "assist_state", "assist_draft")]
+    assert len(fix_gates) >= 8, [g.name for g in fix_gates]          # the walk is not blind
+    missing = [g.name for g in fix_gates if f'run_gate("{g.name}"' not in region]
+    assert not missing, f"FIX gates not run through run_gate: {missing}"
+    bare = [fn for fn in _FIX_DETECTORS if f"{fn}(" in region]
+    assert not bare, f"detectors called bare in the fix _gate (a raise fails the turn): {bare}"
+

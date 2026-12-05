@@ -263,8 +263,9 @@ def test_fix_gate_folds_repeated_lookups_into_redundancy_and_the_ledger_is_threa
     from app.modules import assist_guide, assist_agent
     src = inspect.getsource(assist_guide.generate_fix)
     assert "runner_ledger: Optional[list[dict]] = None" in src
-    assert "find_repeated_lookups(draft, runner_ledger)" in src
-    assert src.index("find_redundant_discovery(draft, _known_state)") < src.index("find_repeated_lookups(draft, runner_ledger)")
+    # §17.2147 — through the gate runner
+    assert "find_repeated_lookups, draft, runner_ledger" in src
+    assert src.index("find_redundant_discovery, draft, _known_state") < src.index("find_repeated_lookups, draft, runner_ledger")
     assert "engine itself through the local runner" in src                     # the directive says so
     asrc = inspect.getsource(assist_agent.run_step_fix)
     assert "_recent_lookups(db, session_id)" in asrc and "runner_ledger=_runner_ledger" in asrc
@@ -599,7 +600,7 @@ def test_a_command_through_a_dead_guest_agent_is_flagged_and_names_the_way_in():
 def test_the_fix_gate_folds_the_dead_channel_into_redundancy_and_directs_around_it():
     from app.modules import assist_guide
     src = inspect.getsource(assist_guide.generate_fix)
-    assert "find_dead_channel_commands(draft, runner_ledger)" in src
+    assert "find_dead_channel_commands, draft, runner_ledger" in src   # §17.2147 — via run_gate
     assert 'h.get("kind") == "dead_channel"' in src
     assert "a channel cannot repair itself" in src and "Route " in src
     assert "record says is not working" in src

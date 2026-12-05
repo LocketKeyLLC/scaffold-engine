@@ -23,6 +23,12 @@ from app.utils.http_clients import get_generic_http_client
 # §17.829 — re-export for backward compatibility (see the note at the guard's
 # original location, ~:440); the guard itself lives in net_guard now.
 from app.utils.net_guard import _PRIVATE_HOSTNAMES, _is_public_host
+from app.utils.safe_fetch import (
+    FetchRefused,
+    bounded_fetch,
+    bounded_fetch_impersonated,
+    is_refused_connect,
+)
 from app.utils.topic_detection import detect_topic_id
 
 logger = logging.getLogger("scaffold.research.extractors")
@@ -504,28 +510,42 @@ def _parse_openapi_ref(s: str) -> str:
     return s[len("openapi:"):].strip()
 
 
+_ROBOTS_MAX_BYTES = 512 * 1024
+
+
+def _guard(u: str) -> tuple[bool, str]:
+    """The URL check every hop of every fetch here runs — resolved through this
+    module's ``_is_public_host`` at call time so its patch target keeps working."""
+    return _is_public_host(u)
+
+
 async def _robots_allowed(url: str, user_agent: str = "ScaffoldEngine/1.0") -> bool:
     """Fail-open robots.txt check.
 
     Item 12 — Uses shared persistent client with per-call timeout override.
+    §17.854 (audit D2) — a private/link-local target is never fetched (fail-open
+    WITHOUT fetching: the main fetch's own guard rejects it right after).
+    §17.2152 — through ``safe_fetch.bounded_fetch``: redirects hop by hop with
+    each hop checked first (it followed them inside httpx before), a 512 KiB
+    cap (it buffered the whole answer), and the total deadline.
     """
     try:
         p = urlparse(url)
         robots_url = f"{p.scheme}://{p.netloc}/robots.txt"
-        # §17.854 (audit D2) — this fetch bypassed the §17.93 SSRF guard: URL
-        # mode calls _robots_allowed BEFORE the guarded page fetch, so a
-        # private/link-local target got a real GET (and an allow/deny oracle)
-        # here. Fail-open WITHOUT fetching: the main fetch's own guard rejects
-        # the private host right after, and no request is ever issued.
-        ok, _reason = await asyncio.to_thread(_is_public_host, robots_url)
-        if not ok:
-            return True
         client = _ra().get_generic_http_client()
-        r = await client.get(robots_url, timeout=settings.research_fetch_timeout)
-        if r.status_code >= 400:
+        try:
+            r = await bounded_fetch(
+                client, robots_url, max_bytes=_ROBOTS_MAX_BYTES,
+                timeout=settings.research_fetch_timeout,
+                body_for=lambda st: st < 400, guard=_guard,
+            )
+        except FetchRefused as e:
+            logger.debug("robots_check_refused: url=%s reason=%s", url, e.reason)
+            return True
+        if r.status >= 400:
             return True
         rp = RobotFileParser()
-        rp.parse(r.text.splitlines())
+        rp.parse(r.text().splitlines())
         return rp.can_fetch(user_agent, url)
     except Exception as e:
         logger.debug("robots_check_failed: url=%s error=%s", url, e)
@@ -540,45 +560,47 @@ async def _robots_allowed(url: str, user_agent: str = "ScaffoldEngine/1.0") -> b
 
 
 async def _fetch_impersonated(url: str, *, cap: int, timeout: float,
-                              outcome: dict | None = None) -> str | None:
+                              outcome: dict | None = None,
+                              deadline_s: float | None = None) -> str | None:
     """§17.1066 — the one retry with a browser fingerprint (curl_cffi).
     Fingerprint-based bot blocks (Stack Exchange, Medium, Quora) answer a
     plain client with 403; the same request with a Chrome TLS/HTTP2
-    fingerprint usually succeeds. Same SSRF re-check after redirects, same
-    byte cap. Returns None on any failure; never raises.
+    fingerprint usually succeeds. Returns None on any failure; never raises.
 
     §17.2105 — a non-200 answer is reported in ``outcome["status"]`` for the
-    caller's one line per URL; logged (INFO) here only when no ``outcome``."""
+    caller's one line per URL; logged (INFO) here only when no ``outcome``.
+
+    §17.2152/2153 — through ``safe_fetch.bounded_fetch_impersonated``: each
+    redirect hop checked BEFORE it is requested and its connection pinned to
+    the checked addresses (curl followed up to 5 hops itself and the final URL
+    was checked after), the body streamed against ``cap`` (it was buffered
+    whole first), and the total deadline."""
     try:
-        from curl_cffi.requests import AsyncSession
-    except Exception as exc:
+        r = await bounded_fetch_impersonated(
+            url, max_bytes=cap, timeout=timeout, deadline_s=deadline_s,
+            headers={"Accept-Language": "en-US,en;q=0.9"},
+            body_for=lambda st: st == 200, guard=_guard,
+        )
+    except ImportError as exc:
         logger.warning("url_fetch_impersonate_unavailable: %s", exc)
         return None
+    except FetchRefused as exc:
+        logger.warning("url_fetch_impersonate_refused: url=%s reason=%s", url, exc)
+        return None
+    except Exception as exc:
+        logger.warning("url_fetch_impersonate_failed: url=%s error=%s", url, exc)
+        return None
+    if r.status != 200:
+        if outcome is not None:
+            outcome["status"] = r.status
+        else:
+            logger.info("url_fetch_impersonate_status: url=%s status=%d", url, r.status)
+        return None
+    body = r.body or b""
     try:
-        async with AsyncSession(impersonate=settings.research_fetch_impersonate_profile,
-                                timeout=timeout, max_redirects=5) as s:
-            r = await s.get(url, headers={"Accept-Language": "en-US,en;q=0.9"})
-        final_url = str(r.url)
-        if final_url != url:
-            ok2, reason2 = await asyncio.to_thread(_is_public_host, final_url)
-            if not ok2:
-                logger.warning("url_fetch_rejected_ssrf_after_redirect: initial=%s final=%s reason=%s (impersonate)",
-                               url, final_url, reason2)
-                return None
-        if r.status_code != 200:
-            if outcome is not None:
-                outcome["status"] = r.status_code
-            else:
-                logger.info("url_fetch_impersonate_status: url=%s status=%d", url, r.status_code)
-            return None
-        body = r.content or b""
-        if len(body) > cap:
-            logger.warning("url_fetch_cap_exceeded: url=%s bytes=%d (impersonate)", url, len(body))
-            return None
         if _is_pdf(body, r.headers.get("content-type", "")):
             return await _pdf_body_text(body, url)                     # §17.2029
-        enc = r.encoding or "utf-8"
-        return body.decode(enc, errors="replace")
+        return r.text()
     except Exception as exc:
         logger.warning("url_fetch_impersonate_failed: url=%s error=%s", url, exc)
         return None
@@ -596,25 +618,29 @@ async def _fetch_url_bounded(
 
     §17.831 (plan 8.1) — pass ``failure={}`` to learn WHY a fetch returned
     None: ``failure["reason"]`` is set to one of ``ssrf_rejected`` /
-    ``ssrf_redirect_rejected`` / ``http_<status>`` / ``size_cap_exceeded`` /
-    ``timeout`` / ``fetch_error``. Callers that don't care pass nothing and
-    see the exact pre-§17.831 behavior.
+    ``ssrf_redirect_rejected`` / ``too_many_redirects`` / ``http_<status>`` /
+    ``size_cap_exceeded`` / ``timeout`` / ``fetch_error``. Callers that don't
+    care pass nothing and see the exact pre-§17.831 behavior.
+
+    §17.2151/2152 — the fetch is ``safe_fetch.bounded_fetch``: every redirect
+    hop checked before it is requested, connections pinned to checked
+    addresses, and ONE wall-clock deadline (``research_fetch_total_deadline_s``)
+    over the plain fetch, every hop, the body and the impersonated retry — the
+    httpx timeout is per operation, so a byte-dripping host held a fetch slot
+    indefinitely.
     """
     def _fail(reason: str) -> None:
         if failure is not None:
             failure["reason"] = reason
-    # §17.93 — SSRF guard. The fetch helper is the choke point for every
-    # /research url:, /research openapi:, and pre-fetch path; rejecting
-    # here covers all three without forcing per-caller validation.
-    # §17.597 — the SSRF guard does a blocking socket.getaddrinfo DNS lookup;
-    # run it off the event loop so a slow/timed-out resolution can't stall the
-    # single uvicorn loop (this fetch path fans out under a semaphore).
+    # §17.93 — SSRF guard, up front (before pacing). §17.597 — off the event
+    # loop (blocking getaddrinfo). bounded_fetch re-checks every hop.
     ok, reason = await asyncio.to_thread(_is_public_host, url)
     if not ok:
         logger.warning("url_fetch_rejected_ssrf: url=%s reason=%s", url, reason)
         _fail("ssrf_rejected")
         return None
     cap = max_bytes or settings.research_max_url_bytes
+    op_timeout = timeout if timeout is not None else settings.research_url_fetch_timeout
     # §17.1069 — per-host pacing + cooldown (the Stack Exchange throttle was
     # earned by volume, not by fingerprint).
     pacer = None
@@ -626,90 +652,82 @@ async def _fetch_url_bounded(
             logger.info("url_fetch_skipped_cooldown: url=%s cooldown_s=%.0f", url, pacer.cooldown_remaining(host_of(url)))
             _fail("host_cooldown")
             return None
+    loop = asyncio.get_running_loop()
+    deadline_at = loop.time() + settings.research_fetch_total_deadline_s
     try:
         # Item 12 — shared persistent client; per-call timeout override.
         client = _ra().get_generic_http_client()
-        async with client.stream(
-            "GET", url,
+        resp = await bounded_fetch(
+            client, url, max_bytes=cap, timeout=op_timeout,
             headers={"User-Agent": "ScaffoldEngine/1.0"},
-            timeout=timeout if timeout is not None else settings.research_url_fetch_timeout,
-        ) as resp:
-            # §17.93 — re-validate the FINAL URL after any redirects.
-            # The generic client has follow_redirects=True for normal API
-            # fetches; without this re-check, an attacker could redirect
-            # an initially-public URL to a private IP (3xx hop) and bypass
-            # the pre-check. resp.url is the post-redirect-chain URL.
-            final_url = str(resp.url)
-            if final_url != url:
-                ok2, reason2 = await asyncio.to_thread(_is_public_host, final_url)
-                if not ok2:
-                    logger.warning(
-                        "url_fetch_rejected_ssrf_after_redirect: "
-                        "initial=%s final=%s reason=%s",
-                        url, final_url, reason2,
-                    )
-                    _fail("ssrf_redirect_rejected")
-                    return None
-            # §17.2105 — an HTTP answer that isn't 200 (403/404/429 …) is ordinary: ONE INFO line per
-            # URL naming the status and what was done (impersonation, host cooldown). The host's
-            # persistent-block WARNING comes from the pacer; an all-failed batch warns in research_agent.
-            cooldown_s = pacer.record(url, resp.status_code, log=False) if pacer is not None else None
-            if resp.status_code != 200:
-                _fail(f"http_{resp.status_code}")
-                imp_note = "not_tried"
-                if resp.status_code in (403, 429) and settings.research_fetch_impersonate_enabled:
-                    imp_out: dict = {}
-                    recovered = await _fetch_impersonated(
-                        url, cap=cap,
-                        timeout=timeout if timeout is not None else settings.research_url_fetch_timeout,
-                        outcome=imp_out,
-                    )
-                    if recovered is not None:
-                        logger.info("url_fetch_recovered: url=%s via=impersonate status_was=%d",
-                                    url, resp.status_code)
-                        if pacer is not None:
-                            pacer.record(url, 200)
-                        if failure is not None:
-                            failure.pop("reason", None)
-                        return recovered
-                    imp_note = f"failed(status={imp_out['status']})" if "status" in imp_out else "failed"
-                logger.info(
-                    "url_fetch_status: url=%s status=%d impersonation=%s host_cooldown_s=%s",
-                    url, resp.status_code, imp_note,
-                    f"{cooldown_s:.0f}" if cooldown_s is not None else "none",
-                )
-                return None
-            cl = resp.headers.get("content-length")
-            if cl and cl.isdigit() and int(cl) > cap:
-                logger.warning("url_fetch_content_length_exceeded: url=%s bytes=%s", url, cl)
-                _fail("size_cap_exceeded")
-                return None
-            buf = bytearray()
-            async for chunk in resp.aiter_bytes():
-                buf.extend(chunk)
-                if len(buf) > cap:
-                    logger.warning("url_fetch_cap_exceeded: url=%s bytes=%d", url, len(buf))
-                    _fail("size_cap_exceeded")
-                    return None
-            # §17.2029 — a PDF is read as its text; decoded as a string it was bytes nothing could read.
-            if _is_pdf(bytes(buf), resp.headers.get("content-type", "")):
-                text_out = await _pdf_body_text(bytes(buf), url)
-                if text_out is None:
-                    _fail("pdf_unreadable")
-                return text_out
-            enc = resp.encoding or "utf-8"
-            try:
-                return bytes(buf).decode(enc, errors="replace")
-            except LookupError:
-                return bytes(buf).decode("utf-8", errors="replace")
+            deadline_s=settings.research_fetch_total_deadline_s,
+            body_for=lambda st: st == 200, guard=_guard,
+        )
+    except FetchRefused as e:
+        if e.reason in ("ssrf_redirect_rejected", "ssrf_rejected"):
+            logger.warning("url_fetch_rejected_ssrf_after_redirect: initial=%s %s", url, e.detail)
+            _fail(e.reason)
+        elif e.reason == "size_cap_exceeded":
+            logger.warning("url_fetch_cap_exceeded: url=%s %s", url, e.detail)
+            _fail("size_cap_exceeded")
+        elif e.reason == "timeout":
+            logger.warning("url_fetch_timeout: url=%s total_deadline_s=%s", url,
+                           settings.research_fetch_total_deadline_s)
+            _fail("timeout")
+        else:
+            logger.warning("url_fetch_refused: url=%s reason=%s", url, e)
+            _fail(e.reason)
+        return None
     except httpx.TimeoutException as e:
         logger.warning("url_fetch_timeout: url=%s error=%s", url, e)
         _fail("timeout")
         return None
     except Exception as e:
+        if is_refused_connect(e):
+            # The pinned connection refused a non-public address that the URL
+            # check passed (the DNS answer changed between check and connect).
+            logger.warning("url_fetch_rejected_ssrf_at_connect: url=%s error=%s", url, e)
+            _fail("ssrf_redirect_rejected")
+            return None
         logger.warning("url_fetch_failed: url=%s error=%s", url, e)
         _fail("fetch_error")
         return None
+    # §17.2105 — an HTTP answer that isn't 200 (403/404/429 …) is ordinary: ONE INFO line per
+    # URL naming the status and what was done (impersonation, host cooldown). The host's
+    # persistent-block WARNING comes from the pacer; an all-failed batch warns in research_agent.
+    cooldown_s = pacer.record(url, resp.status, log=False) if pacer is not None else None
+    if resp.status != 200:
+        _fail(f"http_{resp.status}")
+        imp_note = "not_tried"
+        remaining = deadline_at - loop.time()
+        if resp.status in (403, 429) and settings.research_fetch_impersonate_enabled and remaining > 0:
+            imp_out: dict = {}
+            recovered = await _fetch_impersonated(
+                url, cap=cap, timeout=op_timeout, outcome=imp_out, deadline_s=remaining,
+            )
+            if recovered is not None:
+                logger.info("url_fetch_recovered: url=%s via=impersonate status_was=%d",
+                            url, resp.status)
+                if pacer is not None:
+                    pacer.record(url, 200)
+                if failure is not None:
+                    failure.pop("reason", None)
+                return recovered
+            imp_note = f"failed(status={imp_out['status']})" if "status" in imp_out else "failed"
+        logger.info(
+            "url_fetch_status: url=%s status=%d impersonation=%s host_cooldown_s=%s",
+            url, resp.status, imp_note,
+            f"{cooldown_s:.0f}" if cooldown_s is not None else "none",
+        )
+        return None
+    body = resp.body or b""
+    # §17.2029 — a PDF is read as its text; decoded as a string it was bytes nothing could read.
+    if _is_pdf(body, resp.headers.get("content-type", "")):
+        text_out = await _pdf_body_text(body, url)
+        if text_out is None:
+            _fail("pdf_unreadable")
+        return text_out
+    return resp.text()
 
 
 async def _extract_page_title(html: str, url: str) -> str:
@@ -857,6 +875,27 @@ _COOLDOWN_S = 900.0
 _MIN_ENGINES = 2
 _engine_streak: dict[str, int] = {}
 _engine_cooldown_until: dict[str, float] = {}
+_last_search: dict = {"at": 0.0, "asked": [], "dead": []}
+
+
+def engine_health_snapshot(category: str = "general") -> dict:
+    """§17.2178 — what real research searches have said about the engines, for /health to report WITHOUT searching.
+
+    ``{"backbone", "cooling", "answering", "degraded", "last_search": {"age_s", "asked", "suspended"} | None}``.
+    Degraded when fewer than ``_MIN_ENGINES`` of the category's engines are out of cooldown (research has fallen back
+    onto engines that keep failing), or the last real search found every engine it asked unresponsive."""
+    import time as _t
+
+    backbone = [e.strip() for e in CATEGORY_ENGINES.get(category, _GENERAL_BACKBONE).split(",") if e.strip()]
+    cooling = sorted(_engines_in_cooldown() & set(backbone))
+    answering = [e for e in backbone if e not in cooling]
+    last = None
+    if _last_search["at"]:
+        last = {"age_s": int(_t.monotonic() - _last_search["at"]), "asked": list(_last_search["asked"]),
+                "suspended": [list(p) for p in _last_search["dead"]]}
+    all_dead = bool(last and last["asked"] and {p[0] for p in last["suspended"]} >= set(last["asked"]))
+    return {"backbone": backbone, "cooling": cooling, "answering": answering,
+            "degraded": len(answering) < _MIN_ENGINES or all_dead, "last_search": last}
 
 
 def note_engine_health(requested: str, unresponsive: list) -> None:
@@ -873,10 +912,14 @@ def note_engine_health(requested: str, unresponsive: list) -> None:
     if not asked:
         return
     dead = set()
+    pairs = []
     for item in unresponsive or ():
         name = item[0] if isinstance(item, (list, tuple)) and item else item
         if isinstance(name, str):
             dead.add(name.strip())
+            pairs.append([name.strip(), str(item[1]) if isinstance(item, (list, tuple)) and len(item) > 1 else ""])
+    # §17.2178 — the last REAL search's answer, which /health reads instead of searching itself
+    _last_search.update(at=_t.monotonic(), asked=sorted(asked), dead=pairs)
     for engine in asked:
         if engine in dead:
             _engine_streak[engine] = _engine_streak.get(engine, 0) + 1

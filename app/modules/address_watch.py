@@ -28,7 +28,7 @@ logger = logging.getLogger("scaffold")
 
 _GUEST_RE = re.compile(r"\b(?:(qm)\s+(?:guest\s+exec|set|start|reboot|shutdown|stop)|(pct)\s+(?:exec|set|start|reboot|"
                        r"stop))\s+(\d{3,5})\b|\bin_(vm|ct)_(\d{3,5})_")
-_INET_RE = re.compile(r"\binet\s+(\d{1,3}(?:\.\d{1,3}){3})/\d+\b[^\n]*\bscope\s+global\b")
+_INET_RE = re.compile(r"\binet\s+(\d{1,3}(?:\.\d{1,3}){3})/\d+\b[^\n]*\bscope\s+global\b([^\n]*)")
 MAX_GUESTS = 4
 
 
@@ -46,31 +46,67 @@ def guests_touched(commands: list[str], files: Optional[list[dict]] = None) -> d
 
 
 def parse_addresses(out: str) -> list[str]:
-    return list(dict.fromkeys(_INET_RE.findall(out or "")))
+    return list(parse_interfaces(out))
 
 
-async def measure(spec, guests: dict[str, bool]) -> dict[str, list[str]]:
-    """``{guest: [global IPv4s]}`` read off the machine; a guest that could not be read is absent."""
+def parse_interfaces(out: str) -> dict[str, str]:
+    """``{global IPv4: interface label}`` — the label is the last token of the ``inet`` line (``… scope global
+    dynamic eth0``); ``""`` when the line carries none."""
+    got: dict[str, str] = {}
+    for addr, rest in _INET_RE.findall(out or ""):
+        toks = rest.replace("\\n", " ").split()
+        got.setdefault(addr, toks[-1] if toks else "")
+    return got
+
+
+async def measure(spec, guests: dict[str, bool]) -> dict[str, dict[str, str]]:
+    """``{guest: {global IPv4: interface}}`` read off the machine; a guest that could not be read is absent."""
     from app.modules.service_truth import _probe, in_guest
-    got: dict[str, list[str]] = {}
+    got: dict[str, dict[str, str]] = {}
     for gid, vm in (guests or {}).items():
         ok, out = await _probe(spec, f"{in_guest(gid, vm)} ip -4 addr show scope global")
-        addrs = parse_addresses(out) if ok else []
+        addrs = parse_interfaces(out) if ok else {}
         if addrs:
             got[gid] = addrs
     return got
 
 
-def moves(before: dict[str, list[str]], after: dict[str, list[str]]) -> list[dict]:
-    """``[{id, old, new}]`` — a guest whose only address before is gone after, replaced by one new one."""
+def _as_iface_map(addrs) -> dict[str, str]:
+    return dict(addrs) if isinstance(addrs, dict) else {a: "" for a in addrs or []}
+
+
+def moves(before: dict, after: dict) -> list[dict]:
+    """``[{id, old, new}]`` — a guest where exactly one address left and exactly one arrived on the same interface.
+
+    §17.2171 — this used to act only when the guest had exactly ONE global IPv4 before. A guest that also runs
+    docker (docker0 172.17.0.1) or a tunnel (wg0) never has one, so CT 109's eth0 moving was never carried into the
+    plan. The two readings are diffed instead: the addresses that stayed (docker0, wg0) say nothing, and the one
+    that left is paired with the one that arrived on the same interface. Several such pairs, or a departure with no
+    arrival, is ambiguous and is not a move."""
     out = []
-    for gid, old in (before or {}).items():
-        new = (after or {}).get(gid)
-        if not new or len(old) != 1 or old[0] in new:
+    for gid, old_raw in (before or {}).items():
+        new_raw = (after or {}).get(gid)
+        if not new_raw:
             continue
-        fresh = [a for a in new if a not in old]
-        if len(fresh) == 1:
-            out.append({"id": gid, "old": old[0], "new": fresh[0]})
+        old, new = _as_iface_map(old_raw), _as_iface_map(new_raw)
+        gone = {a: i for a, i in old.items() if a not in new}
+        fresh = {a: i for a, i in new.items() if a not in old}
+        if not gone or not fresh:
+            continue
+        if len(gone) == 1 and len(fresh) == 1:
+            (o, oi), = gone.items()
+            (n, ni), = fresh.items()
+            if not oi or not ni or oi == ni:
+                out.append({"id": gid, "old": o, "new": n})
+            continue
+        pairs = []
+        for iface in {i for i in gone.values() if i}:
+            g = [a for a, i in gone.items() if i == iface]
+            f = [a for a, i in fresh.items() if i == iface]
+            if len(g) == 1 and len(f) == 1:
+                pairs.append((g[0], f[0]))
+        if len(pairs) == 1:
+            out.append({"id": gid, "old": pairs[0][0], "new": pairs[0][1]})
     return out
 
 

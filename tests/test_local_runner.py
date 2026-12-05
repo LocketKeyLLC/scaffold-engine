@@ -696,8 +696,24 @@ def test_the_allowlist_tables_are_byte_identical_at_both_ends():
                  "_SHELL_HEADERS", "_SHELL_PREFIXES", "_SHELL_CLOSERS",
                  "_FIND_WRITE_PREFIXES", "_READ_FORMS"):
         assert getattr(mod, name) == getattr(sc, name), name
-    assert mod._AWK_WRITE_RE.pattern == sc._AWK_WRITE_RE.pattern
-    assert mod._SED_WRITE_RE.pattern == sc._SED_WRITE_RE.pattern
+    assert mod._AWK_CALLS_RE.pattern == sc._AWK_CALLS_RE.pattern
+    assert mod._AWK_PRINT_REDIRECT_RE.pattern == sc._AWK_PRINT_REDIRECT_RE.pattern
+
+
+def _shared_judge_text(path: pathlib.Path) -> str:
+    src = path.read_text()
+    start = src.index("# ── shared read judge ──")
+    return src[start:src.index("# ── end shared read judge ──", start)]
+
+
+def test_the_shared_read_judge_is_byte_equal_at_both_ends():
+    """§17.2109–2112 — the whole shared block (tables, getopt reader, sed/awk program readers, verb tables,
+    `head_reads`) is one text in both files: a table or a helper edited on one side only is a red test, not a drift
+    found in the next audit."""
+    engine = _shared_judge_text(ROOT / "app" / "modules" / "assist_state_check.py")
+    runner = _shared_judge_text(ROOT / "scripts" / "local_runner_mcp.py")
+    assert len(engine) > 10000 and "def head_reads" in engine and "def sed_program_writes" in engine
+    assert engine == runner
 
 
 def test_an_unknown_head_is_refused_rather_than_assumed_to_read():

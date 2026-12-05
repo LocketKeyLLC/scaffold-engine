@@ -599,8 +599,11 @@ def test_guess_before_look_gate_is_streak_gated():
     import inspect
     from app.modules import assist_guide
     src = inspect.getsource(assist_guide.generate_fix)
-    assert "find_guess_before_look(draft)" in src
-    assert "failure_streak >= settings.assist_fix_streak_threshold" in src
+    # §17.2147 — called through the gate runner, still behind the streak threshold
+    call = 'run_gate("look_before_change", find_guess_before_look, draft, default=[])'
+    assert call in src
+    after = src[src.index(call) + len(call):]
+    assert after.lstrip().startswith("if failure_streak >= settings.assist_fix_streak_threshold else []")
 
 
 # ── §17.908 — disowning a confirmed fact ─────────────────────────────────

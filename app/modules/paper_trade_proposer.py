@@ -49,12 +49,20 @@ async def propose_trades(
     day_start_equity: Decimal,
     orders_today: int,
     db: Any,
+    positions: Optional[Dict[str, Decimal]] = None,
+    prices: Optional[Dict[str, Decimal]] = None,
 ) -> List[Dict[str, Any]]:
     """Propose trades for a batch of signals.
 
     Returns a list of proposal dicts, one per ticker (after aggregation).
     Each dict has keys: signal_id, ticker, side, quantity, limit_price,
     rationale, sources.
+
+    §17.2164 -- ``positions`` (ticker -> shares held). A ``flat`` signal means
+    "be out of this name": with shares held it proposes selling them all; with
+    none it proposes nothing (it sold 100 shares the account did not hold -- a
+    short, which the lab forbids). Without ``positions`` nothing is known to be
+    held, so a flat signal proposes nothing.
     """
     if equity <= 0:
         logger.info("Equity is non-positive; returning no proposals.")
@@ -85,19 +93,28 @@ async def propose_trades(
                 ticker_signals[ticker] = sig
             # else keep existing (if both long or both flat, keep first)
 
+    held = {str(k).upper(): Decimal(str(v)) for k, v in (positions or {}).items()}
+    market = {str(k).upper(): Decimal(str(v)) for k, v in (prices or {}).items()}
+
     proposals = []
     for ticker, sig in ticker_signals.items():
         direction = sig["direction"]
         signal_id = sig["signal_id"]
         signal_type = sig.get("signal_type", "")
         rationale = sig.get("rationale", "")
+        held_qty = held.get(ticker.upper(), Decimal("0"))
+        last_price = market.get(ticker.upper())
+        if direction == "flat" and held_qty <= 0:
+            logger.info("Flat signal on %s with no position held: nothing to propose.", ticker)
+            continue
 
         # Build prompt for model.
         prompt = (
             f"Propose a paper trade for {ticker}. Signal direction: {direction}. "
             f"Signal rationale: {rationale}. Current equity: {equity}. "
             f"Day start equity: {day_start_equity}. Orders today: {orders_today}. "
-            "Return JSON with limit_price, quantity, rationale."
+            + (f"Last trade price: {last_price}. " if last_price is not None else "")
+            + "Return JSON with limit_price, quantity, rationale."
         )
 
         # Call model; fallback on failure or invalid result.
@@ -128,17 +145,22 @@ async def propose_trades(
         if limit_price is None or quantity is None:
             # Fallback
             side = "buy" if direction == "long" else "sell"
-            limit_price = FALLBACK_LIMIT_PRICE
+            limit_price = last_price if last_price is not None else FALLBACK_LIMIT_PRICE
             quantity = FALLBACK_NOTIONAL / limit_price
+            if last_price is not None:
+                quantity = quantity.quantize(Decimal("0.000001"))
             model_rationale = (
                 f"Fallback proposal for {direction} signal on {ticker}: "
                 f"notional ${FALLBACK_NOTIONAL} at limit ${limit_price}."
             )
         else:
             side = "buy" if direction == "long" else "sell"
-            # Ensure quantity positive even if model gave tiny positive; no change.
-            # Ensure quantity not exceeding something? No requirement.
-            pass
+        if direction == "flat":
+            # §17.2164 -- going flat sells what is held, never more
+            quantity = held_qty
+            if model_rationale and model_rationale.startswith("Fallback proposal"):
+                model_rationale = (f"Fallback proposal for flat signal on {ticker}: sell the {held_qty} "
+                                   f"shares held at limit ${limit_price}.")
 
         proposals.append({
             "signal_id": signal_id,

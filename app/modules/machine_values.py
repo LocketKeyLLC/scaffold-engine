@@ -1254,8 +1254,10 @@ _SUBNET_NAME_RE = re.compile(r"^(?:[A-Z]+_)?SUBNET(?:_CIDR)?$|^(?:LAN|LOCAL|HOME
 #: the default route's device, then that device's own address with its prefix (`192.168.1.156/24`): nmap and the
 #: like scan the whole network from it. Measured on pve 2026-10-21: `default via 192.168.1.1 dev vmbr0`, and the
 #: second global address is tailscale0's 100.x/32 -- so "the first global address" would be the wrong read.
-HOST_LAN_READ = ("$(ip -4 -o addr show dev \"$(ip -4 route show default | awk '{print $5; exit}')\" scope global "
-                 "| awk '{print $4; exit}')")
+#: §17.2174 — the device is the token after `dev`, not field 5: a nexthop-object route reads
+#: `default nhid 12 via 192.168.1.1 dev vmbr0 proto static`, where $5 is `192.168.1.1`.
+HOST_LAN_READ = ("$(ip -4 -o addr show dev \"$(ip -4 route show default | sed -n '1s/.* dev \\([^ ]*\\).*/\\1/p')\" "
+                 "scope global | awk '{print $4; exit}')")
 
 
 def read_the_host_network(commands: list[str], verify: list[str]) -> tuple[list[str], list[str], list[dict]]:

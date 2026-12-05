@@ -95,17 +95,42 @@ def _build_huggingface() -> httpx.AsyncClient:
 def _build_generic() -> httpx.AsyncClient:
     # Generic client fans out to arbitrary OpenAPI hosts during /research;
     # raise pool ceiling well above per-host clients.
+    # §17.2152 — this is the client that fetches URLs a token-holder chose
+    # (research url/topic/openapi/verify, forum + HF docs), so its connection
+    # pool is pinned: every TCP connect resolves the host, refuses unless every
+    # address is public, and connects to a checked address
+    # (safe_fetch.GuardedNetworkBackend) — a redirect httpx follows on its own
+    # (API calls in forum_ingest) still cannot connect to a private address.
+    # URL fetches go through safe_fetch.bounded_fetch, which passes
+    # follow_redirects=False and checks each hop before requesting it.
+    # Operator-configured private targets (the alert webhook) use _build_webhook.
+    from app.utils.safe_fetch import guard_transport
+    limits = httpx.Limits(
+        max_connections=50,
+        max_keepalive_connections=20,
+        keepalive_expiry=30,
+    )
     client = httpx.AsyncClient(
         timeout=30.0,
         follow_redirects=True,
         headers={"User-Agent": "scaffold-engine"},
-        limits=httpx.Limits(
-            max_connections=50,
-            max_keepalive_connections=20,
-            keepalive_expiry=30,
-        ),
+        limits=limits,
+        transport=guard_transport(httpx.AsyncHTTPTransport(limits=limits)),
     )
-    logger.info("Generic HTTP client initialized (max_connections=50)")
+    logger.info("Generic HTTP client initialized (max_connections=50, outbound-guarded)")
+    return client
+
+
+def _build_webhook() -> httpx.AsyncClient:
+    # §17.2152 — the alert webhook is operator-configured and commonly a LAN
+    # receiver (ntfy, Matrix hookshot), which the guarded generic client refuses.
+    client = httpx.AsyncClient(
+        timeout=30.0,
+        follow_redirects=True,
+        headers={"User-Agent": "scaffold-engine"},
+        limits=httpx.Limits(max_connections=5, max_keepalive_connections=2, keepalive_expiry=30),
+    )
+    logger.info("Webhook HTTP client initialized")
     return client
 
 
@@ -296,6 +321,7 @@ def init_clients() -> None:
     _get_or_create("github", _build_github)
     _get_or_create("huggingface", _build_huggingface)
     _get_or_create("generic", _build_generic)
+    _get_or_create("webhook", _build_webhook)
     _get_or_create("ollama", _build_ollama)
     _get_or_create("openai", _build_openai)
     _get_or_create("anthropic", _build_anthropic)
@@ -338,6 +364,13 @@ def get_generic_http_client() -> httpx.AsyncClient:
     client = _clients.get("generic")
     if client is None or client.is_closed:
         raise RuntimeError("Generic HTTP client not initialized; call init_clients() at startup")
+    return client
+
+
+def get_webhook_http_client() -> httpx.AsyncClient:
+    client = _clients.get("webhook")
+    if client is None or client.is_closed:
+        raise RuntimeError("Webhook HTTP client not initialized; call init_clients() at startup")
     return client
 
 

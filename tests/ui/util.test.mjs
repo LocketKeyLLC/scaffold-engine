@@ -280,3 +280,28 @@ test("the §17.966 dedupe pointer renders as prose, not a broken block", () => {
   assert.ok(!out.includes("<pre"), "a pointer must not become a copyable block");
   assert.ok(!out.includes("undefined"));
 });
+
+// ── §17.2185 — emphasis/heading tags never leak into a bare URL's href ──────
+
+test("a bold bare URL links to the URL, not into </strong> (§17.2185)", () => {
+  const out = mdToHtml("Open **https://x.example/y** now and *https://x.example/z* later.");
+  assert.ok(out.includes('<strong><a href="https://x.example/y" rel="noopener" target="_blank">https://x.example/y</a></strong>'), out);
+  assert.ok(out.includes('<em><a href="https://x.example/z" rel="noopener" target="_blank">https://x.example/z</a></em>'), out);
+  assert.ok(!/href="[^"]*(?:<|&lt;)/.test(out), out);
+});
+
+test("a heading that is a bare URL links cleanly (§17.2185)", () => {
+  const out = mdToHtml("## https://x.example/docs\n\ntext");
+  assert.ok(out.includes('<h2><a href="https://x.example/docs" rel="noopener" target="_blank">https://x.example/docs</a></h2>'), out);
+});
+
+test("a URL with * in its path is not turned into emphasis (§17.2185)", () => {
+  const out = mdToHtml("Glob https://x.example/a*b*c here and *real em*.");
+  assert.ok(out.includes('href="https://x.example/a*b*c"'), out);
+  assert.ok(out.includes("<em>real em</em>"), out);
+});
+
+test("a bold markdown-link label keeps its emphasis (§17.2185)", () => {
+  const out = mdToHtml("See [**the docs**](https://x.example/d).");
+  assert.ok(out.includes('<a href="https://x.example/d" rel="noopener" target="_blank"><strong>the docs</strong></a>'), out);
+});

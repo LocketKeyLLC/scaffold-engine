@@ -76,7 +76,11 @@ def block(node: Optional[dict], services: Optional[list]) -> Optional[tuple[list
     bak = f"/var/backups/{app}"
     fetch = (f'[ "$(uname -m)" = x86_64 ] || {{ echo "FAILED: not an x86_64 guest"; exit 1; }}; '
              f"curl -fsSL -o {tgz} {url} && tar -tzf {tgz} >/dev/null && echo FETCHED {version}")
-    swap = (f"set -e; ts=$(date +%Y%m%d%H%M%S); mkdir -p {bak}; systemctl stop {unit}; "
+    # §17.2174b — under `set -e` a failed copy or extract ended the shell with the app STOPPED: whatever happens after
+    # the stop, the EXIT trap starts it again and says the swap did not finish.
+    swap = (f"set -e; ts=$(date +%Y%m%d%H%M%S); mkdir -p {bak}; "
+            f"start_again() {{ [ $? -eq 0 ] || echo \"FAILED: the update stopped part-way; {unit} was started "
+            f"again\"; systemctl start {unit}; }}; trap start_again EXIT; systemctl stop {unit}; "
             f"for f in {data}/{app}.db {data}/config.xml; do if [ -f \"$f\" ]; then cp -a \"$f\" "
             f"\"{bak}/$(basename \"$f\").pre-update.$ts\"; fi; done; "
             f"tar -xzf {tgz} -C {install} --strip-components=1; chown -R {user}:{group} {install}; "

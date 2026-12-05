@@ -147,7 +147,12 @@ _SEARXNG_PROBE_BUDGET_S = 5.0
 # A degraded-engine signal does not need 15-second resolution. One real probe
 # per 5 minutes cuts the probe's own contribution by ~95%; the age of the
 # reading is reported so nobody mistakes a cached value for a live one.
-_SEARXNG_PROBE_TTL_S = 300.0
+#
+# §17.2178 — and it still searched: `q=healthcheck` across the backbone every 300 s was 98% of all search traffic,
+# and kept brave/mojeek/stackoverflow rate-limited. The probe now asks SearXNG's own `/healthz` (no upstream engine
+# is touched) and reads the engines' state from what REAL research searches recorded
+# (`research_extractors.engine_health_snapshot`). Being free, it can be fresher: 60 s.
+_SEARXNG_PROBE_TTL_S = 60.0
 _searxng_probe_cache: dict = {"at": 0.0, "result": None}
 
 
@@ -195,19 +200,16 @@ async def _check_searxng() -> dict:
     t0 = _t.monotonic()
     try:
         from app.utils.http_clients import get_searxng_client
-        from app.modules.research_extractors import _engines_for_category
+        from app.modules.research_extractors import engine_health_snapshot
         # §17.985 — bounded by an OUTER wait_for, not just httpx's timeout:
         # httpx applies `timeout=` PER PHASE (connect/read/write/pool), so a
         # slow connect followed by a slow read can exceed it. Measured with
         # searxng paused, the old 8.0 per-phase timeout put /health at 8.03s
         # against the container healthcheck's 10s budget (it was ~76ms before
         # the probe existed). One total bound, comfortably inside that.
+        # §17.2178 — `/healthz`: SearXNG answering, with NO upstream engine asked.
         resp = await asyncio.wait_for(
-            get_searxng_client().get(
-                "/search",
-                params={"q": "healthcheck", "format": "json",
-                        "engines": _engines_for_category("general")},
-                timeout=_SEARXNG_PROBE_BUDGET_S),
+            get_searxng_client().get("/healthz", timeout=_SEARXNG_PROBE_BUDGET_S),
             timeout=_SEARXNG_PROBE_BUDGET_S,
         )
         out["latency_ms"] = int((_t.monotonic() - t0) * 1000)
@@ -216,13 +218,15 @@ async def _check_searxng() -> dict:
             out["http_status"] = resp.status_code
             _searxng_probe_cache.update(at=_now, result=out)
             return out
-        body = resp.json()
-        dead = [list(d)[:2] for d in (body.get("unresponsive_engines") or [])]
-        out["results"] = len(body.get("results") or [])
-        out["suspended_engines"] = dead[:6]
-        # Engines answering is the signal; a zero-result healthcheck query with
-        # every engine suspended is the exact shape of the live outage.
-        out["status"] = "up" if (out["results"] or not dead) else "degraded"
+        # §17.2178 — the engines' state as REAL research searches found it (the set research actually queries,
+        # §17.985): engines cooling down after repeated failures, and the last search's unresponsive list.
+        snap = engine_health_snapshot("general")
+        last = snap["last_search"] or {}
+        out["engines"] = snap["backbone"]
+        out["cooling_engines"] = snap["cooling"]
+        out["suspended_engines"] = (last.get("suspended") or [])[:6]
+        out["engines_observed_age_s"] = last.get("age_s")
+        out["status"] = "degraded" if snap["degraded"] else "up"
         if out["status"] == "degraded":
             out["hint"] = ("the primary search engines are suspended or "
                            "CAPTCHA'd — research is falling back to the wider "

@@ -738,6 +738,17 @@ async def execute_next(
     if parsed_id is not None:
         async with async_session() as _s:
             await assert_visible(_s, principal, str(parsed_id), detail=f"job not found: {body.job_id}")
+            # §17.2140 — one executor per job. A single step beside a live run claimed the next node next to it
+            # (execute_next_node accepts a `running` job because the run's own loop calls it): two executors on one
+            # job. A detached run in this process, or a job whose status says a run owns it (a run started from
+            # MCP, crash-resume, the advance chain), is answered 409; Run attaches to that run instead.
+            _now = (await _s.execute(text("SELECT status FROM jobs WHERE id = :j"), {"j": str(parsed_id)})).scalar()
+            if run_broker.is_running(str(parsed_id)) or _now == "running":
+                raise HTTPException(status_code=409, detail={
+                    "error": "a run is executing this job; one step cannot run beside it",
+                    "current_status": _now,
+                    "next": "watch or attach to the run (POST /execute/all), or stop it (POST /jobs/{id}/cancel)",
+                })
     # §17.809 — --quick jobs execute on the fast model map.
     overrides = await resolve_job_overrides(body.job_id, body.model_overrides)
     await _require_valid_models(overrides)
