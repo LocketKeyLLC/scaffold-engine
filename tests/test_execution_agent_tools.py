@@ -95,8 +95,9 @@ class TestMilvusSearchErrorHandling:
 
         with patch("app.modules.execution_agent.query_rag", mock_query):
             result = await _milvus_search("test query")
-        assert "[1] RAG Architecture" in result
-        assert "[2] Embeddings" in result
+        # §17.2203 — no rerank metadata → kept, and said to be unscored.
+        assert "[1] (relevance not scored) RAG Architecture" in result
+        assert "[2] (relevance not scored) Embeddings" in result
         assert "Retrieval-augmented" in result
 
 

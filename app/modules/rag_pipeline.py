@@ -104,6 +104,21 @@ class RagResult:
     supersedes_id: str = ""
     confidence_score: float = 0.0
     source_type: str = ""
+    # §17.2203 — True when the CrossEncoder scored this row. A row past the
+    # rerank shortlist keeps its RRF score (~0.015), which is NOT a relevance
+    # score — it must neither outrank a scored row nor read as one downstream.
+    reranked: bool = False
+
+
+def _rank_key(r: "RagResult") -> tuple[bool, float]:
+    """§17.2203 — sort key: every scored row above every unscored one, then score.
+
+    Logged (11-20..12-04): on 21 of 32 execution-node retrievals the top row was
+    an UNSCORED shortlist-tail row — its RRF score (~0.0152) beat every reranked
+    score (<0.015), so the mixed-scale sort put a row the reranker never read
+    first, and the below-threshold top-3 fallback served it as the best match.
+    """
+    return (r.reranked, r.final_score)
 
 
 # §17.591 — `collection` locals below now hold a MilvusClient (see get_client);
@@ -751,7 +766,8 @@ async def _rerank(
     rebuilt: list[RagResult] = []
     for i, r in enumerate(results[:max_cand]):
         score = score_map.get(i, r.rrf_score)
-        rebuilt.append(replace(r, rerank_score=score, final_score=score))
+        rebuilt.append(replace(r, rerank_score=score, final_score=score,
+                               reranked=i in score_map))  # §17.2203
     for r in results[max_cand:]:
         rebuilt.append(replace(r, rerank_score=r.rrf_score, final_score=r.rrf_score))
     results = rebuilt
@@ -793,7 +809,7 @@ async def _rerank(
         latency_ms=rr.latency_ms,
     )
 
-    results.sort(key=lambda r: r.final_score, reverse=True)
+    results.sort(key=_rank_key, reverse=True)  # §17.2203 — scored rows first
     # §17.834 — full sorted list (see the fallback branch note): query_rag
     # slices to top_k after the supersedes sweep, enabling backfill.
     return results, meta
@@ -1043,7 +1059,7 @@ async def query_rag(
                         if r.entry_id not in sup2:
                             filtered.append(r)
                             superseded_backfilled += 1
-                    filtered.sort(key=lambda r: r.final_score, reverse=True)
+                    filtered.sort(key=_rank_key, reverse=True)  # §17.2203
 
     # Batch-fetch provenance for the final result set. Entries ingested
     # without a provenance dict won't have a row; the map lacks those
@@ -1088,7 +1104,7 @@ async def query_rag(
             replace(r, final_score=r.final_score * quality_bumps[r.entry_id])
             for r in filtered
         ]
-        filtered.sort(key=lambda r: r.final_score, reverse=True)
+        filtered.sort(key=_rank_key, reverse=True)  # §17.2203 — a bump never lifts an unscored row
 
     latency_ms = round((time.monotonic() - t0) * 1000, 1)
     top_score = round(filtered[0].final_score, 4) if filtered else 0.0
@@ -1111,6 +1127,11 @@ async def query_rag(
             "confidence_score": r.confidence_score,
             "source_type": r.source_type,
             "provenance": prov_map.get(r.entry_id),
+            # §17.2203 — what a consumer needs to say how much to trust the row:
+            # whether the reranker scored it, and whether it is only here
+            # because nothing cleared the confidence threshold.
+            "reranked": r.reranked,
+            "below_threshold": fell_back_to_top3,
             "scores": {
                 "vector": round(r.vector_score, 4),
                 "keyword": round(r.keyword_score, 4),
@@ -1309,6 +1330,7 @@ async def query_rag_multi(
         "entry_id": r.entry_id, "domain": r.domain, "version": r.version,
         "supersedes_id": r.supersedes_id, "confidence_score": r.confidence_score,
         "source_type": r.source_type, "provenance": None,
+        "reranked": r.reranked, "below_threshold": fell_back_to_top3,  # §17.2203
         "scores": {"vector": round(r.vector_score, 4), "keyword": round(r.keyword_score, 4),
                    "rrf": round(r.rrf_score, 4), "rerank": round(r.rerank_score, 4),
                    "final": round(r.final_score, 4), "quality_bump": 1.0,
@@ -1328,6 +1350,7 @@ async def query_rag_multi(
             "queries": len(qs), "union_size": len(union), "rerank_candidates": len(candidates),
             "reranked": not skipped_rerank, "reranker_backend": rerank_meta.get("backend"),
             "fell_back_to_top3": fell_back_to_top3, "warnings": warnings,
+            "confidence_threshold": confidence_threshold,  # §17.2203 — what "weak" is measured against
             "latency_ms": latency_ms,
             **failure_md, "degraded": False,
         },
@@ -1352,6 +1375,76 @@ def empty_kb_text(resp: dict) -> str:
         return (f"{KB_UNAVAILABLE} ({str(why)[:200]}): the search failed, so "
                 "an empty result here says nothing about what the knowledge base holds.")
     return "No knowledge base results found."
+
+
+#: §17.2203 — the head of the line ``render_kb_results`` writes when passages
+#: came back but every one scored below the relevance floor. It starts with
+#: the empty-KB text so every "no KB source" check already reads it as one.
+KB_NOTHING_RELEVANT = ("No knowledge base results found: the knowledge base "
+                       "has nothing relevant to this")
+
+
+def render_kb_results(resp: dict, *, floor: float | None = None,
+                      content_chars: int | None = 500) -> tuple[str, dict]:
+    """§17.2203 — the ONE renderer for retrieved KB passages in a prompt.
+
+    Both consumers (execution nodes' ``_milvus_search``, the assist guide's
+    ``_kb_union_block``) printed ``[i] title + content[:500]`` with no score,
+    so a passage the reranker scored 0.001 — injected by the below-threshold
+    top-3 fallback — read exactly like a 0.99 match. Here every passage says
+    how well it matched, and passages below ``floor``
+    (``settings.rag_relevance_floor``) are left out; when that leaves nothing,
+    the block says the knowledge base has nothing relevant instead of handing
+    the model distractors.
+
+    * reranked response, scored row ≥ the confidence threshold → "close match"
+    * scored row below it (the top-3 fallback) → "weak match — may not apply"
+    * scored row below ``floor`` → dropped
+    * row the reranker never scored (shortlist tail, RRF score) → dropped: an
+      RRF score is not a relevance score, and the scored rows outranked it
+    * reranker skipped/unavailable → every row kept, "relevance not scored"
+
+    Returns ``(text, stats)``; ``stats`` counts kept/weak/dropped for the log.
+    No results at all → ``empty_kb_text`` (an outage is not an absence).
+    """
+    results = list(resp.get("results") or [])
+    md = resp.get("metadata") or {}
+    stats = {"retrieved": len(results), "kept": 0, "weak": 0,
+             "dropped_floor": 0, "dropped_unscored": 0}
+    if not results:
+        return empty_kb_text(resp), stats
+    floor = float(settings.rag_relevance_floor if floor is None else floor)
+    thr = float(md.get("confidence_threshold") or CONFIDENCE_THRESHOLD)
+    scored_resp = bool(md.get("reranked"))
+    lines: list[str] = []
+    for d in results:
+        sc_map = d.get("scores") or {}
+        score = float(sc_map.get("rerank", sc_map.get("final", 0.0)) or 0.0)
+        if scored_resp:
+            # A cached pre-§17.2203 row carries no flag; its head was scored.
+            if d.get("reranked") is False:
+                stats["dropped_unscored"] += 1
+                continue
+            if score < floor:
+                stats["dropped_floor"] += 1
+                continue
+            if score >= thr and not d.get("below_threshold"):
+                note = f"close match, relevance {score:.2f}"
+            else:
+                note = f"weak match, relevance {score:.2f} — may not apply here"
+                stats["weak"] += 1
+        else:
+            note = "relevance not scored"
+        body = d.get("content") or ""
+        lines.append(f"[{len(lines) + 1}] ({note}) {d.get('title') or 'Unknown'}\n"
+                     f"    {body[:content_chars] if content_chars else body}")
+    stats["kept"] = len(lines)
+    if not lines:
+        n = len(results)
+        return (f"{KB_NOTHING_RELEVANT} (none of the {n} retrieved "
+                f"passage{'s' if n != 1 else ''} reached the relevance floor of "
+                f"{floor:g}, so {'they were' if n != 1 else 'it was'} left out)."), stats
+    return "\n\n".join(lines), stats
 
 
 def _build_embedding_text(entry: dict) -> str:

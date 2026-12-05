@@ -11,6 +11,7 @@ is re-exported from assist_guide so assist_guide.<NAME> and the external callers
 
 from __future__ import annotations
 
+from contextvars import ContextVar
 from typing import Optional
 
 import asyncio
@@ -121,10 +122,98 @@ def _is_useful_grounding(body: str) -> bool:
     low = body.strip().lower()
     if low in _EMPTY_MARKERS:
         return False
+    from app.modules.rag_pipeline import KB_NOTHING_RELEVANT   # §17.2203 — every passage below the floor
+    if low.startswith(KB_NOTHING_RELEVANT.lower()):
+        return False
     from app.modules.rag_pipeline import KB_UNAVAILABLE   # §17.2161 — an outage is not a source
     if low.startswith(KB_UNAVAILABLE.lower()):
         return False
     return not any(low.startswith(p) for p in _FAILURE_PREFIXES)
+
+
+# §17.2203 — what one reply's research actually did, so a reply written with
+# ZERO sources can say so. Measured (assist_turn_runs, 2026-12-05): 52 of 170
+# non-cached `assist_guide_done` frames carried no research source, and the
+# operator was never told. A ContextVar
+# rather than a parameter: the searches run three frames down (prepass →
+# gather → _confirm_query / _kb_union_block) and the dict is shared by the
+# gathered tasks, so each search records into the reply that started it.
+_research_report: "ContextVar[Optional[dict]]" = ContextVar("assist_research_report", default=None)
+
+
+def start_research_report() -> dict:
+    """Begin recording the searches of one reply (guide, fix or answer)."""
+    rep: dict = {"searches": 0, "kb": []}
+    _research_report.set(rep)
+    return rep
+
+
+def _kb_status(text_: str) -> str:
+    """Classify a KB block: used / nothing_relevant / empty / unavailable."""
+    from app.modules.rag_pipeline import KB_NOTHING_RELEVANT, KB_UNAVAILABLE
+    low = (text_ or "").strip().lower()
+    if low.startswith(KB_NOTHING_RELEVANT.lower()):
+        return "nothing_relevant"
+    if low in _EMPTY_MARKERS:
+        return "empty"
+    if not low or low.startswith(KB_UNAVAILABLE.lower()) or any(low.startswith(p) for p in _FAILURE_PREFIXES):
+        return "unavailable"
+    return "used"
+
+
+def _record_search(*, kb_text: Optional[str] = None) -> None:
+    rep = _research_report.get()
+    if rep is None:
+        return
+    if kb_text is None:
+        rep["searches"] += 1
+    else:
+        rep["kb"].append(_kb_status(kb_text))
+
+
+def _dead_engines() -> list[str]:
+    """§17.2178's engine snapshot: engines cooling down, plus the ones the last
+    real search (within 15 minutes) found unresponsive. Fail-soft → []."""
+    try:
+        from app.modules.research_extractors import engine_health_snapshot
+        snap = engine_health_snapshot("general")
+    except Exception:
+        return []
+    dead = set(snap.get("cooling") or [])
+    last = snap.get("last_search") or {}
+    if last and int(last.get("age_s") or 0) <= 900:
+        dead |= {str(p[0]) for p in (last.get("suspended") or []) if p}
+    return sorted(dead)
+
+
+def no_sources_note(sources: list[dict], report: Optional[dict], *, what: str) -> str:
+    """§17.2203 — the one honest line for a reply written with no sources.
+
+    Empty when the reply HAS a source, or when no search ran at all (a step
+    that needed no lookup is not a failed lookup). Past tense on purpose: the
+    line is stored with the walkthrough, and it describes the moment the
+    walkthrough was written, so a cached copy stays true.
+    """
+    if sources or not report or not (report.get("searches") or report.get("kb")):
+        return ""
+    dead = _dead_engines()
+    web = "the web search returned nothing usable"
+    if dead:
+        web += f" (search engine{'s' if len(dead) != 1 else ''} {', '.join(dead[:5])} "
+        web += f"{'were' if len(dead) != 1 else 'was'} not responding)"
+    kb = report.get("kb") or []
+    if "nothing_relevant" in kb:
+        kb_part = "the knowledge base had nothing relevant"
+    elif "empty" in kb:
+        kb_part = "the knowledge base had nothing on it"
+    elif kb:
+        kb_part = "the knowledge base could not be searched"
+    else:
+        kb_part = "the knowledge base was not searched"
+    return (f"\n\n_No sources were found when this {what} was written: {web}, and "
+            f"{kb_part}. It comes from the plan, your system facts and the model's own "
+            "knowledge — check names, versions and commands against the real thing "
+            "before relying on them._")
 
 
 async def _detect_unknowns(
@@ -233,17 +322,22 @@ async def _searxng_structured(query: str, max_results: int = 5) -> list[dict]:
     """
     from app.utils.http_clients import get_searxng_client
     from app.modules.research_extractors import (
-        _engines_for_category, SEARXNG_FALLBACK_ENGINES, relevant_search_results,
+        _engines_for_category, SEARXNG_FALLBACK_ENGINES, note_engine_health,
+        relevant_search_results,
     )
     try:
         client = get_searxng_client()
+        _engines = _engines_for_category("general")
         resp = await client.get(
             "/search",
-            params={"q": query, "format": "json",
-                    "engines": _engines_for_category("general")},
+            params={"q": query, "format": "json", "engines": _engines},
         )
         resp.raise_for_status()
-        results = resp.json().get("results") or []
+        _body = resp.json()
+        # §17.2203 — the assist's own searches feed §17.2178's engine snapshot,
+        # which the no-sources line reads to name the engines not responding.
+        note_engine_health(_engines, _body.get("unresponsive_engines") or [])
+        results = _body.get("results") or []
         if not results:
             fb = await client.get(
                 "/search",
@@ -352,9 +446,11 @@ async def _confirm_query(
     sources: list[dict] = []
     kb_query = f"{query}\n{kb_query_extra.strip()}" if (kb_query_extra or "").strip() else query
     web_q = (web_query or "").strip() or query
+    _record_search()  # §17.2203
     if include_kb:
         milvus = await _milvus_search(kb_query, node_key=node_key, domain=domain,
                                       max_candidates=settings.assist_rerank_max_candidates)
+        _record_search(kb_text=milvus)  # §17.2203
         if _is_useful_grounding(milvus):
             sources.append({"query": query, "kind": "milvus", "text": milvus.strip()})
 
@@ -389,7 +485,7 @@ async def _kb_union_block(
     fuse every query's RRF shortlist, rerank the union a single time against
     the step text. Renders exactly like ``_milvus_search`` so downstream
     consumers see the same block shape. Fail-soft: '' on error."""
-    from app.modules.rag_pipeline import empty_kb_text, query_rag_multi
+    from app.modules.rag_pipeline import query_rag_multi, render_kb_results
 
     try:
         resp = await query_rag_multi(
@@ -397,22 +493,26 @@ async def _kb_union_block(
         )
     except Exception as exc:
         logger.warning("kb_union_search_failed node_key=%s err=%r", node_key, exc)
+        _record_search(kb_text="")  # §17.2203 — the KB could not be searched
         return ""
     results = resp.get("results") or []
     md = resp.get("metadata") or {}
-    lines = [f"[{i}] {d.get('title') or 'Unknown'}\n    {(d.get('content') or '')[:500]}"
-             for i, d in enumerate(results, 1)]
+    # §17.2203 — the shared renderer (relevance note per passage, floor drop,
+    # "nothing relevant" when every passage fell below it).
+    text, kb_stats = render_kb_results(resp)
+    _record_search(kb_text=text)
     top = max((float((d.get("scores") or {}).get("final", 0.0) or 0.0) for d in results), default=0.0)
     logger.info(
         "milvus_retrieval_union node_key=%s queries=%d union=%d rerank_candidates=%d "
-        "results=%d reranked=%s top_score=%.4f latency_ms=%s",
+        "results=%d reranked=%s top_score=%.4f latency_ms=%s kept=%d weak=%d dropped=%d",
         node_key, md.get("queries", 0), md.get("union_size", 0), md.get("rerank_candidates", 0),
         len(results), md.get("reranked"), top, md.get("latency_ms"),
+        kb_stats["kept"], kb_stats["weak"], kb_stats["dropped_floor"] + kb_stats["dropped_unscored"],
     )
     if md.get("degraded") or resp.get("status") == "error":
         logger.warning("kb_union_degraded node_key=%s failed_queries=%s partitions_failed=%s err=%s",
                        node_key, md.get("failed_queries"), md.get("partitions_failed"), resp.get("error"))
-    return "\n\n".join(lines) if lines else empty_kb_text(resp)   # §17.2161
+    return text   # §17.2161 — empty_kb_text when nothing came back
 
 
 def _floor_query(task_text: str, tool: str) -> str:
@@ -818,6 +918,7 @@ async def research_one(
     need = derive_need(question, operator_notes=operator_notes,
                        goal_terms=goal_terms, assume_question=True)
     web_q = finalize_query(need, web_q, node_key=node_key)
+    _research_rep = start_research_report()  # §17.2203
     sources = await _confirm_query(
         question, node_key=node_key, domain=domain, deep=True,
         kb_query_extra=context_hint, web_query=web_q,
@@ -1038,5 +1139,7 @@ async def research_one(
             if answer:  # §17.897 — code-enforced copy-paste format
                 answer = strip_operator_meta_preamble(answer)  # §17.908
                 answer = promote_inline_commands(answer)
+                # §17.2203 — an answer written from the project context alone says so.
+                answer += no_sources_note(sources, _research_rep, what="answer")
     return {"question": question, "sources": sources, "answer": answer,
             "grounding": grounding}
