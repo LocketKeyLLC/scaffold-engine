@@ -284,6 +284,7 @@ async def test_add_step_bare_request_resolves_the_proposal_and_chains_three_step
         _result_all([{"content": "↩︎ Or — reply `confirm`."},                     # transcript
                      {"content": FIX_ANSWER}]),
         _result_all([{"node_key": "T36"}, {"node_key": "T37"}, {"node_key": "ADD1"}]),  # keys
+        _result_all([]),                      # §17.2195 — the session's open steps (no twin)
         *[_result(None) for _ in range(6)],   # 3 × (INSERT node, INSERT step)
         *[_result(None) for _ in range(3)],   # 3 × UPDATE anchor depends_on
         _scalar_res("presented"),             # §17.1074 SELECT anchor step status (FSM oracle)

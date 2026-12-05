@@ -4489,24 +4489,10 @@ async def reconcile_plan_against_facts(*, session_id: str, db) -> dict:
     # then cluster by TITLE similarity ≥0.8 so two steps that are the SAME action
     # on the same machine merge, but different actions on it (set-IP vs
     # start-backend) do not. (Token overlap alone over-merged on the shared id.)
-    import re as _re
-    smap = assist_inventory.build_system_map(env)
-    alias = {}  # machine name (lowercased) -> canonical id
-    machines = (smap.get("machines") if isinstance(smap, dict) else None) or {}
-    for mid, m in machines.items():
-        nm = (m.get("name") or "").strip().lower() if isinstance(m, dict) else ""
-        if nm:
-            alias[nm] = str(mid)
-
-    def _canon_words(title: str) -> set[str]:
-        t = (title or "").lower()
-        for nm, mid in alias.items():
-            if nm:
-                t = t.replace(nm, mid)          # control-panel → 111
-        return {w for w in _re.findall(r"[a-z0-9]{3,}", t)}
-
+    # §17.2195 — the comparison is `assist_step_twins.are_twins`, the one `add_step` uses before inserting.
+    from app.modules import assist_step_twins as _tw
+    alias = _tw.machine_alias(env)
     rem = [p for p in remaining if p["node_key"] not in seen_drop]
-    cw = {p["node_key"]: _canon_words(p["title"]) for p in rem}
     n = len(rem)
     parent = list(range(n))
 
@@ -4518,8 +4504,7 @@ async def reconcile_plan_against_facts(*, session_id: str, db) -> dict:
 
     for i in range(n):
         for j in range(i + 1, n):
-            a, b = cw[rem[i]["node_key"]], cw[rem[j]["node_key"]]
-            if a and b and len(a & b) / len(a | b) >= 0.8:   # near-identical action after identity resolution
+            if _tw.are_twins(rem[i]["title"], rem[j]["title"], alias):   # near-identical action after identity resolution
                 parent[_find(i)] = _find(j)
     groups: dict[int, list[str]] = {}
     for i, p in enumerate(rem):

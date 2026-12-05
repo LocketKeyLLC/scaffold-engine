@@ -670,6 +670,15 @@ async def _run_turn_inner(
             await _sc.clear_pending_state_check(db=db, session_id=session_id)
     except Exception as exc:
         logger.warning("state_check_route_failed sid=%s err=%r", session_id, exc)
+    # §17.2196 — "unpark T37": a parked step comes back, with a fresh walkthrough (it was parked because
+    # something outside the operator's control changed, so the old one may no longer fit).
+    from app.modules import assist_park as _park
+    _unpark = _park.unpark_target(text_)
+    if _unpark:
+        async for e in _unpark_flow(session_id, _unpark, history, db):
+            yield e
+        handled["v"] = "unpark"
+        return
     # §17.1159 — a paste whose SHAPE cannot be judged is answered plainly, before
     # any model call: a hung `>` continuation prompt, a command with no output and
     # no returned prompt (still running), or the command block copied back unrun.
@@ -1132,6 +1141,11 @@ async def _run_turn_inner(
                 yield e
         handled["v"] = "submit"
         return
+    if confident and action == "skip" and d.get("park"):   # §17.2196
+        async for e in _park_flow(session_id, nk, history, db):
+            yield e
+        handled["v"] = "park"
+        return
     if confident and action == "skip":
         # §17.886(#2) — explicit skip was silently answered with a re-guide.
         from app.routers.assist import AssistSubmitInput, assist_submit
@@ -1179,9 +1193,16 @@ async def _run_turn_inner(
             # proposal of several fixes reads as several steps, not as the
             # first one silently swallowing the rest.
             _steps = (res or {}).get("steps") or []
-            if len(_steps) > 1:
+            # §17.2195 — a step already open in the plan is used, not added again; say which.
+            _was = lambda st: " _(already in your plan — using it)_" if st.get("reused") else ""  # noqa: E731
+            if _steps and all(st.get("reused") for st in _steps):
+                yield _ev(ASSIST_TURN_STATUS, {
+                    "text": ("↪ That's already in your plan: "
+                             + ", ".join(f"**{st.get('node_key')}** ({st.get('title')})" for st in _steps)
+                             + f" — doing it first, then back to **{nk}**.")})
+            elif len(_steps) > 1:
                 _lines = "\n".join(
-                    f"- **{st.get('node_key')}**: {st.get('title')}" for st in _steps)
+                    f"- **{st.get('node_key')}**: {st.get('title')}{_was(st)}" for st in _steps)
                 yield _ev(ASSIST_TURN_STATUS, {
                     "text": (f"➕ Added {len(_steps)} steps before **{nk}**, in order:\n"
                              f"{_lines}\nStarting with the first.")})
@@ -1264,9 +1285,12 @@ async def _run_turn_inner(
         # supply. The operator's standing requirement: unsure → research →
         # derive from up-to-date information. Costs ~a minute; the status
         # frame carries it.
+        _stuck, _prev = await _stuck_signal(session_id, nk, text_, db)   # §17.2196
         async for e in _fix_flow(
-            session_id, nk, text_, history, db,  # §17.886(#4) — full paste, not the ≤2000-char echo
+            session_id, nk, text_ + (_park.engine_note(_stuck) if _stuck else ""),  # §17.886(#4) — full paste
+            history, db,
             status_text="Diagnosing the error — researching current, up-to-date fixes for it (this can take a minute or two)…",
+            park=(_stuck, _prev) if _stuck else None,
         ):
             yield e
         if impact == "surface":
@@ -1276,12 +1300,18 @@ async def _run_turn_inner(
         return
     if confident and action in ("ask", "question"):
         yield _ev(ASSIST_TURN_STATUS, {"text": "Researching your question against the project's current state — this can take a minute or two…"})
+        _stuck, _prev = await _stuck_signal(session_id, nk, text_, db)   # §17.2196
+        _q = text_ + _park.engine_note(_stuck) if _stuck else text_
         res = await assist_agent.run_step_research(
             session_id=session_id, node_key=nk,
-            question=text_, history=history, db=db,  # §17.886(#4)
+            question=_q, history=history, db=db,  # §17.886(#4)
             capture_reply=False,  # §17.1136 — persisted once, below, under the resolved key
         )
         answer = (res or {}).get("answer") or ""
+        if answer.strip() and _stuck and nk:
+            answer, _rep = _park.with_offer(answer, node_key=nk, previous_reply=_prev)
+            logger.info("assist_park_offered sid=%s nk=%s kind=%s repeated_lead=%s path=ask",
+                        session_id, nk, _stuck["kind"], _rep)
         if answer.strip():
             yield _ev(ASSIST_ANSWER, {"kind": "ask", "text": answer})
             try:  # §17.873 — durable transcript capture (dedupe-safe)
@@ -1765,8 +1795,121 @@ async def _reconcile_plan(session_id: str, node_key, db) -> AsyncIterator[_Event
         yield _ev(ASSIST_REPLAN_PROPOSAL, {"proposal": prop})
 
 
+async def _stuck_signal(session_id: str, nk, text_: str, db) -> tuple[dict | None, str | None]:
+    """§17.2196 — does the operator's message say this can't be done, or repeat one already sent on this
+    step? Returns ``(signal, previous_reply)``; fail-soft ``(None, None)``."""
+    if not nk:
+        return None, None
+    from app.modules import assist_park as _park
+    try:
+        rows = (await db.execute(_sqltext("""
+            SELECT content FROM assist_turns
+             WHERE session_id = :sid AND node_key = :nk AND role = 'operator' AND kind = 'message'
+             ORDER BY id DESC LIMIT 10
+        """), {"sid": session_id, "nk": nk})).scalars().all() or []
+        earlier = list(rows)
+        if earlier and (earlier[0] or "").strip() == text_.strip():
+            earlier = earlier[1:]                    # this very message, captured at the top of the turn
+        sig = _park.signal(text_, earlier[:8])
+        if not sig:
+            return None, None
+        prev = (await db.execute(_sqltext("""
+            SELECT content FROM assist_turns
+             WHERE session_id = :sid AND node_key = :nk AND role = 'assistant' AND kind IN ('fix', 'ask', 'guide')
+             ORDER BY id DESC LIMIT 1
+        """), {"sid": session_id, "nk": nk})).scalar()
+        logger.info("assist_operator_stuck sid=%s nk=%s kind=%s", session_id, nk, sig["kind"])
+        return sig, prev
+    except Exception as exc:
+        logger.warning("assist_stuck_signal_failed sid=%s err=%r", session_id, exc)
+        return None, None
+
+
+async def _park_flow(session_id: str, nk, history, db) -> AsyncIterator[_Event]:
+    """§17.2196 — set the step aside: the ordinary skip (dependents may proceed) plus WHY, kept on the step
+    and in its friction trail, and a durable reply that says how to bring it back."""
+    from app.modules import assist_agent
+    from app.modules import assist_park as _park
+    from app.routers.assist import AssistSubmitInput, assist_submit
+    from app.utils.savepoint import savepoint
+    reason = ""
+    try:
+        async with savepoint(db):
+            rows = (await db.execute(_sqltext("""
+                SELECT content FROM assist_turns
+                 WHERE session_id = :sid AND node_key = :nk AND role = 'operator' AND kind = 'message'
+                 ORDER BY id DESC LIMIT 12
+            """), {"sid": session_id, "nk": nk})).scalars().all() or []
+        reason = next((r.strip() for r in rows if _park.says_not_possible(r or "")), "")
+    except Exception as exc:
+        logger.warning("assist_park_reason_failed sid=%s err=%r", session_id, exc)
+    reason = (reason or "set aside by the operator — it depends on something outside their control")[:400]
+    try:
+        yield _ev(ASSIST_TURN_STATUS, {"text": f"⏸ Parking {nk}…"})
+        await assist_submit(session_id, AssistSubmitInput(node_key=nk, output=f"Parked: {reason}", action="skip",
+                                                          history=history), db=db)
+        await db.execute(_sqltext("""
+            UPDATE assist_steps SET evidence_meta = evidence_meta || CAST(:m AS jsonb), updated_at = NOW()
+             WHERE session_id = :sid AND node_key = :nk AND status = 'skipped'
+        """), {"m": _json.dumps({"parked": {"reason": reason}}), "sid": session_id, "nk": nk})
+        await assist_agent.record_friction(session_id=session_id, node_key=nk, note=f"parked: {reason}", db=db)
+        await db.commit()
+        logger.info("assist_step_parked sid=%s nk=%s", session_id, nk)
+    except Exception as exc:
+        logger.warning("assist_park_failed sid=%s nk=%s err=%r", session_id, nk, exc)
+        yield _ev(ASSIST_TURN_STATUS, {"text": f"Couldn't park {nk} ({exc}). It stays open."})
+        return
+    yield _ev(ASSIST_STEP_OUTCOME, {"node_key": nk, "status": "skipped"})
+    async for e in _durable_note(session_id, nk, (
+            f"⏸ **Parked {nk}** — {reason}\n\nThe steps that don't need it carry on. When it's unblocked, reply "
+            f"**unpark {nk}** and I'll bring it back with a fresh walkthrough."), db):
+        yield e
+    async for e in _claim_and_guide(session_id, None, history, db, orient=False):
+        yield e
+
+
+async def _unpark_flow(session_id: str, nk: str, history, db) -> AsyncIterator[_Event]:
+    """§17.2196 — reopen a PARKED step (only a parked one: "unpark" is not a general reopen) and guide it."""
+    from app.modules import assist_agent
+    meta = (await db.execute(_sqltext(
+        "SELECT status, evidence_meta FROM assist_steps WHERE session_id = :sid AND node_key = :nk"),
+        {"sid": session_id, "nk": nk})).mappings().first()
+    em = (meta or {}).get("evidence_meta") or {}
+    if isinstance(em, str):
+        try:
+            em = _json.loads(em)
+        except Exception:
+            em = {}
+    if not meta or meta["status"] != "skipped" or not isinstance(em, dict) or not em.get("parked"):
+        async for e in _durable_note(session_id, nk, (
+                f"**{nk}** isn't parked, so there's nothing to unpark. (Parked steps are the ones you set aside "
+                "with **park this**.)"), db):
+            yield e
+        return
+    res = await assist_agent.step_back(session_id=session_id, node_key=nk, db=db)
+    if not res:
+        async for e in _durable_note(session_id, nk, f"I couldn't bring **{nk}** back just now — try again.", db):
+            yield e
+        return
+    logger.info("assist_step_unparked sid=%s nk=%s", session_id, nk)
+    yield _ev(ASSIST_TURN_STATUS, {"text": f"↩ {nk} is back — writing a fresh walkthrough for it…"})
+    from app.utils.savepoint import savepoint
+    try:   # it was parked because something changed outside; the stored walkthrough may not fit any more
+        async with savepoint(db):
+            await db.execute(_sqltext("""
+            UPDATE assist_steps SET guidance = NULL, guidance_status = 'none', guidance_generated_at = NULL
+                 WHERE session_id = :sid AND node_key = :nk
+            """), {"sid": session_id, "nk": nk})
+        await db.commit()
+    except Exception as exc:
+        logger.warning("assist_unpark_guidance_reset_failed sid=%s err=%r", session_id, exc)
+    async for e in _claim_and_guide(session_id, nk, history, db, orient=False):
+        yield e
+
+
 async def _fix_flow(session_id: str, nk, error_text: str, history, db,
-                    *, status_text: str, trailer: str | None = None) -> AsyncIterator[_Event]:
+                    *, status_text: str, trailer: str | None = None,
+                    park: tuple | None = None) -> AsyncIterator[_Event]:
     """§17.874/884 — the research-backed fix sequence, shared by the fix
     dispatch branch and the incomplete-submit continuation."""
     from app.modules import assist_agent
@@ -1820,6 +1963,11 @@ async def _fix_flow(session_id: str, nk, error_text: str, history, db,
         # line) instead of a third bubble; same words, same place the eye
         # lands, one less message per blocked paste.
         fix_text = fix_text.rstrip() + "\n\n---\n" + trailer.strip()
+    if park and nk and (fix or {}).get("fix"):   # §17.2196 — the operator said it can't be done / said it again
+        from app.modules import assist_park as _park
+        fix_text, _rep = _park.with_offer(fix_text, node_key=nk, previous_reply=park[1])
+        logger.info("assist_park_offered sid=%s nk=%s kind=%s repeated_lead=%s path=fix",
+                    session_id, nk, park[0]["kind"], _rep)
     yield _ev(ASSIST_ANSWER, {"kind": "fix", "text": fix_text})
     try:  # §17.873 — answers must outlive the run row
         await assist_agent.capture_assistant_reply(

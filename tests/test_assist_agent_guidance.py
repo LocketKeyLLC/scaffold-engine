@@ -964,6 +964,7 @@ async def test_add_step_inserts_node_and_points_session():
                  "execution_order": 14, "tool": "shell", "domain": None}),  # anchor
         _result({"refined_brief": {"description": "Build a homelab"}}),      # brief
         _result_all([{"node_key": "T13"}, {"node_key": "T14"}]),            # existing keys
+        _result_all([]),  # §17.2195 — the session's open steps (no twin)
         _result(None),  # INSERT dag_nodes
         _result(None),  # INSERT assist_steps
         _result(None),  # UPDATE anchor depends_on

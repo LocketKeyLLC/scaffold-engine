@@ -244,11 +244,53 @@ async def add_step(
     # Unique node_keys: ADD1, ADD2, … (distinct from the T-series; sorts before
     # T* so a same-order tie still serves it first, though the dep gate is what
     # actually sequences it).
-    existing = {
-        r["node_key"] for r in (await db.execute(
-            text("SELECT node_key FROM dag_nodes WHERE job_id = :jid"), {"jid": job_id},
-        )).mappings().all()
-    }
+    _job_nodes = (await db.execute(
+        text("SELECT node_key, title, status, depends_on FROM dag_nodes WHERE job_id = :jid"), {"jid": job_id},
+    )).mappings().all()
+    existing = {r["node_key"] for r in _job_nodes}
+
+    # §17.2195 — a drafted step that is the same work as a step still OPEN in this session is not inserted
+    # again: the open step takes its place in the chain. Live, three state checks proposed "Set static IP
+    # and gateway on LXC 111's net0" and each was inserted (ADD18/27/30). Only an open twin counts: a DONE
+    # one may genuinely need doing again (a container stopped after a reboot is started twice). A twin
+    # that already waits on the anchor cannot run before it, so it is not reused (that would be a cycle).
+    from app.modules import assist_step_twins as _tw
+    _open = {r["node_key"] for r in (await db.execute(
+        text("SELECT node_key FROM assist_steps WHERE session_id = :sid "
+             "AND status IN ('pending', 'presented', 'awaiting_input')"), {"sid": session_id},
+    )).mappings().all()}
+    _deps = {r["node_key"]: list(r.get("depends_on") or []) for r in _job_nodes}
+
+    def _waits_on(nk: str, target: str) -> bool:
+        seen, todo = set(), [nk]
+        while todo:
+            k = todo.pop()
+            for d in _deps.get(k, []):
+                if d == target:
+                    return True
+                if d not in seen:
+                    seen.add(d)
+                    todo.append(d)
+        return False
+
+    _candidates = [r for r in _job_nodes
+                   if r["node_key"] in _open and r["status"] not in ("done", "skipped")
+                   and r["node_key"] != before and not (before and _waits_on(r["node_key"], before))]
+    _alias = _tw.machine_alias(environment)
+    plan: list[tuple[str, dict]] = []          # ("new" | "reuse", step) in chain order
+    for step in drafted:
+        twin = _tw.find_twin(step["title"], _candidates, _alias)
+        if twin is None:
+            twin = next((st for kind, st in plan if kind == "new" and _tw.are_twins(step["title"], st["title"], _alias)),
+                         None)
+            if twin is not None:
+                continue                       # the same work twice in one draft
+            plan.append(("new", step))
+        elif not any(kind == "reuse" and st["node_key"] == twin["node_key"] for kind, st in plan):
+            logger.info("assist_add_step_twin_reused session_id=%s drafted=%r twin=%s",
+                        session_id, step["title"], twin["node_key"])
+            plan.append(("reuse", {"node_key": twin["node_key"], "title": twin["title"]}))
+    drafted = [st for kind, st in plan if kind == "new"]
     n = 1
     new_keys: list[str] = []
     while len(new_keys) < len(drafted):
@@ -266,8 +308,15 @@ async def add_step(
     # original deps PLUS the previous new step, so the dep gate serves them
     # first-to-last before the reopened anchor.
     inserted: list[dict] = []
+    chain: list[dict] = []                     # §17.2195 — new AND reused steps, in order
     prev_key: str | None = None
-    for new_key, step in zip(new_keys, drafted, strict=True):
+    _new_iter = iter(new_keys)
+    for kind, step in plan:
+        if kind == "reuse":
+            chain.append({"node_key": step["node_key"], "title": step["title"], "reused": True})
+            prev_key = step["node_key"]
+            continue
+        new_key = next(_new_iter)
         deps = anchor_deps + ([prev_key] if prev_key else [])
         await db.execute(
             text("""
@@ -291,17 +340,19 @@ async def add_step(
         )
         inserted.append({"node_key": new_key, "title": step["title"],
                          "description": step["description"]})
+        chain.append(inserted[-1])
         prev_key = new_key
     # Sequence: the anchor now depends on the new nodes, and is reset to pending
     # so get_next_step serves the new nodes first (not the re-presented anchor).
     if anchor:
-        for new_key in new_keys:
+        for new_key in [c["node_key"] for c in chain]:
             await db.execute(
                 text("""
                     UPDATE dag_nodes
                        SET depends_on = array_append(coalesce(depends_on,'{}'), :nk),
                            updated_at = NOW()
                      WHERE job_id = :jid AND node_key = :anchor
+                       AND NOT (:nk = ANY(coalesce(depends_on, '{}')))
                 """),
                 {"jid": job_id, "nk": new_key, "anchor": before},
             )
@@ -352,7 +403,7 @@ async def add_step(
             """),
             {"sid": session_id, "anchor": before},
         )
-    first_key = new_keys[0]
+    first_key = chain[0]["node_key"]
     await db.execute(
         text("""
             UPDATE assist_sessions SET current_node_key = :nk, updated_at = NOW()
@@ -365,13 +416,14 @@ async def add_step(
         "assist_added_step session_id=%s job_id=%s new=%s before=%s bare=%s "
         "from_proposal=%s titles=%r",
         session_id, job_id, new_keys, before, bare, bool((proposal or "").strip()),
-        [i["title"] for i in inserted],
+        [i["title"] for i in chain],
     )
     return {
         "session_id": session_id, "node_key": first_key,
-        "title": inserted[0]["title"], "description": inserted[0]["description"],
+        "title": chain[0]["title"], "description": chain[0].get("description", ""),
         "before_node_key": before,
-        "steps": inserted, "count": len(inserted),
+        "steps": chain, "count": len(inserted),
+        "reused": [c["node_key"] for c in chain if c.get("reused")],   # §17.2195
     }
 
 
