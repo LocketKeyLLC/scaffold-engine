@@ -858,6 +858,11 @@ def _override(action: str, message: str, signals: dict) -> tuple[str, str | None
     #     already-right add_step are left alone. A short affirmative ("add
     #     them", "insert it") counts only while the previous assistant turn
     #     proposed a step — that scoping is what makes the reply unambiguous.
+    # 1b′. §17.2196 — "park this" is the operator taking the engine's offer to set the step aside. It rides
+    #      the skip route (no new action in the model's vocabulary) with `park` set, whatever the model said.
+    from app.modules.assist_park import is_park_request
+    if is_park_request(msg):
+        return "skip", "park_request", {"park": True}
     if action in ("question", "ask", "note", "status", "advance", "fix") and (
         looks_like_add_step_request(msg)
         or (signals.get("last_assistant_proposed_step") and looks_like_add_step_reply(msg))
