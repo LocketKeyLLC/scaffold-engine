@@ -73,6 +73,7 @@ def _cancel_if_pending(task) -> None:
 # research agent got in §17.454/820.)
 
 import asyncio
+import time
 import json as _json
 
 from sqlalchemy import text as _sqltext
@@ -85,6 +86,51 @@ class TurnAlreadyRunning(RuntimeError):
     def __init__(self, run_id: str | None):
         self.run_id = str(run_id) if run_id else None
         super().__init__(f"a turn is already running for this session (run {self.run_id})")
+
+
+# §17.2202 — a rapid duplicate send attaches to the run its first copy started.
+# §17.2145 already refuses a SECOND run while one is live (409 + its run id),
+# but the refusal reads "your message was not sent" — wrong when the message
+# IS the one being worked on — and nothing caught the same text arriving just
+# after a fast turn finished: it started a second, identical turn. Keyed per
+# session on the whitespace-normalised text of the last started message turn,
+# in process memory (one orchestrator process; a restart forgets it, which
+# only means one duplicate runs as before).
+_DUPLICATE_SEND_WINDOW_S = 10.0
+_RECENT_SENDS: dict[str, tuple[str, str, float]] = {}   # sid → (run_id, text, monotonic start)
+
+
+def _send_key(message: str | None) -> str:
+    return " ".join((message or "").split())
+
+
+def note_turn_started(session_id: str, run_id: str, message: str | None, command: str) -> None:
+    """Remember the message turn just started (``start_turn_run`` calls this)."""
+    now = time.monotonic()
+    for sid in [s for s, rec in _RECENT_SENDS.items() if now - rec[2] > _DUPLICATE_SEND_WINDOW_S]:
+        _RECENT_SENDS.pop(sid, None)
+    key = _send_key(message)
+    if command == "message" and key:
+        _RECENT_SENDS[str(session_id)] = (str(run_id), key, now)
+    else:
+        _RECENT_SENDS.pop(str(session_id), None)
+
+
+def duplicate_send_run(session_id: str, message: str | None, command: str,
+                       *, active_run_id: str | None = None) -> str | None:
+    """The run an identical message from this session already started, else
+    None: the same text while that run is still the live one, or within
+    ``_DUPLICATE_SEND_WINDOW_S`` of its start. A different text, a command
+    (Guide / state check), or the same text sent again later is a new turn."""
+    key = _send_key(message)
+    rec = _RECENT_SENDS.get(str(session_id))
+    if command != "message" or not key or not rec or rec[1] != key:
+        return None
+    if active_run_id and str(active_run_id) == rec[0]:
+        return rec[0]
+    if time.monotonic() - rec[2] <= _DUPLICATE_SEND_WINDOW_S:
+        return rec[0]
+    return None
 
 
 async def start_turn_run(
@@ -131,6 +177,7 @@ async def start_turn_run(
                 raise TurnAlreadyRunning(await get_active_run(session_id)) from None
         break
     run_id = str(run_id)
+    note_turn_started(session_id, run_id, message, command)   # §17.2202
     # §17.888 (audit #13) — hold a STRONG reference: a bare create_task can be
     # GC'd mid-turn (never reaching its finalizer → §17.875-style zombie run).
     task = asyncio.create_task(_drive_turn_run(
@@ -514,6 +561,9 @@ async def run_turn(
         node_key = None
     if rounds:
         handled["v"] = handled["v"] + "+lookup" * rounds
+    # §17.2202 — the turn is over: a later /submit on this session is a new input.
+    from app.modules.assist_turns import clear_turn_capture
+    clear_turn_capture(db)
     yield _ev(ASSIST_TURN_DONE, {"handled": handled["v"]})
 
 
@@ -708,6 +758,7 @@ async def _run_turn_inner(
         await assist_agent.ingest_turn(
             session_id=session_id, role="operator", kind="message",
             content=text_, node_key=capture_node_key or node_key, db=db,
+            turn_message=True,   # §17.2202 — a submit/note of this text re-labels this row
         )
     except Exception as exc:
         logger.warning("turn_loop_capture_failed sid=%s err=%r", session_id, exc)
@@ -1915,12 +1966,10 @@ async def _stuck_signal(session_id: str, nk, text_: str, db) -> tuple[dict | Non
         return None, None
     from app.modules import assist_park as _park
     try:
-        rows = (await db.execute(_sqltext("""
-            SELECT content FROM assist_turns
-             WHERE session_id = :sid AND node_key = :nk AND role = 'operator' AND kind = 'message'
-             ORDER BY id DESC LIMIT 10
-        """), {"sid": session_id, "nk": nk})).scalars().all() or []
-        earlier = list(rows)
+        # §17.2202 — every kind the operator's words are stored under (a message the turn submitted is a
+        # `submit` row now, not a second copy), legacy double records collapsed.
+        from app.modules.assist_turns import recent_operator_words
+        earlier = await recent_operator_words(session_id=session_id, node_key=nk, limit=10, db=db)
         if earlier and (earlier[0] or "").strip() == text_.strip():
             earlier = earlier[1:]                    # this very message, captured at the top of the turn
         sig = _park.signal(text_, earlier[:8])
@@ -1948,11 +1997,8 @@ async def _park_flow(session_id: str, nk, history, db) -> AsyncIterator[_Event]:
     reason = ""
     try:
         async with savepoint(db):
-            rows = (await db.execute(_sqltext("""
-                SELECT content FROM assist_turns
-                 WHERE session_id = :sid AND node_key = :nk AND role = 'operator' AND kind = 'message'
-                 ORDER BY id DESC LIMIT 12
-            """), {"sid": session_id, "nk": nk})).scalars().all() or []
+            from app.modules.assist_turns import recent_operator_words   # §17.2202 — every kind, one per input
+            rows = await recent_operator_words(session_id=session_id, node_key=nk, limit=12, db=db)
         reason = next((r.strip() for r in rows if _park.says_not_possible(r or "")), "")
     except Exception as exc:
         logger.warning("assist_park_reason_failed sid=%s err=%r", session_id, exc)

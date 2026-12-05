@@ -2167,14 +2167,13 @@ async def reopen_denied_step(*, session_id: str, message: str, db) -> dict | Non
                 session_id, row["node_key"], float(row["age_s"] or 0))
             return None
         nk = row["node_key"]
-        turns_since = (await db.execute(
-            text("""
-                SELECT COUNT(*) FROM assist_turns
-                 WHERE session_id = :sid AND role = 'operator'
-                   AND kind <> 'submit' AND created_at > :since
-            """),
-            {"sid": session_id, "since": row["committed_at"]},
-        )).scalar() or 0
+        # §17.2202 — one per operator INPUT. `kind <> 'submit'` dropped the
+        # second copy of a message the turn submitted; one input is one row
+        # now (a submitted message IS the `submit` row), so that filter would
+        # drop the input itself.
+        from app.modules.assist_turns import operator_inputs_since
+        turns_since = await operator_inputs_since(
+            session_id=session_id, since=row["committed_at"], db=db)
         # This turn's own message is already captured, so it counts itself.
         if int(turns_since) > settings.assist_denial_reopen_max_turns:
             logger.info(

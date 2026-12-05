@@ -1222,12 +1222,16 @@ async def _fix_context(*, db, session_id: str, node_key: str) -> Optional[dict]:
            AND (CAST(:since AS timestamptz) IS NULL OR created_at >= CAST(:since AS timestamptz))
          ORDER BY created_at, id
     """), {"sid": session_id, "nk": node_key, "since": step["presented_at"]})).mappings().all()
+    # §17.2202 — one entry per operator input (pre-§17.2202 double records collapsed).
+    from app.modules.assist_turns import collapse_double_records
+    rows = collapse_double_records([dict(r) for r in rows])
     fixes = [r["content"] or "" for r in rows if r["role"] == "assistant" and r["kind"] == "fix"]
     if not fixes:
         return None
     last_fix_at = max(r["created_at"] for r in rows if r["role"] == "assistant" and r["kind"] == "fix")
     before_fix = [r["content"] or "" for r in rows
-                  if r["role"] == "operator" and r["kind"] in ("message", "submit") and r["created_at"] <= last_fix_at]
+                  if r["role"] == "operator" and r["kind"] in ("message", "submit", "note")  # §17.2202
+                  and r["created_at"] <= last_fix_at]
     # The FAILING pastes are the ones that read as a failure (§17.1027's
     # symptom detector). A success-shaped paste the verifier refused before
     # the fix (live: a closing paste judged incomplete, then a fix, then the

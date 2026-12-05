@@ -123,7 +123,7 @@ def test_wiring_verifier_turn_loop_fix_prompt_scribe_and_ledger():
     assert "The same paste, parsed" in f
     assert "distil facts from the OUTPUTS" in inspect.getsource(assist_guide._facts_evidence_view)
     r = inspect.getsource(assist_runner_lookup.recent_lookups)
-    assert "kind IN ('submit', 'message')" in r and '"by": "operator"' in r
+    assert "kind IN ('submit', 'message', 'note')" in r and '"by": "operator"' in r
 
 
 @pytest.mark.asyncio
