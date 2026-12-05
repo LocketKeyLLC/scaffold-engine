@@ -92,3 +92,31 @@ echo "  restore with: make restore BACKUP=$TS"
 # §17.2179b — counting only COMPLETE backups (a manifest.json): six failed runs plus one good one used to delete
 # every good backup older than them.
 bash "$REPO_ROOT/scripts/backup_prune.sh" .backups "${BACKUP_RETENTION:-7}" "$DEST"
+
+# §17.2198 — a copy OFF this disk when BACKUP_COPY_DIR names one (every copy used to sit on the data-root fs the
+# engine itself runs on). Gentle on purpose: lowest CPU/IO priority and a bandwidth cap, because a USB enclosure
+# on this host has hung it under sustained writes (§17.213). The same retention applies there.
+COPIED_TO=""
+if [ -n "${BACKUP_COPY_DIR:-}" ]; then
+    if [ -d "$BACKUP_COPY_DIR" ] && [ -w "$BACKUP_COPY_DIR" ]; then
+        echo "  copy → $BACKUP_COPY_DIR/$TS"
+        if nice -n 19 ionice -c 3 rsync -a --bwlimit="${BACKUP_COPY_BWLIMIT_KBPS:-20000}" "$DEST" "$BACKUP_COPY_DIR/"; then
+            COPIED_TO="$BACKUP_COPY_DIR/$TS"
+            bash "$REPO_ROOT/scripts/backup_prune.sh" "$BACKUP_COPY_DIR" "${BACKUP_RETENTION:-7}" "$COPIED_TO"
+        else
+            echo "  ✗ copy to $BACKUP_COPY_DIR failed — the local backup is complete" >&2
+        fi
+    else
+        echo "  ✗ BACKUP_COPY_DIR=$BACKUP_COPY_DIR is not a writable directory — no off-disk copy" >&2
+    fi
+fi
+
+# §17.2198 — tell the engine. `system_flags.last_backup` is what the backup-age alert reads; the engine cannot
+# see .backups (it is not mounted), and a backup nobody knows the age of is how 99 days passed unnoticed.
+PG_BYTES="$(stat -c %s "$DEST/pg_scaffold_engine.dump.gz")"
+FLAG="{\"at\": \"$(date -u +%Y-%m-%dT%H:%M:%SZ)\", \"dir\": \"$TS\", \"pg_bytes\": $PG_BYTES, \"public_tables\": $TABLES, \"milvus_entities\": $ENTITIES, \"copied_to\": \"$COPIED_TO\"}"
+if ! docker exec scaffold-postgres psql -U "$PGUSER" -d scaffold_engine -qAtc \
+    "INSERT INTO system_flags (key, value, updated_at) VALUES ('last_backup', '$FLAG'::jsonb, now())
+     ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()" >/dev/null; then
+    echo "  ✗ could not record the backup in system_flags — the backup-age alert will still count the old one" >&2
+fi

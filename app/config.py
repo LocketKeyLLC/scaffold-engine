@@ -2330,6 +2330,9 @@ class Settings(BaseSettings):
     # evictions) does not false-positive. Set either to 0 to disable.
     alert_embedding_evictions_threshold: int = Field(default=500, ge=0, le=1_000_000)
     alert_embedding_hit_rate_floor: float = Field(default=0.5, ge=0.0, le=1.0)
+    # §17.2198 — backup.stale fires when the newest backup scripts/backup.sh recorded (system_flags.last_backup)
+    # is older than this, or none was ever recorded. 0 disables. Nightly timer → 36 h tolerates one missed run.
+    alert_backup_max_age_hours: int = Field(default=36, ge=0, le=8760)
 
     # §17.386 — /health window for the OOM-event summary. Aggregates
     # `system_alerts` rows with kind='container.oom_killed' (written by
