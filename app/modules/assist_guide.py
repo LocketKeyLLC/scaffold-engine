@@ -396,6 +396,7 @@ from app.modules.assist_placeholders import (
 # §17.856 — the research subsystem moved to app/modules/assist_research_lib.py;
 # re-exported so assist_guide.<NAME> and external callers keep resolving.
 from app.modules.step_sources import keep_and_recall  # §17.1437
+from app.modules import assist_guide_prefetch as _prefetch  # §17.2190 — the pre-written next walkthrough
 from app.modules.assist_research_lib import (
     _is_useful_grounding,
     _detect_unknowns,
@@ -4753,11 +4754,12 @@ async def generate_fix(
                         warn_bits.append(
                             "uses a value the operator has ruled out ("
                             + "; ".join(f"`{b['value']}`" for b in rebanned[:2]) + ")")
+                    # §17.2191 — plain words, and what to DO: 16% of the measured fix replies (92/589) opened
+                    # with "flagged twice by the integrity gate", the engine's own jargon, before the action.
                     text_out = (
-                        "⚠️ **Caution:** this fix " + " and ".join(warn_bits)
-                        + " — flagged twice by the integrity gate. Trust what it asks "
-                        "you to READ more than what it asks you to change, and reply "
-                        "\"different approach\" to force a method change.\n\n"
+                        "⚠️ **Check before you run this:** this fix " + " and ".join(warn_bits)
+                        + ". The engine could not get a clean answer in two tries. Run the commands that "
+                        "only read first; if the rest still looks wrong, reply **different approach**.\n\n"
                         + regen_text
                     )
             else:
@@ -4767,8 +4769,8 @@ async def generate_fix(
                 look_meta_fix = look_hits  # §17.907
                 contra_meta_fix = contra_hits  # §17.908
                 redundant_meta_fix = redundant_hits  # §17.914
-                text_out = (
-                    "⚠️ **Caution:** this fix includes "
+                text_out = (   # §17.2191 — plain words (see above)
+                    "⚠️ **Check before you run this:** this fix includes "
                     + ("a request to re-run a command already answered "
                        if redundant_hits else "")
                     + ("a claim that a confirmed value is fake " if contra_hits else "")
@@ -4779,8 +4781,8 @@ async def generate_fix(
                     + ("already-tried command(s) " if hits else "")
                     + ("unverified URL(s) " if novel else "")
                     + ("a ruled-out value " if banned_hits else "")
-                    + "the integrity gate flagged. Treat with suspicion; reply "
-                    "\"different approach\" to force a method change.\n\n" + text_out
+                    + "that the engine's own checks flagged. Run the commands that only read first; if the rest "
+                    "still looks wrong, reply **different approach**.\n\n" + text_out
                 )
     # §17.1027 — VERIFY the fix against its own grounding. Every version / IP /
     # external URL / non-standard port it states must trace to the prompt it
@@ -4889,7 +4891,10 @@ async def generate_fix(
 async def persist_guidance(
     *, session_id: str, node_key: str, guidance: str,
     guidance_meta: dict, status: str, db,
+    only_if_pending: bool = False,
 ) -> None:
+    """``only_if_pending`` (§17.2190, the pre-write): store only while the step is still ``pending`` — a step the
+    operator reached while its walkthrough was being pre-written keeps the walkthrough they were shown."""
     await db.execute(
         text("""
             UPDATE assist_steps
@@ -4901,7 +4906,7 @@ async def persist_guidance(
                        ELSE guidance_generated_at END,
                    updated_at = NOW()
              WHERE session_id = :sid AND node_key = :nk
-        """),
+        """ + ("   AND status = 'pending'" if only_if_pending else "")),
         {
             "g": guidance or None,
             "m": json.dumps(guidance_meta),
@@ -5384,6 +5389,8 @@ async def ensure_guidance(
     operator_conversation: Optional[str] = None,  # §17.1029
     flagged: Optional[set] = None,  # §17.1029
     runner_ledger: Optional[list[dict]] = None,  # §17.1166 — already run this session
+    extra_meta: Optional[dict] = None,  # §17.2190 — the pre-write's {prefetch: {fp, at, after}}
+    only_if_pending: bool = False,      # §17.2190 — the pre-write never overwrites a reached step
     db,
 ) -> dict:
     """Return guidance, generating + persisting only when needed.
@@ -5406,7 +5413,10 @@ async def ensure_guidance(
             stale = await cached_guidance_is_stale(
                 session_id=session_id, node_key=node_key,
                 generated_at=cached.get("_generated_at_raw"), db=db,
-            ) or _cached_sends_to_done_early(cached) or _cached_predates_rules(cached)  # §17.1441/1444
+            ) or _cached_sends_to_done_early(cached) or _cached_predates_rules(cached) \
+                or _prefetch.prefetch_is_stale(  # §17.1441/1444 · §17.2190
+                    cached, ctx=ctx, node_description=node_description,
+                    environment=environment, operator_notes=operator_notes)
             if not stale:
                 cached.pop("_generated_at_raw", None)
                 # §17.932 — a CACHED walkthrough needs the finish line just as
@@ -5475,6 +5485,8 @@ async def ensure_guidance(
         title=ctx.title or node_key, db=db, banner_position="prepend",
     )
     res.setdefault("guidance_meta", {}).update(_guard_meta)
+    if extra_meta:   # §17.2190
+        res["guidance_meta"].update(extra_meta)
     await persist_guidance(
         session_id=session_id,
         node_key=node_key,
@@ -5482,6 +5494,7 @@ async def ensure_guidance(
         guidance_meta=res["guidance_meta"],
         status=res["status"],
         db=db,
+        only_if_pending=only_if_pending,
     )
 
     res["cached"] = False
@@ -5554,7 +5567,12 @@ async def generate_guidance_stream(
             session_id=session_id, node_key=node_key, db=db,
         )
         if cached:
-            stale = await cached_guidance_is_stale(
+            # §17.2190 — a pre-written walkthrough whose inputs moved on is simply written fresh: the operator
+            # never saw it, so the "from before your recent work" note below would be false.
+            prefetch_stale = _prefetch.prefetch_is_stale(
+                cached, ctx=ctx, node_description=node_description,
+                environment=environment, operator_notes=operator_notes)
+            stale = prefetch_stale or await cached_guidance_is_stale(
                 session_id=session_id, node_key=node_key,
                 generated_at=cached.get("_generated_at_raw"), db=db,
             ) or _cached_sends_to_done_early(cached) or _cached_predates_rules(cached)  # §17.1441/1444
@@ -5564,11 +5582,12 @@ async def generate_guidance_stream(
                        "guidance_meta": cached.get("guidance_meta") or {}, "cached": True}
                 return
             logger.info("assist_guide_cache_stale_regen node_key=%s (stream)", node_key)
-            yield {"type": "delta", "text": (
-                "_The saved walkthrough for this step is from before your recent "
-                "work on it — writing a fresh one that picks up from where you "
-                "actually are (this can take a minute or two)…_\n\n"
-            )}
+            if not prefetch_stale:
+                yield {"type": "delta", "text": (
+                    "_The saved walkthrough for this step is from before your recent "
+                    "work on it — writing a fresh one that picks up from where you "
+                    "actually are (this can take a minute or two)…_\n\n"
+                )}
 
     # (b) research pre-pass (awaited, non-streamed).
     sources: list[dict] = []

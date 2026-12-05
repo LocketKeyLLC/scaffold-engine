@@ -1210,6 +1210,13 @@ class Settings(BaseSettings):
     assist_rerank_max_candidates: int = Field(default=10, ge=1, le=64)
     assist_rerank_union_candidates: int = Field(default=16, ge=1, le=64)
     assist_guide_model_role: str = "model_general"
+    # §17.2190 — write the NEXT step's walkthrough while the operator works on the current one
+    # (app/modules/assist_guide_prefetch.py). Measured: preparing a step's walkthrough was 39% of the operator's
+    # wait (32 s each, session 613dd1df). Only a next step that does not depend on the one in progress, one per
+    # step, re-checked by fingerprint when reached. Paused for `assist_guide_prefetch_quota_pause_s` after any
+    # usage-limit refusal so it never spends the last of a cloud quota.
+    assist_guide_prefetch_enabled: bool = True
+    assist_guide_prefetch_quota_pause_s: int = Field(default=21600, ge=0)
     # §17.626 — natural-language assist turns. When a chat has an active assist
     # session, plain text is classified into an intent (advance / skip / submit /
     # fix / finalize / pause / question) so the operator drives the whole flow by

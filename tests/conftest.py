@@ -34,6 +34,10 @@ _db_guard.pin_dead_redis()
 # autouse fixture below re-installs it per test (idempotent) and fails the test that tried.
 _db_guard.install_corpus_guard()
 
+# §17.2190 — the guide pre-write starts a BACKGROUND generation after every delivered walkthrough. A unit test that
+# guides a step would otherwise race a second, unmocked generation against its own mocks. Its tests turn it on.
+os.environ.setdefault("ASSIST_GUIDE_PREFETCH_ENABLED", "false")
+
 import app  # noqa: F401  — load-bearing; see note above
 import app.model_router  # noqa: F401  — load-bearing; see note above
 import pytest
