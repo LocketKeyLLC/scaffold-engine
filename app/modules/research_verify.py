@@ -168,44 +168,43 @@ async def _recheck_one_url(
     ok, _reason = await asyncio.to_thread(_is_public_host, url)
     if not ok:
         return {"state": "error", "status": None}
+    # §17.2152/2153 — through safe_fetch.bounded_fetch: each redirect hop is
+    # checked BEFORE it is requested (follow_redirects=True sent the private
+    # hop's request and the final URL was checked after — the §17.612 oracle
+    # was closed for the answer but not for the request), the body is read only
+    # for the hash compare and streamed against a cap (r.content buffered the
+    # whole answer, including on the HEAD-405 GET that discards it), and the
+    # total deadline bounds a byte-dripping host.
+    from app.config import settings
+    from app.utils.safe_fetch import FetchRefused, bounded_fetch
+
+    def _guard(u: str) -> tuple[bool, str]:
+        from app.modules.research_extractors import _is_public_host as _check
+        return _check(u)
+
+    cap = max(settings.research_max_url_bytes, settings.research_max_pdf_bytes)
+    hdrs = {"User-Agent": "ScaffoldEngine/1.0 (verify)"}
     body: bytes | None = None
     try:
         if fetch_body:
             # Body required for hash compare — GET unconditionally.
-            r = await client.get(
-                url, timeout=15.0,
-                headers={"User-Agent": "ScaffoldEngine/1.0 (verify)"},
-                follow_redirects=True,
-            )
-            status = r.status_code
+            r = await bounded_fetch(client, url, max_bytes=cap, timeout=15.0,
+                                    headers=hdrs, guard=_guard)
+            status = r.status
             if 200 <= status < 300:
-                body = r.content
+                body = r.body
         else:
-            r = await client.head(
-                url, timeout=10.0,
-                headers={"User-Agent": "ScaffoldEngine/1.0 (verify)"},
-                follow_redirects=True,
-            )
-            if r.status_code == 405:
+            r = await bounded_fetch(client, url, method="HEAD", max_bytes=cap, timeout=10.0,
+                                    headers=hdrs, body_for=lambda _st: False, guard=_guard)
+            if r.status == 405:
                 # Some servers (notably arxiv.org) don't support HEAD —
-                # fall back to a GET with the body discarded immediately.
-                r = await client.get(
-                    url, timeout=10.0,
-                    headers={"User-Agent": "ScaffoldEngine/1.0 (verify)"},
-                    follow_redirects=True,
-                )
-            status = r.status_code
-        # §17.612 (audit #6) — re-validate the FINAL host after the redirect
-        # chain. The pre-check above only validated the initial url; with
-        # follow_redirects=True a public source_url could 3xx to a private/
-        # metadata IP, turning ?recheck/?compare_hash into an internal
-        # reachability/status/hash oracle. Mirrors _fetch_url_bounded's
-        # post-redirect check.
-        final_url = str(r.url)
-        if final_url != url:
-            ok2, _r2 = await asyncio.to_thread(_is_public_host, final_url)
-            if not ok2:
-                return {"state": "error", "status": None, "body": None}
+                # fall back to a GET whose body is never read.
+                r = await bounded_fetch(client, url, max_bytes=cap, timeout=10.0,
+                                        headers=hdrs, body_for=lambda _st: False, guard=_guard)
+            status = r.status
+    except FetchRefused as e:
+        logger.debug("verify_recheck_refused: url=%s reason=%s", url, e)
+        return {"state": "error", "status": None, "body": None}
     except Exception as e:
         logger.debug("verify_recheck_error: url=%s err=%s", url, e)
         return {"state": "error", "status": None, "body": None}

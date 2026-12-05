@@ -892,6 +892,9 @@ class Settings(BaseSettings):
     research_timeout: int = Field(default=3600, ge=1, le=86400)
     github_token: SecretStr = SecretStr("")
     github_max_files: int = Field(default=50, ge=1, le=1000)
+    # §17.2154 — a tree blob larger than this is skipped (the tree listing carries
+    # each blob's size), so one huge file can't be buffered + base64-decoded + parsed.
+    github_max_blob_bytes: int = Field(default=1024 * 1024, ge=1024, le=100 * 1024 * 1024)
     github_max_issues: int = Field(default=25, ge=0, le=200)
     github_max_releases: int = Field(default=10, ge=0, le=100)
     github_max_discussions: int = Field(default=25, ge=0, le=200)
@@ -916,6 +919,11 @@ class Settings(BaseSettings):
     openapi_max_endpoints: int = Field(default=200, ge=1, le=5000)
     openapi_max_params_per_endpoint: int = Field(default=50, ge=1, le=500)
     openapi_timeout: int = Field(default=30, ge=1, le=300)
+    # §17.2150 — an OpenAPI spec is fetched through the bounded fetcher (byte cap)
+    # and refused when its tree, with YAML aliases and internal $refs expanded,
+    # exceeds this many nodes: a 318-byte 7-level alias YAML expanded to 58 MB.
+    openapi_max_spec_bytes: int = Field(default=10 * 1024 * 1024, ge=1024, le=200 * 1024 * 1024)
+    openapi_max_spec_nodes: int = Field(default=2_000_000, ge=1000, le=50_000_000)
 
     # GT pipeline
     gt_github_owner: str = "LocketKeyLLC"
@@ -949,6 +957,14 @@ class Settings(BaseSettings):
     research_fetch_impersonate_profile: str = "chrome"
     research_fetch_timeout: int = Field(default=15, ge=1, le=300)
     research_url_fetch_timeout: int = Field(default=30, ge=1, le=300)
+    # §17.2151 — the httpx timeouts above are PER OPERATION (connect, each read):
+    # a host dripping one byte every 14 s never trips them and held a
+    # research_fetch_concurrency slot for as long as it liked. This is the
+    # wall-clock bound on one outbound fetch (every redirect hop + the body).
+    research_fetch_total_deadline_s: float = Field(default=45.0, ge=1.0, le=600.0)
+    # §17.2152 — redirects are followed hop by hop by app.utils.safe_fetch (each
+    # hop's host checked BEFORE it is requested); this caps the hops.
+    research_fetch_max_redirects: int = Field(default=5, ge=0, le=20)
     # §17.448 (Phase B / B1) — RAGAS-inspired faithfulness scoring of research
     # summaries against the collected sources. Default-OFF: it adds one LLM
     # tool-call per research run (cost), and is fail-soft so flag-off = unchanged

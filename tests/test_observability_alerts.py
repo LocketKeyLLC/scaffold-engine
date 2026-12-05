@@ -105,7 +105,7 @@ class TestEmit:
         client = MagicMock()
         client.post = AsyncMock(return_value=MagicMock(status_code=200))
         db = _mock_db(insert_id="00000000-0000-0000-0000-000000000002")
-        with patch("app.utils.http_clients.get_generic_http_client",
+        with patch("app.utils.http_clients.get_webhook_http_client",
                    return_value=client):
             await _alerts.emit(
                 kind="test.hook", severity="critical", message="boom",
@@ -122,7 +122,7 @@ class TestEmit:
     async def test_emit_webhook_default_off_no_call(self):
         client = MagicMock()
         client.post = AsyncMock()
-        with patch("app.utils.http_clients.get_generic_http_client",
+        with patch("app.utils.http_clients.get_webhook_http_client",
                    return_value=client):
             await _alerts.emit(
                 kind="test.hook", severity="info", message="quiet",
@@ -135,7 +135,7 @@ class TestEmit:
     ):
         """§17.948 — cover the fallback the mocked tests used to MISS.
 
-        `_post_webhook` treats RuntimeError from `get_generic_http_client` as
+        `_post_webhook` treats RuntimeError from `get_webhook_http_client` as
         "shared client not initialized" and retries with a one-shot
         `httpx.AsyncClient`, so alerts fired outside the app lifespan (startup
         migration failures, the CLI path) still reach the webhook. The source
@@ -164,7 +164,7 @@ class TestEmit:
                 posted["json"] = kw.get("json")
                 return SimpleNamespace(status_code=200)
 
-        with patch("app.utils.http_clients.get_generic_http_client",
+        with patch("app.utils.http_clients.get_webhook_http_client",
                    side_effect=RuntimeError("not initialized")), \
              patch("httpx.AsyncClient", return_value=_OneShot()):
             result = await _alerts.emit(
@@ -195,7 +195,7 @@ class TestEmit:
         client = MagicMock()
         client.post = AsyncMock(
             side_effect=httpx.ConnectError("conn refused"))
-        with patch("app.utils.http_clients.get_generic_http_client",
+        with patch("app.utils.http_clients.get_webhook_http_client",
                    return_value=client):
             result = await _alerts.emit(
                 kind="test.hook", severity="warning", message="still emitted",
@@ -211,7 +211,7 @@ class TestEmit:
         )
         client = MagicMock()
         client.post = AsyncMock()
-        with patch("app.utils.http_clients.get_generic_http_client",
+        with patch("app.utils.http_clients.get_webhook_http_client",
                    return_value=client):
             await _alerts.emit(
                 kind="test.hook", severity="warning", message="dup",
