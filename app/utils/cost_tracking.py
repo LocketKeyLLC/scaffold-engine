@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import logging
 import re
+import sys
 import functools
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -99,6 +100,69 @@ def tagged_calls(kind: str):
         wrapper.__scaffold_call_kind__ = kind
         return wrapper
     return decorate
+
+
+def tagged_stream(kind: str):
+    """``tagged_calls`` for an async GENERATOR (§17.2197): the tag is set around each step of the generator
+    only, so it never leaks into the consumer's code between yields."""
+    def decorate(fn):
+        @functools.wraps(fn)
+        async def wrapper(*args, **kwargs):
+            agen = fn(*args, **kwargs)
+            try:
+                while True:
+                    with call_kind(kind):
+                        try:
+                            item = await agen.__anext__()
+                        except StopAsyncIteration:
+                            return
+                    yield item
+            finally:
+                await agen.aclose()
+        wrapper.__scaffold_call_kind__ = kind
+        return wrapper
+    return decorate
+
+
+#: §17.2197 — frames that are plumbing between a caller and the model, never the caller itself.
+_PLUMBING_PREFIXES = ("app.model_router", "app.utils.", "app.providers", "app.observability", "asyncio",
+                      "contextlib", "functools", "tenacity", "anyio")
+#: a step key inside an operator-facing stage label ("…_for_t6", "…_for_add49") — one call site, one bucket.
+_STEP_KEY_RE = re.compile(r"_(?:for|on|of)_(?:t|add|ask|rd)\d+[a-z]?\b|_(?:t|add)\d+\b")
+
+
+def _caller_kind() -> Optional[str]:
+    """``auto:<module>.<function>`` for the first frame outside the model plumbing, or None."""
+    f = sys._getframe(2)
+    while f is not None:
+        mod = f.f_globals.get("__name__", "") or ""
+        if mod.startswith("app.") and not mod.startswith(_PLUMBING_PREFIXES):
+            short = mod.removeprefix("app.modules.").removeprefix("app.")
+            return f"auto:{short}.{f.f_code.co_name}"[:96]
+        f = f.f_back
+    return None
+
+
+def resolve_call_kind() -> Optional[str]:
+    """§17.2197 — THE call_kind of the call being recorded; both recorders (llm_call_logs, llm_traces) use it.
+
+    An explicit tag wins; inside an assist turn, the stage (with its step key removed, so one call site is one
+    bucket); otherwise the calling function. Before, llm_traces read only the explicit tag: 2,343 of 2,475 rows
+    (95%) had none, and the turn stages split one call site across a bucket per step."""
+    kind = current_call_kind.get()
+    if kind:
+        return kind
+    try:
+        from app.utils import turn_timing
+        staged = turn_timing.default_call_kind()
+    except Exception:
+        staged = None
+    if staged:
+        return _STEP_KEY_RE.sub("", staged)
+    try:
+        return _caller_kind()
+    except Exception:
+        return None
 
 
 #: §17.2159 — a dated snapshot id the hosted APIs echo back
@@ -209,16 +273,12 @@ async def record_llm_call(resp) -> None:
 
     job_id = current_job_id.get()
     node_id = current_node_id.get()
-    kind = current_call_kind.get()
-    # §17.1109 (ledger L-1) — attribute the call to the active assist turn's
-    # stage: accrue latency to it, and when the caller set no call_kind (every
-    # assist stage, until now) default to ``assist:<stage>`` so the call log
-    # says which stage paid. Fail-soft like everything else here.
+    # §17.1109 (ledger L-1) — accrue latency to the active assist turn's stage. §17.2197 — the kind comes from
+    # the one resolver both recorders share. Fail-soft like everything else here.
+    kind = resolve_call_kind()
     try:
         from app.utils import turn_timing
         turn_timing.note_llm_call(latency_ms)
-        if kind is None:
-            kind = turn_timing.default_call_kind()
     except Exception:
         pass
 

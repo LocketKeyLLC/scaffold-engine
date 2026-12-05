@@ -67,6 +67,14 @@ def fingerprint(*, ctx, node_description: Optional[str], environment: Optional[d
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()
 
 
+def prefetched_after(cached: Optional[dict]) -> Optional[str]:
+    """The step a PRE-WRITTEN walkthrough was written during (§17.2197), or None for an ordinary one."""
+    pre = ((cached or {}).get("guidance_meta") or {}).get("prefetch")
+    if not isinstance(pre, dict) or not pre.get("fp"):
+        return None
+    return str(pre.get("after") or "") or None
+
+
 def prefetch_is_stale(cached: Optional[dict], *, ctx, node_description: Optional[str],
                       environment: Optional[dict], operator_notes: Optional[list]) -> bool:
     """A PRE-WRITTEN walkthrough whose inputs changed since it was written. Never True for an ordinary one."""

@@ -281,10 +281,55 @@ async def run_learning_cycle(db) -> dict:
     return {"staged": staged, "skipped": skipped}
 
 
+#: §17.2197 — when the last cycle STARTED, kept in system_flags so a restart does not reset the clock.
+LAST_RUN_FLAG = "model_role_learning_last_run"
+#: how often the scheduler asks "is a cycle due?" — the cycle itself still runs once per interval.
+CHECK_EVERY_S = 3600
+
+
+async def _last_run_at(db):
+    from datetime import datetime
+    row = (await db.execute(text("SELECT value FROM system_flags WHERE key = :k"),
+                            {"k": LAST_RUN_FLAG})).scalar()
+    if isinstance(row, str):
+        row = json.loads(row)
+    at = (row or {}).get("at") if isinstance(row, dict) else None
+    try:
+        return datetime.fromisoformat(at) if at else None
+    except ValueError:
+        return None
+
+
+async def _mark_run(db, at) -> None:
+    await db.execute(text(
+        "INSERT INTO system_flags (key, value, updated_at) VALUES (:k, CAST(:v AS jsonb), now()) "
+        "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()"),
+        {"k": LAST_RUN_FLAG, "v": json.dumps({"at": at.isoformat()})})
+    await db.commit()
+
+
+async def due(db, *, now=None) -> bool:
+    """§17.2197 — a cycle is due when none has started within the interval.
+
+    The interval used to be an APScheduler IntervalTrigger counted from process start, in the memory jobstore:
+    the orchestrator is redeployed far more often than weekly, so the first fire never came (live: no proposal
+    and no cycle after 2026-09-15). The scheduler now asks hourly and the answer is read from the database."""
+    from datetime import datetime, timezone
+    now = now or datetime.now(timezone.utc)
+    last = await _last_run_at(db)
+    return last is None or (now - last).total_seconds() >= settings.model_role_learning_interval_seconds
+
+
 async def tick() -> None:
-    """APScheduler entrypoint — one learning cycle. Fail-soft (governance)."""
+    """APScheduler entrypoint — one learning cycle when one is due. Fail-soft (governance)."""
+    from datetime import datetime, timezone
     try:
         async with async_session() as db:
+            if not await due(db):
+                return
+            # Marked at the START: a cycle that crashes waits a full interval instead of retrying hourly.
+            await _mark_run(db, datetime.now(timezone.utc))
+            logger.info('event="model_role_learning_cycle_started"')
             await run_learning_cycle(db)
     except asyncio.CancelledError:
         logger.warning('event="model_role_learning_tick_cancelled"')
