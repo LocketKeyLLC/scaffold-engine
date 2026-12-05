@@ -100,6 +100,7 @@ class RagMetadataDict(TypedDict, total=False):
     superseded_backfilled: int
     partitions_failed: list[str]
     degraded: bool
+    failed_queries: int  # §17.2161 — query_rag_multi: queries that raised or errored
 
 
 class RagResponseDict(TypedDict):

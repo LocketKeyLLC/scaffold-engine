@@ -45,8 +45,9 @@ def test_numbered_sources_skips_entries_without_url_or_content():
 def test_cite_prompt_body_is_numbered():
     srcs = RA._build_numbered_summary_sources(_state_with_entries())
     body = RA._build_cite_summary_prompt_body(srcs)
-    assert body.startswith("[1] Alpha content")
-    assert "[2] Beta content" in body
+    # §17.2163 — each numbered source is fenced as untrusted data
+    assert body.startswith("[1] [UNTRUSTED DATA from ") and "\nAlpha content" in body
+    assert "\n\n[2] [UNTRUSTED DATA from " in body and "\nBeta content" in body
 
 
 # ───────────────────── finalize note ─────────────────────
@@ -155,6 +156,6 @@ async def test_generate_summary_cite_mode_uses_cite_prompt_and_scores(monkeypatc
         out = await RA._generate_summary(state)
 
     assert captured["system"] is RA._CITE_SUMMARY_SYSTEM
-    assert "[1] Alpha content" in captured["prompt"]  # numbered sources in the prompt
+    assert "[1] [UNTRUSTED DATA" in captured["prompt"] and "Alpha content" in captured["prompt"]  # numbered, fenced (§17.2163)
     assert state.citation_faithfulness["score"] == 1.0
     assert "Citation faithfulness: 1.00" in out and "1/1" in out

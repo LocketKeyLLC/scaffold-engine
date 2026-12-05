@@ -39,6 +39,19 @@ _CITE_RE = re.compile(r"\[\s*(\d+(?:\s*,\s*\d+)*)\s*\]")
 # Sentence segmentation on terminal punctuation + whitespace. Coarse but pure
 # and deterministic — good enough to attach each marker to its sentence.
 _SENT_SPLIT_RE = re.compile(r"(?<=[.!?])\s+")
+# §17.2163 — markers written AFTER the sentence's terminal punctuation
+# ("A is X. [2] B is Y. [3]", "A.[2] B.[3]") belong to the sentence they follow.
+# Split as-is, [2] was judged against B, [3] was dropped as an empty claim, and
+# "A.[2] B.[3]" stayed one merged sentence. Moved inside the punctuation first.
+_TRAILING_MARKERS_RE = re.compile(
+    r"([.!?])[ \t]*((?:\[\s*\d+(?:\s*,\s*\d+)*\s*\][ \t]*)+)"
+)
+
+
+def _attach_trailing_markers(answer: str) -> str:
+    """``"A. [2] B. [3]"`` -> ``"A [2]. B [3]. "`` (pure)."""
+    return _TRAILING_MARKERS_RE.sub(lambda m: f" {m.group(2).strip()}{m.group(1)} ", answer)
+
 
 _MAX_INSTANCES = 40  # bound the judge prompt (and cost) on citation-dense answers
 _MAX_SOURCE_CHARS = 2_000  # per cited source shown to the judge
@@ -119,7 +132,7 @@ def parse_citations(answer: str, n_sources: int) -> list[dict]:
     """
     instances: list[dict] = []
     seen: set[tuple[str, int]] = set()
-    for sentence in _SENT_SPLIT_RE.split(answer or ""):
+    for sentence in _SENT_SPLIT_RE.split(_attach_trailing_markers(answer or "")):
         ids: list[int] = []
         for m in _CITE_RE.finditer(sentence):
             ids.extend(int(x) for x in re.split(r"\s*,\s*", m.group(1)))

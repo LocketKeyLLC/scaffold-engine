@@ -83,7 +83,9 @@ async def score_faithfulness(
     """
     if not (answer or "").strip() or not (context or "").strip():
         return None
-    ctx = context[:_MAX_CONTEXT_CHARS]
+    # §17.2163 — fetched/retrieved text, fenced as data so it cannot steer the judge.
+    from app.modules.untrusted import fence
+    ctx = fence(context[:_MAX_CONTEXT_CHARS], "the sources the answer was built from")
 
     # §17.560 — retry the intermittent coax miss (timeout / no-success /
     # no-claims). The thinking model sometimes emits prose instead of the tool

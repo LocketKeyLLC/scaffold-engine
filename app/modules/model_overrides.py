@@ -36,11 +36,17 @@ logger = logging.getLogger("scaffold.model_overrides")
 # §17.900 — the row now carries PROVIDER alongside the model tag. A NULL
 # provider means "use the role's configured/default provider", so every row
 # written before migration 074 keeps its exact prior behavior.
+# §17.2158 — a write WITHOUT a provider keeps the row's existing pin
+# (COALESCE), matching the live settings, which ``set_override`` leaves
+# untouched in that case. Before, the row lost its pin while settings kept it,
+# so the engine routed one provider now and another after the next restart.
+# A caller whose tag belongs to a specific backend (an Ollama A/B winner, a
+# profile's Ollama-Cloud tag) passes ``provider=`` explicitly.
 _UPSERT = text(
     "INSERT INTO model_overrides (role, model, provider, updated_at) "
     "VALUES (:role, :model, :provider, now()) "
     "ON CONFLICT (role) DO UPDATE SET model = EXCLUDED.model, "
-    "  provider = EXCLUDED.provider, updated_at = now()"
+    "  provider = COALESCE(EXCLUDED.provider, model_overrides.provider), updated_at = now()"
 )
 _DELETE = text("DELETE FROM model_overrides WHERE role = :role")
 _SELECT_ALL = text("SELECT role, model, provider FROM model_overrides ORDER BY role")

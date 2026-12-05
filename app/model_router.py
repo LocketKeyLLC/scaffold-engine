@@ -495,6 +495,8 @@ async def _retry_provider_call(
     *,
     model: str,
     max_retries: int | None = None,
+    provider: Any = None,
+    method: str | None = None,
 ) -> ModelResponse:
     """§17.610 — provider-agnostic retry cascade for the role-routed path.
 
@@ -510,6 +512,12 @@ async def _retry_provider_call(
     ``fallback`` kwarg semantics, and swapping models across providers is out
     of scope here.
     """
+    # §17.2155 — retry ownership is the provider's to declare. The Ollama
+    # provider's generate/chat_completion already run ``_dispatch_with_retry``
+    # (retries + a local fallback); wrapping them again multiplied an Ollama
+    # Cloud outage into 3x3 attempts plus three fallbacks of up to 1800 s each.
+    if provider is not None and method in getattr(provider, "retries_internally", frozenset()):
+        return await call()
     retries = max_retries if max_retries is not None else settings.max_retries
     retries = max(1, retries)
     last_resp = ModelResponse(model=model, success=False, error="no attempt")
@@ -523,8 +531,11 @@ async def _retry_provider_call(
             "Provider attempt %d/%d failed for %s [%s]: %s",
             attempt + 1, retries, model, classification, last_resp.error,
         )
-        if classification == "fail_fast":
-            break
+        # §17.2156 — a quota 429 (§17.1889) is the account's limit, not the
+        # moment: no retry clears it, so it stops here like a deterministic 4xx.
+        if classification in ("fail_fast", "quota"):
+            last_resp.retries = attempt
+            return last_resp
         if attempt + 1 < retries:
             await _sleep_for_attempt(attempt)
     last_resp.retries = retries - 1
@@ -859,7 +870,7 @@ async def generate(
                 system=system, temperature=temperature, max_tokens=max_tokens,
                 fallback=fallback, think=think, response_schema=schema,
             ),
-            model=resolved_model,
+            model=resolved_model, provider=provider, method="generate",
         )
         if not resp.success:
             resp.error = _format_provider_error(resp, role)
@@ -1034,7 +1045,7 @@ async def chat(
                 temperature=temperature, max_tokens=max_tokens,
                 fallback=fallback, think=think, response_schema=schema,
             ),
-            model=resolved_model,
+            model=resolved_model, provider=provider, method="chat_completion",
         )
         if not resp.success:
             resp.error = _format_provider_error(resp, role)
@@ -1089,7 +1100,8 @@ async def stream_chat(
     else:
         from app.providers import get_provider
         resolved_model = model or settings.model_general
-        provider = get_provider(settings.model_general_provider)
+        from app.config import role_provider_name
+        provider = get_provider(role_provider_name("model_general"))   # §17.2157
     async for chunk in provider.stream_chat(
         resolved_model, messages, temperature=temperature, max_tokens=max_tokens,
         **({"stop_info": stop_info} if stop_info is not None else {}),
@@ -1486,7 +1498,7 @@ async def _native_first_then_coax(
             temperature=temperature, max_tokens=max_tokens, tool_choice=tool_choice,
             **_think_opts(provider, think),
         ),
-        model=model,
+        model=model, provider=provider, method="tool_call",
     )
     if tools and resp.success and not resp.tool_calls and (written := _tool_call_in_text(resp.text, tools)):
         resp.tool_calls = [written]                         # §17.1827 — the model wrote the call as text
@@ -1540,7 +1552,7 @@ async def _tool_call_via_coaxing(
                 model, messages, temperature=temperature,
                 max_tokens=max_tokens, fallback=fallback,
             ),
-            model=model,
+            model=model, provider=provider, method="chat_completion",
         )
 
     primary = tools[0]
@@ -1570,7 +1582,7 @@ async def _tool_call_via_coaxing(
             max_tokens=effective_max, fallback=fallback,
             **_think_opts(provider, think),
         ),
-        model=model,
+        model=model, provider=provider, method="chat_completion",
     )
     if not resp.success:
         if role:
@@ -1723,10 +1735,8 @@ async def validate_models(overrides: dict | None = None) -> Optional[list[str]]:
     # Mirrors provider_for_role()'s precedence without importing the provider
     # machinery (this module must stay importable if app.providers fails init).
     def _role_provider(role: str) -> str:
-        key = f"{role}_provider"
-        if overrides and key in overrides:
-            return overrides[key]
-        return getattr(settings, key, None) or "ollama"
+        from app.config import role_provider_name
+        return role_provider_name(role, overrides)   # §17.2157 — incl. the global default
 
     needed = {
         role: get_model(role, overrides)

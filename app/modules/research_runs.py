@@ -41,7 +41,11 @@ def start(source_factory: Callable[[], AsyncIterator[str]], *, owner: str | None
     run_id = str(uuid4())
     run_broker.start(key(run_id), source_factory)
     if len(_META) >= _META_MAX:
-        for k in sorted(_META, key=lambda k: _META[k]["started_at"])[: len(_META) - _META_MAX + 1]:
+        # §17.2163 — evict only FINISHED runs. Evicting a running run's record
+        # dropped its owner, and `visible` then let any caller tail or cancel it.
+        finished = [k for k in sorted(_META, key=lambda k: _META[k]["started_at"])
+                    if not run_broker.is_running(key(k))]
+        for k in finished[: len(_META) - _META_MAX + 1]:
             _META.pop(k, None)
     _META[run_id] = {"owner": owner, "kind": kind, "label": label[:120], "started_at": time.time()}
     logger.info("research_run_started run_id=%s kind=%s owner=%s label=%r", run_id, kind, owner, label[:80])
@@ -60,6 +64,10 @@ def visible(run_id: str, principal: Any) -> bool:
     no more than the session list already shows."""
     m = _META.get(run_id)
     if m is None:
+        # §17.2163 — fail closed for a run THIS process is running but holds no
+        # owner record for: its owner is unknown, so only an admin may see it.
+        if run_broker.is_running(key(run_id)):
+            return getattr(principal, "role", None) == "admin"
         return True
     if getattr(principal, "role", None) == "admin":
         return True

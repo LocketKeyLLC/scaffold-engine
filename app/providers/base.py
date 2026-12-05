@@ -150,6 +150,11 @@ class LLMProvider(ABC):
     # flag. The model_router gate reads this so a provider-aware master valve
     # applies the constraint only where it actually bites.
     supports_structured_outputs: bool = False
+    # §17.2155 — the methods that already run their own retry/backoff (and
+    # fallback). ``model_router._retry_provider_call`` calls these once
+    # instead of wrapping them in a second retry cascade. Empty = the router
+    # owns the retries for every method.
+    retries_internally: frozenset[str] = frozenset()
 
     # ------------------------------------------------------------------
     # Required async methods

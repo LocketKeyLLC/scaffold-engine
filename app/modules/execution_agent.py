@@ -82,6 +82,7 @@ from app.modules.cost_budget import enforce_job_budget  # §17.777
 from app.modules import node_liveness  # §17.2135
 from app.utils.llm_retry import chat_until_nonempty  # §17.465
 from app.utils import cut_reply as _cut_reply  # §17.1986
+from app.modules.untrusted import fence  # §17.2163
 
 logger = logging.getLogger(__name__)
 
@@ -1811,6 +1812,15 @@ async def _searxng_search(query: str, max_results: int = 5) -> str:
         logger.warning("searxng_search_failed: %s", describe_exc(e))
         return f"SearXNG search failed: {describe_exc(e)}"
 
+def _fenced_kb_block(rag_block: str) -> str:
+    """§17.2163 — retrieved passages are data, fenced (a passage can carry text
+    that was ingested from a hostile page). The engine's own status line
+    ("No knowledge base results…", "Knowledge base unavailable…") is not."""
+    if rag_block.startswith(("No knowledge base results", "Knowledge base ")):
+        return rag_block
+    return fence(rag_block, "knowledge base")
+
+
 async def _milvus_search(query: str, node_key: str = "?", domain: str | None = None,
                          *, max_candidates: int | None = None) -> str:
     """Call query_rag(), return formatted context with structured logging.
@@ -1879,7 +1889,8 @@ async def _milvus_search(query: str, node_key: str = "?", domain: str | None = N
             )
 
         if not results:
-            return "No knowledge base results found."
+            from app.modules.rag_pipeline import empty_kb_text
+            return empty_kb_text(rag_result)   # §17.2161 — an outage is not an absence
         return formatted
     except Exception as e:
         logger.warning(
@@ -2651,7 +2662,7 @@ async def execute_next_node(
         if tool_lower == "milvus":
             rag_block = await _milvus_search(title, node_key=node_key, domain=node_snapshot.get("domain"))
             if rag_block:
-                _grounding_blocks.append(f"\n\n## Knowledge Base Results\n{rag_block}")
+                _grounding_blocks.append("\n\n## Knowledge Base Results\n" + _fenced_kb_block(rag_block))
                 logger.info("milvus_context_injected: chars=%d node='%s'", len(rag_block), title)
                 _node_sources.append({"kind": "milvus", "query": title, "text": rag_block})
         elif tool_lower == "searxng":
@@ -2669,7 +2680,8 @@ async def execute_next_node(
         else:
             rag_context = await _fetch_rag_context(rag_query, top_k=settings.verifier_top_k, domain=grounding_domain)
             if rag_context:
-                _grounding_blocks.append(f"\n\nGROUND TRUTH (use this as authoritative reference):\n{rag_context}")
+                _grounding_blocks.append("\n\nGROUND TRUTH (use this as authoritative reference):\n"
+                                         + fence(rag_context, "knowledge base"))   # §17.2163
                 logger.info("rag_context_injected: chars=%d node='%s'", len(rag_context), title)
                 _node_sources.append({"kind": "milvus", "query": rag_query, "text": rag_context})
 

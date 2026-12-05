@@ -196,6 +196,9 @@ async def set_connection(
     if clearing_key:
         await db.execute(_CLEAR_KEY, {"provider": provider})
     await db.commit()
+    # §17.2163 — the switch is honoured at dispatch, not just stored.
+    from app.providers import set_provider_enabled
+    set_provider_enabled(provider, bool(enabled))
 
     if clearing_key:
         # Documented behavior: clearing reverts to the ENV value, not to blank.
@@ -223,6 +226,8 @@ async def delete_connection(provider: str, db) -> None:
             f"unknown provider {provider!r}; must be one of {known_providers()}")
     await db.execute(_DELETE, {"provider": provider})
     await db.commit()
+    from app.providers import set_provider_enabled
+    set_provider_enabled(provider, True)   # §17.2163 — no row, no switch
     # Revert settings to the values Pydantic loaded from env at boot — NOT to
     # config.py's hardcoded defaults, which would blank a legitimately
     # .env-supplied key (see _ENV_BASELINE).
@@ -308,6 +313,10 @@ async def load_connections_into_settings(db) -> int:
                 "provider_connection_key_unreadable provider=%s — using env value; "
                 "re-enter it in Settings → Connections", name)
         _apply_to_settings(name, api_key=key, base_url=r["base_url"])
+        from app.providers import set_provider_enabled
+        set_provider_enabled(name, bool(r.get("enabled", True)))   # §17.2163
+        if not r.get("enabled", True):
+            logger.info("provider_connection_disabled provider=%s (calls routed to it fail until enabled)", name)
         applied += 1
     if applied:
         logger.info("provider_connections_loaded count=%d", applied)

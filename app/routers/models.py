@@ -34,7 +34,7 @@ from app.config import (
     ROLE_FIELDS,
     SWITCHABLE_ROLE_FIELDS,
     env_default_model,
-    provider_field_for,
+    role_provider_name,
     settings,
     valid_provider_names,
 )
@@ -142,8 +142,7 @@ async def _generate_probe(model: str, timeout: float = 60.0) -> dict:
 def _role_provider(role: str) -> str:
     """§17.900 — the backend currently serving a role (mirrors the resolution
     in providers.provider_for_role, including the global default)."""
-    return (getattr(settings, provider_field_for(role), None)
-            or settings.model_default_provider or "ollama")
+    return role_provider_name(role)   # §17.2157 — the shared resolution
 
 
 def _role_row(role: str, overrides: dict[str, str]) -> dict:

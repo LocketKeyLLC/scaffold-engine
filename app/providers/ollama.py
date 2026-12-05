@@ -75,6 +75,10 @@ class OllamaProvider(LLMProvider):
     # Ollama honors GBNF grammars, so a local-model deployment opts back in via
     # the `structured_outputs_ollama_enabled` valve rather than flipping this flag.
     supports_structured_outputs = False
+    # §17.2155 — generate/chat_completion go through ``_dispatch_with_retry``
+    # (retries + the local fallback); tool_call is a single POST, so the
+    # router's retry still applies to it.
+    retries_internally = frozenset({"generate", "chat_completion"})
 
     async def chat_completion(
         self,
@@ -326,7 +330,22 @@ class OllamaProvider(LLMProvider):
                 total_duration_ms=elapsed_ms, provider=self.name,
             )
 
-        data = resp.json()
+        # §17.2163 — a 200 that is not JSON (a proxy's HTML page, a cut body)
+        # is a failed call, not an exception out of the provider.
+        try:
+            data = resp.json()
+        except ValueError as exc:
+            return ModelResponse(
+                model=model, success=False,
+                error=f"non-JSON response from /api/chat: {exc} ({resp.text[:200]})",
+                total_duration_ms=elapsed_ms, provider=self.name,
+            )
+        if not isinstance(data, dict):
+            return ModelResponse(
+                model=model, success=False,
+                error=f"unexpected /api/chat response type {type(data).__name__}",
+                total_duration_ms=elapsed_ms, provider=self.name,
+            )
         message = data.get("message") or {}
         text = (message.get("content") or "").strip()
         tool_calls = self._extract_ollama_tool_calls(message)

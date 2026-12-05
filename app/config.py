@@ -133,6 +133,32 @@ def set_runtime_provider(role: str, provider: str) -> None:
     setattr(settings, field, p)
 
 
+#: §17.2157 — roles that never follow the global default provider: the
+#: embedder is dim-locked and config-only, the reranker is a CrossEncoder
+#: outside the provider system. An unset one stays on Ollama.
+_DEFAULT_PROVIDER_EXEMPT_ROLES = frozenset({"model_embedder_pipeline", "model_reranker"})
+
+
+def role_provider_name(role: str, overrides: dict | None = None) -> str:
+    """§17.2157 — the ONE resolution of the backend serving ``role``.
+
+    Precedence: a request-time ``overrides["<role>_provider"]``, then the
+    role's own setting (env / stored override), then the global
+    ``model_default_provider`` (not for the embedder/reranker), then "ollama".
+    Every reader (provider_for_role, the Ollama tag gate, the roles listing,
+    the cloud-tag checker) goes through here so they cannot drift.
+    """
+    key = provider_field_for(role)
+    if overrides and overrides.get(key):
+        return str(overrides[key])
+    own = getattr(settings, key, None)
+    if own:
+        return str(own)
+    if role in _DEFAULT_PROVIDER_EXEMPT_ROLES:
+        return "ollama"
+    return getattr(settings, "model_default_provider", None) or "ollama"
+
+
 def clear_runtime_provider(role: str) -> None:
     """Revert a role's provider to its env/default value."""
     if role not in SWITCHABLE_ROLE_FIELDS:
@@ -143,8 +169,7 @@ def clear_runtime_provider(role: str) -> None:
     field = provider_field_for(role)
     if not hasattr(settings, field):
         raise ValueError(f"role {role!r} has no provider field ({field})")
-    default = type(settings).model_fields[field].default
-    setattr(settings, field, default)
+    setattr(settings, field, env_default_provider(role))   # §17.2162 — env, not the class default
 
 
 # ---------------------------------------------------------------------------
@@ -680,10 +705,14 @@ class Settings(BaseSettings):
     # (e.g. MODEL_GENERAL_PROVIDER=anthrpoic) fails Pydantic validation
     # at orchestrator boot with the full list of valid choices, instead
     # of silently returning ProviderError at first dispatch.
-    model_general_provider: ProviderName = "ollama"
-    model_verifier_provider: ProviderName = "ollama"
-    model_research_extract_provider: ProviderName = "ollama"
-    model_coder_provider: ProviderName = "ollama"
+    # §17.2157 — None (unset) is the default: an unset role follows
+    # ``model_default_provider`` (§17.900, PUT /models/default-provider). With a
+    # truthy "ollama" default the global switch could never be reached.
+    # Resolve a role's backend through ``role_provider_name``, never the raw field.
+    model_general_provider: ProviderName | None = None
+    model_verifier_provider: ProviderName | None = None
+    model_research_extract_provider: ProviderName | None = None
+    model_coder_provider: ProviderName | None = None
     # §17.791 — native triage/synthesis model (mirrors the OWUI pipeline's live
     # triage_model). A thinking model; the native path strips <think> and uses a
     # generous max_tokens so it doesn't return empty-after-strip.
@@ -694,16 +723,16 @@ class Settings(BaseSettings):
     # success=True with an EMPTY body on the first turn of a new chat; gemma4 is
     # 10/10 at 1.03s.
     model_triage: str = "qwen3:4b"  # §17.819 local-safe (tuned cloud pick: gemma4:cloud, §17.997)
-    model_triage_provider: ProviderName = "ollama"
+    model_triage_provider: ProviderName | None = None
     # §17.791 — triage history window (turns). Pins every user turn (facts) +
     # the last N turns to bound CPU-only thinking-model latency. Mirror of the
     # pipeline valve triage_history_window.
     triage_history_window: int = Field(default=8, ge=1, le=100)
-    model_router_provider: ProviderName = "ollama"
-    model_fallback_provider: ProviderName = "ollama"
-    model_cloud_heavy_provider: ProviderName = "ollama"
-    model_cloud_alt_provider: ProviderName = "ollama"
-    model_embedder_pipeline_provider: ProviderName = "ollama"
+    model_router_provider: ProviderName | None = None
+    model_fallback_provider: ProviderName | None = None
+    model_cloud_heavy_provider: ProviderName | None = None
+    model_cloud_alt_provider: ProviderName | None = None
+    model_embedder_pipeline_provider: ProviderName | None = None
 
     # OpenAI-compatible provider config (Sprint F). The base URL defaults to
     # api.openai.com but can be overridden to point at any OpenAI-compatible
@@ -2498,6 +2527,24 @@ settings = Settings()
 # from this snapshot. Captured here, at module load, when settings.<role> still
 # holds the pristine env value.
 _ENV_MODEL_DEFAULTS = {role: getattr(settings, role) for role in SWITCHABLE_ROLE_FIELDS}
+# §17.2162 — the PROVIDER half of the same snapshot: `clear_runtime_provider`
+# used to revert to the class default while `clear_runtime_model` reverted to
+# env, so a cleared override on an env-pinned role (MODEL_CODER_PROVIDER=
+# anthropic) silently moved it to another backend.
+_ENV_PROVIDER_DEFAULTS = {
+    role: getattr(settings, provider_field_for(role), None)
+    for role in SWITCHABLE_ROLE_FIELDS
+}
+
+
+def env_default_provider(role: str) -> str | None:
+    """The env/config-seeded provider for ``role`` (None = unset, follows the global default)."""
+    if role not in _ENV_PROVIDER_DEFAULTS:
+        raise ValueError(
+            f"unknown switchable role {role!r}; must be one of "
+            f"{sorted(SWITCHABLE_ROLE_FIELDS)}"
+        )
+    return _ENV_PROVIDER_DEFAULTS[role]
 
 
 def env_default_model(role: str) -> str:
