@@ -283,10 +283,13 @@ async def _check_backup_age(*, db, summary: dict[str, Any], now: datetime | None
            "copied_to": (raw or {}).get("copied_to") or None}
     if age_h is not None and age_h <= max_h:
         return out
-    message = ("No backup has been recorded — run `make backup`, and schedule it with "
-               "scripts/install_backup_timer.sh" if at is None else
-               f"The newest backup is {age_h / 24:.1f} days old ({at:%Y-%m-%d %H:%M} UTC); the limit is "
-               f"{max_h} h. Check the scaffold-backup timer (systemctl --user status scaffold-backup).")
+    if at is None:
+        message = ("No backup has been recorded — run `make backup`, and schedule it with "
+                   "scripts/install_backup_timer.sh")
+    else:
+        message = (f"The newest backup is {(now - at).total_seconds() / 86400:.1f} days old "
+                   f"({at:%Y-%m-%d %H:%M} UTC); the limit is {max_h} h. Check the scaffold-backup timer "
+                   f"(systemctl --user status scaffold-backup).")
     result = await _alerts.emit(
         kind="backup.stale", severity="warning", message=message,
         payload={**out, "max_age_hours": max_h}, dedup_key="backup.stale", db=db,
