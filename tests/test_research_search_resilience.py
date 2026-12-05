@@ -94,43 +94,87 @@ def test_the_empty_log_is_a_warning_not_an_info():
 # ── §17.983 — /health watches the search backend now ─────────────────────
 
 
-@pytest.mark.asyncio
-async def test_health_reports_degraded_when_every_engine_is_suspended():
-    from unittest.mock import AsyncMock, MagicMock, patch
-
-    from app import health
+def _healthz_client(status: int = 200):
+    from unittest.mock import AsyncMock, MagicMock
 
     resp = MagicMock()
-    resp.status_code = 200
-    resp.json.return_value = {
-        "results": [],
-        "unresponsive_engines": [["brave", "Suspended: too many requests"],
-                                 ["duckduckgo", "CAPTCHA"]],
-    }
+    resp.status_code = status
+    resp.text = "OK"
     client = MagicMock()
     client.get = AsyncMock(return_value=resp)
+    return client
+
+
+@pytest.mark.asyncio
+async def test_health_reports_degraded_when_every_engine_is_suspended():
+    """§17.2178 — the engines' state comes from what a REAL search recorded, not from a search of its own."""
+    from unittest.mock import patch
+
+    from app import health
+    from app.modules.research_extractors import _engines_for_category, note_engine_health
+
+    asked = _engines_for_category("general")
+    note_engine_health(asked, [[e, "Suspended: too many requests" if e == "brave" else "CAPTCHA"]
+                               for e in asked.split(",")])
+    client = _healthz_client()
     with patch("app.utils.http_clients.get_searxng_client", return_value=client):
         out = await health._check_searxng()
     assert out["status"] == "degraded"
-    assert out["results"] == 0
-    assert ["brave", "Suspended: too many requests"] in out["suspended_engines"]
+    assert any(d[0] == asked.split(",")[0] for d in out["suspended_engines"])
+    assert out["engines_observed_age_s"] is not None
     assert "hint" in out
 
 
 @pytest.mark.asyncio
+async def test_health_reports_degraded_when_the_backbone_is_cooling_down():
+    """Engines that failed three real searches in a row cool down; with fewer than the floor left, degraded."""
+    from unittest.mock import patch
+
+    from app import health
+    from app.modules.research_extractors import _engines_for_category, note_engine_health
+
+    asked = _engines_for_category("general")
+    for _ in range(3):
+        note_engine_health(asked, [[e, "timeout"] for e in asked.split(",")])
+    note_engine_health(asked.split(",")[0], [])          # one recovers: still below the floor of two
+    with patch("app.utils.http_clients.get_searxng_client", return_value=_healthz_client()):
+        out = await health._check_searxng()
+    assert out["status"] == "degraded" and len(out["cooling_engines"]) == len(asked.split(",")) - 1
+
+
+@pytest.mark.asyncio
 async def test_health_reports_up_when_results_come_back():
-    from unittest.mock import AsyncMock, MagicMock, patch
+    from unittest.mock import patch
+
+    from app import health
+    from app.modules.research_extractors import _engines_for_category, note_engine_health
+
+    note_engine_health(_engines_for_category("general"), [])
+    with patch("app.utils.http_clients.get_searxng_client", return_value=_healthz_client()):
+        out = await health._check_searxng()
+    assert out["status"] == "up"
+
+
+@pytest.mark.asyncio
+async def test_health_is_up_before_any_search_has_run():
+    from unittest.mock import patch
 
     from app import health
 
-    resp = MagicMock()
-    resp.status_code = 200
-    resp.json.return_value = {"results": [{"url": "x"}], "unresponsive_engines": []}
-    client = MagicMock()
-    client.get = AsyncMock(return_value=resp)
-    with patch("app.utils.http_clients.get_searxng_client", return_value=client):
+    with patch("app.utils.http_clients.get_searxng_client", return_value=_healthz_client()):
         out = await health._check_searxng()
-    assert out["status"] == "up"
+    assert out["status"] == "up" and out["engines_observed_age_s"] is None
+
+
+@pytest.mark.asyncio
+async def test_a_searxng_that_answers_healthz_with_an_error_is_down():
+    from unittest.mock import patch
+
+    from app import health
+
+    with patch("app.utils.http_clients.get_searxng_client", return_value=_healthz_client(502)):
+        out = await health._check_searxng()
+    assert out["status"] == "down" and out["http_status"] == 502
 
 
 @pytest.mark.asyncio
@@ -178,27 +222,31 @@ async def test_health_probes_the_engine_set_research_actually_queries():
     """§17.985 — it sent a bare /search with NO `engines`, i.e. the default set
     §17.984 had just stopped using, so it graded engines no caller queries.
 
-    Measured live, same query same minute: default set 0 results, the backbone
-    10 — /health said "research will return nothing" while planning research
-    was returning results_found=30.
+    §17.2178 — and then it searched that set itself, every 300 s: 98% of all
+    search traffic, keeping brave/mojeek/stackoverflow rate-limited. It now asks
+    SearXNG's `/healthz` (no upstream engine) and grades the set research
+    queries from research's own searches.
     """
-    from unittest.mock import AsyncMock, MagicMock, patch
+    from unittest.mock import patch
 
     from app import health
-    from app.modules.research_extractors import _engines_for_category
+    from app.modules.research_extractors import CATEGORY_ENGINES, _GENERAL_BACKBONE
 
-    resp = MagicMock()
-    resp.status_code = 200
-    resp.json.return_value = {"results": [{"url": "x"}], "unresponsive_engines": []}
-    client = MagicMock()
-    client.get = AsyncMock(return_value=resp)
+    client = _healthz_client()
     with patch("app.utils.http_clients.get_searxng_client", return_value=client):
-        await health._check_searxng()
+        out = await health._check_searxng()
 
-    params = client.get.await_args.kwargs["params"]
-    assert params["engines"] == _engines_for_category("general")
-    # The default set is what got CAPTCHA'd; asking for it by omission is the bug.
-    assert "categories" not in params
+    assert [c.args[0] for c in client.get.await_args_list] == ["/healthz"]
+    assert "params" not in client.get.await_args.kwargs                 # no query, no engines: nothing upstream
+    assert out["engines"] == [e for e in CATEGORY_ENGINES.get("general", _GENERAL_BACKBONE).split(",") if e]
+
+
+def test_the_health_probe_never_searches():
+    """§17.2178 — the probe's source names no `/search` request at all."""
+    from app import health
+
+    src = inspect.getsource(health._check_searxng)
+    assert '"/search"' not in src and '"q":' not in src
 
 
 @pytest.mark.asyncio
@@ -280,13 +328,9 @@ def test_no_searxng_caller_is_left_without_the_relevance_gate():
     """
     import pathlib
 
-    # The ONE justified non-research caller. `_check_searxng` (§17.985) asks a
-    # fixed `q=healthcheck` and counts whether ENGINES answered; it never feeds
-    # results downstream, so a relevance gate there would filter the very
-    # signal it exists to measure. Exempted by name and explained, rather than
-    # replacing the sweep with a hand-kept list of modules to check — the sweep
-    # still discovers every new caller on its own.
-    exempt = {"app/health.py"}
+    # §17.2178 — `_check_searxng` no longer searches at all (it asks /healthz), so
+    # nothing is exempt: a module that issues a /search must gate its results.
+    exempt: set[str] = set()
 
     app_dir = pathlib.Path(inspect.getsourcefile(
         __import__("app.modules.gt_extractor", fromlist=["x"]))).parent.parent

@@ -204,6 +204,28 @@ _GETENT_ADDR_RE = re.compile(r"^\s*(?:\d{1,3}(?:\.\d{1,3}){3}|[0-9A-Fa-f]*:[0-9A
 _NEIGH_V4_RE = re.compile(r"\s*\d{1,3}(?:\.\d{1,3}){3}\s")
 
 
+#: §17.2172 — neighbour states that say the entry is the guest's address NOW
+_NEIGH_CURRENT = {"REACHABLE", "DELAY", "PROBE", "PERMANENT", "NOARP"}
+
+
+def pick_neigh_v4(lines: list[str]) -> str:
+    """§17.2172 — the one IPv4 `ip neigh` line for a MAC to take as the guest's address, or "" when undecided.
+
+    A guest that moved leaves its old entry behind: live, VM 106 listed `192.168.1.106 … STALE` before
+    `192.168.1.44 … REACHABLE`, and "first line wins" made .106 its address. One address is taken as it is (a
+    lone STALE entry is still the best reading there is); among several, the entries in a current state decide,
+    and when they do not name exactly one address the address is unknown rather than guessed."""
+    lines = [ln for ln in lines or [] if ln.strip()]
+    if not lines:
+        return ""
+    if len({ln.split()[0] for ln in lines}) == 1:
+        return next((ln for ln in lines if set(ln.split()) & _NEIGH_CURRENT), lines[0])
+    current = [ln for ln in lines if set(ln.split()) & _NEIGH_CURRENT]
+    if len({ln.split()[0] for ln in current}) == 1:
+        return current[0]
+    return ""
+
+
 def resolved(out: str) -> bool:
     """§17.2057 — did `getent hosts` print an address? Non-empty is not enough: through `qm guest exec` a failed
     lookup comes back as `(guest exit code 2)`, and a guest that was never reached prints `qm`'s own words."""
@@ -275,10 +297,16 @@ def truth_from_texts(gid: str, *, inventory: Optional[dict], qm_config: str = ""
         # `fe80::…` while it served on its LAN address), and the §17.1303 ssh-target gate would then
         # have refused the guest's real address as "not its address".
         _lines = [ln for ln in neigh.split("\n") if t.mac in ln.lower()]
-        hit = next((ln for ln in _lines if _NEIGH_V4_RE.match(ln)), "")
+        _v4 = [ln for ln in _lines if _NEIGH_V4_RE.match(ln)]
+        hit = pick_neigh_v4(_v4)
         t.address = hit.split()[0] if hit else None
-        t.reads["ip neigh"] = hit or (("(no IPv4 entry for the MAC; only " + _lines[0].split()[0]
-                                       + ", not an address to reach it at)") if _lines else "(no entry for the MAC)")
+        if _v4 and not hit:
+            t.reads["ip neigh"] = ("(several IPv4 entries for the MAC and none is current: "
+                                   + "; ".join(ln.strip() for ln in _v4)[:400] + ")")
+        else:
+            t.reads["ip neigh"] = hit or (("(no IPv4 entry for the MAC; only " + _lines[0].split()[0]
+                                           + ", not an address to reach it at)") if _lines
+                                          else "(no entry for the MAC)")
     # §17.2057 — has the guest sent anything? The frames its host-side port received since it came up: a counter,
     # not `bridge fdb show`, whose entries age out after 300 s (an idle guest read as "never seen") and whose whole
     # dump -- every port's multicast and learned entries, ~25 KB on a host with twelve firewalled guests -- runs

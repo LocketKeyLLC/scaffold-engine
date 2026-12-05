@@ -41,7 +41,7 @@ def test_measure_reads_inside_the_guest(monkeypatch):
         return True, AFTER
     import app.modules.service_truth as st
     monkeypatch.setattr(st, "_probe", probe)
-    assert asyncio.run(aw.measure(object(), {"106": True})) == {"106": ["192.168.1.44"]}
+    assert asyncio.run(aw.measure(object(), {"106": True})) == {"106": {"192.168.1.44": "eth0"}}
     assert seen == ["qm guest exec 106 -- ip -4 addr show scope global"]
 
 
