@@ -613,7 +613,7 @@ async def test_driver_installs_the_sink_and_notes_land_on_the_run_row(monkeypatc
     frames through a DETACHED session, and drains those tasks before
     finalizing the row."""
     appended = []
-    async def fake_note(run_id, text_value):
+    async def fake_note(run_id, text_value, *, t=None):   # §17.2201 — notes carry their stamp
         appended.append((run_id, text_value))
     monkeypatch.setattr(assist_turn, "_append_note_detached", fake_note)
     async def fake_run_turn(**kw):

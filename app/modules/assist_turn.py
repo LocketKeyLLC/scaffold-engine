@@ -169,13 +169,19 @@ async def _append_frames(run_id: str, frames: list[_Event], db,
         await db.commit()
 
 
-async def _append_note_detached(run_id: str, text_value: str) -> None:
+async def _append_note_detached(run_id: str, text_value: str, *, t: int | None = None) -> None:
     """§17.1082 — a progress note from deep code (model retry) lands on the run
     row through its OWN short session, with a lock timeout: the driver's
     session never holds this row between its committed appends, but a bounded
-    wait is the guard against ever waiting on it (§17.1052's lesson)."""
+    wait is the guard against ever waiting on it (§17.1052's lesson).
+
+    §17.2201 — stamped with ``t`` (ms since the turn started) like the driver's
+    own frames, so the gap measurement and the pulse's stage age can read it."""
     from app.database import async_session
-    payload = _json.dumps([{"e": ASSIST_TURN_STATUS, "d": {"text": text_value}}])
+    _f: dict = {"e": ASSIST_TURN_STATUS, "d": {"text": text_value}}
+    if t is not None:
+        _f["t"] = t
+    payload = _json.dumps([_f])
     try:
         async with async_session() as db:
             await db.execute(_sqltext("SET LOCAL lock_timeout = '2s'"))
@@ -222,9 +228,22 @@ async def _drive_turn_run(
     # §17.1082 — deep code (the model router's retry loop) can say one line to
     # the operator's status line while this driver is blocked inside the loop.
     _note_tasks: set[asyncio.Task] = set()
+    # §17.2201 — notes are now several per stage (research progress, each fix
+    # re-draft), so they must land in the order they were said: each append
+    # waits for the one before it, and the driver drains them before it
+    # appends a frame of its own (below) — a late "Researching: 3 of 4…" must
+    # never land after the answer it led to.
+    _last_note: dict[str, asyncio.Task | None] = {"t": None}
 
     def _sink(text_value: str) -> None:
-        t = asyncio.create_task(_append_note_detached(run_id, text_value))
+        prev, stamp = _last_note["t"], timer.elapsed_ms()
+
+        async def _ordered() -> None:
+            if prev is not None:
+                await asyncio.gather(prev, return_exceptions=True)
+            await _append_note_detached(run_id, text_value, t=stamp)
+        t = asyncio.create_task(_ordered())
+        _last_note["t"] = t
         _note_tasks.add(t)
         t.add_done_callback(_note_tasks.discard)
     _sink_token = set_turn_note_sink(_sink)
@@ -245,9 +264,13 @@ async def _drive_turn_run(
                 stamps.append(timer.elapsed_ms())
                 now = asyncio.get_event_loop().time()
                 if ev[0] != ASSIST_GUIDE_DELTA or (now - last_flush) >= 0.7:
+                    if _note_tasks:   # §17.2201 — notes said before this frame land before it
+                        await asyncio.gather(*list(_note_tasks), return_exceptions=True)
                     await _append_frames(run_id, buf, db, stamps=stamps)
                     buf, stamps, last_flush = [], [], now
             if buf:
+                if _note_tasks:   # §17.2201
+                    await asyncio.gather(*list(_note_tasks), return_exceptions=True)
                 await _append_frames(run_id, buf, db, stamps=stamps)
     except Exception as exc:
         status = "error"
@@ -294,10 +317,13 @@ async def tail_turn_run(run_id: str, *, session_id: str) -> AsyncIterator[_Event
     sent = 0
     started = last_growth = asyncio.get_event_loop().time()
     last_pulse = started
+    stage = _PulseStage()   # §17.2201
     while True:
         async with async_session() as db:
             row = (await db.execute(
-                _sqltext("SELECT status, frames FROM assist_turn_runs "
+                _sqltext("SELECT status, frames, "
+                         "CAST(EXTRACT(EPOCH FROM (now() - created_at)) * 1000 AS bigint) AS age_ms "
+                         "FROM assist_turn_runs "
                          "WHERE id = :rid AND session_id = :sid"),
                 {"rid": run_id, "sid": session_id},
             )).mappings().first()
@@ -307,7 +333,9 @@ async def tail_turn_run(run_id: str, *, session_id: str) -> AsyncIterator[_Event
         frames = row["frames"] or []
         if len(frames) > sent:
             last_growth = asyncio.get_event_loop().time()
+        _polled = asyncio.get_event_loop().time()
         for f in frames[sent:]:
+            stage.see(f, _polled)
             yield _ev(f.get("e") or "error", f.get("d") or {})
         sent = len(frames)
         if row["status"] != "running":
@@ -318,13 +346,53 @@ async def tail_turn_run(run_id: str, *, session_id: str) -> AsyncIterator[_Event
         _now = asyncio.get_event_loop().time()
         if (_now - last_growth) >= _PULSE_AFTER_S and (_now - last_pulse) >= _PULSE_EVERY_S:
             last_pulse = _now
-            yield _ev(ASSIST_TURN_PULSE, {"running_s": int(_now - started), "quiet_s": int(_now - last_growth)})
+            yield _ev(ASSIST_TURN_PULSE, {"running_s": int(_now - started), "quiet_s": int(_now - last_growth),
+                                          **stage.pulse_fields(_now, row.get("age_ms"))})
         # §17.875 — stall cap: never follow a wedged run forever.
         if (asyncio.get_event_loop().time() - last_growth) > _TAIL_STALL_SECONDS:
             yield _ev("error", {"detail": "This turn has gone quiet for over 6 minutes — it may still finish in the background (check the transcript later), but I'm releasing your screen. You can resend your message."})
             yield _ev(ASSIST_TURN_DONE, {"handled": "stalled_tail"})
             return
         await asyncio.sleep(0.6)
+
+
+class _PulseStage:
+    """§17.2201 — what the pulse says the turn is doing. The §17.1082 pulse
+    carried only ``running_s``/``quiet_s``: a client could say "working… 40 s"
+    but not WHAT. It now also carries the last status line the run wrote
+    (``stage``), how long that stage has run (``stage_s``) and how long the
+    whole turn has run (``turn_s``, from the row, so a tail opened mid-turn
+    after a reload still reads the real age). Same frame type; extra fields."""
+
+    def __init__(self) -> None:
+        self.text: str | None = None
+        self.t_ms: int | None = None      # the frame's own stamp (ms since the turn started)
+        self.seen_at: float | None = None  # when THIS tail read it (fallback for unstamped frames)
+
+    def see(self, frame: dict, polled_at: float) -> None:
+        if (frame or {}).get("e") != ASSIST_TURN_STATUS:
+            return
+        txt = str(((frame.get("d") or {}).get("text")) or "").strip()
+        if not txt:
+            return
+        self.text = txt[:160]
+        t = frame.get("t")
+        self.t_ms = int(t) if isinstance(t, (int, float)) else None
+        self.seen_at = polled_at
+
+    def pulse_fields(self, now: float, age_ms) -> dict:
+        out: dict = {}
+        _age = int(age_ms) if isinstance(age_ms, (int, float)) else None
+        if _age is not None:
+            out["turn_s"] = max(0, _age // 1000)
+        if self.text is None:
+            return out
+        out["stage"] = self.text
+        if self.t_ms is not None and _age is not None:
+            out["stage_s"] = max(0, (_age - self.t_ms) // 1000)
+        elif self.seen_at is not None:
+            out["stage_s"] = max(0, int(now - self.seen_at))
+        return out
 
 
 async def sweep_zombie_runs(*, older_than_minutes: int | None = None) -> int:
