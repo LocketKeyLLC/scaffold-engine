@@ -5,11 +5,14 @@ import assert from "node:assert/strict";
 
 const { ASSIST_HELP, helpSections, helpControlLabels } = await import("../../app/ui/static/views/assist.js");
 
-test("helpSections yields the buttons and the behaviours, each with plain text", () => {
+test("helpSections yields the buttons, the typed commands and the behaviours, each with plain text", () => {
   const secs = helpSections();
-  assert.equal(secs.length, 2);
-  const [controls, behaviors] = secs;
+  assert.equal(secs.length, 3);
+  const [controls, commands, behaviors] = secs;
   assert.match(controls.heading, /button/i);
+  // §17.2199 — park / unpark / add a step were typed-only and taught nowhere
+  assert.equal(commands.heading, "Commands you can type");
+  assert.deepEqual(commands.items.map((i) => i.term), ["park this", "unpark T12", "add a step to …", "add a step for this"]);
   assert.match(behaviors.heading, /on its own/i);
   for (const s of secs) {
     assert.ok(s.items.length > 0, `${s.heading} has no items`);

@@ -1908,9 +1908,104 @@ async def assist_list_steps(session_id: UuidPath, db=Depends(get_db)):
     sess = await assist_agent.get_session(session_id=session_id, db=db)
     if not sess:
         raise HTTPException(status_code=404, detail=f"assist session not found: {session_id}")
+    steps = await assist_agent.list_steps(session_id=session_id, db=db)
+    # §17.2199 — read-only overlays the Follow view renders: a parked step's reason, and what each paste
+    # has proven on a multi-goal step. Both were written (§17.2196 / §17.2193) and shown by nothing.
+    overlays = await _step_overlays(session_id, db)
+    for st in steps:
+        st.update(overlays.get(st.get("node_key"), {"parked": None, "goals": None}))
     return {"session_id": session_id,
             "current_node_key": sess.get("current_node_key"),
-            "steps": await assist_agent.list_steps(session_id=session_id, db=db)}
+            "steps": steps,
+            "expected_wait": await _expected_wait(db)}
+
+
+def _parked_view(status: Optional[str], meta, committed_at) -> Optional[dict]:
+    """§17.2199 — ``{reason, at}`` for a PARKED step (a skip carrying ``evidence_meta.parked``, §17.2196),
+    else None. An unparked step is reopened, so a non-skipped status is never parked whatever its meta
+    still says. ``at`` is the skip's own timestamp (the park writes no time of its own)."""
+    if status != "skipped":
+        return None
+    if isinstance(meta, str):
+        try:
+            meta = json.loads(meta)
+        except ValueError:
+            return None
+    parked = meta.get("parked") if isinstance(meta, dict) else None
+    if not isinstance(parked, dict):
+        return None
+    at = parked.get("at") or (committed_at.isoformat() if hasattr(committed_at, "isoformat") else committed_at)
+    return {"reason": str(parked.get("reason") or ""), "at": at}
+
+
+def _goals_view(ledger, *, title: str, task_prompt: str) -> Optional[dict]:
+    """§17.2199 — the step's goal ledger (§17.2193) as a checklist, ONLY while it still describes the step's
+    current text (``assist_goal_ledger.current``): a re-planned step's old goals are not shown."""
+    from app.modules import assist_goal_ledger as _gl
+    if isinstance(ledger, str):
+        try:
+            ledger = json.loads(ledger)
+        except ValueError:
+            return None
+    cur = _gl.current(ledger, title=title, task_prompt=task_prompt)
+    if not cur:
+        return None
+    proven = cur.get("proven") or {}
+    items = []
+    for g in cur["goals"]:
+        p = proven.get(_gl._key(g)) or None
+        items.append({"goal": g, "proven": bool(p),
+                      "proof": p.get("proof") if p else None, "at": p.get("at") if p else None})
+    return {"total": len(items), "proven_count": sum(1 for i in items if i["proven"]), "items": items}
+
+
+async def _step_overlays(session_id: str, db) -> dict:
+    """node_key → {parked, goals}. Fail-soft: an overlay must never break the steps list."""
+    try:
+        async with savepoint(db):
+            rows = (await db.execute(text("""
+                SELECT s.node_key, s.status, s.evidence_meta, s.committed_at, s.goal_ledger,
+                       n.title, n.prompt_template
+                  FROM assist_steps s
+                  JOIN dag_nodes n ON n.job_id = s.job_id AND n.node_key = s.node_key
+                 WHERE s.session_id = :sid
+            """), {"sid": session_id})).mappings().all()
+    except Exception as exc:
+        logger.warning("assist_step_overlays_failed sid=%s err=%r", session_id, exc)
+        return {}
+    out = {}
+    for r in rows:
+        # the judge's title is the node's title, or its key when it has none (assist_agent._judge_step_evidence)
+        out[r["node_key"]] = {
+            "parked": _parked_view(r["status"], r["evidence_meta"], r["committed_at"]),
+            "goals": _goals_view(r["goal_ledger"], title=r["title"] or r["node_key"],
+                                 task_prompt=r["prompt_template"] or ""),
+        }
+    return out
+
+
+#: §17.2199 — how many recent finished turns the expected-wait medians are taken over
+_WAIT_WINDOW = 300
+
+
+async def _expected_wait(db) -> dict:
+    """§17.2199 — per-kind p50 turn time over the engine's recent finished turns (assist_wait). Fail-soft
+    to the measured static default: a hint must never break the steps list."""
+    from app.modules import assist_wait
+    try:
+        async with savepoint(db):
+            rows = (await db.execute(text("""
+                SELECT timings, frames->-1->'d'->>'handled' AS handled
+                  FROM assist_turn_runs
+                 WHERE status = 'done' AND timings IS NOT NULL
+                 ORDER BY created_at DESC
+                 LIMIT :n
+            """), {"n": _WAIT_WINDOW})).mappings().all()
+        return assist_wait.expected_wait(
+            (r["timings"] if isinstance(r["timings"], dict) else None, r["handled"]) for r in rows)
+    except Exception as exc:
+        logger.warning("assist_expected_wait_failed err=%r", exc)
+        return assist_wait.default()
 
 
 @router.post("/assist/{session_id}/step/goto")

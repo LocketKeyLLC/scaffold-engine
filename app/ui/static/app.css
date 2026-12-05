@@ -814,6 +814,15 @@ a.strip-item:hover { background: var(--bg-elev-2); }
 .composer-checklist .side-title { font-size: 10.5px; margin-bottom: 1px; }
 .composer-checklist .side-check { padding: 1px 0; }
 .composer-checklist .check-text { font-size: 12px; }
+/* §17.2199 — the current step's goals (✓ proven, ○ still to show); a proven goal opens to the line that proved it */
+.composer-goals { display: flex; flex-direction: column; gap: 2px; max-height: 120px; overflow-y: auto; flex: 1 1 260px; min-width: 200px; }
+.composer-goals .side-title { font-size: 10.5px; margin-bottom: 1px; }
+.composer-goals .side-check { padding: 1px 0; }
+.composer-goals .check-text { font-size: 12px; }
+.goal-item > summary { display: flex; gap: 7px; align-items: baseline; padding: 1px 0; cursor: pointer; list-style: none; }
+.goal-item > summary::-webkit-details-marker { display: none; }
+.goal-proof { margin: 2px 0 4px 18px; padding-left: 6px; border-left: 2px solid var(--border); font-size: 11.5px; color: var(--text-dim); white-space: pre-wrap; overflow-wrap: anywhere; }
+.modal-input { width: 100%; margin-top: 8px; }
 /* Slim verb pills — quiet until hovered. */
 .assist-verbs { gap: 4px; flex: none; }
 .assist-verbs .btn {
@@ -1647,6 +1656,14 @@ button.step-hero-loop.linklike:hover { color: var(--text); text-decoration: unde
 .follow-step.focused { outline: var(--focus-outline); outline-offset: -2px; opacity: 1; }
 .follow-step.inserted { margin-left: 14px; }
 .follow-step.inserted .follow-step-key::before { content: "↳ "; color: var(--text-faint); }
+/* §17.2199 — a parked step is set aside, not finished: not struck through, its ⏸ in the warning colour,
+   and an Unpark button beside it */
+.follow-step.parked { opacity: .85; }
+.follow-step.parked .follow-step-title { text-decoration: none; font-style: italic; }
+.follow-step.parked .follow-step-icon { color: var(--warn); }
+.follow-step-wrap { display: flex; align-items: center; gap: 4px; }
+.follow-step-wrap > .follow-step { flex: 1 1 auto; min-width: 0; }
+.follow-unpark { flex: none; }
 .follow-fold { border: 0; background: transparent; color: var(--text-dim); font-size: var(--fs-xs); text-align: left; padding: 4px 8px; cursor: pointer; font: inherit; }
 .follow-fold:hover { color: var(--text); }
 .follow-rail-foot { margin-top: auto; padding-top: 8px; border-top: 1px solid var(--border); display: flex; flex-direction: column; gap: 4px; }
@@ -1746,7 +1763,7 @@ a.stage:hover { text-decoration: none; background: var(--bg-elev-2); color: var(
   /* header (2 lines) + pill + strip ≈ 230px above, the bottom bar ≈ 62px below */
   .assist-main.follow { grid-template-columns: 1fr; grid-template-rows: minmax(0, 1fr); height: calc(100dvh - 300px); min-height: 380px; position: relative; }
   .assist-main.follow .composer-top { flex-direction: column; align-items: stretch; gap: 6px; }
-  .assist-main.follow .composer-checklist { flex: none; max-height: none; min-width: 0; }
+  .assist-main.follow .composer-checklist, .assist-main.follow .composer-goals { flex: none; max-height: none; min-width: 0; }
   .assist-main.follow .chat-composer { padding: 8px 10px; }
   .assist-main.follow .follow-rail { display: none; }
   .assist-main.follow.rail-open .follow-rail {
