@@ -62,6 +62,33 @@ def turn_note(text: str) -> None:
         pass
 
 
+# §17.2201 — the type of the optional ``progress`` callback the long awaited
+# assist stages (research pre-pass, fix drafting and its regenerations, the
+# grounding re-draft) accept. ``None`` means "the turn's status line", i.e.
+# ``turn_note`` — a no-op outside a turn, so a caller outside one pays nothing.
+ProgressFn = Callable[[str], Any]
+
+
+def progress_or_note(progress: ProgressFn | None) -> Callable[[str], None]:
+    """§17.2201 — the callable a stage reports through: the caller's own
+    ``progress`` (tests, a non-turn caller collecting lines) or ``turn_note``.
+    Never raises, whichever it is — a progress line must not break the work."""
+    if progress is None:
+        return turn_note
+
+    def _say(text: str) -> None:
+        try:
+            progress(text)
+        except Exception:
+            pass
+    return _say
+
+
+def plural(n: int, one: str, many: str | None = None) -> str:
+    """``plural(1, "source")`` → ``"1 source"``; ``plural(3, "query", "queries")`` → ``"3 queries"``."""
+    return f"{n} {one if n == 1 else (many or one + 's')}"
+
+
 def humanize_ms(ms: int | float | None) -> str:
     """Render a millisecond duration as a compact ``"3m 20s"`` / ``"1h 04m"`` string."""
     if ms is None:

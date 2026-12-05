@@ -1268,6 +1268,29 @@ def strip_verifier_footers(answer: str) -> str:
     return out.rstrip()
 
 
+def grounding_rewrite_line(*, unsupported=(), weak_citations: bool = False, off_question: bool = False,
+                           shape=(), ingress=(), prereq=()) -> str:
+    """§17.2201 — the status line the grounding re-draft shows while it runs:
+    what the draft got wrong, in plain words, naming the first unbacked value."""
+    bits: list[str] = []
+    if unsupported:
+        vals = ", ".join(f"`{str(u.get('value'))[:40]}`" for u in list(unsupported)[:2] if isinstance(u, dict))
+        bits.append(f"it stated {vals or 'values'} that no source or output of yours backs")
+    if weak_citations:
+        bits.append("its citations don't say what it claims")
+    if off_question:
+        bits.append("it didn't answer what you asked")
+    if shape:
+        bits.append("a command in it is malformed")
+    if ingress:
+        bits.append("it sends traffic to the wrong machine")
+    if prereq:
+        bits.append("it skips a step this one depends on")
+    if not bits:
+        return "Rewriting the draft…"
+    return "Rewriting the draft: " + "; ".join(bits[:3]) + (" (and more)" if len(bits) > 3 else "") + "…"
+
+
 async def verify_answer(
     answer: str,
     *,
@@ -1287,6 +1310,7 @@ async def verify_answer(
     focus: str = "",
     prerequisite_env: Optional[dict] = None,
     code: bool = False,
+    progress: Optional[Callable[[str], object]] = None,  # §17.2201 — None → the turn's status line
 ) -> tuple[str, dict]:
     """Check an answer against its grounding; regenerate once; else annotate.
 
@@ -1374,6 +1398,10 @@ async def verify_answer(
             "cite_score=%s off_question=%s command_shape=%d ingress=%d", node_key, label,
             [u["value"] for u in unsupported][:6],
             (cite or {}).get("score"), off, len(shape), len(ingress))
+        from app.utils.progress import progress_or_note
+        progress_or_note(progress)(grounding_rewrite_line(
+            unsupported=unsupported, weak_citations=_citation_weak(cite), off_question=off,
+            shape=shape, ingress=ingress, prereq=prereq))   # §17.2201 — the re-draft says why
         try:
             candidate = (await regenerate(grounding_notice(
                 unsupported, cite, off_question=_q if off else None,

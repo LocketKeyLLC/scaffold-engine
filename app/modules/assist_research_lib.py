@@ -24,6 +24,7 @@ from app.config import settings
 from app.utils.llm_retry import chat_until_nonempty
 from app.utils.tool_call_args import read_tool_args
 from app.utils.exc_text import describe_exc  # §17.2084
+from app.utils.progress import ProgressFn, plural, progress_or_note  # §17.2201
 from app.modules.assist_directives import (  # §17.897 — full output contract
     apply_ground_or_ask,
     apply_interactive_prompt,  # §17.958
@@ -451,7 +452,14 @@ async def _research_prepass(
     *, task_text: str, tool: str, role: str, max_queries: int,
     node_key: str, domain: Optional[str], deep: bool = False,
     environment_block: str = "", floor_when_empty: bool = False,
+    progress: Optional[ProgressFn] = None,
 ) -> list[dict]:
+    # §17.2201 — this pass is awaited whole by the guide, the fix and the ask
+    # paths, and it was the operator's longest silence (p50 ~27 s with no
+    # frame). It now says what it is searching, how many searches have come
+    # back, and what it found. ``progress`` defaults to the turn's status line.
+    say = progress_or_note(progress)
+    say("Working out what to look up…")
     queries = await _detect_unknowns(
         task_text=task_text, tool=tool, role=role, max_queries=max_queries,
         environment_block=environment_block,
@@ -489,14 +497,34 @@ async def _research_prepass(
         return []  # declined with the floor off, or the machinery failed
     logger.info("assist_guide_research: %d queries node_key=%s deep=%s", len(queries), node_key, deep)
     sources: list[dict] = []
-    if settings.assist_research_rerank_once and len(queries) > 1:
+    _kb_once = settings.assist_research_rerank_once and len(queries) > 1
+    _total = len(queries) + (1 if _kb_once else 0)
+    _done = {"n": 0, "found": 0}
+    say(f"Researching: {plural(len(queries), 'query', 'queries')} — “{queries[0][:70]}”"
+        + (f" and {len(queries) - 1} more" if len(queries) > 1 else "") + "…")
+
+    async def _counted(coro):
+        # §17.2201 — one line per search that comes back, in completion order.
+        try:
+            out = await coro
+        finally:
+            _done["n"] += 1
+        if isinstance(out, list):
+            _done["found"] += len(out)
+        elif isinstance(out, str) and _is_useful_grounding(out):
+            _done["found"] += 1
+        say(f"Researching: {_done['n']} of {_total} searches back, "
+            f"{plural(_done['found'], 'source')} so far…")
+        return out
+
+    if _kb_once:
         # §17.1110 (ledger L-1b) — the KB is searched ONCE for all queries
         # (fused union, one CrossEncoder call against the step text) while the
         # web half still runs per query, concurrently. Before: N concurrent
         # 10-doc reranks at ~30 s each on this CPU.
         kb_text, *batches = await asyncio.gather(
-            _kb_union_block(queries, rerank_query=task_text, node_key=node_key, domain=domain),
-            *[_confirm_query(q, node_key=node_key, domain=domain, deep=deep, include_kb=False)
+            _counted(_kb_union_block(queries, rerank_query=task_text, node_key=node_key, domain=domain)),
+            *[_counted(_confirm_query(q, node_key=node_key, domain=domain, deep=deep, include_kb=False))
               for q in queries],
             return_exceptions=True,
         )
@@ -508,7 +536,7 @@ async def _research_prepass(
     else:
         # One round-trip: all queries confirmed concurrently.
         batches = await asyncio.gather(
-            *[_confirm_query(q, node_key=node_key, domain=domain, deep=deep) for q in queries],
+            *[_counted(_confirm_query(q, node_key=node_key, domain=domain, deep=deep)) for q in queries],
             return_exceptions=True,
         )
     for b in batches:
@@ -529,6 +557,10 @@ async def _research_prepass(
     else:
         logger.info("assist_research_sources node_key=%s queries=%d sources=%d",
                     node_key, len(queries), len(sources))
+    say(f"Research done: {plural(len(sources), 'source')} from {plural(len(queries), 'query', 'queries')}."
+        if sources else
+        f"Research found nothing usable for {plural(len(queries), 'query', 'queries')} — "
+        "working from the step and your output.")
     return sources
 
 
