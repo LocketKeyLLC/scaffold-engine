@@ -67,7 +67,7 @@ def _env(tmp_path):
 def test_the_rules_go_in_allow_first_then_drop_and_the_boot_files_match(tmp_path):
     env, log = _env(tmp_path)
     conf = tmp_path / "wg0.conf"
-    conf.write_text("[Interface]\nAddress = 10.0.0.2/32\n\n[Peer]\nEndpoint = ch3.vpn.airdns.org:1637\n")
+    conf.write_text("[Interface]\nAddress = 10.0.0.2/32\n\n[Peer]\nEndpoint = wg3.vpn.tunnelco.test:1637\n")
     cmds = ks.block(T8, DRAFT)[0]
     v4 = _inner(cmds[2]).replace("/etc/wireguard/wg0.conf", str(conf))
     r = subprocess.run(["sh", "-c", v4], capture_output=True, text=True, env=env)

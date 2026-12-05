@@ -110,14 +110,14 @@ async def _answer(job_id: str, choice: str) -> None:
 
 async def _kept_paused_on_the_false_premise(monkeypatch) -> str:
     """4bde9ae0's state: a strategy question answered "Keep paused"."""
-    _, out = await _weekly(monkeypatch, returns={"total_return": -0.05})
+    _, out = await _weekly(monkeypatch, returns={"total_return": -0.05, "trade_count": 5})
     await _answer(out["asked"], pls.KEEP_PAUSED)
     return out["asked"]
 
 
 @pytest.mark.asyncio
 async def test_a_losing_backtest_asks_with_its_figure(monkeypatch, clean_state, ask_without_running):
-    verdict, out = await _weekly(monkeypatch, returns={"total_return": -0.042})
+    verdict, out = await _weekly(monkeypatch, returns={"total_return": -0.042, "trade_count": 5})
 
     assert verdict["cause"] == "losing" and verdict["total_return"] == pytest.approx(-0.042)
     question, options = await _question(out["asked"])
@@ -172,7 +172,7 @@ async def test_another_backtest_failure_asks_about_the_failure_never_that_it_los
 @pytest.mark.asyncio
 async def test_a_result_without_metrics_asks_about_that_never_that_it_loses(
         monkeypatch, clean_state, ask_without_running):
-    verdict, out = await _weekly(monkeypatch, returns={})
+    verdict, out = await _weekly(monkeypatch, returns={"trade_count": 5})
 
     assert verdict["cause"] == "no_metrics"
     question, _ = await _question(out["asked"])
@@ -184,7 +184,7 @@ async def test_a_result_without_metrics_asks_about_that_never_that_it_loses(
 async def test_kept_paused_then_a_winning_backtest_asks_to_resume(monkeypatch, clean_state, ask_without_running):
     first = await _kept_paused_on_the_false_premise(monkeypatch)
 
-    verdict, out = await _weekly(monkeypatch, returns={"total_return": 0.031})
+    verdict, out = await _weekly(monkeypatch, returns={"total_return": 0.031, "trade_count": 5})
 
     assert verdict["cause"] == "positive"
     assert out["asked"] and out["asked"] != first
@@ -205,7 +205,7 @@ async def test_kept_paused_with_keys_still_missing_asks_nothing_until_they_are_s
     paused = await pls.strategy_pause()                               # still paused, and says why
     assert paused is not None and paused["blocked_on"] == KEYS
 
-    _, out = await _weekly(monkeypatch, returns={"total_return": 0.02})  # keys stored, the backtest wins
+    _, out = await _weekly(monkeypatch, returns={"total_return": 0.02, "trade_count": 5})  # keys stored, the backtest wins
     assert out["asked"] and out["asked"] != first
     assert "positive again" in (await _question(out["asked"]))[0]
     assert (await pls.strategy_pause())["job_id"] == out["asked"]     # nothing resumed without the operator

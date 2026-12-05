@@ -5135,7 +5135,9 @@ def dropped_checks(text_out: str) -> list[tuple[str, str]]:
 _PLACEHOLDER_RE = re.compile(r"<([A-Z][A-Z0-9_]{1,40})>")
 # §17.1193 — the same shape the runner reads: `$NAME` / `${NAME}`.
 _SECRET_REF_RE = re.compile(r"\$\{?([A-Z][A-Z0-9_]{0,63})\}?")
-_SAFE_VALUE_RE = re.compile(r"^[A-Za-z0-9_./:@%+=,~-]{1,200}$")
+# §17.2116 — and never a leading `-` or `~`: `curl <URL>` with URL=`-o/etc/cron.d/x`
+# became an OPTION, and a leading `~` is a tilde expansion, not the text typed.
+_SAFE_VALUE_RE = re.compile(r"^(?![-~])[A-Za-z0-9_./:@%+=,~-]{1,200}$")
 
 
 def placeholders(commands: list[str]) -> list[str]:
@@ -7557,20 +7559,46 @@ def fill_files(files: list[dict], values: dict[str, str]) -> tuple[list[dict], l
 def placeholder_contexts(name: str, texts: list[str]) -> set[str]:
     """§17.1282 — where ``<NAME>`` sits across a block's commands, checks and
     files: ``bare`` (a shell word of its own), ``dq`` (inside ``"…"``) or ``sq``
-    (inside ``'…'``). The value's safety rule depends on which."""
+    (inside ``'…'``). The value's safety rule depends on which.
+
+    §17.2116 — a quoted span that is the SCRIPT of an inner shell
+    (``sh -c '…'``, ``pct exec N -- bash -c '…'``, ``ssh host '…'``, ``su -c``,
+    ``eval``) is parsed a second time by that shell, so the placeholder also
+    carries the context it has INSIDE the script: ``inner_bare``,
+    ``inner_dq`` or ``inner_sq``. ``sh -c 'useradd -m <USER>'`` is ``sq`` to the
+    outer shell and ``inner_bare`` to the one that runs it."""
     out: set[str] = set()
     pat = re.compile(rf"<{re.escape(name)}>")
     for t in texts or []:
         t = str(t or "")
-        spans = _quote_spans(t)
         for m in pat.finditer(t):
-            ctx = "bare"
-            for start, end, q in spans:
-                if start < m.start() and m.end() <= end:
-                    ctx = "dq" if q == '"' else "sq"
-                    break
-            out.add(ctx)
+            out.update(_contexts_at(t, m.start(), m.end()))
     return out
+
+
+#: §17.2116 — the text right before a quoted span that makes the span a script
+#: another shell parses: `sh|bash|dash|zsh|ksh|ash [-flags] -c`, `su … -c`,
+#: `eval`, and `ssh [opts] host` (ssh hands the remote command to the remote
+#: user's shell).
+_INNER_SHELL_RE = re.compile(
+    r"(?:(?<![\w./-])(?:/(?:usr/)?bin/)?(?:ba|da|z|k|a)?sh\s+(?:-[A-Za-z]+\s+|-o\s+\w+\s+)*"
+    r"-[A-Za-z]*c[A-Za-z]*\s+"
+    r"|(?<![\w./-])su\b[^|;&\n]*?\s-c\s+"
+    r"|(?<![\w./-])eval\s+"
+    r"|(?<![\w./-])ssh(?:\s+[^\s|;&'\"]+)+\s+)$")
+
+
+def _contexts_at(t: str, start: int, end: int, depth: int = 0) -> list[str]:
+    """§17.2116 — the contexts of ``t[start:end]``: its outermost quote, and, when
+    that span is an inner shell's script, its context inside the script."""
+    for s0, e0, q in _quote_spans(t):
+        if s0 < start and end <= e0:
+            outer = "dq" if q == '"' else "sq"
+            if depth < 4 and _INNER_SHELL_RE.search(t[:s0]):
+                inner = _contexts_at(t[s0 + 1:e0], start - s0 - 1, end - s0 - 1, depth + 1)
+                return [outer, *("inner_" + c.removeprefix("inner_") for c in inner)]
+            return [outer]
+    return ["bare"]
 
 
 _DQ_UNSAFE = re.compile(r'["$`\\\n\r]')
@@ -7598,9 +7626,13 @@ def check_inputs(names: list[str], values: dict | None,
             problems.append({"name": n, "why": "missing"})
             continue
         ctx = placeholder_contexts(n, texts or []) if texts else {"bare"}
-        if not ctx or "bare" in ctx:
+        if not ctx or "bare" in ctx or "inner_bare" in ctx:
             if not _SAFE_VALUE_RE.match(v):
-                problems.append({"name": n, "why": "letters, digits and . / : @ % + = , ~ - _ only — no spaces, quotes or shell characters"})
+                problems.append({"name": n, "why": (
+                    "letters, digits and . / : @ % + = , ~ - _ only (not starting with - or ~) — no spaces, "
+                    "quotes or shell characters"
+                    + (" (it sits in a script another shell parses: sh -c / ssh / su -c)"
+                       if "bare" not in ctx and "inner_bare" in ctx else ""))})
                 continue
         else:
             if len(v) > _QUOTED_MAX:
@@ -7612,6 +7644,15 @@ def check_inputs(names: list[str], values: dict | None,
             if "sq" in ctx and _SQ_UNSAFE.search(v):
                 problems.append({"name": n, "why": "spliced inside single quotes: no ' or line breaks"})
                 continue
+        # §17.2116 — the inner shell's rule as well as the outer one's
+        if "inner_dq" in ctx and _DQ_UNSAFE.search(v):
+            problems.append({"name": n, "why": ('spliced inside double quotes in a script another shell parses '
+                                                '(sh -c / ssh / su -c): no " $ ` \\ or line breaks')})
+            continue
+        if "inner_sq" in ctx and _SQ_UNSAFE.search(v):
+            problems.append({"name": n, "why": ("spliced inside single quotes in a script another shell parses "
+                                                "(sh -c / ssh / su -c): no ' or line breaks")})
+            continue
         clean[n] = v
     return clean, problems
 

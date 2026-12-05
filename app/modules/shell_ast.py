@@ -20,6 +20,9 @@ is, so nobody reads the gap as already closed. Wiring them up is worth doing —
 the AST sees `$(…)`, `bash -lc` and heredocs that a text scan cannot (§17.1171
 was exactly that class) — but it is a behaviour change to the draft scanners,
 not a docstring fix.
+
+§17.2112 — the draft scanners' read-only test (`assist_draft._is_readonly_command`) now asks
+`read_only_command`, so it reads this AST too. `step_classify.command_writes` already did.
 """
 from __future__ import annotations
 
@@ -35,6 +38,36 @@ _INTERPRETERS = {"sh", "bash", "zsh", "dash", "ksh", "python", "python3", "pytho
 # ALLOWED while the control `bash -c 'rm -rf /'` was refused.
 _SCRIPT_FLAG_RE = re.compile(r"^-[A-Za-z]*[ce]$|^--(?:command|eval)$")
 _QUOTE_RE = re.compile(r"""^(['"])(.*)\1$""", re.S)
+#: §17.2112 — the commands that run their remaining argv: `… | sudo bash`, `… | env A=1 sh`, `… | timeout 5 bash`
+#: pipe into the interpreter all the same. Each wrapper's options that take a value (so the value is not the command).
+_PIPE_WRAPPERS = {
+    "sudo": {"-u", "-g", "-p", "-C", "-D", "-h", "-R", "-T", "-U", "--user", "--group", "--prompt", "--chdir",
+             "--host", "--close-from", "--command-timeout", "--other-user"},
+    "doas": {"-u", "-C"}, "nice": {"-n", "--adjustment"}, "ionice": {"-c", "-n", "-p", "-P", "-u"},
+    "stdbuf": {"-i", "-o", "-e", "--input", "--output", "--error"}, "timeout": {"-s", "--signal", "-k", "--kill-after"},
+    "env": {"-u", "--unset", "-C", "--chdir"}, "nohup": set(), "command": set(), "exec": {"-a"}, "time": set(),
+    "setsid": set(), "xargs": {"-I", "-L", "-n", "-P", "-d", "-a", "-E", "-s", "--max-args", "--max-procs",
+                               "--delimiter", "--arg-file", "--replace", "--max-lines"},
+}
+#: a redirect target the shell expands at run time is still a file the command writes (`> $TARGET`)
+_REDIRECT_TARGET_TYPES = ("word", "string", "raw_string", "concatenation", "number", "simple_expansion", "expansion",
+                          "command_substitution")
+
+
+def _runs(words: list[str]) -> str:
+    """§17.2112 — the program a command RUNS: its first word's basename, past `sudo`/`env NAME=v`/`timeout 5`/… ."""
+    i = 0
+    while i < len(words):
+        name = words[i].rsplit("/", 1)[-1]
+        flags = _PIPE_WRAPPERS.get(name)
+        if flags is None:
+            return name
+        i += 1
+        while i < len(words) and (words[i].startswith("-") or (name == "env" and "=" in words[i])):
+            i += 2 if words[i] in flags else 1
+        if name == "timeout" and i < len(words):
+            i += 1                                   # the DURATION
+    return ""
 
 
 @dataclass
@@ -160,8 +193,9 @@ def analyze(cmd: str, *, _depth: int = 0) -> ShellFacts:
                 head = c
                 while head.type == "redirected_statement" and head.children:
                     head = head.children[0]
-                name = next((_text(x, src) for x in head.children if x.type == "command_name"), "")
-                if name in _INTERPRETERS:
+                words = [_word_value(x, src) for x in head.children
+                         if x.type in ("command_name", "word", "string", "raw_string", "concatenation", "number")]
+                if _runs(words) in _INTERPRETERS:   # §17.2112 — `| /bin/bash`, `| sudo bash` are interpreters too
                     facts.piped_to_interpreter = True
         elif t == "command_substitution":
             inner = _text(node, src)
@@ -175,10 +209,14 @@ def analyze(cmd: str, *, _depth: int = 0) -> ShellFacts:
     def _redirect(node) -> None:
         op = ""; target = ""
         for ch in node.children:
-            if ch.type in (">", ">>", "<>", ">|", "&>", "&>>"):
+            if ch.type in (">", ">>", "<>", ">|", "&>", "&>>", ">&"):
                 op = ch.type
-            elif ch.type in ("word", "string", "raw_string", "concatenation", "number"):
-                target = _word_value(ch, src)
+            elif ch.type in _REDIRECT_TARGET_TYPES:
+                target = _word_value(ch, src) if ch.type in ("word", "string", "raw_string", "concatenation", "number") \
+                    else _text(ch, src)
+        # §17.2112 — `>& FILE` writes FILE (bash reads it as `&> FILE`); `>&2` / `2>&1` / `>&-` only move a descriptor
+        if op == ">&" and re.fullmatch(r"\d+|-", target):
+            return
         if op and target and target not in ("/dev/null",) and not re.fullmatch(r"&\d+", target):
             facts.redirect_targets.append(target)
 

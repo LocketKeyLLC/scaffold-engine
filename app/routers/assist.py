@@ -24,9 +24,10 @@ from app.authz import (
     assert_visible,
     assert_visible_by_query,
     get_principal,
+    require_admin_for,
 )
 from app.config import settings
-from app.database import get_db
+from app.database import async_session, get_db
 from app.utils.savepoint import savepoint
 from app.modules import assist_agent, assist_policy, assist_session_map
 from app.utils.ids import UuidPath, is_uuid
@@ -43,7 +44,9 @@ logger = logging.getLogger("scaffold")
 # own ownership where relevant. Admin / single-user installs no-op (no query).
 async def _require_assist_session_visible(
     request: Request,
-    db=Depends(get_db),
+    # §17.2127 — function scope: the guard's session closes when the handler
+    # returns, not when a minutes-long SSE response finishes (idle in txn).
+    db=Depends(get_db, scope="function"),
     principal: Principal = Depends(get_principal),
 ) -> None:
     sid = request.path_params.get("session_id")
@@ -284,8 +287,31 @@ async def assist_chatmap_put(
     return {"chat_id": chat_id, "stored": True}
 
 
+_CHATMAP_SESSION_OWNER_SQL = (
+    "SELECT j.owner FROM assist_sessions s JOIN jobs j "
+    "ON j.id = s.job_id WHERE s.id = :sid"
+)
+
+
+async def _chatmap_session_visible(db, principal: Principal, chat_id: str, sid) -> None:
+    """§17.2128 — the GET/DELETE twin of the §17.854 C7 PUT check: a chat map
+    entry is visible only to the owner of the session it names. A non-owner
+    (or an entry naming no readable session) gets the same 404 as no entry."""
+    if principal.is_admin:
+        return
+    if not sid or not is_uuid(str(sid)):
+        raise HTTPException(status_code=404, detail=f"no chat map for {chat_id}")
+    await assert_visible_by_query(
+        db, principal, _CHATMAP_SESSION_OWNER_SQL, {"sid": str(sid)},
+        detail=f"no chat map for {chat_id}",
+    )
+
+
 @router.get("/assist/_chatmap/{chat_id}")
-async def assist_chatmap_get(chat_id: str, db=Depends(get_db)):
+async def assist_chatmap_get(
+    chat_id: str, db=Depends(get_db),
+    principal: Principal = Depends(get_principal),
+):
     entry = await assist_session_map.recall(chat_id)
     if entry is None:
         # §17.538 — Redis miss (typically LRU eviction). Recover the durable
@@ -311,6 +337,7 @@ async def assist_chatmap_get(chat_id: str, db=Depends(get_db)):
         if row is None:
             raise HTTPException(status_code=404, detail=f"no chat map for {chat_id}")
         sid = str(row["id"])
+        await _chatmap_session_visible(db, principal, chat_id, sid)
         last_node_key = row["current_node_key"]
         await assist_session_map.remember(
             chat_id, session_id=sid, last_node_key=last_node_key,
@@ -325,6 +352,7 @@ async def assist_chatmap_get(chat_id: str, db=Depends(get_db)):
     # row yields status=None, which the pipeline treats as "don't auto-route".
     status = None
     sid = entry.get("session_id")
+    await _chatmap_session_visible(db, principal, chat_id, sid)
     if sid:
         try:
             row = (await db.execute(
@@ -338,7 +366,14 @@ async def assist_chatmap_get(chat_id: str, db=Depends(get_db)):
 
 
 @router.delete("/assist/_chatmap/{chat_id}")
-async def assist_chatmap_delete(chat_id: str):
+async def assist_chatmap_delete(
+    chat_id: str, db=Depends(get_db),
+    principal: Principal = Depends(get_principal),
+):
+    if not principal.is_admin:
+        entry = await assist_session_map.recall(chat_id)
+        if entry is not None:   # nothing mapped → nothing to clear (idempotent)
+            await _chatmap_session_visible(db, principal, chat_id, entry.get("session_id"))
     await assist_session_map.forget(chat_id)
     return {"chat_id": chat_id, "cleared": True}
 
@@ -501,9 +536,24 @@ class AssistMessageInput(BaseModel):
     history: list[dict] = Field(default_factory=list)
 
 
+async def _start_turn_or_409(**kw) -> str:
+    """§17.2145 — one running turn per session: a second start is a 409 naming
+    the live run (the SPA's dropped-stream path re-attaches to it)."""
+    from app.modules import assist_turn
+    try:
+        return await assist_turn.start_turn_run(**kw)
+    except assist_turn.TurnAlreadyRunning as exc:
+        raise HTTPException(status_code=409, detail={
+            "error_code": "turn_already_running", "run_id": exc.run_id,
+            "error": "A turn is still running for this session — your message was not sent. "
+                     "It will finish on its own; send yours again once it has.",
+        }) from None
+
+
 @router.post("/assist/{session_id}/message")
 async def assist_message(
-    session_id: UuidPath, body: AssistMessageInput, request: Request, db=Depends(get_db),
+    session_id: UuidPath, body: AssistMessageInput, request: Request,
+    db=Depends(get_db, scope="function"),   # §17.2127 — released before the stream
 ):
     """§17.868 — the server-side turn loop: ONE stream owns capture → gates →
     decide → dispatch → claim/premise → guidance, with a status frame at every
@@ -531,14 +581,14 @@ async def assist_message(
     # assist_turn_runs; this response only TAILS the row. A disconnect (reload,
     # impatient navigation) kills the tail, never the turn — reconnecting via
     # GET /message/active replays every frame and resumes live.
-    run_id = await assist_turn.start_turn_run(
+    run_id = await _start_turn_or_409(
         session_id=session_id, message=body.message, command=body.command,
         node_key=body.node_key, history=body.history,
     )
 
     async def _gen():
         try:
-            async for name, data in assist_turn.tail_turn_run(run_id):
+            async for name, data in assist_turn.tail_turn_run(run_id, session_id=session_id):
                 yield assist_agent._sse(name, data)
         except Exception as exc:  # surface tail errors as an SSE frame
             yield assist_agent._sse("error", {"detail": str(exc)})
@@ -560,7 +610,10 @@ class AssistRunInput(BaseModel):
 
 
 @router.post("/assist/{session_id}/run")
-async def assist_run_block(session_id: UuidPath, body: AssistRunInput, request: Request, db=Depends(get_db)):
+async def assist_run_block(
+    session_id: UuidPath, body: AssistRunInput, request: Request, db=Depends(get_db),
+    principal: Principal = Depends(get_principal),
+):
     """§17.1185 — run an approved block on the operator's machine.
 
     This call IS the approval: it names the exact block and is authenticated
@@ -574,7 +627,12 @@ async def assist_run_block(session_id: UuidPath, body: AssistRunInput, request: 
 
     409: no runner, or one without the supervised channel; 422: the block has
     no commands; 200 ``{refused:[…], executed:[]}`` when the gate refused.
+
+    §17.2124 — 403 for a non-admin key: the local runner is the OPERATOR's
+    machine, shared by the whole engine, so owning a session is not enough to
+    run commands on it.
     """
+    require_admin_for(principal, True, "run commands on the engine's shared local runner")
     from app.modules import assist_local_runner as _lr
     from app.modules import assist_supervised as _sw
     from app.modules import assist_turn
@@ -604,10 +662,18 @@ async def assist_run_block(session_id: UuidPath, body: AssistRunInput, request: 
     node_key = body.node_key or sess.get("current_node_key")
     logger.warning("supervised_block_approved sid=%s node=%s commands=%d runner=%s", session_id, node_key,
                    len(runnable), spec.name)
+    # §17.2145 — refuse BEFORE anything runs: the block's output re-enters the
+    # loop as a turn, and a live turn means that turn could not start.
+    _live = await assist_turn.get_active_run(session_id)
+    if _live:
+        raise HTTPException(status_code=409, detail={
+            "error_code": "turn_already_running", "run_id": str(_live),
+            "error": "A turn is still running for this session — nothing was run. "
+                     "Approve the block again once it has finished."})
     executed = await _sw.run_block(spec, runnable)
     record = _sw.record_text(spec.name, executed)
     # the transcript record + the turn loop: the same path a paste takes
-    run_id = await assist_turn.start_turn_run(
+    run_id = await _start_turn_or_409(
         session_id=session_id, message=record, command="message",
         node_key=node_key, history=body.history,
     )
@@ -629,19 +695,28 @@ async def assist_message_active(session_id: UuidPath, db=Depends(get_db)):
 
 @router.get("/assist/{session_id}/message/{run_id}/tail")
 async def assist_message_tail(
-    session_id: UuidPath, run_id: UuidPath, request: Request, db=Depends(get_db),
+    session_id: UuidPath, run_id: UuidPath, request: Request,
+    db=Depends(get_db, scope="function"),   # §17.2127 — released before the stream
 ):
     """§17.869 — (re)attach to a turn run: replays every frame from the start,
     then follows live until the run finishes."""
     sess = await assist_agent.get_session(session_id=session_id, db=db)
     if not sess:
         raise HTTPException(status_code=404, detail=f"assist session not found: {session_id}")
+    # §17.2126 — the run must be THIS session's (the router guard checked the
+    # caller owns session_id, not run_id). Same 404 as a missing run.
+    owned = (await db.execute(
+        text("SELECT 1 FROM assist_turn_runs WHERE id = :rid AND session_id = :sid"),
+        {"rid": run_id, "sid": session_id},
+    )).first()
+    if owned is None:
+        raise HTTPException(status_code=404, detail=f"turn run not found: {run_id}")
     from app.modules import assist_turn
     from app.utils.sse import _sse_with_disconnect_watch
 
     async def _gen():
         try:
-            async for name, data in assist_turn.tail_turn_run(run_id):
+            async for name, data in assist_turn.tail_turn_run(run_id, session_id=session_id):
                 yield assist_agent._sse(name, data)
         except Exception as exc:
             yield assist_agent._sse("error", {"detail": str(exc)})
@@ -681,7 +756,8 @@ async def assist_guide(session_id: UuidPath, body: AssistGuideInput, db=Depends(
 
 @router.post("/assist/{session_id}/guide/stream")
 async def assist_guide_stream(
-    session_id: UuidPath, body: AssistGuideInput, request: Request, db=Depends(get_db),
+    session_id: UuidPath, body: AssistGuideInput, request: Request,
+    db=Depends(get_db, scope="function"),   # §17.2127 — validation only
 ):
     """§17.493 — streaming variant of `/guide`. SSE: one `assist_guide_delta`
     per content chunk, then a single `assist_guide_done` with status +
@@ -701,22 +777,25 @@ async def assist_guide_stream(
     from app.sse_events import ASSIST_GUIDE_DELTA, ASSIST_GUIDE_DONE, ASSIST_GUIDE_REPLACE
 
     async def _gen():
+        # §17.2127 — the stream's own session (the §17.855 /advance pattern):
+        # the request session above is closed once this handler returns.
         try:
-            async for ev in assist_agent.generate_step_guidance_stream(
-                session_id=session_id, node_key=body.node_key, refine=body.refine,
-                research=body.research, force=body.force, history=body.history, db=db,
-            ):
-                if ev.get("type") == "delta":
-                    yield assist_agent._sse(ASSIST_GUIDE_DELTA, {"text": ev["text"]})
-                elif ev.get("type") == "replace":   # §17.1165
-                    yield assist_agent._sse(ASSIST_GUIDE_REPLACE, {"text": ev.get("text") or "", "reason": ev.get("reason") or ""})
-                else:
-                    yield assist_agent._sse(ASSIST_GUIDE_DONE, {
-                        "status": ev.get("status"),
-                        "node_key": nk,
-                        "guidance_meta": ev.get("guidance_meta") or {},
-                        "cached": ev.get("cached", False),
-                    })
+            async with async_session() as sdb:
+                async for ev in assist_agent.generate_step_guidance_stream(
+                    session_id=session_id, node_key=body.node_key, refine=body.refine,
+                    research=body.research, force=body.force, history=body.history, db=sdb,
+                ):
+                    if ev.get("type") == "delta":
+                        yield assist_agent._sse(ASSIST_GUIDE_DELTA, {"text": ev["text"]})
+                    elif ev.get("type") == "replace":   # §17.1165
+                        yield assist_agent._sse(ASSIST_GUIDE_REPLACE, {"text": ev.get("text") or "", "reason": ev.get("reason") or ""})
+                    else:
+                        yield assist_agent._sse(ASSIST_GUIDE_DONE, {
+                            "status": ev.get("status"),
+                            "node_key": nk,
+                            "guidance_meta": ev.get("guidance_meta") or {},
+                            "cached": ev.get("cached", False),
+                        })
         except Exception as exc:  # surface mid-stream errors as an SSE error frame
             yield assist_agent._sse("error", {"detail": str(exc)})
 
@@ -897,6 +976,12 @@ async def assist_list_turns(session_id: UuidPath, limit: int = Query(200, ge=1, 
 
 @router.post("/assist/{session_id}/submit")
 async def assist_submit(session_id: UuidPath, body: AssistSubmitInput, db=Depends(get_db)):
+    # §17.2114 — mask credentials ONCE, before the paste reaches the transcript,
+    # the shell-context capture, the verifier, the deliberation, the commit or
+    # the reconcile. Every one below read body.output raw.
+    from app.modules.redaction import redact_operator_text
+    body.output = redact_operator_text(body.output, where="submit",
+                                       session_id=session_id, node_key=body.node_key)
     # §17.710a — lossless capture, BEFORE any verify/deliberate/commit branching.
     # Source of truth for ALL clients (slash / curl / NL), so a submit is
     # recorded even on paths that never call the pipeline's /turn. No-op unless
@@ -1557,11 +1642,33 @@ async def _retire_step_mirrored(
     note = "Completed by the operator in assist mode (progress-tracker verified, §17.754)."
     if (evidence or "").strip():
         note += f"\nOperator's account: {evidence.strip()[:600]}"
+    # §17.2148 — READ AND LOCK before writing anything. This wrote dag_nodes
+    # 'done' first and looked at the step afterwards, unlocked; the step UPDATE
+    # matched only pending/presented/awaiting_input, so a HANDED-OFF step whose
+    # node the executor was running got that node marked done under the live
+    # executor, the step untouched — and the retire still returned True.
+    # Lock order is the session's (§17.2149): session row, then the step.
+    await db.execute(text("SELECT 1 FROM assist_sessions WHERE id = :sid FOR UPDATE"), {"sid": session_id})
+    _row = (await db.execute(
+        text("SELECT s.status AS step_status, n.status AS node_status "
+             "  FROM assist_steps s "
+             "  JOIN dag_nodes n ON n.job_id = s.job_id AND n.node_key = s.node_key "
+             " WHERE s.session_id = :sid AND s.node_key = :nk "
+             "   FOR UPDATE OF s, n"),
+        {"sid": session_id, "nk": node_key})).mappings().first()
+    _prior = (_row or {}).get("step_status")
+    if not _row or _prior not in ("pending", "presented", "awaiting_input") or _row.get("node_status") != "pending":
+        logger.warning(
+            "assist_retire_refused session=%s node=%s step=%r node_status=%r "
+            "(only a live step on a pending node is retired)",
+            session_id, node_key, _prior, (_row or {}).get("node_status"))
+        await db.commit()   # nothing was written; release the locks now
+        return False
     await db.execute(
         text("UPDATE dag_nodes SET status='done', "
              "output_text=COALESCE(NULLIF(output_text,''), :n), "
              "completed_at=NOW(), updated_at=NOW() "
-             "WHERE job_id=:jid AND node_key=:nk AND status NOT IN ('done','skipped')"),
+             "WHERE job_id=:jid AND node_key=:nk AND status = 'pending'"),
         {"n": note, "jid": job_id, "nk": node_key},
     )
     # §17.1112 (ledger D-2/D-3) — the FSM forbids pending → committed: a step
@@ -1569,9 +1676,6 @@ async def _retire_step_mirrored(
     # (claim), then committed from presented|awaiting_input — the
     # `_present_and_commit_step` shape, through the oracle.
     from app.modules.assist_step_fsm import check as _fsm_check
-    _prior = (await db.execute(
-        text("SELECT status FROM assist_steps WHERE session_id=:sid AND node_key=:nk"),
-        {"sid": session_id, "nk": node_key})).scalar()
     if _prior == "pending":
         _fsm_check("tracker_retire_claim", src="pending", dst="presented", node_status="pending",
                    node_key=node_key, trigger="claim")
@@ -1732,11 +1836,17 @@ async def assist_track(session_id: UuidPath, body: AssistInterpretInput, db=Depe
         _retired = await _retire_step_mirrored(
             db=db, job_id=job_id, session_id=session_id, node_key=prior_nk,
             evidence=body.message)
-        out["action"] = "advanced"
-        if _retired:
-            out["retired_prior_step"] = prior_nk
-        else:
+        if not _retired:
+            # §17.2144 — the sink REFUSED (no completion evidence: "next", "ok
+            # next step"; or the step is not live). Nothing was committed and
+            # the pointer did not move, so this is not an advance: reporting
+            # "advanced" made the turn loop emit a committed step outcome for
+            # a step that was never committed and guide "the next step" from a
+            # cursor still on this one. The caller proceeds on the current step.
             out["retire_vetoed_no_evidence"] = prior_nk
+            return out
+        out["action"] = "advanced"
+        out["retired_prior_step"] = prior_nk
         # §17.766 — retiring the step via the tracker must be able to FINALIZE the
         # session, exactly as a submit does (_maybe_finalize_session is otherwise
         # ONLY reached from submit_step). Without this, retiring the LAST

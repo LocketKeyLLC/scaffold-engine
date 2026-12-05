@@ -1,5 +1,5 @@
 // Scaffold Engine operator SPA — bootstrap, chrome, auth gate, view lifecycle.
-import { el, mount, currentJob } from "./util.js";
+import { el, mount, currentJob, errText } from "./util.js";
 import * as api from "./api.js";
 import * as router from "./router.js";
 import { INITIAL as HEALTH_INITIAL, nextHealth, healthText as healthLabel, dotState, pillVisible } from "./health_state.js";
@@ -26,7 +26,7 @@ function sidebarCollapsed() {
 let _lastErr = { msg: "", at: 0 };
 function surfaceError(err) {
   if (err && err.name === "AbortError") return;
-  const raw = err?.detail || err?.message || (typeof err === "string" ? err : "Unexpected error");
+  const raw = errText(err);  // §17.2185
   const msg = String(raw);
   const now = Date.now();
   if (msg === _lastErr.msg && now - _lastErr.at < 4000) return;

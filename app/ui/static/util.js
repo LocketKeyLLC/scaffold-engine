@@ -115,41 +115,51 @@ export function mdToHtml(src) {
     return `\n\n\x00MD${blocks.length - 1}\x00\n\n`;
   });
   text = esc(text);
+  // §17.2185 — every span that must not be rewritten by the emphasis/heading
+  // passes is STASHED first: inline code, markdown links, then bare URLs. The
+  // bare-URL pass used to run AFTER bold/italic/heading tags were inserted, so
+  // `**https://x/y**` became <strong>https://x/y</strong> and the URL match ran
+  // on into the tag — the href ended in "</strong>". Stashed before those
+  // passes, a URL is never touched by them, and the emphasis wraps the stash.
+  const emph = (s) => s
+    .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+    .replace(/(^|[^*])\*([^*\n]+)\*/g, "$1<em>$2</em>");
   text = text
-    .replace(/^###### (.*)$/gm, "<h6>$1</h6>")
-    .replace(/^##### (.*)$/gm, "<h5>$1</h5>")
-    .replace(/^#### (.*)$/gm, "<h4>$1</h4>")
-    .replace(/^### (.*)$/gm, "<h3>$1</h3>")
-    .replace(/^## (.*)$/gm, "<h2>$1</h2>")
-    .replace(/^# (.*)$/gm, "<h1>$1</h1>")
     // inline code — stashed like fences so a URL or emphasis inside `...` is
     // never rewritten by the passes below (§17.890).
     .replace(/`([^`\x00]+)`/g, (_, code) => {
       blocks.push(`<code>${code}</code>`);
       return `\x00MD${blocks.length - 1}\x00`;
     })
-    .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
-    .replace(/(^|[^*])\*([^*\n]+)\*/g, "$1<em>$2</em>")
     // markdown links — stashed so the bare-URL pass below can't re-linkify
-    // the href it just produced.
+    // the href it just produced. The label keeps its emphasis.
     .replace(/\[([^\]]+)\]\((https?:[^)]+)\)/g, (_, label, url) => {
-      blocks.push(`<a href="${url}" rel="noopener" target="_blank">${label}</a>`);
+      blocks.push(`<a href="${url}" rel="noopener" target="_blank">${emph(label)}</a>`);
       return `\x00MD${blocks.length - 1}\x00`;
     });
   // §17.890 — bare URLs become REAL links (research answers and fixes emit
   // plain https://… constantly; they rendered as dead text). The text is
   // already HTML-escaped, so cut the match at the first escaped delimiter
   // entity (a literal ", ', < or > can't appear unencoded in a URL), then
-  // shed trailing punctuation that belongs to the sentence, not the URL.
+  // shed trailing punctuation that belongs to the sentence, not the URL —
+  // including markdown emphasis markers (`**url**`, `*url*`, §17.2185).
   text = text.replace(/https?:\/\/[^\s\x00]+/gi, (m) => {
     const cut = m.search(/&(?:quot|#39|lt|gt);/);
     let url = cut === -1 ? m : m.slice(0, cut);
     const tail = m.slice(url.length);
-    const trimmed = url.replace(/[.,;:!?)\]]+$/, "");
+    const trimmed = url.replace(/[.,;:!?)\]*]+$/, "");
     const rest = url.slice(trimmed.length) + tail;
     if (!trimmed) return m;
-    return `<a href="${trimmed}" rel="noopener" target="_blank">${trimmed}</a>${rest}`;
+    blocks.push(`<a href="${trimmed}" rel="noopener" target="_blank">${trimmed}</a>`);
+    return `\x00MD${blocks.length - 1}\x00${rest}`;
   });
+  text = emph(text
+    .replace(/^###### (.*)$/gm, "<h6>$1</h6>")
+    .replace(/^##### (.*)$/gm, "<h5>$1</h5>")
+    .replace(/^#### (.*)$/gm, "<h4>$1</h4>")
+    .replace(/^### (.*)$/gm, "<h3>$1</h3>")
+    .replace(/^## (.*)$/gm, "<h2>$1</h2>")
+    .replace(/^# (.*)$/gm, "<h1>$1</h1>"));
   // ordered lists (§17.854 audit G8 — assist guidance arrives as `1. … 2. …`
   // numbered steps; without this they flattened to <p> with <br>, losing the
   // step structure in the surface most dependent on it). Runs BEFORE unordered
@@ -257,6 +267,46 @@ export function currentJob() {
   } catch {
     return null;
   }
+}
+
+/** §17.2185 — readable text for any error payload or thrown thing.
+ * FastAPI `detail` can be a string, a 422 validation LIST
+ * ([{loc, msg, type}]), or a dict ({error, message, …}); the /v1 OpenAI
+ * surface answers {"error": {"message", "type"}}. Template-stringing the
+ * non-string shapes printed "[object Object]" at the operator. api.js's
+ * parseError runs every error body through this, so ApiError.detail is
+ * always a string; views call errText(e) for anything else they catch.
+ * (Promoted from assist.js §17.862/863.) */
+export function detailText(d, depth = 0) {
+  if (d == null || d === "") return "";
+  if (typeof d === "string") return d;
+  if (typeof d === "number" || typeof d === "boolean") return String(d);
+  if (depth > 3) return "";
+  if (Array.isArray(d)) {
+    return d.map((item) => {
+      if (item && typeof item === "object" && "msg" in item) {
+        const loc = Array.isArray(item.loc)
+          ? item.loc.filter((p) => p !== "body" && p !== "query" && p !== "path").join(".")
+          : "";
+        return loc ? `${loc}: ${item.msg}` : String(item.msg);
+      }
+      return detailText(item, depth + 1);
+    }).filter(Boolean).join("; ");
+  }
+  if (typeof d === "object") {
+    for (const k of ["message", "error", "detail", "reason"]) {
+      const t = detailText(d[k], depth + 1);
+      if (t) return t;
+    }
+    try { return JSON.stringify(d).slice(0, 300); } catch { return String(d); }
+  }
+  return String(d);
+}
+
+export function errText(e) {
+  if (e == null) return "Unexpected error";
+  if (typeof e === "string") return e || "Unexpected error";
+  return detailText(e.detail) || e.message || detailText(e) || "Unexpected error";
 }
 
 export function moveItem(arr, i, delta) {

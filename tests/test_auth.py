@@ -454,3 +454,33 @@ async def test_openai_key_wrong_key_rejected(_api_key_set):
     with pytest.raises(HTTPException) as exc_info:
         await _api_key_set.require_openai_key(bearer="Bearer nope", x_api_key=None)
     assert exc_info.value.status_code == 401
+
+
+# §17.2182 — GET /research/pdf is a key-less redirect to the SPA's PDF upload;
+# the POST on the SAME path ingests and must stay key-gated.
+def _mk_method_request(path: str, method: str) -> MagicMock:
+    req = _mk_request(path)
+    req.method = method
+    return req
+
+
+@pytest.mark.smoke
+@pytest.mark.parametrize("method", ["GET", "HEAD"])
+async def test_research_pdf_get_is_keyless(_api_key_set, method):
+    result = await _api_key_set.require_api_key(
+        _mk_method_request("/research/pdf", method), key=None)
+    assert result == ""
+
+
+@pytest.mark.smoke
+@pytest.mark.parametrize("method,path", [
+    ("POST", "/research/pdf"),          # the ingest itself
+    ("PUT", "/research/pdf"),
+    ("GET", "/research/pdfx"),          # exact path only
+    ("GET", "/research/pdf/extra"),
+    ("GET", "/research/sessions"),
+])
+async def test_research_pdf_exemption_is_get_and_exact_only(_api_key_set, method, path):
+    with pytest.raises(HTTPException) as exc_info:
+        await _api_key_set.require_api_key(_mk_method_request(path, method), key=None)
+    assert exc_info.value.status_code == 401

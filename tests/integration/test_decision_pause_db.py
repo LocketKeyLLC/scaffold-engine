@@ -107,7 +107,7 @@ async def test_a_delegated_decision_is_claimed_and_run(db_session, insert_job, m
     monkeypatch.setattr(settings, "decision_pause_enabled", True)
     monkeypatch.setattr(settings, "parallel_execution_enabled", True)
     monkeypatch.setattr(settings, "hands_on_assist_gate_enabled", False)
-    job_id = await insert_job(status="executing", refined_brief={"title": "lab", "description": "home lab"})
+    job_id = await insert_job(status="running", refined_brief={"title": "lab", "description": "home lab"})  # §17.2137 — claimed under its run
     await _seed(db_session, job_id)
     await db_session.execute(text("UPDATE jobs SET metadata = COALESCE(metadata,'{}'::jsonb) || CAST(:p AS jsonb) WHERE id=:j"),
                              {"j": job_id, "p": json.dumps({"decisions": {"T2": {"by": "engine"}}})})
@@ -120,7 +120,7 @@ async def test_a_delegated_decision_is_claimed_and_run(db_session, insert_job, m
 
 async def test_an_undelegated_decision_is_never_claimed_by_the_frontier(db_session, insert_job, monkeypatch):
     monkeypatch.setattr(settings, "decision_pause_enabled", True)
-    job_id = await insert_job(status="executing")
+    job_id = await insert_job(status="running")   # §17.2137 — running, so the refusal is the decision's, not the job's
     await _seed(db_session, job_id)
     async with ea.async_session() as db:
         claimed = await ea._claim_ready_nodes(db, job_id, 4)

@@ -133,7 +133,10 @@ async def _cat_in_chunks(spec, gid: str, vm: bool, path: str) -> Optional[str]:
     parts: list[str] = []
     for start in range(1, total + 1, _B64_CHUNK):
         end = min(start + _B64_CHUNK - 1, total)
-        ok, chunk = await st._probe(spec, f'{g} sh -c "base64 -w0 {q} | cut -c {start}-{end}"')
+        # §17.2117 — the WHOLE inner script is quoted for the outer shell: `sh -c "… '{path}' …"` left `$` and
+        # backticks in the path to the outer shell's double quotes
+        script = shlex.quote(f"base64 -w0 {q} | cut -c {start}-{end}")
+        ok, chunk = await st._probe(spec, f"{g} sh -c {script}")
         chunk = "".join(str(chunk or "").split())
         if not ok or len(chunk) != end - start + 1:
             logger.warning("chunked_read_failed path=%s at=%d got=%d", path, start, len(chunk))
@@ -238,8 +241,31 @@ async def rehearse(commands: list[str], files: list[dict], target: Optional[dict
         return None
 
 
+def _scrubbed(v):
+    """§17.2117 — every string of the sandbox report masked (BEFORE it is sliced: a key cut in half no longer
+    matches its shape)."""
+    from app.modules.supervised_runs import scrub_run_output
+    if isinstance(v, str):
+        return scrub_run_output(v, None)
+    if isinstance(v, dict):
+        return {k: _scrubbed(x) for k, x in v.items()}
+    if isinstance(v, (list, tuple)):
+        return type(v)(_scrubbed(x) for x in v)
+    return v
+
+
 def refusal_from(report: Optional[dict]) -> list[dict]:
-    """`[{command, why}]` when the rehearsal shows the draft does not do its job; else []."""
+    """`[{command, why}]` when the rehearsal shows the draft does not do its job; else [].
+
+    §17.2117 — the refusal is the next redraft's prompt (a model, possibly a cloud one) and the record: the
+    GET/PUT bodies, `file_after`, the diffs and the server log it quotes are what a settings route serves --
+    API keys and passwords among them -- so the report is scrubbed first, and the refusal again."""
+    refused = _refusal_from(_scrubbed(report) if report else report)
+    from app.modules.supervised_runs import scrub_run_output
+    return [{**r, "why": scrub_run_output(str(r.get("why") or ""), None)} for r in refused]
+
+
+def _refusal_from(report: Optional[dict]) -> list[dict]:
     if not report or report.get("error"):
         if report and report.get("error"):
             logger.warning("rehearsal_could_not_run err=%s stderr=%r", report.get("error"),

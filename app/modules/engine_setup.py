@@ -885,9 +885,10 @@ async def known_facts_block(db, recipe: "Recipe") -> str:
             "state them and ask only for a correction):\n" + "\n".join(lines))
 
 
-async def open_plan_job(db) -> Optional[str]:
+async def open_plan_job(db, *, owner: Optional[str] = None) -> Optional[str]:
     """The operator's open BUILD job — the newest unfinished one that actually
-    has steps left.
+    has steps left. §17.2129 — ``owner`` limits it to that owner's jobs (a
+    non-admin caller); ``None`` is the engine/admin view over every job.
 
     Not simply "the newest open job": the moment the operator presses *Walk me
     through it*, the recipe's own walkthrough becomes the newest open job and it
@@ -900,8 +901,9 @@ async def open_plan_job(db) -> Optional[str]:
          WHERE j.status NOT IN ('completed', 'failed', 'cancelled')
            AND COALESCE(j.metadata->>'setup_recipe', '') = ''
            AND EXISTS (SELECT 1 FROM dag_nodes n WHERE n.job_id = j.id AND n.status = 'pending')
+           AND (CAST(:owner AS TEXT) IS NULL OR j.owner = CAST(:owner AS TEXT))
          ORDER BY j.updated_at DESC LIMIT 1
-    """))).first()
+    """), {"owner": owner})).first()
     return str(row[0]) if row else None
 
 

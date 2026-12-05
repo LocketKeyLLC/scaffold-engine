@@ -15,9 +15,10 @@ from typing import Any, Optional
 from sqlalchemy import text
 
 from app.database import async_session
+from app.modules.paper_alpaca_paper_client import AlpacaPaperClient
 from app.modules.paper_day_start_equity_recording import get_day_start_equity
 from app.modules.paper_point_time_store import get_data_as_of
-from app.modules.paper_signal_generator import generate_signals
+from app.modules.paper_signal_generator import SIGNAL_MAX_AGE, generate_signals
 
 logger = logging.getLogger("scaffold")
 
@@ -71,6 +72,59 @@ async def load_batch_context(
             await db.close()
 
 
+async def load_account_state() -> dict[str, Any]:
+    """§17.2164 — the paper account as it is now: live ``equity``, ``positions`` (ticker -> shares) and
+    ``position_values`` (ticker -> market value), read from Alpaca's paper API.
+
+    The risk screen needs all three: the daily-loss check compares live equity with the day-start equity (the batch
+    passed day-start equity as both, so the check could never fail), the 5% size check adds the position already
+    held, and a sell needs shares to sell. Raises when the account cannot be read (keys not stored, API down); the
+    batch then proposes nothing rather than screen against made-up figures."""
+    client = AlpacaPaperClient()
+    try:
+        account = await client.get_account()
+        held = await client.list_positions()
+    finally:
+        await client.close()
+    positions: dict[str, Decimal] = {}
+    values: dict[str, Decimal] = {}
+    for pos in held:
+        symbol = str(pos.symbol).upper()
+        positions[symbol] = Decimal(str(pos.qty))
+        value = pos.market_value
+        if value is None and pos.current_price is not None:
+            value = pos.qty * pos.current_price
+        values[symbol] = abs(Decimal(str(value))) if value is not None else Decimal("0")
+    return {"equity": Decimal(str(account.equity)), "positions": positions, "position_values": values}
+
+
+async def load_prices(tickers: list[str]) -> dict[str, Decimal]:
+    """§17.2164 — the last trade price of each ticker, from Alpaca's market data. The batch's orders are market
+    orders: their cost is shares x the market price, so the 5% size check prices them here (it read the proposer's
+    limit price, $1 on the fallback, and passed 100 SPY shares as a $100 order). A ticker that cannot be priced is
+    left out; the risk screen rejects a market order it cannot price."""
+    prices: dict[str, Decimal] = {}
+    if not tickers:
+        return prices
+    client = AlpacaPaperClient()
+    try:
+        for ticker in tickers:
+            try:
+                data = await client.get_latest_trade(ticker)
+            except Exception as exc:  # noqa: BLE001 - one unpriced ticker never stops the batch
+                logger.info('event="paper_price_unavailable" ticker=%s error=%s', ticker, type(exc).__name__)
+                continue
+            trade = (data.get("trades") or {}).get(ticker) if isinstance(data, dict) else None
+            if trade is None and isinstance(data, dict):
+                trade = data.get("trade")
+            price = (trade or {}).get("p")
+            if price is not None and Decimal(str(price)) > 0:
+                prices[ticker] = Decimal(str(price))
+    finally:
+        await client.close()
+    return prices
+
+
 async def load_batch_signals(
     *,
     timestamp: datetime,
@@ -78,10 +132,12 @@ async def load_batch_signals(
 ) -> list[dict[str, Any]]:
     """Load signals for a daily batch run.
 
-    Thin wrapper over ``paper_signal_generator.generate_signals`` so the
-    batch runner has a single data-access entry point.
+    §17.2170 — only signals the lab has not proposed from before, published within
+    ``paper_signal_generator.SIGNAL_MAX_AGE`` of the run: `generate_signals` had no lower bound, so every stored
+    item was proposed again by every batch.
     """
-    return await generate_signals(timestamp, db=db)
+    return await generate_signals(timestamp, db=db, new_only=True,
+                                  since=timestamp - SIGNAL_MAX_AGE)
 
 
-__all__ = ["load_batch_context", "load_batch_signals"]
+__all__ = ["load_account_state", "load_batch_context", "load_batch_signals", "load_prices"]

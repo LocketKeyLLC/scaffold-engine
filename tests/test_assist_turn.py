@@ -210,7 +210,7 @@ async def test_tail_replays_then_follows_until_done():
     with patch("app.database.async_session", new=_fake_async_session(rows)), \
          patch("asyncio.sleep", new=AsyncMock()):
         out = []
-        async for ev in assist_turn.tail_turn_run("run-1"):
+        async for ev in assist_turn.tail_turn_run("run-1", session_id="s-1"):
             out.append(ev)
     names = [n for n, _ in out]
     assert names[0] == "assist_turn_started"
@@ -219,7 +219,7 @@ async def test_tail_replays_then_follows_until_done():
 
 async def test_tail_missing_run_errors_cleanly():
     with patch("app.database.async_session", new=_fake_async_session([None])):
-        out = [ev async for ev in assist_turn.tail_turn_run("nope")]
+        out = [ev async for ev in assist_turn.tail_turn_run("nope", session_id="s-1")]
     assert out[-1][0] == "error" and "not found" in out[-1][1]["detail"]
 
 
@@ -292,7 +292,7 @@ async def test_tail_stall_cap_releases_screen():
     with patch("app.database.async_session", new=_fake_async_session(rows)), \
          patch("asyncio.sleep", new=AsyncMock()), \
          patch("asyncio.get_event_loop", return_value=loop):
-        out = [ev async for ev in assist_turn.tail_turn_run("wedged")]
+        out = [ev async for ev in assist_turn.tail_turn_run("wedged", session_id="s-1")]
     names = [n for n, _ in out]
     assert names[-1] == "assist_turn_done"
     assert out[-1][1]["handled"] == "stalled_tail"
@@ -443,9 +443,12 @@ async def test_retire_step_mirrored_advances_pointer():
     # §17.1112 — the retire reads the step's prior status (presented) and the
     # session cursor (T14 = the step being retired → the pointer MOVES; a
     # different cursor would keep it, see test_cursor_goto_retire).
-    def _res(scalar=None):
-        r = MagicMock(); r.scalar.return_value = scalar; return r
-    db.execute = AsyncMock(side_effect=[_res(), _res("presented"), _res(), _res("T14")] + [_res()] * 6)
+    def _res(scalar=None, mapping=None):
+        r = MagicMock(); r.scalar.return_value = scalar
+        r.mappings.return_value.first.return_value = mapping; return r
+    # §17.2148/§17.2149 — session lock, then the locked step+node read, then the writes
+    db.execute = AsyncMock(side_effect=[_res(), _res(mapping={"step_status": "presented", "node_status": "pending"}),
+                                        _res(), _res(), _res("T14")] + [_res()] * 6)
     with patch("app.routers.assist.assist_agent._next_pending_node_key",
                new=AsyncMock(return_value="T15")):
         await _retire_step_mirrored(
@@ -581,7 +584,7 @@ async def test_tail_pulses_while_quiet_and_running(monkeypatch):
         clock["t"] += 5.0            # each poll = 5 s of wall clock
     with patch("app.database.async_session", new=_fake_async_session(rows)), \
          patch("asyncio.sleep", new=tick):
-        out = [ev async for ev in assist_turn.tail_turn_run("run-p")]
+        out = [ev async for ev in assist_turn.tail_turn_run("run-p", session_id="s-1")]
     names = [n for n, _ in out]
     pulses = [d for n, d in out if n == "assist_turn_pulse"]
     assert names[0] == "assist_turn_started" and names[1] == "assist_turn_status" and names[-1] == "assist_turn_done"

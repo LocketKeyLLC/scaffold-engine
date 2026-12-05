@@ -153,6 +153,8 @@ async def test_already_executing_409_includes_diagnostic(monkeypatch):
     # returns one past-due node.
     guard_update = MagicMock()
     guard_update.rowcount = 0
+    guard_update.first.return_value = None   # §17.2136 — the guard is job_state.transition(): refused
+    refusal_read = MagicMock()              # transition's read of the status it refused
 
     job_lookup = MagicMock()
     job_lookup.mappings.return_value.first.return_value = {
@@ -168,11 +170,11 @@ async def test_already_executing_409_includes_diagnostic(monkeypatch):
     diag_result.mappings.return_value = diag_rows
 
     db = AsyncMock()
-    # Three execute() calls in this code path:
-    #   1) UPDATE jobs SET status='running' ... (guard)
+    # Four execute() calls in this code path (§17.2136 — the guard is job_state.transition):
+    #   1) UPDATE jobs SET status = :to ... (guard)  1b) SELECT status (the refusal read)
     #   2) SELECT ... FROM jobs WHERE id=:id (_get_job inside guard branch)
     #   3) SELECT ... FROM dag_nodes ... (_orphan_diagnostic)
-    db.execute = AsyncMock(side_effect=[guard_update, job_lookup, diag_result])
+    db.execute = AsyncMock(side_effect=[guard_update, refusal_read, job_lookup, diag_result])
     db.__aenter__ = AsyncMock(return_value=db)
     db.__aexit__ = AsyncMock(return_value=False)
 
@@ -205,6 +207,8 @@ async def test_diagnostic_failure_falls_back_to_minimal_payload(monkeypatch):
 
     guard_update = MagicMock()
     guard_update.rowcount = 0
+    guard_update.first.return_value = None   # §17.2136 — the guard is job_state.transition(): refused
+    refusal_read = MagicMock()              # transition's read of the status it refused
 
     job_lookup = MagicMock()
     job_lookup.mappings.return_value.first.return_value = {
@@ -214,7 +218,7 @@ async def test_diagnostic_failure_falls_back_to_minimal_payload(monkeypatch):
     db = AsyncMock()
     # Third call (diagnostic) explodes
     db.execute = AsyncMock(side_effect=[
-        guard_update, job_lookup, RuntimeError("db kaboom"),
+        guard_update, refusal_read, job_lookup, RuntimeError("db kaboom"),
     ])
     db.__aenter__ = AsyncMock(return_value=db)
     db.__aexit__ = AsyncMock(return_value=False)
@@ -242,6 +246,8 @@ async def test_already_completed_409_unchanged(monkeypatch):
     operator's recourse is /jobs/{id}/resume style, not /jobs/cleanup)."""
     guard_update = MagicMock()
     guard_update.rowcount = 0
+    guard_update.first.return_value = None   # §17.2136 — the guard is job_state.transition(): refused
+    refusal_read = MagicMock()              # transition's read of the status it refused
 
     job_lookup = MagicMock()
     job_lookup.mappings.return_value.first.return_value = {
@@ -249,7 +255,7 @@ async def test_already_completed_409_unchanged(monkeypatch):
     }
 
     db = AsyncMock()
-    db.execute = AsyncMock(side_effect=[guard_update, job_lookup])
+    db.execute = AsyncMock(side_effect=[guard_update, refusal_read, job_lookup])
     db.__aenter__ = AsyncMock(return_value=db)
     db.__aexit__ = AsyncMock(return_value=False)
 

@@ -62,7 +62,6 @@ from app.modules.assist_draft import (  # noqa: E402,F401
     _CT_FACT_RE,
     _DEDUPE_MIN_BYTES,
     _DONE_WHEN_RE,
-    _FETCH_WRITES_RE,
     _FORWARD_LOOKING_RE,
     _GENERIC_DONE_RE,
     _GUEST_BANNER_RE,
@@ -80,8 +79,6 @@ from app.modules.assist_draft import (  # noqa: E402,F401
     _PASTE_SAFE_BYTES,
     _PLAN_MUTATION_CLAIM_RE,
     _PRIVILEGED_GUEST_RE,
-    _READONLY_PAIRS,
-    _READONLY_VERBS,
     _REMOTE_TARGET_RE,
     _REPL_VERBS,
     _ROOT_HOST_BANNER_RE,
@@ -4463,14 +4460,20 @@ async def generate_fix(
 
     def _gate(draft: str) -> tuple[list[str], list[str], list[dict], list[dict],
                                    list[dict], list[dict], list[dict], list[dict]]:
-        hits_ = (find_repeated_failed(draft, failed_commands)
+        # §17.2147 — every FIX gate is called through the registry's runner
+        # (§17.1085): a gate that raises on a new draft shape is logged as
+        # `assist_gate_crashed`, counted on /health, and treated as "no hits"
+        # — it used to escape `_gate`, and with no try at the generate_fix
+        # call site, one broken detector failed the operator's whole fix turn.
+        from app.modules.assist_gates import run_gate
+        hits_ = (run_gate("no_repeat_fix", find_repeated_failed, draft, failed_commands, default=[])
                  if failure_streak >= 1 and (failed_commands or "").strip() else [])
         # §17.954 — warn only about a repeat the operator is told to run NOW.
-        hits_ = _repeats_in_primary_action(draft, hits_)
+        hits_ = run_gate("no_repeat_fix", _repeats_in_primary_action, draft, hits_, default=hits_)
         # §17.973 — re-diagnosing a cause this step already eliminated. Same
         # class of loop, one level up from the command: T34 re-diagnosed
         # "App.jsx is corrupted" three times after ruling it out.
-        for _h in find_retested_hypothesis(draft, hypotheses):
+        for _h in run_gate("no_repeat_fix", find_retested_hypothesis, draft, hypotheses, default=[]):
             _hm = (f"a cause already tested and eliminated on this step "
                    f"({_h['previous'][:90]})")
             if _hm not in hits_:
@@ -4478,23 +4481,23 @@ async def generate_fix(
         # §17.967 — rewriting a file the operator has PROVEN correct is the
         # loop this gate exists to stop. Folded into the repeat class so it
         # rides the existing regenerate-then-warn machinery.
-        for _v in find_verified_file_rewrites(draft, _verified):
+        for _v in run_gate("no_repeat_fix", find_verified_file_rewrites, draft, _verified, default=[]):
             _msg = (f"a rewrite of {_v['path']}, which the operator already "
                     "pasted back and which matches what you wrote")
             if _msg not in hits_:
                 hits_.append(_msg)
-        novel_ = (find_novel_urls(_text_without_heredoc_bodies(draft),
-                                  user + "\n" + (failed_commands or ""))
+        novel_ = (run_gate("novel_urls", find_novel_urls, _text_without_heredoc_bodies(draft),
+                           user + "\n" + (failed_commands or ""), default=[])
                   if failure_streak >= settings.assist_fix_streak_threshold else [])
         # §17.893 — banned values are banned at ANY streak.
-        banned_ = find_banned_values(draft, _banned_list)
+        banned_ = run_gate("banned_values", find_banned_values, draft, _banned_list, default=[])
         # §17.898 — wrong resource verb is wrong at ANY streak, and a FIX is
         # exactly where it surfaced live (the fix that "corrected" pct enter
         # still had to be told 106 was a VM).
-        reskind_ = find_resource_kind_violations(draft, _kinds)
+        reskind_ = run_gate("resource_kind", find_resource_kind_violations, draft, _kinds, default=[])
         # §17.906 — a shell metachar inside an unquoted argument value is a
         # SYNTAX defect: wrong at any streak, and decidable without a model.
-        shell_ = find_shell_unsafe_commands(draft)
+        shell_ = run_gate("shell_unsafe", find_shell_unsafe_commands, draft, default=[])
         # §17.907 — at/after the escalation threshold the engine has PROVED it
         # does not know the current state, so it must print it before changing
         # it. Same knob as the novel-URL gate: below the threshold a direct fix
@@ -4506,7 +4509,7 @@ async def generate_fix(
         # moment §17.914 got the model to USE the records, §17.907 started
         # flagging it for not re-reading them — the engine would be warned for
         # doing the right thing.
-        look_ = (find_guess_before_look(draft)
+        look_ = (run_gate("look_before_change", find_guess_before_look, draft, default=[])
                  if failure_streak >= settings.assist_fix_streak_threshold else [])
         # §17.926 — a console has no copy-paste, so "run this and show me the
         # output" costs the operator hand-transcription of every line. §17.907
@@ -4522,19 +4525,19 @@ async def generate_fix(
             if _ids and _ids <= set(_known_state):
                 look_ = []  # every resource it touches is already recorded
         # §17.908 — disowning a CONFIRMED fact is wrong at any streak.
-        contra_ = find_contradicted_facts(draft, environment)
+        contra_ = run_gate("contradicted_facts", find_contradicted_facts, draft, environment, default=[])
         # §17.914 — re-asking for state already on file is wrong at ANY streak.
         from app.modules.assist_state import find_redundant_discovery
-        redundant_ = find_redundant_discovery(draft, _known_state)
+        redundant_ = run_gate("redundant_discovery", find_redundant_discovery, draft, _known_state, default=[])
         # §17.1158 — a look-up the runner ALREADY ran this session is redundant
         # discovery too: the directive names when it ran and what it printed.
         from app.modules.assist_runner_lookup import find_repeated_lookups, find_dead_channel_commands
-        redundant_ = redundant_ + find_repeated_lookups(draft, runner_ledger)
+        redundant_ = redundant_ + run_gate("redundant_discovery", find_repeated_lookups, draft, runner_ledger, default=[])
         # §17.1182 — and a fix routed through a guest agent the record says is
         # NOT running is arguing with the record too (folded into the same
         # family so it rides the regenerate-then-warn machinery; its `known`
         # names the way in).
-        redundant_ = redundant_ + find_dead_channel_commands(draft, runner_ledger)
+        redundant_ = redundant_ + run_gate("redundant_discovery", find_dead_channel_commands, draft, runner_ledger, default=[])
         return hits_, novel_, banned_, reskind_, shell_, look_, contra_, redundant_
 
     if text_out:
@@ -5463,6 +5466,15 @@ async def ensure_guidance(
         # so the meta the SPA reads reflects what will actually be shown/run.
         if _settings.assist_destructive_scan:
             meta["destructive"] = scan_destructive(resolved)
+    # §17.2147 — the guards run BEFORE the persist, as the stream path's do: the
+    # walkthrough was cached unguarded, so the next cache hit served it without
+    # the §17.937 false-plan-claim correction or the §17.927 no-action offer
+    # (the hit re-applies only the §17.932 footer).
+    res["guidance"], _guard_meta = await apply_post_generation_guards(
+        res.get("guidance") or "", session_id=session_id, node_key=node_key,
+        title=ctx.title or node_key, db=db, banner_position="prepend",
+    )
+    res.setdefault("guidance_meta", {}).update(_guard_meta)
     await persist_guidance(
         session_id=session_id,
         node_key=node_key,
@@ -5471,11 +5483,6 @@ async def ensure_guidance(
         status=res["status"],
         db=db,
     )
-    res["guidance"], _guard_meta = await apply_post_generation_guards(
-        res.get("guidance") or "", session_id=session_id, node_key=node_key,
-        title=ctx.title or node_key, db=db, banner_position="prepend",
-    )
-    res.setdefault("guidance_meta", {}).update(_guard_meta)
 
     res["cached"] = False
     return res

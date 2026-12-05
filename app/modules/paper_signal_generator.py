@@ -22,7 +22,7 @@ its ``id`` is returned as ``signal_id``; no second row is written.
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
 from sqlalchemy import text
@@ -54,6 +54,30 @@ VALID_SIGNAL_TYPES = frozenset(
         "reddit_context",
     }
 )
+
+#: §17.2170 — how far back a batch reads: an item published earlier than this before the run is stale news, not a
+#: signal (a weekend plus a holiday is 4 days; a week leaves room for a missed run)
+SIGNAL_MAX_AGE = timedelta(days=7)
+
+#: §17.2165 — a signal is traded when its score is at least this
+ACCEPT_SCORE = 0.5
+
+
+def signal_score(signal: dict[str, Any]) -> float:
+    """§17.2165 — the signal's own score: its source's weight over the heaviest source's (Form 4 = 1.0); a context
+    signal (FINRA, news, Reddit: signal_type ``*_context``) scores 0 -- the lab's design reads those as context,
+    not as trades. The daily batch and the backtest both trade only what scores at least ACCEPT_SCORE, so the
+    backtest judges the strategy the batch runs."""
+    if str(signal.get("signal_type") or "").endswith("_context"):
+        return 0.0
+    heaviest = max(SOURCE_WEIGHTS.values())
+    return SOURCE_WEIGHTS.get(str(signal.get("source") or "").lower(), 0) / heaviest
+
+
+def tradable(signal: dict[str, Any]) -> bool:
+    """True when the signal scores at least ACCEPT_SCORE."""
+    return signal_score(signal) >= ACCEPT_SCORE
+
 
 # Directions accepted by the signal table's CHECK constraint.
 VALID_DIRECTIONS = frozenset({"long", "flat"})
@@ -222,6 +246,9 @@ async def generate_signals(
     timestamp: datetime,
     *,
     db: Optional[Any] = None,
+    since: Optional[datetime] = None,
+    new_only: bool = False,
+    persist: bool = True,
 ) -> list[dict[str, Any]]:
     """Return signals from point-in-time data, ordered by source weights.
 
@@ -237,22 +264,40 @@ async def generate_signals(
 
     Each returned dict carries the keys downstream consumers read:
     ``source``, ``ticker``, ``signal_type``, ``direction``,
-    ``rationale``, ``published_ts``, and ``signal_id``.
+    ``rationale``, ``published_ts``, and ``signal_id``; ``published_at`` is
+    the ``ingested_item`` row's own ``published_ts`` (a datetime).
+
+    §17.2170 -- ``since``: only items published after it (there was no lower
+    bound, so every batch proposed every stored item again). ``new_only``: skip
+    an item whose ``signal`` row already existed -- it was proposed from
+    before. ``persist=False`` (the backtest): nothing is written and
+    ``signal_id`` is None.
     """
     own_db = db is None
     if own_db:
         db = async_session()
     try:
         # Fetch ingested_item rows as-of timestamp, ordered by id.
-        result = await db.execute(
-            text(
-                "SELECT id, source, payload, published_ts "
-                "FROM ingested_item "
-                "WHERE published_ts <= :ts "
-                "ORDER BY id"
-            ),
-            {"ts": timestamp},
-        )
+        if since is None:
+            result = await db.execute(
+                text(
+                    "SELECT id, source, payload, published_ts "
+                    "FROM ingested_item "
+                    "WHERE published_ts <= :ts "
+                    "ORDER BY id"
+                ),
+                {"ts": timestamp},
+            )
+        else:
+            result = await db.execute(
+                text(
+                    "SELECT id, source, payload, published_ts "
+                    "FROM ingested_item "
+                    "WHERE published_ts <= :ts AND published_ts > :since "
+                    "ORDER BY id"
+                ),
+                {"ts": timestamp, "since": since},
+            )
         rows = result.mappings().all()
         items = [dict(row) for row in rows]
 
@@ -278,6 +323,12 @@ async def generate_signals(
                 continue
 
             ingested_item_id = item["id"]
+            normalized["published_at"] = item.get("published_ts")
+
+            if not persist:
+                normalized["signal_id"] = None
+                weighted.append((weight, index, normalized))
+                continue
 
             # Idempotent save: look up an existing signal row for this
             # ingested_item_id and reuse its id; otherwise write a new row.
@@ -286,6 +337,8 @@ async def generate_signals(
                 {"iid": ingested_item_id},
             )
             existing_id = existing.scalar()
+            if existing_id is not None and new_only:
+                continue
             if existing_id is not None:
                 signal_id = existing_id
             else:

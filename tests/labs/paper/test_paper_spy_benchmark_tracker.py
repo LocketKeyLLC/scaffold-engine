@@ -168,8 +168,10 @@ async def test_get_spy_benchmark_no_prices():
         end = datetime(2024, 1, 2, tzinfo=timezone.utc)
         result = await get_spy_benchmark(start, end)
 
+    # §17.2169 -- no bars is no benchmark, never a 0.0 return
     assert result["num_prices"] == 0
-    assert result["buy_and_hold_return"] == 0.0
-    assert result["max_drawdown"] == 0.0
-    assert result["sharpe_ratio"] == 0.0
-    assert result["turnover"] == 0.0
+    assert result["buy_and_hold_return"] is None
+    assert result["max_drawdown"] is None
+    assert result["sharpe_ratio"] is None
+    assert result["turnover"] is None
+    assert "no price bars" in result["no_data"]

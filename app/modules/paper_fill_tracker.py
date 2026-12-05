@@ -46,6 +46,8 @@ class ParsedFill:
     price: Decimal
     timestamp: datetime
     filled_at: datetime | None
+    #: §17.2166 — the order's cumulative filled quantity as of this event (``order.filled_qty``), when Alpaca sent it
+    order_filled_qty: Decimal | None = None
 
 
 class FillTrackerError(Exception):
@@ -148,6 +150,7 @@ def parse_fill_event(envelope: dict[str, Any]) -> ParsedFill | None:
         price=price,
         timestamp=timestamp,
         filled_at=filled_at,
+        order_filled_qty=_parse_decimal(order.get("filled_qty")),
     )
 
 
@@ -196,17 +199,38 @@ async def _write_fill(db: object, fill: ParsedFill) -> int:
     return fill_id
 
 
+async def _recorded_for_order(db: object, broker_order_row_id: int) -> tuple[Decimal, Decimal]:
+    """(shares, shares x price) already recorded for one broker order."""
+    result = await db.execute(
+        text("SELECT COALESCE(SUM(quantity), 0), COALESCE(SUM(quantity * price), 0) FROM fill "
+             "WHERE broker_order_id = :id"),
+        {"id": broker_order_row_id},
+    )
+    row = result.first()
+    return (Decimal(str(row[0])), Decimal(str(row[1]))) if row else (Decimal("0"), Decimal("0"))
+
+
 async def _flush_buffered(
     db: object,
     buffered: list[ParsedFill],
     seen: set[str],
     last_flushed_ts: datetime | None,
 ) -> tuple[list[ParsedFill], set[str], datetime | None]:
-    """Flush buffered fills in `filled_ts` order, resolving gaps.
+    """Flush buffered fills in `filled_ts` order; keep the ones that cannot be written yet.
 
-    Returns the remaining buffer, the updated seen set, and the new
-    last-flushed timestamp. Fills with a `filled_ts` earlier than
-    `last_flushed_ts` are dropped as duplicates/out-of-range.
+    Returns the remaining (pending) buffer, the updated seen set, and the
+    latest `filled_ts` written.
+
+    §17.2166 -- a fill is deduplicated on its own id (``fill_id`` = Alpaca's
+    ``execution_id``), never on time. It was dropped as "late" whenever its
+    `filled_ts` was at or before the last one written -- and a fill whose
+    order row was not committed yet (`write_order` runs after `submit_order`
+    returns, so the stream can win) failed to write, stayed buffered, and was
+    dropped forever once a later fill moved the watermark. Now a fill that
+    cannot be written stays pending and is retried; the watermark only reports
+    what was written. A fill already covered by a REST reconciliation (the
+    shares recorded for its order reach the order's cumulative ``filled_qty``
+    this event reports) is not written twice.
     """
     if not buffered:
         return buffered, seen, last_flushed_ts
@@ -221,26 +245,90 @@ async def _flush_buffered(
         if fill.execution_id in seen:
             continue
         eff_ts = fill.filled_at or fill.timestamp
-        if last_flushed_ts is not None and eff_ts <= last_flushed_ts:
-            logger.warning(
-                "Dropping late fill %s with ts %s (last flushed %s)",
-                fill.execution_id,
-                eff_ts.isoformat(),
-                last_flushed_ts.isoformat(),
-            )
-            continue
         if await _fill_exists(db, fill.execution_id):
             seen.add(fill.execution_id)
             continue
+        if fill.order_filled_qty is not None:
+            row_id = await _broker_order_id_for_execution(db, fill.order_id)
+            if row_id is not None:
+                recorded, _ = await _recorded_for_order(db, row_id)
+                if recorded >= fill.order_filled_qty:
+                    logger.info("Fill %s already covered by the reconciled fills of order %s",
+                                fill.execution_id, fill.order_id)
+                    seen.add(fill.execution_id)
+                    continue
         try:
             await _write_fill(db, fill)
             await db.commit()
             seen.add(fill.execution_id)
-            last_flushed_ts = eff_ts
+            if last_flushed_ts is None or eff_ts > last_flushed_ts:
+                last_flushed_ts = eff_ts
         except FillTrackerError as exc:
-            logger.error("Failed to write fill %s: %s", fill.execution_id, exc)
+            logger.info("Fill %s pending (retried): %s", fill.execution_id, exc)
             remaining.append(fill)
+    if len(remaining) > MAX_BUFFERED_FILLS:
+        dropped = remaining[:-MAX_BUFFERED_FILLS]
+        logger.error("paper_fill_tracker: %d pending fills dropped (no order row appeared): %s; the next "
+                     "reconnect's REST reconciliation records them", len(dropped),
+                     ",".join(f.execution_id for f in dropped))
+        remaining = remaining[-MAX_BUFFERED_FILLS:]
     return remaining, seen, last_flushed_ts
+
+
+#: §17.2166 — how often a pending fill is retried while the stream is quiet, and how far back a reconnect reconciles
+RETRY_PENDING_SECONDS: float = 2.0
+RECONCILE_LOOKBACK_DAYS: int = 7
+
+
+async def reconcile_fills(client: Any = None) -> int:
+    """§17.2166 — on (re)connect: what each recent order filled, per Alpaca's REST order, against what the fill table
+    holds. Alpaca's stream does not replay what was sent while the tracker was away, so a gap is written as one fill
+    (``fill_id`` ``rest:<order id>:<cumulative filled qty>``, at the price that makes the order's recorded average
+    Alpaca's ``filled_avg_price``). Returns the number of fills written."""
+    from app.modules.paper_alpaca_paper_client import AlpacaPaperClient
+
+    async with async_session() as db:
+        rows = (await db.execute(text(
+            "SELECT id, broker_order_id FROM broker_order_id "
+            "WHERE submitted_ts >= now() - make_interval(days => :d)"),
+            {"d": RECONCILE_LOOKBACK_DAYS})).fetchall()
+    if not rows:
+        return 0
+    own = client is None
+    client = client or AlpacaPaperClient()
+    written = 0
+    try:
+        for row_id, alpaca_id in rows:
+            order = await client.get_order(alpaca_id)
+            filled = Decimal(str(order.filled_qty or 0))
+            if filled <= 0 or order.filled_avg_price is None:
+                continue
+            async with async_session() as db:
+                recorded_qty, recorded_value = await _recorded_for_order(db, row_id)
+                gap = filled - recorded_qty
+                if gap <= 0:
+                    continue
+                fill_id = f"rest:{alpaca_id}:{filled}"
+                if await _fill_exists(db, fill_id):
+                    continue
+            price = (Decimal(str(order.filled_avg_price)) * filled - recorded_value) / gap
+            await write_fill(
+                broker_order_id=row_id, fill_id=fill_id, side=order.side, quantity=str(gap),
+                price=str(price.quantize(Decimal("0.000001"))), commission="0",
+                filled_ts=order.filled_at or datetime.now(timezone.utc))
+            written += 1
+            logger.info('event="paper_fill_reconciled" order=%s shares=%s', alpaca_id, gap)
+    finally:
+        if own:
+            await client.close()
+    return written
+
+
+async def _reconcile_quietly() -> None:
+    try:
+        await reconcile_fills()
+    except Exception as exc:  # noqa: BLE001 - reconciliation never stops the stream
+        logger.warning("paper_fill_tracker: REST reconciliation failed: %s: %s", type(exc).__name__, exc)
 
 
 async def track_fills() -> None:
@@ -280,6 +368,7 @@ async def track_fills() -> None:
     buffered: list[ParsedFill] = []
     seen: set[str] = set()
     last_flushed_ts: datetime | None = None
+    next_message: asyncio.Future | None = None
 
     try:
         async with websockets.connect(PAPER_STREAM_URL) as ws:
@@ -308,7 +397,28 @@ async def track_fills() -> None:
             except asyncio.TimeoutError:
                 logger.warning("No listening confirmation within 10s")
 
-            async for raw_message in ws:
+            # §17.2166 -- what filled while the stream was away is read over REST, once per connection
+            await _reconcile_quietly()
+
+            # §17.2166 -- while a fill is pending (its order row not committed yet), it is retried every
+            # RETRY_PENDING_SECONDS even if the stream stays quiet. The wait never cancels the read in flight.
+            messages = ws.__aiter__()
+            while True:
+                if next_message is None:
+                    next_message = asyncio.ensure_future(messages.__anext__())
+                done, _ = await asyncio.wait({next_message}, timeout=RETRY_PENDING_SECONDS if buffered else None)
+                if not done:
+                    async with async_session() as db:
+                        buffered, seen, last_flushed_ts = await _flush_buffered(
+                            db, buffered, seen, last_flushed_ts
+                        )
+                    continue
+                try:
+                    raw_message = next_message.result()
+                except StopAsyncIteration:
+                    break
+                finally:
+                    next_message = None
                 try:
                     envelope = parse_envelope(raw_message)
                 except json.JSONDecodeError:
@@ -354,6 +464,8 @@ async def track_fills() -> None:
         logger.exception("Unexpected error in fill tracker")
         raise
     finally:
+        if next_message is not None and not next_message.done():
+            next_message.cancel()
         if buffered:
             async with async_session() as db:
                 buffered, seen, last_flushed_ts = await _flush_buffered(

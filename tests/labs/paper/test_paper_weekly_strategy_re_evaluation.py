@@ -27,7 +27,7 @@ def mock_backtest():
 
 @pytest.mark.asyncio
 async def test_profitable_backtest_returns_continue(mock_backtest):
-    mock_backtest.return_value = {"total_return": 0.05}
+    mock_backtest.return_value = {"total_return": 0.05, "trade_count": 5}
     result = await re_evaluate_strategy()
 
     assert result["decision"] == "continue"
@@ -38,7 +38,7 @@ async def test_profitable_backtest_returns_continue(mock_backtest):
 
 @pytest.mark.asyncio
 async def test_losing_backtest_returns_pause(mock_backtest):
-    mock_backtest.return_value = {"total_return": -0.03}
+    mock_backtest.return_value = {"total_return": -0.03, "trade_count": 5}
     result = await re_evaluate_strategy()
 
     assert result["decision"] == "pause"
@@ -49,7 +49,7 @@ async def test_losing_backtest_returns_pause(mock_backtest):
 
 @pytest.mark.asyncio
 async def test_break_even_backtest_returns_pause(mock_backtest):
-    mock_backtest.return_value = {"total_return": 0.0}
+    mock_backtest.return_value = {"total_return": 0.0, "trade_count": 5}
     result = await re_evaluate_strategy()
 
     assert result["decision"] == "pause"
@@ -61,6 +61,7 @@ async def test_break_even_backtest_returns_pause(mock_backtest):
 async def test_uses_equity_curve_when_total_return_missing(mock_backtest):
     mock_backtest.return_value = {
         "equity_curve": [Decimal("100000"), Decimal("98000")],
+        "trade_count": 2,
     }
     result = await re_evaluate_strategy()
 
@@ -70,7 +71,7 @@ async def test_uses_equity_curve_when_total_return_missing(mock_backtest):
 
 @pytest.mark.asyncio
 async def test_single_point_equity_curve_is_flat(mock_backtest):
-    mock_backtest.return_value = {"equity_curve": [Decimal("100000")]}
+    mock_backtest.return_value = {"equity_curve": [Decimal("100000")], "trade_count": 1}
     result = await re_evaluate_strategy()
 
     assert result["decision"] == "pause"
@@ -79,7 +80,7 @@ async def test_single_point_equity_curve_is_flat(mock_backtest):
 
 @pytest.mark.asyncio
 async def test_missing_metrics_returns_pause(mock_backtest):
-    mock_backtest.return_value = {}
+    mock_backtest.return_value = {"trade_count": 3}
     result = await re_evaluate_strategy()
 
     assert result["decision"] == "pause"
@@ -102,7 +103,7 @@ async def test_backtest_exception_returns_pause(mock_backtest):
 
 @pytest.mark.asyncio
 async def test_custom_lookback_years(mock_backtest):
-    mock_backtest.return_value = {"total_return": 0.01}
+    mock_backtest.return_value = {"total_return": 0.01, "trade_count": 5}
     result = await re_evaluate_strategy(lookback_years=1)
 
     assert result["lookback_years"] == 1
@@ -114,7 +115,7 @@ async def test_custom_lookback_years(mock_backtest):
 
 @pytest.mark.asyncio
 async def test_default_lookback_is_two_years(mock_backtest):
-    mock_backtest.return_value = {"total_return": 0.01}
+    mock_backtest.return_value = {"total_return": 0.01, "trade_count": 5}
     result = await re_evaluate_strategy()
 
     assert result["lookback_years"] == DEFAULT_LOOKBACK_YEARS
@@ -131,7 +132,7 @@ async def test_invalid_lookback_raises(mock_backtest):
 @pytest.mark.asyncio
 async def test_passes_db_to_backtester(mock_backtest):
     fake_db = object()
-    mock_backtest.return_value = {"total_return": 0.01}
+    mock_backtest.return_value = {"total_return": 0.01, "trade_count": 5}
     await re_evaluate_strategy(db=fake_db)
 
     mock_backtest.assert_awaited_once()
@@ -141,7 +142,7 @@ async def test_passes_db_to_backtester(mock_backtest):
 
 @pytest.mark.asyncio
 async def test_no_network_database_or_model_calls(mock_backtest):
-    mock_backtest.return_value = {"total_return": 0.01}
+    mock_backtest.return_value = {"total_return": 0.01, "trade_count": 5}
     with patch("app.database.async_session") as mock_session, patch(
         "app.utils.http_clients.get_generic_http_client"
     ) as mock_http, patch(
