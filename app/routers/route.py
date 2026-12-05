@@ -15,9 +15,10 @@ from __future__ import annotations
 import logging
 
 from fastapi import APIRouter
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from app.modules import command_guide
+from app.schemas import MAX_QUERY_LEN
 
 logger = logging.getLogger("scaffold")
 
@@ -25,7 +26,10 @@ router = APIRouter(tags=["Route"])
 
 
 class RouteInput(BaseModel):
-    message: str
+    # §17.2129 — bounded like every other free-text query field: the
+    # classifier prompt-embeds this, so an unbounded body was an unbounded
+    # LLM prompt.
+    message: str = Field(max_length=MAX_QUERY_LEN)
 
 
 @router.post("/route")

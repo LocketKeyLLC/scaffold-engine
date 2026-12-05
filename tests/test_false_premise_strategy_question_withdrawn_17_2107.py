@@ -225,7 +225,7 @@ async def test_with_the_keys_stored_boot_leaves_it_for_the_weekly_backtest(
     assert await pls.withdraw_false_premise_questions_on_startup() == []
     assert (await _job(job_id))["status"] == "awaiting_decision"
 
-    out = await _weekly(monkeypatch, returns={"total_return": -0.03})   # the backtest now runs, and loses
+    out = await _weekly(monkeypatch, returns={"total_return": -0.03, "trade_count": 5})   # the backtest now runs, and loses
     assert (await _job(job_id))["status"] == "cancelled"
     assert out["asked"] and out["asked"] != job_id
     async with async_session() as db:

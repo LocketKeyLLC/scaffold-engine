@@ -279,10 +279,15 @@ async def _drive_turn_run(
             logger.exception("turn_run_finalize_failed run_id=%s", run_id)
 
 
-async def tail_turn_run(run_id: str) -> AsyncIterator[_Event]:
+async def tail_turn_run(run_id: str, *, session_id: str) -> AsyncIterator[_Event]:
     """Yield the run's frames from the beginning, then follow until the run
     finishes. Every poll uses its own short session — a slow tail must not pin
-    a connection. Reload-safe by construction: a fresh tail replays history."""
+    a connection. Reload-safe by construction: a fresh tail replays history.
+
+    §17.2126 — the run must belong to ``session_id`` (the session the caller
+    was ownership-checked for). Keyed on run_id alone, a key that owns session
+    A could replay session B's frames through ``/assist/A/message/<B's run>/tail``.
+    Required keyword so no caller can forget it."""
     from app.database import async_session
 
     yield _ev("assist_turn_started", {"run_id": run_id})
@@ -292,8 +297,9 @@ async def tail_turn_run(run_id: str) -> AsyncIterator[_Event]:
     while True:
         async with async_session() as db:
             row = (await db.execute(
-                _sqltext("SELECT status, frames FROM assist_turn_runs WHERE id = :rid"),
-                {"rid": run_id},
+                _sqltext("SELECT status, frames FROM assist_turn_runs "
+                         "WHERE id = :rid AND session_id = :sid"),
+                {"rid": run_id, "sid": session_id},
             )).mappings().first()
         if not row:
             yield _ev("error", {"detail": f"turn run not found: {run_id}"})

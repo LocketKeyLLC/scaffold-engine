@@ -94,6 +94,19 @@ def require_admin(principal: Principal = Depends(get_principal)) -> Principal:
     return principal
 
 
+def require_admin_for(principal: Principal, wanted: bool, what: str) -> None:
+    """§17.2124 — 403 when a non-admin asks for an admin-only OPTION of an
+    otherwise-open route (``push_to_github`` on /gt, /ideate/confirm,
+    /jobs/{id}/approve — a branch + PR on the engine's repo with the engine's
+    token; running a block on the shared local runner). No-op when the option
+    is not asked for, or for an admin."""
+    if wanted and not principal.is_admin:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Admin privileges required to {what}",
+        )
+
+
 def can_access(principal: Principal, owner: str | None) -> bool:
     """In-Python visibility check for an already-fetched row.
 

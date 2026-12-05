@@ -16,6 +16,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.authz import require_admin
 from app.database import get_db
 from app.modules import model_role_learning as _mrl
 from app.utils.ids import Int64Path
@@ -30,7 +31,10 @@ async def list_proposals_endpoint(db: AsyncSession = Depends(get_db)) -> dict:
     return {"proposals": proposals, "count": len(proposals)}
 
 
-@router.post("/models/proposals/{proposal_id}/accept")
+# §17.2123 — accepting a proposal sets an engine-wide role override (the same
+# write PUT /models/roles/{role} gates on admin); dismissing one closes it for
+# every user. Both are admin only.
+@router.post("/models/proposals/{proposal_id}/accept", dependencies=[Depends(require_admin)])
 async def accept_proposal_endpoint(
     proposal_id: Int64Path, db: AsyncSession = Depends(get_db),  # model_role_proposals.id is int8 (§17.1131)
 ) -> dict:
@@ -45,7 +49,7 @@ async def accept_proposal_endpoint(
     return result
 
 
-@router.post("/models/proposals/{proposal_id}/dismiss")
+@router.post("/models/proposals/{proposal_id}/dismiss", dependencies=[Depends(require_admin)])
 async def dismiss_proposal_endpoint(
     proposal_id: Int64Path, db: AsyncSession = Depends(get_db),  # model_role_proposals.id is int8 (§17.1131)
 ) -> dict:

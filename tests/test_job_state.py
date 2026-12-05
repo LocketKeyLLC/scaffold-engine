@@ -197,7 +197,7 @@ RAW_STATUS_WRITE = re.compile(
 )
 # 2026-09-18 §17.1107: 37 sites → 28 after S-2..S-5. This number only goes DOWN.
 # A new raw `UPDATE jobs … SET status` belongs in job_state.transition().
-RAW_STATUS_WRITE_CEILING = 25   # §17.2071: retry + node-edit reopen moved to transition() (retract_deliverable)
+RAW_STATUS_WRITE_CEILING = 24   # §17.2136: execute_all_nodes' start guard moved to transition()
 
 
 def _raw_sites() -> dict[str, int]:

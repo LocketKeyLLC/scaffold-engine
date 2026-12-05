@@ -76,7 +76,7 @@ log = logging.getLogger("local-runner")
 # with the copy it ships (the tool description carries it) and, when the
 # helper on the target is older, walks the operator through a one-paste
 # refresh instead of feeding itself refusals it cannot act on.
-HELPER_VERSION = "25"
+HELPER_VERSION = "26"
 
 # The same verb table as the engine's assist_state_check._MUTATION_RE, applied
 # to the head of every simple command.
@@ -160,7 +160,7 @@ def read_form(argv) -> bool:
         return any(a in rule["flags"] for a in args)
     if "subs" in rule:
         first = next((a for a in args if not a.startswith("-")), None)
-        return first in rule["subs"]
+        return first in rule["subs"] and _verbs_read(argv[0].rsplit("/", 1)[-1], args)   # §17.2110 — `npm version patch`
     if "flag_prefix" in rule:
         opts = [a for a in args if a.startswith("-")]
         return bool(opts) and all(a.startswith(rule["flag_prefix"]) for a in opts)
@@ -335,26 +335,31 @@ _READ_ONLY_HEADS = frozenset({
     "curl",
 })
 
+# ── shared read judge ── everything from here to "end shared read judge" is BYTE-EQUAL in
+# app/modules/assist_state_check.py and scripts/local_runner_mcp.py; tests/test_local_runner.py compares the text.
+#
 # Mixed programs: the first NON-FLAG argument must name a read subcommand.
 # `_MUTATION_RE`'s write-subcommand patterns still run first, so these two
 # tables disagree only in the direction they fail — which is the point.
+# §17.2110 — and the words AFTER it are judged too (`_READ_VERBS`): `git branch evil`, `ip link set vmbr0 down`,
+# `docker image prune -af`, `qm guest cmd 106 shutdown` all named a read subcommand and passed both gates.
 _READ_SUBCOMMANDS = {
     "systemctl": {"status", "show", "cat", "is-active", "is-enabled", "is-failed",
                   "is-system-running", "list-units", "list-unit-files",
                   "list-timers", "list-sockets", "list-dependencies", "list-jobs",
                   "get-default", "show-environment"},
-    "journalctl": set(),        # flag-only: no subcommand vocabulary to gate on
-    "firewall-cmd": set(),      # ditto; its write flags are denied above
+    "journalctl": set(),        # flag-only: no subcommand vocabulary; its write flags are denied below
+    "firewall-cmd": set(),      # flag-only: its options must be read options (_READ_HEAD_FLAG_ALLOW)
     "pct":   {"config", "status", "list", "df", "listsnapshot", "pending",
               "cpusets", "exec", "enter"},
     "qm":    {"config", "status", "list", "listsnapshot", "pending", "showcmd",
               "cloudinit", "agent", "guest", "monitor", "terminal"},
     "pvesh": {"get", "ls", "usage"},
     "pvesm": {"status", "list", "path", "scan", "apiinfo"},
-    "pveum": {"user", "group", "role", "acl", "pool", "realm", "token"},
-    "pvecm": {"status", "nodes", "keygen", "apiver"},
+    "pveum": {"user", "group", "role", "acl", "pool", "realm"},
+    "pvecm": {"status", "nodes", "apiver"},
     "pvenode": {"config", "cert", "task"},
-    "pveam": {"available", "list", "update"},
+    "pveam": {"available", "list"},
     "pve-firewall": {"status", "compile", "localnet", "simulate"},
     "zfs":   {"list", "get", "holds", "version"},
     "zpool": {"list", "status", "get", "history", "iostat", "version"},
@@ -393,6 +398,64 @@ _READ_SUBCOMMANDS = {
             "prettylist", "env", "report"},
 }
 
+# §17.2110 — what may follow a read subcommand. A spec is one of: None — anything (the words are operands);
+# an int N — at most N more words; a frozenset — the next word, if any, must be one of these (operands after it);
+# a dict — the next word, if any, must be a key, and its value judges the rest; ("*", spec) — one operand
+# (a VM id), then spec. Words are the non-flag arguments. A subcommand with no entry takes operands only.
+_SHOW_VERBS = frozenset({"show", "sho", "sh", "s", "list", "lis", "li", "lst", "ls", "l", "help"})
+_QGA_READS = frozenset({"get-fsinfo", "get-host-name", "get-memory-block-info", "get-memory-blocks", "get-osinfo",
+                        "get-time", "get-timezone", "get-users", "get-vcpus", "info", "network-get-interfaces", "ping",
+                        "fsfreeze-status"})
+_READ_VERBS = {
+    "ip": {**{o: _SHOW_VERBS | {"get"} for o in ("addr", "address", "a", "link", "l", "route", "r", "neigh", "n",
+                                                  "rule", "maddr", "mroute", "tunnel")},
+           "netns": frozenset({"list", "ls", "identify", "pids", "list-id"}), "monitor": None},
+    "bridge": {**{o: _SHOW_VERBS for o in ("link", "fdb", "vlan", "mdb")}, "monitor": None},
+    "docker": {"image": frozenset({"ls", "list", "inspect", "history"}),
+               "context": frozenset({"ls", "list", "inspect", "show"})},
+    "git": {"remote": frozenset({"show", "get-url"})},    # config/branch/tag/reflog: _git_reads
+    "nmcli": {"general": {"status": 0, "permissions": 0, "hostname": 0, "logging": 0},
+              "networking": {"connectivity": None}, "radio": {"all": 0, "wifi": 0, "wwan": 0},
+              **{c: frozenset({"show", "s"}) for c in ("connection", "con")},
+              **{d: {"status": None, "show": None, "s": None, "wifi": frozenset({"list"}),
+                     "lldp": frozenset({"list"})} for d in ("device", "dev")}},
+    "resolvectl": {"dns": 1, "domain": 1},
+    "npm": {"version": 0, "config": frozenset({"get", "list", "ls"})},
+    "pip": {"config": frozenset({"get", "list", "debug"})},
+    "pip3": {"config": frozenset({"get", "list", "debug"})},
+    "qm": {"guest": {"cmd": ("*", _QGA_READS), "exec-status": None}, "agent": ("*", _QGA_READS),
+           "cloudinit": frozenset({"dump", "pending"})},
+    "pveum": {"user": {"list": None, "permissions": None, "token": frozenset({"list", "permissions"}),
+                       "tfa": frozenset({"list"})},
+              **{o: frozenset({"list"}) for o in ("group", "role", "acl", "pool", "realm")}},
+    "pvenode": {"cert": frozenset({"info"}), "config": frozenset({"get"}), "task": frozenset({"list", "log", "status"})},
+    "tailscale": {"dns": frozenset({"status", "query"})},
+    "ufw": {"app": frozenset({"list", "info"})},
+}
+
+# §17.2110 — git's listers create what they are given a name for (`git branch evil`, `git tag v9`).
+_GIT_LISTERS = {
+    "branch": {"write": "dDmMcCuft", "list": "l",
+               "write_long": ("--delete", "--move", "--copy", "--set-upstream", "--unset-upstream",
+                              "--edit-description", "--force", "--track", "--no-track", "--create-reflog"),
+               "list_long": ("--list", "--show-current"),
+               "values": ("--contains", "--no-contains", "--merged", "--no-merged", "--points-at", "--sort",
+                          "--format", "--color", "--column", "--abbrev")},
+    "tag": {"write": "dasufmFe", "list": "ln",
+            "write_long": ("--delete", "--annotate", "--sign", "--local-user", "--force", "--message", "--file",
+                           "--edit", "--create-reflog", "--cleanup"),
+            "list_long": ("--list",),
+            "values": ("--contains", "--no-contains", "--merged", "--no-merged", "--points-at", "--sort",
+                       "--format", "--color", "--column")},
+}
+_GIT_CONFIG = {"read": ("--get", "--get-all", "--get-regexp", "--get-urlmatch", "--get-color", "--get-colorbool",
+                        "--list", "-l"),
+               "write": ("--unset", "--unset-all", "--add", "--replace-all", "--rename-section", "--remove-section",
+                         "--edit", "-e"),
+               "values": ("--file", "-f", "--blob", "--type", "--default", "--comment"),
+               "read_verbs": ("get", "list"),
+               "write_verbs": ("set", "unset", "rename-section", "remove-section", "edit")}
+
 # A few allowlisted readers carry ONE write flag. The same shape as the
 # _READ_FORMS deny sets, applied from the read side.
 # find's write ACTIONS — the C1 leak (`find /tmp -delete`,
@@ -400,25 +463,490 @@ _READ_SUBCOMMANDS = {
 # /-okdir/-fprint/-fprintf/-fls all run or write.
 _FIND_WRITE_PREFIXES = ("-delete", "-exec", "-ok", "-fprint", "-fls")
 
+# §17.2111 — matched getopt-style (`_options`): inside a short-flag bundle (`nc -lp`), with an attached value
+# (`curl -o/tmp/x`) and in a `--long=value` form (`nmap --script=vuln`). Exact tokens let all of those through.
 _READ_HEAD_DENY_FLAGS = {
-    "dmesg": {"-C", "--clear", "-c", "--read-clear"},   # clears the kernel ring buffer
+    "dmesg": {"-C", "--clear", "-c", "--read-clear", "-D", "--console-off", "-E", "--console-on", "-n",
+              "--console-level"},                       # clears the ring buffer / sets the console
     "ss":    {"-K", "--kill"},                          # kills sockets
-    "nc":    {"-l", "-L", "-k", "-e", "-c", "--exec", "--sh-exec", "--lua-exec"},
-    "ncat":  {"-l", "-L", "-k", "-e", "-c", "--exec", "--sh-exec", "--lua-exec"},
-    "netcat": {"-l", "-L", "-k", "-e", "-c", "--exec", "--sh-exec"},
-    "yq":    {"-i", "--inplace", "--in-place"},         # edits in place
+    "nc":    {"-l", "-L", "-k", "-e", "-c", "--exec", "--sh-exec", "--lua-exec", "--listen"},
+    "ncat":  {"-l", "-L", "-k", "-e", "-c", "--exec", "--sh-exec", "--lua-exec", "--listen"},
+    "netcat": {"-l", "-L", "-k", "-e", "-c", "--exec", "--sh-exec", "--listen"},
+    "yq":    {"-i", "--inplace", "--in-place", "-s", "--split-exp"},   # edits in place / writes files
     "jq":    {"-i", "--in-place"},
     # §17.1288l — nmap's ping sweep is a read; a report to disk or an NSE script is not
-    "nmap":  {"-oN", "-oX", "-oG", "-oA", "-oS", "--script", "-sC", "-A"},
-    "tcpdump": {"-w", "-C", "-G", "-z", "-W", "-F"},   # §17.1290d — a capture to disk or a filter file is not a read
+    "nmap":  {"-o", "--script", "-sC", "-A", "--resume"},
+    "tcpdump": {"-w", "-C", "-G", "-z", "-W", "-F", "--write-file"},   # §17.1290d — a capture to disk is not a read
+    "journalctl": {"--vacuum-time", "--vacuum-size", "--vacuum-files", "--rotate", "--flush", "--sync",
+                   "--relinquish-var", "--smart-relinquish-var", "--setup-keys", "--update-catalog"},
+    "caddy": {"--overwrite", "-w"},                     # `caddy fmt --overwrite` rewrites the Caddyfile
+    "sort":  {"-o", "--output", "--compress-program"},
+    "tree":  {"-o"},
+    "date":  {"-s", "--set"},
+    "hostname": {"-F", "--file", "-b", "--boot"},
+    "smartctl": {"-s", "--smart", "-o", "--offlineauto", "-S", "--saveauto", "-t", "--test", "-X", "--abort",
+                 "--set"},
+}
+# tools whose single-dash words are NOT getopt bundles (`nmap -sn` is not `-s -n`): matched by prefix instead
+_NO_BUNDLE = frozenset({"nmap"})
+# getopt value-takers: (short letters whose value is the rest of the word or the next word, long options that take
+# the next word). A letter after a value-taker is its value, not a flag (`tcpdump -iwlan0`, `curl -w '%{…}'`).
+_GETOPT = {
+    "curl": ("ABbcCdDeEFHKmoPQrtTuUwxXyYz",
+             ("--output", "--request", "--dump-header", "--trace", "--trace-ascii", "--stderr", "--header", "--user",
+              "--user-agent", "--max-time", "--connect-timeout", "--write-out", "--data", "--data-raw",
+              "--data-binary", "--data-urlencode", "--data-ascii", "--form", "--json", "--upload-file", "--config",
+              "--cookie", "--cookie-jar", "--resolve", "--cacert", "--cert", "--key", "--proxy", "--retry", "--url",
+              "--interface", "--unix-socket", "--range", "--output-dir", "--referer")),
+    "tcpdump": ("BcCEFGiMrsTVwWyzZjQ", ()),
+    "nc": ("IiMmOPpsTVWwXxqgGec", ()),
+    "ncat": ("IiMmOPpsTVWwXxqgGec", ()),
+    "netcat": ("IiMmOPpsTVWwXxqgGec", ()),
+    "ss": ("fAFN", ()),
+    "dmesg": ("fFlns", ()),
+    "yq": ("oIps", ()),
+    "jq": ("fL", ()),
+    "sort": ("kotST", ("--key", "--output", "--field-separator", "--temporary-directory", "--buffer-size",
+                       "--parallel", "--files0-from", "--random-source", "--batch-size", "--compress-program",
+                       "--sort")),
+    "uniq": ("fsw", ("--skip-fields", "--skip-chars", "--check-chars")),
+    "date": ("dfr", ("--date", "--file", "--reference")),
+    "tree": ("LPIHTo", ()),
+    "smartctl": ("dTbrnsoStlvFPBgfq", ()),
+    "hostname": ("F", ()),
+}
+# §17.2111 — readers whose OPERANDS can write: `uniq IN OUT` writes OUT, `hostname NAME` sets it, `iwconfig wlan0
+# essid x` sets it, `date MMDDhhmm` sets the clock ("+" — only `+FORMAT` operands).
+_READ_HEAD_OPERANDS = {"uniq": 1, "hostname": 0, "iwconfig": 1, "date": "+"}
+# §17.2111 — tools whose every option must be a READ option (a trailing "-" is a prefix): `ethtool -s eth0 speed 10`
+# changes the link and `firewall-cmd --panic-on` drops all traffic; a deny list would miss the next one.
+_READ_HEAD_FLAG_ALLOW = {
+    "ethtool": frozenset({"-i", "--driver", "-k", "--show-features", "--show-offload", "-S", "--statistics", "-a",
+                          "--show-pause", "-c", "--show-coalesce", "-g", "--show-ring", "-l", "--show-channels", "-m",
+                          "--dump-module-eeprom", "--module-info", "-e", "--eeprom-dump", "-P", "--show-permaddr",
+                          "-T", "--show-time-stamping", "-x", "--show-rxfh-indir", "--show-rxfh", "-d",
+                          "--register-dump", "--show-eee", "--show-priv-flags", "--show-fec", "-n", "-u",
+                          "--show-nfc", "--show-ntuple", "--json", "-I", "--include-statistics", "-h", "--help",
+                          "--version", "--show-"}),
+    "iwconfig": frozenset({"--help", "--version"}),
+    "firewall-cmd": frozenset({"--list-", "--get-", "--query-", "--info-", "--state", "--version", "--zone",
+                               "--permanent", "--policy", "-h", "--help", "-q", "--quiet"}),
 }
 
 # awk reads in every idiom the corpus uses (`… | awk 'NR==2{print $1}'`) and
 # WRITES the moment its program calls out: `awk 'BEGIN{system("rm -rf /x")}'`
-# was a measured leak. Judge the program text, not the head. Same for sed's
-# in-place and `w` forms.
-_AWK_WRITE_RE = re.compile(r"\bsystem\s*\(|\bclose\s*\(|>\s*[\"']|\|\s*[\"']|\bENVIRON\b")
-_SED_WRITE_RE = re.compile(r"--in-place|(?<![\w-])-i(?![\w-])|(?:^|;)\s*w\s|\bw\s+/")
+# was a measured leak. Judge the program text, not the head.
+# §17.2109 — and judge it as awk, not as a regex over the raw text: `print > FILENAME` (an unquoted target) and
+# `"cmd" | getline` slipped the old `>\s*["']` / `\|\s*["']`, while `$3 > 100` is a comparison, not a write.
+_AWK_CALLS_RE = re.compile(r"\bsystem\s*\(|\bclose\s*\(|\bENVIRON\b|@load\b|@include\b|(?<!\|)\|(?!\|)")
+_AWK_PRINT_REDIRECT_RE = re.compile(r"\bprintf?\b[^;{}\n]*>")
+_AWK_WRITE_OPTS = "fEilopdDW"          # program file, extension load, pretty-print / profile / dump to a file
+_AWK_WRITE_LONG = ("--file", "--exec", "--include", "--load", "--pretty-print", "--profile", "--dump-variables",
+                   "--debug")
+# the runner splits with shlex, so `2>&1` / `2>/dev/null` / `2> /dev/null` reach head_reads as words; they are
+# shell plumbing (the redirect itself is judged before), never an operand or a verb
+_REDIRECT_WORD_RE = re.compile(r"^(?:\d+|&)?(?:>>?|<)(?:&?[\d-]+|/dev/null)?$")
+# sed's one-letter commands that only read or edit the pattern space
+_SED_SIMPLE = frozenset("=dDgGhHlLnNpPxzFqQ")
+
+
+def _without_redirects(args: list) -> list:
+    out, skip = [], False
+    for a in args:
+        if skip:
+            skip = False
+        elif _REDIRECT_WORD_RE.match(a):
+            skip = a.endswith((">", "<"))      # `2> /dev/null`: the target is the next word
+        else:
+            out.append(a)
+    return out
+
+
+def _options(name: str, args: list) -> tuple[list, list]:
+    """§17.2111 — getopt-style: ``([(option, value), …], operands)``. ``-lp`` is ``-l`` and ``-p``; ``--x=1`` is
+    ``--x`` with ``1``; a short letter in ``_GETOPT[name]`` takes the rest of its word (or the next word) as value."""
+    short_vals, long_vals = _GETOPT.get(name, ("", ()))
+    opts, operands = [], []
+    i = 0
+    while i < len(args):
+        a = args[i]
+        i += 1
+        if a == "--":
+            operands.extend(args[i:])
+            break
+        if a.startswith("--"):
+            n, eq, v = a.partition("=")
+            if not eq and n in long_vals and i < len(args):
+                v = args[i]
+                i += 1
+            opts.append((n, v if (eq or n in long_vals) else None))
+        elif a.startswith("-") and len(a) > 1:
+            for j, ch in enumerate(a[1:], 2):
+                if ch in short_vals:
+                    v = a[j:]
+                    if not v and i < len(args):
+                        v = args[i]
+                        i += 1
+                    opts.append(("-" + ch, v))
+                    break
+                opts.append(("-" + ch, None))
+        else:
+            operands.append(a)
+    return opts, operands
+
+
+def _flag_denied(name: str, args: list) -> bool:
+    """§17.2111 — a deny flag anywhere: in a bundle, with an attached value, in a ``--long=value`` form, or as a
+    longer ``--long-…`` of the same family (``--data`` denies ``--data-binary``)."""
+    deny = _READ_HEAD_DENY_FLAGS.get(name)
+    if not deny:
+        return False
+    if name in _NO_BUNDLE:
+        for a in args:
+            if a == "--":
+                break
+            n = a.split("=", 1)[0]
+            for d in deny:
+                if d.startswith("--"):
+                    if n.startswith(d):
+                        return True
+                elif a.startswith(d) or (len(d) == 3 and a[:2] == d[:2] and d[2] in a[2:]):
+                    return True
+        return False
+    for o, _v in _options(name, args)[0]:
+        if o in deny:
+            return True
+        if o.startswith("--") and any(d.startswith("--") and (o.startswith(d) or (len(o) > 4 and d.startswith(o)))
+                                      for d in deny):
+            return True
+    return False
+
+
+def _flags_allowed(name: str, args: list) -> bool:
+    allow = _READ_HEAD_FLAG_ALLOW.get(name)
+    if allow is None:
+        return True
+    for a in args:
+        if a == "--":
+            break
+        if a.startswith("-") and len(a) > 1:
+            n = a.split("=", 1)[0]
+            if n not in allow and not any(p.endswith("-") and n.startswith(p) for p in allow):
+                return False
+    return True
+
+
+def _operands_read(name: str, args: list) -> bool:
+    rule = _READ_HEAD_OPERANDS.get(name)
+    if rule is None:
+        return True
+    operands = _options(name, args)[1]
+    if rule == "+":
+        return all(o.startswith("+") for o in operands)
+    return len(operands) <= rule
+
+
+def _curl_reads(args: list) -> bool:
+    """§17.2111 — curl reads unless it sends a body or a method, reads a config, or writes a file. Judged per option,
+    so `-sXPOST`, `-o/tmp/x`, `--data-binary`, `--json`, `-F`, `-K`, `-c jar` are what they are."""
+    for o, v in _options("curl", args)[0]:
+        if o in ("-o", "--output", "-D", "--dump-header", "--trace", "--trace-ascii", "--stderr"):
+            if v not in ("/dev/null", "-"):
+                return False
+        elif o in ("-d", "-F", "-T", "-K", "-O", "-c", "-X") or o.startswith(
+                ("--data", "--form", "--json", "--upload-file", "--config", "--remote-name", "--cookie-jar",
+                 "--request", "--output-dir", "--create-dirs", "--libcurl", "--etag-save", "--hsts", "--alt-svc",
+                 "--ftp-create-dirs")):
+            return False
+    return True
+
+
+def _sed_regex_end(s: str, i: int, delim: str) -> int:
+    """Index just past the ``delim`` that closes the part starting at ``i``; -1 when it never closes."""
+    while i < len(s):
+        if s[i] == "\\":
+            i += 2
+            continue
+        if s[i] == delim:
+            return i + 1
+        if s[i] == "\n":
+            return -1
+        i += 1
+    return -1
+
+
+def _sed_address(s: str, i: int) -> int:
+    """Index past one sed address at ``i`` (``i`` itself when there is none; -1 when it never closes)."""
+    if i < len(s) and s[i] == "$":
+        return i + 1
+    if i < len(s) and s[i].isdigit():
+        while i < len(s) and (s[i].isdigit() or s[i] == "~"):
+            i += 1
+        return i
+    if i < len(s) and s[i] in "/\\":
+        j = _sed_regex_end(s, i + 1, "/") if s[i] == "/" else (
+            _sed_regex_end(s, i + 2, s[i + 1]) if i + 1 < len(s) else -1)
+        while 0 <= j < len(s) and s[j] in "IM":
+            j += 1
+        return j
+    return i
+
+
+def sed_program_writes(prog: str) -> bool:
+    """§17.2109 — True when a sed program can write or run anything: the ``e`` command, ``w``/``W`` to a file, an
+    ``s///`` whose flags hold ``e`` or ``w``, or a command this reader does not know (fail closed)."""
+    s, i, n = prog or "", 0, len(prog or "")
+    while i < n:
+        while i < n and s[i] in " \t\n;":
+            i += 1
+        if i >= n:
+            break
+        j = _sed_address(s, i)
+        if j < 0:
+            return True
+        if j != i:
+            i = j
+            while i < n and s[i] in " \t":
+                i += 1
+            if i < n and s[i] == ",":
+                i += 1
+                while i < n and s[i] in " \t":
+                    i += 1
+                if i < n and s[i] in "+~":
+                    i += 1
+                    while i < n and s[i].isdigit():
+                        i += 1
+                else:
+                    j = _sed_address(s, i)
+                    if j <= i:
+                        return True
+                    i = j
+        while i < n and s[i] in "! \t":
+            i += 1
+        if i >= n:
+            return True
+        c = s[i]
+        i += 1
+        if c in "{}":
+            continue
+        if c in "ewW":
+            return True
+        if c in "#aicrR":            # a comment, text, or a file to READ: runs to the end of the line
+            while i < n and s[i] != "\n":
+                i += 2 if s[i] == "\\" else 1
+            continue
+        if c in ":btTv":             # a label or a version
+            while i < n and s[i] not in ";\n}":
+                i += 1
+            continue
+        if c in "sy":
+            if i >= n or s[i] in "\n\\":
+                return True
+            j = _sed_regex_end(s, i + 1, s[i])
+            j = _sed_regex_end(s, j, s[i]) if j >= 0 else -1
+            if j < 0:
+                return True
+            i = j
+            while c == "s" and i < n and s[i].isalnum():
+                if s[i] in "ew":
+                    return True
+                i += 1
+            continue
+        if c in _SED_SIMPLE:
+            while i < n and s[i].isdigit():   # q5 / l 40
+                i += 1
+            continue
+        return True
+    return False
+
+
+def _sed_writes(args: list) -> bool:
+    """§17.2109 — `sed -ni`, `sed -Ei`, `--in-place=.bak` (an `i` anywhere in a short-flag group, before a value
+    letter), a program from a file (unseen), or a program that writes."""
+    scripts, operands = [], []
+    i = 0
+    while i < len(args):
+        a = args[i]
+        i += 1
+        if a == "--":
+            operands.extend(args[i:])
+            break
+        if a.startswith("--"):
+            n, eq, v = a.partition("=")
+            if len(n) > 2 and ("--in-place".startswith(n) or "--file".startswith(n) or n == "--in-place"):
+                return True
+            if len(n) > 2 and "--expression".startswith(n):
+                if not eq and i < len(args):
+                    v = args[i]
+                    i += 1
+                scripts.append(v)
+        elif a.startswith("-") and len(a) > 1:
+            for j, ch in enumerate(a[1:], 2):
+                if ch in "ifI":           # in place (GNU -i, BSD -I) or a program from a file (unseen)
+                    return True
+                if ch in "el":
+                    v = a[j:]
+                    if not v and i < len(args):
+                        v = args[i]
+                        i += 1
+                    if ch == "e":
+                        scripts.append(v)
+                    break
+        else:
+            operands.append(a)
+    if not scripts:
+        scripts = operands[:1]
+    return any(sed_program_writes(p) for p in scripts)
+
+
+def awk_program_writes(prog: str) -> bool:
+    """§17.2109 — True when an awk program writes or runs anything: `system()`, a pipe (`print | "sh"`,
+    `"cmd" | getline`), a print/printf redirect (`print > FILENAME`), `@load`. String and regex literals are blanked
+    first, so `printf "%s|%s"` and `/a|b/` are data, and `$3 > 100` outside a print is a comparison."""
+    s, out, i, prev = prog or "", [], 0, ""
+    while i < len(s):
+        c = s[i]
+        if c == '"':
+            j = i + 1
+            while j < len(s) and s[j] != '"':
+                j += 2 if s[j] == "\\" else 1
+            out.append('""')
+            i, prev = j + 1, '"'
+            continue
+        if c == "#":
+            while i < len(s) and s[i] != "\n":
+                i += 1
+            continue
+        if c == "/" and not (prev and (prev.isalnum() or prev in "_)]$\".")):
+            j = i + 1
+            while j < len(s) and s[j] != "/":
+                if s[j] == "\\":
+                    j += 2
+                    continue
+                if s[j] == "[":
+                    j += 2 if s[j + 1:j + 2] in ("]", "^") else 1
+                    while j < len(s) and s[j] != "]":
+                        j += 1
+                j += 1
+            out.append("//")
+            i, prev = j + 1, ")"
+            continue
+        out.append(c)
+        if not c.isspace():
+            prev = c
+        i += 1
+    text_ = "".join(out)
+    return bool(_AWK_CALLS_RE.search(text_) or _AWK_PRINT_REDIRECT_RE.search(text_))
+
+
+def _awk_writes(args: list) -> bool:
+    progs, operands = [], []
+    i = 0
+    while i < len(args):
+        a = args[i]
+        i += 1
+        if a == "--":
+            operands.extend(args[i:])
+            break
+        if a.startswith("--"):
+            n, eq, v = a.partition("=")
+            if any(w.startswith(n) and len(n) > 3 or n.startswith(w) for w in _AWK_WRITE_LONG):
+                return True
+            if len(n) > 3 and "--source".startswith(n):
+                if not eq and i < len(args):
+                    v = args[i]
+                    i += 1
+                progs.append(v)
+        elif a.startswith("-") and len(a) > 1:
+            for j, ch in enumerate(a[1:], 2):
+                if ch in _AWK_WRITE_OPTS:
+                    return True
+                if ch in "Fve":
+                    v = a[j:]
+                    if not v and i < len(args):
+                        v = args[i]
+                        i += 1
+                    if ch == "e":
+                        progs.append(v)
+                    break
+        else:
+            operands.append(a)
+    if not progs:
+        progs = operands[:1]
+    return any(awk_program_writes(p) for p in progs)
+
+
+def _git_reads(sub: str, args: list) -> bool:
+    """§17.2110 — `git config`, `git branch`, `git tag` and `git reflog` read only in their listing forms."""
+    rest = args[args.index(sub) + 1:] if sub in args else []
+    if sub == "reflog":
+        words = [a for a in rest if not a.startswith("-")]
+        return not (words and words[0] in ("expire", "delete", "drop"))
+    if sub == "config":
+        named, reading, skip = [], False, False
+        for a in rest:
+            if skip:
+                skip = False
+                continue
+            if a.startswith("-") and len(a) > 1:
+                n, eq, _v = a.partition("=")
+                if n in _GIT_CONFIG["write"]:
+                    return False
+                reading = reading or n in _GIT_CONFIG["read"]
+                skip = n in _GIT_CONFIG["values"] and not eq
+                continue
+            named.append(a)
+        if named and named[0] in _GIT_CONFIG["write_verbs"]:
+            return False
+        return reading or (bool(named) and named[0] in _GIT_CONFIG["read_verbs"]) or len(named) <= 1
+    rule = _GIT_LISTERS.get(sub)
+    if rule is None:
+        return True
+    named, listing, skip = 0, False, False
+    for a in rest:
+        if skip:
+            skip = False
+            continue
+        if a == "--":
+            break
+        if a.startswith("--"):
+            n, eq, _v = a.partition("=")
+            if n.startswith(rule["write_long"]):
+                return False
+            listing = listing or n in rule["list_long"]
+            skip = n in rule["values"] and not eq
+        elif a.startswith("-") and len(a) > 1:
+            if any(ch in rule["write"] for ch in a[1:]):
+                return False
+            listing = listing or any(ch in rule["list"] for ch in a[1:])
+        else:
+            named += 1
+    return named == 0 or listing
+
+
+def _verbs_read(name: str, args: list) -> bool:
+    """§17.2110 — the words after a read subcommand, judged against `_READ_VERBS` (and `_git_reads`)."""
+    words = [a for a in args if not a.startswith("-")]
+    if not words:
+        return True
+    if name == "git" and words[0] in ("config", "branch", "tag", "reflog"):
+        return _git_reads(words[0], args)
+    spec, rest = _READ_VERBS.get(name, {}).get(words[0]), words[1:]
+    while True:
+        if spec is None:
+            return True
+        if isinstance(spec, int):
+            return len(rest) <= spec
+        if isinstance(spec, tuple):
+            spec, rest = spec[1], rest[1:]
+            continue
+        if not rest:
+            return True
+        if isinstance(spec, frozenset):
+            return rest[0] in spec
+        if rest[0] not in spec:
+            return False
+        spec, rest = spec[rest[0]], rest[1:]
 
 
 def head_reads(argv: list) -> bool:
@@ -426,32 +954,39 @@ def head_reads(argv: list) -> bool:
 
     The complement of `_READ_FORMS` (which admits read SHAPES of write-headed
     tools): this admits read HEADS, and refuses everything it does not know.
+    §17.2109–2111 — and judges what the head is TOLD to do: the sed/awk program, the words after a read
+    subcommand, deny flags getopt-style, operands that write, curl's options.
     """
     if not argv:
         return False
     name = argv[0].rsplit("/", 1)[-1]
+    args = _without_redirects(argv[1:])
     if name == "command":
-        return any(a in ("-v", "-V") for a in argv[1:])   # a lookup, not an invocation
+        return any(a in ("-v", "-V") for a in args)   # a lookup, not an invocation
     if name in _SHELL_HEADERS or name in _SHELL_CLOSERS:
         return True                   # shell syntax, not a command: nothing runs
     if name in _SHELL_PREFIXES:
-        return head_reads(argv[1:])   # judge the command the keyword introduces
+        return head_reads(args)       # judge the command the keyword introduces
+    if _flag_denied(name, args):      # §17.2111
+        return False
     if name == "find":
-        return not any(a.startswith(_FIND_WRITE_PREFIXES) for a in argv[1:])
+        return not any(a.startswith(_FIND_WRITE_PREFIXES) for a in args)
     if name in ("awk", "gawk", "mawk", "nawk"):
-        return not any(_AWK_WRITE_RE.search(a) for a in argv[1:])
+        return not _awk_writes(args)
     if name == "sed":
-        return not any(_SED_WRITE_RE.search(a) for a in argv[1:])
+        return not _sed_writes(args)
+    if name == "curl":
+        return _curl_reads(args)
     if name in _READ_ONLY_HEADS:
-        deny = _READ_HEAD_DENY_FLAGS.get(name)
-        return not (deny and any(a in deny for a in argv[1:]))
+        return _operands_read(name, args) and _flags_allowed(name, args)
     subs = _READ_SUBCOMMANDS.get(name)
     if subs is None:
         return False
-    if not subs:                      # flag-only tool; its writes are denied above
-        return True
-    sub = next((a for a in argv[1:] if not a.startswith("-")), "")
-    return sub in subs
+    if not subs:                      # flag-only tool; its options are judged above and here
+        return _flags_allowed(name, args)
+    sub = next((a for a in args if not a.startswith("-")), "")
+    return sub in subs and _verbs_read(name, args)
+# ── end shared read judge ──
 
 
 def _requote(parts: list) -> str:
@@ -579,6 +1114,9 @@ def container_exec_remainder(argv: list) -> str | None:
     or None when argv is not such a shape. §17.1152 — the wrapper is a read
     on the host; what matters is what runs inside."""
     head = argv[0].rsplit("/", 1)[-1] if argv else ""
+    if head == "ip" and argv[1:3] == ["netns", "exec"]:
+        # §17.2110 — `ip netns exec <ns> <cmd…>` runs <cmd…>: judged on that, like `pct exec`
+        return _requote(argv[4:]) or None
     if head not in _CONTAINER_EXEC:
         return None
     subs = _CONTAINER_EXEC[head]
@@ -687,9 +1225,9 @@ def read_only(cmd: str, _depth: int = 0) -> tuple[bool, str]:
         if rule is None and head in _SUB_MUT:
             return False, f"{head} is not read-only here"
         if head in ("curl", "wget"):
-            # a download to DISK or a method override writes; `-o /dev/null` is the read-only shape
-            outs = [argv[i + 1] for i, a in enumerate(argv) if a in ("-o", "-O", "--output") and i + 1 < len(argv)]
-            if any(o != "/dev/null" for o in outs) or any(a in ("-X", "--request", "-d", "--data", "--data-raw", "-T", "--upload-file") for a in argv[1:]):
+            # a download to DISK, a body or a method override writes; `-o /dev/null` is the read-only shape.
+            # §17.2111 — judged by the shared `head_reads` (getopt-style), so `-sXPOST`, `-o/tmp/x`, `--json` are seen
+            if not head_reads(argv):
                 return False, f"{head} writes"
             continue
         if rule and any(a in rule for a in argv[1:4]):

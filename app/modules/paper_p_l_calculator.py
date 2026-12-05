@@ -42,31 +42,45 @@ class PnlRecord:
 
 @dataclass
 class _Position:
-    """Internal mutable position tracker."""
+    """Internal mutable position tracker.
+
+    §17.2168 -- lots are SIGNED (long > 0, short < 0). A sell with no long lot
+    used to reduce ``quantity`` below zero while booking nothing, and a later
+    buy opened a long lot instead of covering: a short sold at 100 and covered
+    at 50 on 100 shares booked 1000 (from an unrelated close) instead of 5000,
+    and an open short was valued at 0. A fill now closes opposite-signed lots
+    FIFO first (P&L = closed shares x (exit - entry) x the lot's sign), and
+    what is left opens a lot on its own side.
+    """
 
     ticker: str
     quantity: Decimal = field(default_factory=lambda: ZERO)
     realized_pnl: Decimal = field(default_factory=lambda: ZERO)
-    lots: list[tuple[Decimal, Decimal]] = field(default_factory=list)  # (qty, price)
+    lots: list[tuple[Decimal, Decimal]] = field(default_factory=list)  # (signed qty, price)
 
-    def add_lot(self, qty: Decimal, price: Decimal) -> None:
-        self.quantity += qty
-        self.lots.append((qty, price))
-
-    def close_lot(self, qty: Decimal, price: Decimal) -> None:
-        """FIFO close of `qty` shares at `price`, updating realized P&L."""
-        remaining = qty
-        while remaining > ZERO and self.lots:
+    def _apply(self, signed_qty: Decimal, price: Decimal) -> None:
+        remaining = signed_qty
+        while remaining != ZERO and self.lots and (self.lots[0][0] > ZERO) != (remaining > ZERO):
             lot_qty, lot_price = self.lots[0]
-            if lot_qty <= remaining:
-                self.realized_pnl += lot_qty * (price - lot_price)
-                remaining -= lot_qty
+            closed = min(abs(lot_qty), abs(remaining))
+            sign = Decimal(1) if lot_qty > ZERO else Decimal(-1)
+            self.realized_pnl += closed * (price - lot_price) * sign
+            if closed == abs(lot_qty):
                 self.lots.pop(0)
             else:
-                self.realized_pnl += remaining * (price - lot_price)
-                self.lots[0] = (lot_qty - remaining, lot_price)
-                remaining = ZERO
-        self.quantity -= qty
+                self.lots[0] = (lot_qty - closed * sign, lot_price)
+            remaining += closed * sign
+        if remaining != ZERO:
+            self.lots.append((remaining, price))
+        self.quantity += signed_qty
+
+    def add_lot(self, qty: Decimal, price: Decimal) -> None:
+        """A buy of ``qty`` shares at ``price`` (covers a short first)."""
+        self._apply(qty, price)
+
+    def close_lot(self, qty: Decimal, price: Decimal) -> None:
+        """A sell of ``qty`` shares at ``price``: FIFO close of long lots, any rest opens a short."""
+        self._apply(-qty, price)
 
 
 async def _fetch_fills(db: object) -> list[dict[str, Any]]:
@@ -177,13 +191,14 @@ async def calculate_pnl(
             avg_entry = _average_entry_price(pos)
             last_price = await _latest_price(db, ticker)
             open_qty = pos.quantity
-            if avg_entry is not None and last_price is not None and open_qty > ZERO:
+            # §17.2168 -- signed: a short gains when the price falls, and its market value is negative
+            if avg_entry is not None and last_price is not None and open_qty != ZERO:
                 unrealized = (open_qty * (last_price - avg_entry)).quantize(PRECISION)
             else:
                 unrealized = ZERO
             total_realized += pos.realized_pnl
             total_unrealized += unrealized
-            if last_price is not None and open_qty > ZERO:
+            if last_price is not None and open_qty != ZERO:
                 total_equity += open_qty * last_price
             records.append(
                 PnlRecord(

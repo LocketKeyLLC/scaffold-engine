@@ -287,6 +287,6 @@ async def test_an_empty_github_token_still_reads_as_unset(monkeypatch):
     from app.modules import gt_extractor
     from app.utils import github_ingest
     monkeypatch.setattr(gt_extractor.settings, "github_token", SecretStr(""))
-    out = await gt_extractor.push_to_github(["row"], "plant/rows.toon", "plant")
+    out = await gt_extractor.push_to_github(["row"], "knowledge/rows.toon", "plant")
     assert out["reason"] == "github_token not set in settings"
     assert await github_ingest.fetch_repo_discussions("o", "r", 5) == []

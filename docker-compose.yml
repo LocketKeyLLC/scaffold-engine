@@ -47,6 +47,9 @@
 # host — see the §17.1010 note on the orchestrator's mem_limit. Swap can
 # be fully consumed by something that has nothing to do with the engine,
 # and when it is, an overcommit is an unconstrained host OOM.
+# §17.2187 — OWUI 512m → 1g (owui profile now +1.25 GiB). Not new demand:
+# 0.9.6 already used 512M RAM + 512M swap under the old cap; the raise
+# moves that half-GiB from swap into the cap where it is counted.
 x-default-logging: &default-logging
   driver: json-file
   options:
@@ -55,7 +58,15 @@ x-default-logging: &default-logging
 
 services:
   open-webui:
-    image: ghcr.io/open-webui/open-webui@sha256:7f1b0a1a50cfbac23da3b16f96bc968fd757b26dc9e54e93813d61768ea9184e
+    # §17.2187 — tag + digest, like milvus/redis/postgres. The previous pin
+    # was digest-only (a `main` build @ 02dc3e68, 2026-06-02, ≈v0.9.6), so
+    # nothing — dependabot included — could tell it was 64 published
+    # advisories behind (20 high), among them CVE-2026-59212/-59714 (0.10.0),
+    # CVE-2026-70481/-70487 (0.11.0), CVE-2026-87999 SSRF (0.11.1). v0.13.5's
+    # image revision label is the v0.13.5 tag commit (926f826e).
+    # Upgrading runs 32 one-way DB migrations on the open-webui volume (no
+    # supported downgrade): back the volume up before recreating.
+    image: ghcr.io/open-webui/open-webui:v0.13.5@sha256:e0dc5a8bf5c71cadf339d1e7b9408b357da75fb2854f82cad57a1609fadf2a22
     container_name: open-webui
     # §17.821 (plan 6.3, operator decision 2) — OWUI + pipelines are an
     # OPTIONAL chat front-end now that the /ui SPA is the native front door.
@@ -64,7 +75,12 @@ services:
     # desired). The pipelines stay maintained.
     profiles: ["owui"]
     logging: *default-logging
-    mem_limit: 512m
+    # §17.2187 — 512m → 1g. Measured under the old 512m cap: 0.9.6 sat at
+    # 512M RAM + 512M swap (its whole memswap allowance); 0.13.5 idles at
+    # ~1.0 GiB uncapped, ~0.94 GiB of the 1 GiB memswap under 512m on a copy
+    # of the live volume, and was OOM-killed (137) on a fresh volume while
+    # fetching its embedding model. One cap raised, per the §17.160 rule.
+    mem_limit: 1g
     # §17.93 — bind to loopback only. Internal container traffic still
     # reaches OWUI via the ai-network bridge DNS (`open-webui:8080`);
     # external access is operator-only via http://127.0.0.1:3000 or an
@@ -103,7 +119,12 @@ services:
     networks:
       - ai-network
   pipelines:
-    image: ghcr.io/open-webui/pipelines@sha256:b48e9bc338ce2be0acfbeff01810db72408a12f07739f9e3879c1f2b00952d6e
+    # §17.2187 — kept. open-webui/pipelines has no tagged releases; `main`
+    # (= `latest`) still resolves to this digest (built 2025-08-18 from
+    # 039f9c54), and upstream marked Pipelines deprecated in favour of
+    # Functions on 2026-10-29 (docs only, no new image). OWUI 0.13.5 still
+    # registers it (Admin → Legacy → Pipelines); smoke-tested with this image.
+    image: ghcr.io/open-webui/pipelines:main@sha256:b48e9bc338ce2be0acfbeff01810db72408a12f07739f9e3879c1f2b00952d6e
     container_name: open-webui-pipelines
     profiles: ["owui"]  # §17.821 — rides with open-webui (decision 2)
     logging: *default-logging

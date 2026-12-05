@@ -18,7 +18,9 @@ backtest had run. Causes:
                            Alpaca keys (``missing_secrets`` names them);
   - ``backtest_failed`` -- it could not run for another reason (``error``,
                            secrets redacted);
-  - ``no_metrics``      -- it ran but its result carries no return figure.
+  - ``no_metrics``      -- it ran but its result carries no return figure, or (§17.2165) it saw no price bars
+                           or made no trades (``not_run_reason`` says which) -- a backtest that never traded
+                           returned 0.0 and was called LOSING ("would lose money (0.0000%)").
 
 Only ``positive`` and ``losing`` judge the strategy.
 """
@@ -35,6 +37,7 @@ from app.modules.paper_alpaca_paper_client import (
     ALPACA_SECRET_KEY_SECRET_NAME,
     AlpacaSecretsMissingError,
 )
+from app.modules.paper_run_evidence import why_backtest_not_run
 from app.modules.paper_walk_forward_backtester import INITIAL_EQUITY, run_backtest
 
 logger = logging.getLogger("scaffold")
@@ -159,6 +162,26 @@ async def re_evaluate_strategy(
             "error": error,
             "reason": (
                 f"No backtest ran: it failed with {error}. The strategy was not judged; "
+                "operator approval required to resume."
+            ),
+        }
+
+    # §17.2165 -- did it actually run? No bars or no trades is no judgement, whatever figure the result carries.
+    not_run = why_backtest_not_run(backtest_result)
+    if not_run is not None:
+        logger.warning('event="paper_re_evaluation_not_judged" reason="%s"', not_run)
+        return {
+            "decision": "pause",
+            "paused": True,
+            "start_date": start_date,
+            "end_date": end_date,
+            "lookback_years": lookback_years,
+            "total_return": None,
+            "cause": NO_METRICS,
+            "not_run_reason": not_run,
+            "trade_count": backtest_result.get("trade_count") or 0,
+            "reason": (
+                f"The backtest was not judged: {not_run}. The strategy was not judged; "
                 "operator approval required to resume."
             ),
         }

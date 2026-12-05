@@ -18,6 +18,7 @@ import logging
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.authz import require_admin
 from app.database import get_db
 from app.schemas import ProfileApplyInput
 from app.modules import profiles as _profiles
@@ -34,7 +35,9 @@ async def get_profile_endpoint(db: AsyncSession = Depends(get_db)) -> dict:
     return {"active": active, "available": _profiles.list_profiles()}
 
 
-@router.post("/config/profile")
+# §17.2123 — a profile rewrites every model role + knob engine-wide: admin only
+# (PUT /models/roles already is).
+@router.post("/config/profile", dependencies=[Depends(require_admin)])
 async def apply_profile_endpoint(
     body: ProfileApplyInput, db: AsyncSession = Depends(get_db),
 ) -> dict:
@@ -46,7 +49,7 @@ async def apply_profile_endpoint(
     return result
 
 
-@router.delete("/config/profile")
+@router.delete("/config/profile", dependencies=[Depends(require_admin)])
 async def clear_profile_endpoint(db: AsyncSession = Depends(get_db)) -> dict:
     """Turn the active profile off, reverting every model + knob it set."""
     return await _profiles.clear_profile(db)
