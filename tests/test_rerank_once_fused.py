@@ -217,6 +217,6 @@ async def test_kb_union_block_renders_like_milvus_search():
             "metadata": {"queries": 3, "union_size": 4, "rerank_candidates": 4, "reranked": True, "latency_ms": 12.0}}
     with patch.object(rp, "query_rag_multi", AsyncMock(return_value=resp)):
         text = await lib._kb_union_block(["a", "b"], rerank_query="x", node_key="N1", domain=None)
-    assert text.startswith("[1] Title A\n    content A")
+    assert text.startswith("[1] (close match, relevance 0.90) Title A\n    content A")  # §17.2203
     with patch.object(rp, "query_rag_multi", AsyncMock(side_effect=RuntimeError("down"))):
         assert await lib._kb_union_block(["a"], rerank_query="x", node_key="N1", domain=None) == ""

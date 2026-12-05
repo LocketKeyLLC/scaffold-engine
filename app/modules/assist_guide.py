@@ -413,6 +413,8 @@ from app.modules.assist_research_lib import (
     _EMPTY_MARKERS,
     _FAILURE_PREFIXES,
     _FLAG_UNKNOWNS_TOOL,
+    no_sources_note,  # §17.2203
+    start_research_report,  # §17.2203
 )
 from app.utils.savepoint import savepoint
 
@@ -2596,6 +2598,7 @@ async def generate_guidance(
     role = settings.assist_guide_model_role
 
     sources: list[dict] = []
+    _research_rep = start_research_report() if research else None  # §17.2203
     if research:
         sources = await _research_prepass(
             task_text=ctx.base_prompt,
@@ -2832,11 +2835,15 @@ async def generate_guidance(
     text_out = strip_operator_meta_preamble(text_out)  # §17.908
     text_out = promote_inline_commands(text_out)
     text_out += unavailable_tools_note(_tool_notes)  # §17.913
+    # §17.2203 — a walkthrough written with no source says so, in one line.
+    _no_src = no_sources_note(sources, _research_rep, what="walkthrough") if text_out else ""
+    text_out += _no_src
     status = "ready" if text_out else "failed"
     meta: dict[str, Any] = {
         "model": getattr(resp, "model", "") if resp else "",
         "tool": ctx.tool,
         "research_sources": [{"query": s["query"], "kind": s["kind"]} for s in sources],
+        "no_sources": bool(_no_src),  # §17.2203
         "refine_hint": refine_hint,
         "suggestion_enforced": suggestion_enforced,
         "status": status,
@@ -4176,6 +4183,7 @@ async def generate_fix(
     need = derive_need(error_text, title=ctx.title, step_recap=step_recap,
                        operator_notes=operator_notes)
     sources: list[dict] = []
+    _research_rep = start_research_report() if research else None  # §17.2203
     if research:
         max_q = settings.assist_guide_max_research_queries
         if escalated:
@@ -4983,11 +4991,15 @@ async def generate_fix(
             "there, say \"different approach\" and I will work the goal from "
             "another angle instead of continuing this thread."
         )
+    # §17.2203 — a fix written with no source says so, in one line.
+    _no_src = no_sources_note(sources, _research_rep, what="fix") if text_out else ""
+    text_out += _no_src
     status = "ready" if text_out else "failed"
     meta: dict[str, Any] = {
         "model": getattr(resp, "model", "") if resp else "",
         "tool": ctx.tool,
         "research_sources": [{"query": s["query"], "kind": s["kind"]} for s in sources],
+        "no_sources": bool(_no_src),  # §17.2203
         "status": status,
         "generated_at": _utcnow_iso(),
         # §17.492 — destructive-command safety gate (fixes can carry rm/dd too).
@@ -5725,6 +5737,7 @@ async def generate_guidance_stream(
 
     # (b) research pre-pass (awaited, non-streamed).
     sources: list[dict] = []
+    _research_rep = start_research_report() if research else None  # §17.2203
     if research:
         sources = await _research_prepass(
             task_text=ctx.base_prompt, tool=ctx.tool, role=role,
@@ -5935,11 +5948,20 @@ async def generate_guidance_stream(
             logger.info("assist_stream_repairs node_key=%s applied=%d",
                         node_key, len(_stream_notes))
 
+    # §17.2203 — a walkthrough written with no source says so, in one line,
+    # streamed to the screen and kept in the stored copy (past tense: it stays
+    # true for a cached replay, and a regenerated guide writes its own).
+    _no_src = (no_sources_note(sources, _research_rep, what="walkthrough")
+               if (text_out and not stream_broken) else "")
+    if _no_src:
+        text_out += _no_src
+        yield {"type": "delta", "text": _no_src}
     status = "ready" if (text_out and not stream_broken) else "failed"  # §17.887(#7)
     meta: dict[str, Any] = {
         "model": model_used,
         "tool": ctx.tool,
         "research_sources": [{"query": s["query"], "kind": s["kind"]} for s in sources],
+        "no_sources": bool(_no_src),  # §17.2203
         "refine_hint": refine_hint,
         "suggestion_enforced": suggestion_enforced,
         "status": status,
