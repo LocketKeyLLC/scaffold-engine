@@ -265,7 +265,7 @@ async def test_generate_fix_warning_banner_when_regen_still_repeats():
             research=False, node_key="T16",
             failure_streak=1, failed_commands=failed,
         )
-    assert res["fix"].startswith("⚠️ **Caution:**")  # §17.883 unified banner
+    assert res["fix"].startswith("⚠️ **Check before you run this:**")  # §17.883 unified banner (§17.2191 wording)
     assert res["guidance_meta"]["repeat_violations"]
 
 
@@ -388,7 +388,7 @@ async def test_generate_fix_novel_url_gate_regenerates(verification_off):
         )
     assert chat.await_count == 2
     assert "api.github.com" in res["fix"]
-    assert "Caution" not in res["fix"]
+    assert "Check before you run this" not in res["fix"]
     assert res["guidance_meta"]["novel_url_violations"] == []
 
 

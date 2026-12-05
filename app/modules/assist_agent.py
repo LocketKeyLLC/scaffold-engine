@@ -1183,6 +1183,9 @@ async def generate_step_guidance(
         panel = assist_guide.render_status_panel(mem.recap)
         if panel:
             result["status_panel"] = panel
+    if res.get("status") == "ready":   # §17.2190 — the operator is on nk now: write what follows it
+        from app.modules import assist_guide_prefetch
+        assist_guide_prefetch.schedule(session_id=session_id, current_node_key=nk)
     return result
 
 
@@ -1304,6 +1307,9 @@ async def generate_step_guidance_stream(
             session_id=session_id, node_key=nk, kind="guide",
             content="".join(_buf), db=db,
         )
+        # §17.2190 — the operator is on nk now: write the walkthrough that follows it
+        from app.modules import assist_guide_prefetch
+        assist_guide_prefetch.schedule(session_id=session_id, current_node_key=nk)
 
 
 async def _record_sourced_values(*, session_id: str, node_key: str | None,

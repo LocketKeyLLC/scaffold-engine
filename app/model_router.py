@@ -252,6 +252,16 @@ _QUOTA_RE = re.compile(r"usage limit|quota", re.I)
 QUOTA_PREFIX = "the model account's usage limit is reached"
 
 
+#: §17.2190 — monotonic time of the last usage-limit refusal in this process (0 = never). Read by work that is
+#: optional (the assist guide pre-write) so it never spends the last of an account's quota.
+_LAST_QUOTA_HIT: float = 0.0
+
+
+def quota_hit_recently(window_s: float) -> bool:
+    """§17.2190 — whether a model call was refused for the account's usage limit in the last ``window_s``."""
+    return bool(_LAST_QUOTA_HIT) and (time.monotonic() - _LAST_QUOTA_HIT) < window_s
+
+
 def quota_exhausted(error: str | None) -> bool:
     """§17.1889 — whether a model error names the account's usage limit (a 429 no retry or fallback can clear)."""
     e = error or ""
@@ -451,6 +461,8 @@ async def _dispatch_with_retry(
                               f"back to {fallback or 'nothing'}; add credits or wait for the limit to reset, then press Run again"
             last_resp.retries = attempts_used
             logger.error("model_quota_exhausted model=%s fallback_skipped=%s", model, fallback)
+            global _LAST_QUOTA_HIT
+            _LAST_QUOTA_HIT = time.monotonic()   # §17.2190
             from app.utils.progress import turn_note
             turn_note(f"The model call to {model} was refused: {QUOTA_PREFIX}. Nothing is being drawn on the local "
                       f"model in its place.")
