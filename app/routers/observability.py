@@ -11,6 +11,11 @@ All read endpoints fail-open: a missing telemetry table or transient
 DB error returns the zero/empty shape, never 500. Mounted in
 app/main.py via ``app.include_router(observability_router)``;
 inherits the global ``Depends(require_api_key)``.
+
+§17.2121 — ownership. ``/observability/errors`` (raw error rows) and the
+PATCH that resolves one are admin-only; ``/observability/llm``, ``/jobs`` and
+``/quality`` are scoped to the caller's own jobs for a non-admin key; and
+``/trace/{job_id}`` (full prompts + responses) 404s for a non-owner.
 """
 from __future__ import annotations
 
@@ -20,6 +25,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.authz import Principal, assert_visible, get_principal, require_admin
 from app.database import get_db
 from app.modules import observability_rollups
 from app.schemas import (
@@ -41,6 +47,7 @@ async def llm_rollup_endpoint(
     model: str | None = Query(None,
         description="Filter to one model (exact match, e.g. 'gpt-4o')."),
     db: AsyncSession = Depends(get_db),
+    principal: Principal = Depends(get_principal),
 ) -> dict:
     """System-wide LLM cost + latency rollup.
 
@@ -57,10 +64,11 @@ async def llm_rollup_endpoint(
         provider=provider,
         model=model,
         db=db,
+        principal=principal,
     )
 
 
-@router.get("/observability/errors")
+@router.get("/observability/errors", dependencies=[Depends(require_admin)])
 async def recent_errors_endpoint(
     resolved: bool | None = Query(None,
         description="Filter by resolved flag. Omit for all; pass false for an oncall view."),
@@ -91,6 +99,7 @@ async def recent_jobs_endpoint(
     limit: int = Query(25, ge=1, le=200,
         description="Max rows returned (default 25)."),
     db: AsyncSession = Depends(get_db),
+    principal: Principal = Depends(get_principal),
 ) -> dict:
     """Recent jobs with their LLM cost + latency totals.
 
@@ -107,6 +116,7 @@ async def recent_jobs_endpoint(
         window_minutes=window_minutes,
         limit=limit,
         db=db,
+        principal=principal,
     )
 
 
@@ -117,6 +127,7 @@ async def quality_rollup_endpoint(
     grounding_threshold: float = Query(0.7, ge=0.0, le=1.0,
         description="Score below which a deliverable counts as low-grounding."),
     db: AsyncSession = Depends(get_db),
+    principal: Principal = Depends(get_principal),
 ) -> dict:
     """§17.573 — execution-quality rollup over recent jobs.
 
@@ -135,6 +146,7 @@ async def quality_rollup_endpoint(
         window_minutes=window_minutes,
         grounding_threshold=grounding_threshold,
         db=db,
+        principal=principal,
     )
 
 
@@ -152,6 +164,7 @@ async def job_traces_endpoint(
     kind: str | None = Query(None,
         description="Filter to one request_kind: generate | chat | tool_call | embed."),
     db: AsyncSession = Depends(get_db),
+    principal: Principal = Depends(get_principal),
 ) -> JobTracesResponse:
     """§17.787 — full request/response content of a job's LLM calls.
 
@@ -171,6 +184,8 @@ async def job_traces_endpoint(
         UUID(job_id)
     except (ValueError, AttributeError, TypeError):
         raise HTTPException(status_code=422, detail="job_id must be a valid UUID")
+    # §17.2121 — a trace is the job's full prompts and responses: owner-only.
+    await assert_visible(db, principal, job_id, detail=f"job not found: {job_id}")
 
     payload = await observability_rollups.get_job_traces(
         job_id=job_id, limit=limit, offset=offset, kind=kind, db=db,
@@ -181,6 +196,7 @@ async def job_traces_endpoint(
 @router.patch(
     "/observability/errors/{error_id}",
     response_model=ErrorLogResolveResponse,
+    dependencies=[Depends(require_admin)],
 )
 async def resolve_error_endpoint(
     error_id: UuidPath,

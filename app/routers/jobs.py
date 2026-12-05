@@ -421,6 +421,10 @@ async def cancel_job_endpoint(
         parsed_id = UUID(job_id)
     except (ValueError, AttributeError, TypeError):
         raise HTTPException(status_code=422, detail="job_id must be a valid UUID")
+    # §17.810 — ownership gate (404 for non-owner, matching the not-found shape).
+    # §17.2120 — BEFORE the broker cancel: a non-owner must not stop another
+    # owner's in-flight run and only then be told 404.
+    await assert_visible(db, principal, str(parsed_id), detail=f"job not found: {job_id}")
     # §17.1007 — with the run detached from its SSE response (run_broker), a
     # closed tab no longer stops execution, so cancel has to actually stop it.
     # Cancelling the task lets execute_all_nodes' own finally settle the job
@@ -431,9 +435,6 @@ async def cancel_job_endpoint(
         await run_broker.cancel(job_id)
     except Exception as exc:  # a cancel must never 500 on the broker
         logger.warning('event="run_broker_cancel_failed" job=%s error=%s', job_id, exc)
-
-    # §17.810 — ownership gate (404 for non-owner, matching the not-found shape).
-    await assert_visible(db, principal, str(parsed_id), detail=f"job not found: {job_id}")
 
     outcome = await cancel_active_job(parsed_id, db)
 

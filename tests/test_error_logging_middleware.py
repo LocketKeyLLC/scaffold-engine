@@ -280,9 +280,10 @@ class TestRedactSecrets:
 
 # ---------- wire-vs-DB redaction parity (§17.162) ----------
 
-def test_wire_500_redacts_secret_but_db_keeps_raw(mock_session):
-    """The wire echo gets sanitized while the DB record keeps the raw text
-    for operator debugging via /observability/errors."""
+def test_wire_500_and_db_row_both_redact_secret(mock_session):
+    """§17.2121 — the wire echo AND the error_logs row are sanitized. The row
+    used to keep raw text on the premise that /observability/errors was
+    admin-only; it was not, and redaction at write time removes the premise."""
     leaked = "sk-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
     app = FastAPI()
     app.add_middleware(ErrorLoggingMiddleware)
@@ -299,10 +300,11 @@ def test_wire_500_redacts_secret_but_db_keeps_raw(mock_session):
     assert leaked not in wire_msg, "wire response must not echo the secret"
     assert "[REDACTED]" in wire_msg
 
-    # DB binding for the INSERT — error_message should be RAW
+    # DB binding for the INSERT — error_message is redacted at write time
     mock_session.execute.assert_awaited_once()
     bind = mock_session.execute.await_args.args[1]
-    assert leaked in bind["error_message"], "DB record should retain raw text for operator debug"
+    assert leaked not in bind["error_message"], "DB record must not keep the secret"
+    assert "upstream rejected key" in bind["error_message"], "the rest of the message is kept"
 
 
 # ---------- §17.183 — typed upstream-down classification ----------

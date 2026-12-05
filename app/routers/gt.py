@@ -12,10 +12,11 @@ Routes:
   GET  /gt/detail/{entry_id}    — gt_detail_endpoint (Step 19)
   GET  /gt/stats                — gt_stats_endpoint (Step 19)
 """
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 
+from app.authz import Principal, get_principal, require_admin_for
 from app.modules.gt_browser import gt_list, gt_search, gt_detail, gt_stats
-from app.modules.gt_extractor import extract_ground_truths
+from app.modules.gt_extractor import extract_ground_truths, valid_target_file
 from app.schemas import GtInput, GtSearchInput
 from app.utils.model_validation import _require_valid_models
 
@@ -23,8 +24,20 @@ router = APIRouter()
 
 
 @router.post("/gt")
-async def extract_gt(body: GtInput):
-    """Step 12: Extract ground truths via SearXNG + LLM distillation."""
+async def extract_gt(body: GtInput, principal: Principal = Depends(get_principal)):
+    """Step 12: Extract ground truths via SearXNG + LLM distillation.
+
+    §17.2124 — ``push_to_github`` opens a branch + PR on the engine's
+    configured repo with the engine's token: admin only. ``target_file`` must
+    be a ``knowledge/<name>.toon`` path (the extractor's own convention), so a
+    caller can never aim the push at ``.github/workflows/…`` or ``../``.
+    """
+    require_admin_for(principal, body.push_to_github, "push to GitHub")
+    if body.target_file is not None and not valid_target_file(body.target_file):
+        raise HTTPException(
+            status_code=422,
+            detail="target_file must look like knowledge/<name>.toon",
+        )
     await _require_valid_models({"model_general": body.model} if body.model else None)
     return await extract_ground_truths(
         body.topic,
