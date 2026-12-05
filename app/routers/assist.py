@@ -954,6 +954,12 @@ async def assist_list_turns(session_id: UuidPath, limit: int = Query(200, ge=1, 
 
 @router.post("/assist/{session_id}/submit")
 async def assist_submit(session_id: UuidPath, body: AssistSubmitInput, db=Depends(get_db)):
+    # §17.2114 — mask credentials ONCE, before the paste reaches the transcript,
+    # the shell-context capture, the verifier, the deliberation, the commit or
+    # the reconcile. Every one below read body.output raw.
+    from app.modules.redaction import redact_operator_text
+    body.output = redact_operator_text(body.output, where="submit",
+                                       session_id=session_id, node_key=body.node_key)
     # §17.710a — lossless capture, BEFORE any verify/deliberate/commit branching.
     # Source of truth for ALL clients (slash / curl / NL), so a submit is
     # recorded even on paths that never call the pipeline's /turn. No-op unless

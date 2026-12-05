@@ -1125,8 +1125,10 @@ def test_the_hosts_own_key_is_accepted_where_it_is_spliced():
 def test_the_contexts_are_read_off_the_block():
     from app.modules import supervised_runs as sr
     assert sr.placeholder_contexts("AI_VM_USER", ADD26_CMDS) == {"bare"}, "the user is a bare word in both ssh commands"
-    assert sr.placeholder_contexts("OPERATOR_SSH_PUBKEY", ADD26_CMDS) == {"sq"}, \
-        "the OUTERMOST quoting decides: the key sits inside the ssh payload's single quotes, where its inner double quotes are literal"
+    # §17.2116 — the ssh payload is parsed AGAIN by the remote shell, so the key carries both rules: the outer
+    # single quotes and the inner double quotes (the host's own key passes both -- the test above)
+    assert sr.placeholder_contexts("OPERATOR_SSH_PUBKEY", ADD26_CMDS) == {"sq", "inner_dq"}, \
+        "the key sits inside the ssh payload's single quotes AND inside the remote shell's double quotes"
     assert sr.placeholder_contexts("K", ['echo "<K>" >> f']) == {"dq"}
     assert sr.placeholder_contexts("NOPE", ADD26_CMDS) == set()
 

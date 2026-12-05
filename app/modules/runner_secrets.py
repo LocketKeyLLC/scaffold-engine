@@ -41,30 +41,52 @@ def valid_name(name: str) -> bool:
     return bool(NAME_RE.match(str(name or "")))
 
 
+#: §17.2118 — the only NAME shape a login has (the same one `machine_values.logins_from_held` presents):
+#: an API key, a token or a secret is a service's, never the operator's, whatever its hint says.
+_LOGIN_NAME_RE = re.compile(r"(?:^|_)(?:PASSWORD|PASSWD|PASS)$")
+
+
+def implied_for_operator(name: str, hint: str) -> bool:
+    """§17.1463/§17.2118 — a value the ENGINE stores (no explicit choice) is the operator's login only when its
+    NAME is a password's and its hint calls it a login. Before, the word "login" anywhere in a hint did it: an
+    LLM-drafted hint "the key Sonarr uses to log in to Prowlarr"-style made an API key revealable."""
+    return bool(_LOGIN_NAME_RE.search(str(name or ""))) and bool(re.search(r"\blogin\b", hint or "", re.I))
+
+
 async def set_secret(db: AsyncSession, name: str, value: str, *,
                      runner: Optional[str] = None, hint: str = "", owner: Optional[str] = None,
-                     for_operator: bool = False) -> dict:
+                     for_operator: Optional[bool] = None) -> dict:
     """Store (or replace) one value. Returns the row WITHOUT the value. §17.1463 — `for_operator` marks the
-    operator's own login (shown to them on request); anything else never comes back out."""
+    operator's own login (shown to them on request); anything else never comes back out.
+
+    §17.2118 — `for_operator` is the operator's EXPLICIT choice (True/False) or None. None (every engine-side
+    store) decides a NEW row by `implied_for_operator` and never changes an EXISTING row's mark: a re-store by
+    the engine used to overwrite it from the hint's wording, promoting or demoting a value the operator had set."""
     from app.utils.secrets import encrypt
-    # §17.1463 — a value described as a login IS the operator's login (the same rule migration 0009 applied to
-    # the rows already stored), whoever stores it: the engine setting one up must not make it unreadable to them.
-    for_operator = bool(for_operator) or bool(re.search(r"\blogin\b", hint or "", re.I))
+    explicit = for_operator is not None
+    mark = bool(for_operator) if explicit else implied_for_operator(name, hint)
     if not valid_name(name):
         raise ValueError("a secret name is A-Z, 0-9 and _ , starting with a letter")
     if not str(value or "").strip():
         raise ValueError("a secret needs a value")
-    await db.execute(text("""
+    res = await db.execute(text("""
         INSERT INTO runner_secrets (name, value_enc, runner, hint, owner, for_operator)
         VALUES (:n, :v, :r, :h, :o, :f)
         ON CONFLICT (name) DO UPDATE
-           SET value_enc = EXCLUDED.value_enc, runner = EXCLUDED.runner,
-               hint = EXCLUDED.hint, for_operator = EXCLUDED.for_operator, updated_at = NOW()
+           SET value_enc = EXCLUDED.value_enc, runner = EXCLUDED.runner, hint = EXCLUDED.hint,
+               for_operator = CASE WHEN :x THEN EXCLUDED.for_operator ELSE runner_secrets.for_operator END,
+               updated_at = NOW()
+        RETURNING for_operator
     """), {"n": name, "v": encrypt(str(value)), "r": runner, "h": (hint or "")[:200], "o": owner,
-           "f": bool(for_operator)})
+           "f": mark, "x": explicit})
+    try:
+        stored = res.scalar()
+        mark = bool(stored) if isinstance(stored, bool) else mark
+    except Exception:  # noqa: BLE001 - a driver without RETURNING support: report what was asked
+        pass
     await db.commit()
-    logger.warning("runner_secret_set name=%s runner=%s for_operator=%s", name, runner, bool(for_operator))
-    return {"name": name, "runner": runner, "hint": hint, "for_operator": bool(for_operator)}
+    logger.warning("runner_secret_set name=%s runner=%s for_operator=%s", name, runner, mark)
+    return {"name": name, "runner": runner, "hint": hint, "for_operator": mark}
 
 
 async def list_secrets(db: AsyncSession) -> list[dict]:
