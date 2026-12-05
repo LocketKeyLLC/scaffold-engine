@@ -136,8 +136,10 @@ def _register_observability_jobs() -> None:
         from app.modules import model_role_learning as _mrl
         _scheduler.add_job(
             _mrl.tick,
+            # §17.2197 — ask hourly; tick() runs a cycle only when the last one (system_flags) is an
+            # interval old. A boot-relative weekly trigger never fired on an engine redeployed every few days.
             trigger=IntervalTrigger(
-                seconds=settings.model_role_learning_interval_seconds,
+                seconds=min(_mrl.CHECK_EVERY_S, settings.model_role_learning_interval_seconds),
             ),
             id="x_model_role_learning",
             jobstore="memory",

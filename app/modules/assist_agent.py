@@ -3300,6 +3300,7 @@ async def _apply_goal_ledger(verdict: dict, *, ledger: Optional[dict], evidence:
     if stats["all_proven"] and out.get("outcome") in ("incomplete", "unclear"):
         out["outcome"] = "succeeded"
         out["grounded_by"] = "goal_ledger"
+        out["confidence"] = "high"  # §17.2197 — every goal carries a quote checked against the pastes
         out["reason"] = ("Every goal of this step is now proven across your pastes: "
                          + "; ".join(new["goals"]) + ".")
     elif out.get("outcome") != "succeeded":
@@ -3440,7 +3441,7 @@ def _confident_success(verdict: dict | None) -> bool:
     flow the submit path runs, not a silent commit)."""
     v = verdict or {}
     return (v.get("outcome") == "succeeded"
-            and str(v.get("confidence") or "high").lower() == "high"
+            and str(v.get("confidence") or "low").lower() == "high"  # §17.2197 — unstated is not confident
             and not v.get("goal_met_via_alternative"))
 
 

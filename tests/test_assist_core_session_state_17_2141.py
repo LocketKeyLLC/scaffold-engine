@@ -80,13 +80,14 @@ async def _run_match(verdicts: dict, rows=_CANDS):
 
 async def test_two_successes_are_ambiguous_and_commit_nothing():
     """The module docstring promises a UNIQUE success; every 'succeeded' was committed."""
-    out, commit, judged, _ = await _run_match({"T5": {"outcome": "succeeded"}, "T6": {"outcome": "succeeded"}})
+    out, commit, judged, _ = await _run_match({"T5": {"outcome": "succeeded", "confidence": "high"},
+                                                "T6": {"outcome": "succeeded", "confidence": "high"}})
     assert {k for k, _ in judged} >= {"T5", "T6"}
     assert out is None and not commit.await_count
 
 
 async def test_a_unique_confident_success_commits_exactly_that_step():
-    out, commit, _, _ = await _run_match({"T5": {"outcome": "failed"}, "T6": {"outcome": "succeeded"}})
+    out, commit, _, _ = await _run_match({"T5": {"outcome": "failed"}, "T6": {"outcome": "succeeded", "confidence": "high"}})
     assert out == {"committed": [{"node_key": "T6", "title": "Confirm VM 106 scsi0 is 40G"}],
                    "considered": out["considered"]}
     assert commit.await_count == 1 and commit.await_args.kwargs["node_key"] == "T6"
@@ -94,6 +95,7 @@ async def test_a_unique_confident_success_commits_exactly_that_step():
 
 @pytest.mark.parametrize("verdict", [
     {"outcome": "succeeded", "confidence": "low"},
+    {"outcome": "succeeded"},   # §17.2197 — an unstated confidence is not confident
     {"outcome": "succeeded", "goal_met_via_alternative": True, "constraint": "PWM locked"},
     {"outcome": "incomplete", "confidence": "high", "grounded_by": "paste_parser"},   # §17.1159 partial run
 ])
