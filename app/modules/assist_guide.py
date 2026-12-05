@@ -46,7 +46,7 @@ from app.modules.prompt_assembly import (
 from app.utils.llm_retry import chat_until_nonempty
 from app.utils.tool_call_args import read_tool_args
 
-from app.utils.cost_tracking import tagged_calls
+from app.utils.cost_tracking import tagged_calls, tagged_stream
 
 logger = logging.getLogger("scaffold.assist_guide")
 
@@ -644,6 +644,13 @@ _JUDGE_OUTCOME_TOOL = model_router.Tool(
             "outcome": {"type": "string",
                         "enum": ["succeeded", "failed", "incomplete", "unclear"]},
             "reason": {"type": "string", "description": "One sentence, citing the signal."},
+            # §17.2197 — the evidence match (§17.2141) commits a step on its own only on a HIGH-confidence
+            # success; without this field every verdict counted as high.
+            "confidence": {"type": "string", "enum": ["high", "low"],
+                           "description": (
+                               "'high' only when the pasted output itself shows the outcome beyond doubt; "
+                               "'low' when you inferred it, the paste is partial, or it could be read "
+                               "another way.")},
             "suggestion": {"type": "string",
                            "description": "If failed/incomplete: the concrete next move to finish the step."},
             "goal_met_via_alternative": {
@@ -684,7 +691,7 @@ _JUDGE_OUTCOME_TOOL = model_router.Tool(
                     "only and holds temps in range'). Empty otherwise."),
             },
         },
-        "required": ["outcome", "reason"],
+        "required": ["outcome", "reason", "confidence"],
     },
 )
 
@@ -729,6 +736,7 @@ _VERIFY_DECISION_SYSTEM = (
 )
 
 
+@tagged_calls("assist.verify.judge_step")  # §17.2197
 async def verify_step_success(
     *, title: str, task_prompt: str, tool: str, evidence: str,
     paste_pairs: str = "",  # §17.1159 — the paste parsed into command → output pairs (deterministic)
@@ -868,9 +876,12 @@ async def verify_step_success(
     # §17.771 — the constraint-adaptation signal (only meaningful on 'succeeded').
     via_alt = bool(args.get("goal_met_via_alternative")) and outcome == "succeeded"
     constraint = (args.get("constraint") or "").strip() if via_alt else ""
+    _conf = str(args.get("confidence") or "").strip().lower()
     return {
         "outcome": outcome,
         "reason": reason,
+        # §17.2197 — a missing or unknown confidence is LOW: only a stated "high" lets a success commit unasked.
+        "confidence": _conf if _conf in ("high", "low") else "low",
         "suggestion": (args.get("suggestion") or "").strip(),
         "grounded_by": grounded_by,
         "goal_met_via_alternative": via_alt and bool(constraint),
@@ -967,6 +978,7 @@ _DELIBERATE_SYSTEMS = {
 }
 
 
+@tagged_calls("assist.decision.deliberate")  # §17.2197
 async def deliberate_decision(
     *,
     title: str,
@@ -1184,6 +1196,7 @@ _CLASSIFY_DECISION_HINT = (
 )
 
 
+@tagged_calls("assist.turn.classify")  # §17.2197
 async def classify_turn(
     *, message: str, title: str, task_prompt: str, tool: str,
     role: str | None = None, conversation: str | None = None,
@@ -2549,6 +2562,7 @@ def _build_guide_user_prompt(
     return "\n\n".join(parts)
 
 
+@tagged_calls("assist.guide.write")  # §17.2197
 async def generate_guidance(
     *,
     ctx: StepContext,
@@ -4066,6 +4080,7 @@ def guide_integrity_warning(text_out: str, user_prompt: str, failed_commands: st
             " and ".join(bits) + ". Reply \"different approach\" to force a method change.")
 
 
+@tagged_calls("assist.fix.write")  # §17.2197
 async def generate_fix(
     *,
     ctx: StepContext,
@@ -5051,7 +5066,7 @@ def _cached_sends_to_done_early(cached: dict) -> bool:
 
 
 async def cached_guidance_is_stale(
-    *, session_id: str, node_key: str, generated_at, db,
+    *, session_id: str, node_key: str, generated_at, db, prefetched_after: Optional[str] = None,
 ) -> bool:
     """§17.877 — cached guidance predating operator work on the step is stale.
 
@@ -5085,7 +5100,12 @@ async def cached_guidance_is_stale(
     on the live job: presenting a step does not touch ``dag_nodes.updated_at``,
     so a step being viewed does not self-invalidate). Instant re-views survive
     — with no operator turns, no commits and no plan edits since, the cache
-    still hits."""
+    still hits.
+
+    §17.2197 — a walkthrough PRE-WRITTEN (§17.2190) while the operator worked on ``prefetched_after`` is read
+    right after that step commits; that one completion is the event the pre-write anticipated, so it does not
+    count as "advanced" (the prefetch fingerprint already re-checks the facts it could change). Without this
+    every pre-write was thrown away by the very commit that leads to it."""
     if not generated_at or not settings.assist_guide_stale_cache_refresh:
         return False
     try:
@@ -5108,6 +5128,7 @@ async def cached_guidance_is_stale(
                     AS operator_turns,
                   (SELECT count(*) FROM dag_nodes n
                     WHERE n.job_id = s.job_id AND n.node_key <> :nk
+                      AND n.node_key <> :after
                       AND n.status IN ('done', 'skipped')
                       AND COALESCE(n.completed_at, n.updated_at) > :gen)
                     AS advanced,
@@ -5122,7 +5143,7 @@ async def cached_guidance_is_stale(
                     ON cur.job_id = s.job_id AND cur.node_key = :nk
                  WHERE s.id = :sid
             """),
-            {"sid": session_id, "nk": node_key, "gen": generated_at,
+            {"sid": session_id, "nk": node_key, "gen": generated_at, "after": prefetched_after or "",
              "trivial": sorted(_trivial_turns())},
         )).mappings().first()
         if not row:
@@ -5468,6 +5489,7 @@ async def ensure_guidance(
             stale = await cached_guidance_is_stale(
                 session_id=session_id, node_key=node_key,
                 generated_at=cached.get("_generated_at_raw"), db=db,
+                prefetched_after=_prefetch.prefetched_after(cached),
             ) or _cached_sends_to_done_early(cached) or _cached_predates_rules(cached) \
                 or _prefetch.prefetch_is_stale(  # §17.1441/1444 · §17.2190
                     cached, ctx=ctx, node_description=node_description,
@@ -5572,6 +5594,7 @@ def _is_ui_walkthrough(ctx) -> bool:
     return tool not in ("shell", "codegen") and bool(_UI_WALKTHROUGH_RE.search(str(getattr(ctx, "base_prompt", "") or "")))
 
 
+@tagged_stream("assist.guide.write")  # §17.2197
 async def generate_guidance_stream(
     *,
     session_id: str,
@@ -5630,6 +5653,7 @@ async def generate_guidance_stream(
             stale = prefetch_stale or await cached_guidance_is_stale(
                 session_id=session_id, node_key=node_key,
                 generated_at=cached.get("_generated_at_raw"), db=db,
+                prefetched_after=_prefetch.prefetched_after(cached),
             ) or _cached_sends_to_done_early(cached) or _cached_predates_rules(cached)  # §17.1441/1444
             if not stale:
                 yield {"type": "delta", "text": cached["guidance"]}

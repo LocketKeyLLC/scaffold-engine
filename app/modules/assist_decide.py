@@ -39,6 +39,7 @@ import logging
 from sqlalchemy import text
 
 from app import model_router
+from app.utils.cost_tracking import tagged_calls
 from app.config import settings
 from app.modules import assist_guide
 from app.modules import assist_policy
@@ -225,6 +226,7 @@ def _fallback_decision(reason: str) -> dict:
     }
 
 
+@tagged_calls("assist.turn.decide")  # §17.2197
 async def decide_turn(
     *, session_id: str, message: str, node_key: str | None = None,
     history: list[dict] | None = None, db,

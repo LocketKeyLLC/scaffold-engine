@@ -41,9 +41,9 @@ from sqlalchemy import text
 # Reuse the SAME association ContextVars the cost path uses so a trace and its
 # llm_call_logs metrics row are tagged identically (they JOIN on these).
 from app.utils.cost_tracking import (
-    current_call_kind,
     current_job_id,
     current_node_id,
+    resolve_call_kind,
 )
 
 logger = logging.getLogger("scaffold.trace_capture")
@@ -182,7 +182,7 @@ async def record_trace(resp) -> None:
     params = {
         "job_id": current_job_id.get(),
         "node_id": current_node_id.get(),
-        "call_kind": current_call_kind.get(),
+        "call_kind": resolve_call_kind(),  # §17.2197 — the same resolver as llm_call_logs
         "request_kind": request_kind,
         "provider": provider,
         "model": model,

@@ -19,6 +19,7 @@ import logging
 import re
 
 from app import model_router
+from app.utils.cost_tracking import tagged_calls
 from app.config import settings
 from app.utils.llm_retry import chat_until_nonempty
 from app.utils.tool_call_args import read_tool_args
@@ -772,6 +773,7 @@ async def _documentation_sources(need, base_query: str, sources: list, *, node_k
     return extra
 
 
+@tagged_calls("assist.research.answer")  # §17.2197
 async def research_one(
     *, question: str, node_key: str = "?", domain: Optional[str] = None,
     synthesize: bool = True, job_context: Optional[str] = None,
