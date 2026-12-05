@@ -3246,10 +3246,71 @@ async def verify_submit_outcome(
                        or (row["status"] == "pending" and row.get("current_node_key") == node_key)):
         return None
     return await _judge_step_evidence(session_id=session_id, node_key=node_key, evidence=evidence,
-                                      row=row, db=db)
+                                      row=row, db=db, keep_ledger=True)
 
 
-async def _judge_step_evidence(*, session_id: str, node_key: str, evidence: str, row, db) -> dict:
+async def _read_goal_ledger(*, session_id: str, node_key: str, db) -> Optional[dict]:
+    """§17.2193 — the step's goal ledger (fail-soft: None when unreadable)."""
+    try:
+        async with db.begin_nested():
+            v = (await db.execute(text(
+                "SELECT goal_ledger FROM assist_steps WHERE session_id = :sid AND node_key = :nk"),
+                {"sid": session_id, "nk": node_key})).scalar()
+        return v if isinstance(v, dict) and v else None
+    except Exception as exc:
+        logger.warning("assist_goal_ledger_read_failed sid=%s nk=%s err=%r", session_id, node_key, exc)
+        return None
+
+
+async def _write_goal_ledger(*, session_id: str, node_key: str, ledger: dict) -> None:
+    """§17.2193 — its OWN short transaction: the submit endpoint commits only on the commit path, and a
+    ledger kept only when the step commits would keep nothing. ``lock_timeout`` so a row the caller holds
+    can never wait this out into a deadlock (it is logged and this paste's proofs are not kept)."""
+    from app.database import async_session
+    try:
+        async with async_session() as s2:
+            async with s2.begin():
+                await s2.execute(text("SET LOCAL lock_timeout = '2s'"))
+                await s2.execute(text(
+                    "UPDATE assist_steps SET goal_ledger = CAST(:l AS jsonb) "
+                    "WHERE session_id = :sid AND node_key = :nk"),
+                    {"l": json.dumps(ledger), "sid": session_id, "nk": node_key})
+    except Exception as exc:
+        logger.warning("assist_goal_ledger_write_failed sid=%s nk=%s err=%r", session_id, node_key, exc)
+
+
+async def _apply_goal_ledger(verdict: dict, *, ledger: Optional[dict], evidence: str, title: str,
+                             task_prompt: str, session_id: str, node_key: str, keep: bool) -> dict:
+    """§17.2193 — fold the verdict's per-goal statuses into the ledger; when every goal is now proven,
+    an incomplete/unclear verdict becomes succeeded. The reason carries what is proven and what is left."""
+    from app.modules import assist_goal_ledger as _gl
+    new, stats = _gl.merge(ledger, verdict.get("goals") or [], evidence=evidence,
+                           title=title, task_prompt=task_prompt)
+    if not new:
+        return verdict
+    if stats["unquoted"]:
+        logger.info("assist_goal_proof_unquoted sid=%s nk=%s goals=%r", session_id, node_key, stats["unquoted"][:3])
+    logger.info("assist_goal_ledger sid=%s nk=%s proven_now=%d failed_now=%d proven=%d of=%d",
+                session_id, node_key, len(stats["proven_now"]), len(stats["failed_now"]),
+                len(new["proven"]), len(new["goals"]))
+    if keep and new != ledger:
+        await _write_goal_ledger(session_id=session_id, node_key=node_key, ledger=new)
+    out = dict(verdict)
+    out["goal_ledger"] = new
+    if stats["all_proven"] and out.get("outcome") in ("incomplete", "unclear"):
+        out["outcome"] = "succeeded"
+        out["grounded_by"] = "goal_ledger"
+        out["reason"] = ("Every goal of this step is now proven across your pastes: "
+                         + "; ".join(new["goals"]) + ".")
+    elif out.get("outcome") != "succeeded":
+        line = _gl.progress_line(new)
+        if line:
+            out["reason"] = (str(out.get("reason") or "").rstrip() + " " + line).strip()
+    return out
+
+
+async def _judge_step_evidence(*, session_id: str, node_key: str, evidence: str, row, db,
+                               keep_ledger: bool = False) -> dict:
     """§17.2141 — THE verdict a paste gets against one step, shared by the
     submit endpoint (`verify_submit_outcome`) and the out-of-cursor evidence
     match (`match_and_commit_evidence`). ``row`` carries the step's dag_node
@@ -3302,9 +3363,17 @@ async def _judge_step_evidence(*, session_id: str, node_key: str, evidence: str,
             run_report = _pv["summary"]
     except Exception as exc:
         logger.warning("paste_parse_failed session_id=%s err=%r", session_id, exc)
-    return await assist_guide.verify_step_success(
-        title=row["title"] or node_key,
-        task_prompt=row["prompt_template"] or "",
+    _is_decision = is_decision_node(row.get("node_type"))
+    _title, _task = row["title"] or node_key, row["prompt_template"] or ""
+    # §17.2193 — a multi-goal step keeps what each paste proved (not for a decision: its deliverable
+    # is one choice). §17.2194 — a check step is judged on the checks shown.
+    from app.modules import assist_goal_ledger as _gl
+    from app.modules.assist_check_step import is_check_step
+    _ledger = None if _is_decision else _gl.current(
+        await _read_goal_ledger(session_id=session_id, node_key=node_key, db=db), title=_title, task_prompt=_task)
+    verdict = await assist_guide.verify_step_success(
+        title=_title,
+        task_prompt=_task,
         tool=row["tool"] or "LLM",
         evidence=evidence,
         paste_pairs=paste_pairs,
@@ -3314,8 +3383,18 @@ async def _judge_step_evidence(*, session_id: str, node_key: str, evidence: str,
         node_key=node_key,  # §17.2048 — the file ledger scoped to this step
         # §17.688 — a decision node is judged on the CHOICE, not the downstream
         # concrete artifact (its task text names a table/config later steps apply).
-        is_decision=is_decision_node(row.get("node_type")),
+        is_decision=_is_decision,
+        goals_block="" if _is_decision else _gl.prompt_block(_ledger),
+        check_step=(not _is_decision) and is_check_step(_title),
     )
+    if _is_decision:
+        return verdict
+    try:
+        return await _apply_goal_ledger(verdict, ledger=_ledger, evidence=evidence, title=_title, task_prompt=_task,
+                                        session_id=session_id, node_key=node_key, keep=keep_ledger)
+    except Exception as exc:  # the ledger is an aid; the plain verdict stands without it
+        logger.warning("assist_goal_ledger_failed sid=%s nk=%s err=%r", session_id, node_key, exc)
+        return verdict
 
 
 async def _present_and_commit_step(*, session_id: str, node_key: str, evidence: str, db) -> bool:

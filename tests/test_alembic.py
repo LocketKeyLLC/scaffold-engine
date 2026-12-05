@@ -10,7 +10,8 @@ def test_script_directory_loads_with_one_head():
     cfg = Config(str(ROOT / "alembic.ini")); cfg.set_main_option("script_location", str(ROOT / "alembic"))
     sd = ScriptDirectory.from_config(cfg)
     heads = sd.get_heads()
-    assert heads == ["0011_one_running_turn"]    # §17.1463 — bump when a revision is added (0011: §17.2145)
+    assert heads == ["0012_assist_step_goal_ledger"]    # §17.1463 — bump when a revision is added (0012: §17.2193)
+    assert sd.get_revision("0012_assist_step_goal_ledger").down_revision == "0011_one_running_turn"
     assert sd.get_revision("0011_one_running_turn").down_revision == "0010_paper_audit_trail"
     assert sd.get_revision("0010_paper_audit_trail").down_revision == "0009_runner_secrets_for_operator"
     assert sd.get_revision("0009_runner_secrets_for_operator").down_revision == "0008_refocus_step_sources"
