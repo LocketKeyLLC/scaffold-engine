@@ -61,7 +61,7 @@ async def _mark_done(job_id: str, *keys: str) -> None:
 
 async def test_claim_ready_nodes_respects_deps_wave_by_wave(insert_job):
     """The diamond reveals one wave at a time as deps complete."""
-    job_id = await insert_job()
+    job_id = await insert_job(status="running")   # §17.2137 — the frontier claims only under a running job (its run owns it)
     await _seed_diamond(job_id)
 
     async with async_session() as db:
@@ -87,7 +87,7 @@ async def test_claim_ready_nodes_respects_deps_wave_by_wave(insert_job):
 async def test_claim_ready_nodes_never_claims_unsatisfied_dep(insert_job):
     """T4 (deps T2,T3) is never in a wave until BOTH deps are done — even
     after only one dep completes."""
-    job_id = await insert_job()
+    job_id = await insert_job(status="running")   # §17.2137 — the frontier claims only under a running job (its run owns it)
     await _seed_diamond(job_id)
     await _mark_done(job_id, "T1")
     await _mark_done(job_id, "T2")  # T3 still pending → T4 must stay blocked
@@ -102,7 +102,7 @@ async def test_concurrent_claimers_get_disjoint_frontier(insert_job):
     """6 independent pending nodes, 6 concurrent claimers (each limit=6, own
     session) → every node claimed exactly once across claimers, no overlap,
     no double-claim (FOR UPDATE SKIP LOCKED)."""
-    job_id = await insert_job()
+    job_id = await insert_job(status="running")   # §17.2137 — the frontier claims only under a running job (its run owns it)
     await _seed_independent(job_id, count=6)
 
     async def _claim():
