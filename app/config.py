@@ -473,6 +473,35 @@ class Settings(BaseSettings):
     # 0 disables the drop (every row is kept and labelled).
     rag_relevance_floor: float = Field(default=0.05, ge=0.0, le=1.0)
     rerank_warn_ms: int = Field(default=30000, ge=0, le=60000)
+    # §17.2264–2266 — the in-process CrossEncoder's CPU budget (the sidecar
+    # loads and scores through the same loader / choke point, so it inherits
+    # all three). Measured 2026-12-06 on the laptop engine (i5-8350U, 4 cores
+    # / 8 threads, live stack + test containers running), interleaved per call
+    # on the 42 golden shortlists and 40 real step-text queries over
+    # live-corpus shortlists (PR body has the tables):
+    #   * The live ~166 ms/pair is QUERY LENGTH, not oversubscription: 197 of
+    #     218 logged reranks (11-20..12-04) carried a step-text query and ran
+    #     171 ms/pair median; the 21 short ones ran 55-86. A step-text query
+    #     fills the pair to 255 tokens (p50) / 461 (p90) vs 57 / 143 for a
+    #     question; the bench reproduces it (172 vs 65 ms/pair, 4 threads).
+    #     Only 6 of the 218 reranks overlapped another rerank.
+    #   * reranker_torch_threads: 4 beat 2 on an unloaded pass (89 vs 102
+    #     ms/pair) and tied under load (172 vs 176 long); 1 is 1.5-1.7x
+    #     slower. 4 = the laptop's physical cores (torch's own default there);
+    #     the pin matters where torch's default is larger (a bigger VM).
+    #     0 = torch default. Inter-op threads go to 1 when pinned.
+    #   * reranker_max_concurrency: two passes at once at 4 threads gave the
+    #     same throughput as one (84 vs 89 ms/pair) and each ran 1.6x slower;
+    #     four at once put 16 torch threads on 8 hardware threads (232 ms/pair
+    #     each). 1 = queue them (same throughput, never more threads than
+    #     cores). 0 = unbounded (the old behaviour).
+    #   * reranker_max_length: 0 = the model's 512 tokens (unchanged). 384 /
+    #     256 cut long-query cost 14% / 39% and leave every golden identical,
+    #     but change the top-1 on 6 / 10 of 40 step-text queries — parked for
+    #     an operator call (no labels say which top-1 is right).
+    reranker_torch_threads: int = Field(default=4, ge=0, le=64)
+    reranker_max_length: int = Field(default=0, ge=0, le=512)
+    reranker_max_concurrency: int = Field(default=1, ge=0, le=16)
     rerank_error_ms: int = Field(default=120000, ge=0, le=300000)
     # §17.431 — Milvus 2.5 native BM25 sparse retrieval. When True, the
     # hybrid keyword leg uses a real BM25 sparse-vector search (Milvus

@@ -123,6 +123,25 @@ def predict_raw(model, pairs: list[list[str]]):
     return model.predict(pairs, activation_fn=_raw_logits)
 
 
+def predict_bounded(model, pairs: list[list[str]], scorer=None):
+    """§17.2265 — the ONE place a forward pass runs (in-process path and the
+    §17.1065 sidecar): wait for a ``reranker_max_concurrency`` slot, then score.
+    Returns ``(scores, queued_ms, t_start)`` — ``t_start`` is when scoring
+    began, so a caller's latency excludes the queue and the queue is logged
+    on its own."""
+    sem = _rerank_slot()
+    tq = time.monotonic()
+    if sem is not None:
+        sem.acquire()
+    try:
+        t0 = time.monotonic()
+        scores = scorer() if scorer is not None else predict_raw(model, pairs)
+    finally:
+        if sem is not None:
+            sem.release()
+    return scores, (t0 - tq) * 1000, t0
+
+
 # ---------------------------------------------------------------------------
 # Lazy-loaded CrossEncoder singleton
 # ---------------------------------------------------------------------------
@@ -149,6 +168,58 @@ def reset_reranker():
     with _load_lock:
         _cross_encoder = None
         _load_failed = False
+
+
+def _apply_torch_threads(settings) -> tuple[int, int]:
+    """§17.2264 — pin the CrossEncoder's CPU threads before the model loads.
+
+    torch's default is one intra-op thread per PHYSICAL core (4 on the laptop
+    engine), process-wide, on a host that shares those cores with Milvus,
+    Postgres, Ollama and the event loop. ``reranker_torch_threads`` > 0 sets
+    the intra-op pool; 0 leaves torch's default. The inter-op pool is set to
+    1 when threads are pinned (a CrossEncoder forward pass has no inter-op
+    parallelism to use), and only "where safe": torch refuses a second
+    ``set_num_interop_threads`` once parallel work has started, so a refusal
+    is logged and the pool torch already has stays. Returns the EFFECTIVE
+    (intra, inter) counts, which the load line logs.
+    """
+    try:
+        import torch
+    except ImportError:  # no torch → no CrossEncoder either; the load reports it
+        return 0, 0
+    n = int(getattr(settings, "reranker_torch_threads", 0) or 0)
+    if n > 0:
+        torch.set_num_threads(n)
+        if torch.get_num_interop_threads() != 1:
+            try:
+                torch.set_num_interop_threads(1)
+            except RuntimeError as e:  # already started — keep what torch has
+                logger.info("crossencoder_interop_threads_kept: %s", e)
+    return torch.get_num_threads(), torch.get_num_interop_threads()
+
+
+# §17.2265 — bound how many rerank forward passes run at once in this process.
+# Each pass already fans out over ``reranker_torch_threads``; two at once split
+# the same cores (live 11-20..12-04: the 6 of 218 reranks that overlapped
+# another ran at 2x the per-pair cost), so a queue costs the second caller
+# nothing it would not have paid in contention. 0 = unbounded (old behaviour).
+_rerank_sem: threading.BoundedSemaphore | None = None
+_rerank_sem_n = -1
+_rerank_sem_lock = threading.Lock()
+
+
+def _rerank_slot():
+    """The process-wide semaphore sized by ``reranker_max_concurrency`` (None
+    when unbounded). Re-sized if the setting changes between calls."""
+    global _rerank_sem, _rerank_sem_n
+    from app.config import settings
+    n = int(settings.reranker_max_concurrency or 0)
+    if n != _rerank_sem_n:
+        with _rerank_sem_lock:
+            if n != _rerank_sem_n:
+                _rerank_sem = threading.BoundedSemaphore(n) if n > 0 else None
+                _rerank_sem_n = n
+    return _rerank_sem
 
 
 def _get_cross_encoder():
@@ -198,9 +269,20 @@ def _get_cross_encoder():
                     model_name, attempt, _MAX_ATTEMPTS,
                 )
                 t0 = time.monotonic()
-                _cross_encoder = CrossEncoder(model_name, trust_remote_code=True)
+                threads = _apply_torch_threads(settings)
+                kwargs = {}
+                if int(settings.reranker_max_length or 0) > 0:
+                    kwargs["max_length"] = int(settings.reranker_max_length)
+                model = CrossEncoder(model_name, trust_remote_code=True, **kwargs)
                 elapsed = time.monotonic() - t0
-                logger.info("crossencoder_loaded: elapsed_s=%.1f", elapsed)
+                logger.info(
+                    "crossencoder_loaded: elapsed_s=%.1f torch_threads=%d "
+                    "interop_threads=%d max_length=%s max_concurrency=%d",
+                    elapsed, threads[0], threads[1],
+                    getattr(model, "max_seq_length", None) or kwargs.get("max_length"),
+                    int(settings.reranker_max_concurrency or 0),
+                )
+                _cross_encoder = model
                 return _cross_encoder
             except Exception as e:
                 last_err = e
@@ -285,8 +367,7 @@ def rerank_cross_encoder(
 
     try:
         from app.config import settings
-        t0 = time.monotonic()
-        raw_scores = predict_raw(model, pairs)
+        raw_scores, queued_ms, t0 = predict_bounded(model, pairs)
         # §17.187/§17.1124 — raw logit → one sigmoid, so threshold semantics
         # are stable across reranker swaps.
         _, normalize = get_score_range_info(settings.model_reranker)
@@ -301,8 +382,8 @@ def rerank_cross_encoder(
         items = items[:top_k]
 
         logger.info(
-            "reranker_completed: docs=%d elapsed_ms=%.0f top_score=%.4f",
-            len(docs), elapsed_ms, items[0].score if items else 0,
+            "reranker_completed: docs=%d elapsed_ms=%.0f queued_ms=%.0f top_score=%.4f",
+            len(docs), elapsed_ms, queued_ms, items[0].score if items else 0,
         )
         return RerankResult(
             items=items, backend="CrossEncoder", latency_ms=elapsed_ms,

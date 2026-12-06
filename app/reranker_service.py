@@ -18,7 +18,7 @@ from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field
 
 from app import rerankers
-from app.rerankers import _get_cross_encoder, predict_raw
+from app.rerankers import _get_cross_encoder, predict_bounded, predict_raw
 
 logger = logging.getLogger("scaffold")
 app = FastAPI(title="scaffold reranker sidecar", docs_url=None, redoc_url=None)
@@ -59,6 +59,8 @@ async def rerank(req: RerankRequest) -> list[dict]:
     # §17.1124 — honour ``raw_scores`` the way TEI does: hand back the raw
     # logit so the client's single sigmoid is the only activation applied.
     scorer = (lambda: predict_raw(model, pairs)) if req.raw_scores else (lambda: model.predict(pairs))
-    scores = await loop.run_in_executor(None, scorer)
-    logger.info("reranker_sidecar_scored: docs=%d elapsed_ms=%.0f", len(pairs), (time.monotonic() - t0) * 1000)
+    # §17.2265 — same concurrency bound as the in-process path.
+    scores, queued_ms, _ = await loop.run_in_executor(None, predict_bounded, model, pairs, scorer)
+    logger.info("reranker_sidecar_scored: docs=%d elapsed_ms=%.0f queued_ms=%.0f",
+                len(pairs), (time.monotonic() - t0) * 1000, queued_ms)
     return [{"index": i, "score": float(s)} for i, s in enumerate(scores)]
