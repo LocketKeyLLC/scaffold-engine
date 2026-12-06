@@ -688,7 +688,7 @@ class Settings(BaseSettings):
     # deepseek-v4-flash 24/24 @3.75s and glm-5.1 24/24 @10.27s were the only
     # perfect scorers; gemma4 scored 9/12 and failed confidence-grading 3/3,
     # glm-5.3-flash took the §17.854 attribution bait 2/3.
-    model_research_extract: str = "qwen2.5:7b"  # §17.819 local-safe (tuned cloud pick: inkling-2-small:cloud, §17.1953)
+    model_research_extract: str = "qwen2.5:7b"  # §17.819 local-safe (tuned cloud pick: deepseek-v4-pro:cloud, §17.2239)
     model_cloud_heavy: str = "qwen3.5:latest"  # §17.819 local-safe: escalation target = biggest local tag
     model_cloud_alt: str = "qwen3.5:latest"  # §17.819 local-safe (tuned cloud pick: deepseek-v4-pro:cloud, §17.1624)
     model_fallback: str = "qwen3.5:latest"
@@ -827,9 +827,23 @@ class Settings(BaseSettings):
     # every call that leaves `think` unset gets think=False on the FIRST draw
     # (explicit think= is never overridden). The window decays. See
     # app/utils/think_policy.py; the flip logs `think_policy_flipped`.
+    # §17.2236 — the policy is kept per CALL SITE (call_kind × model), not per model, and it outlives a restart: a
+    # starved draw is a row in llm_call_logs (`starved`), read back once per process. Live 2026-12-04..05 the
+    # verifier model starved at the citation checker on 5 of 7 calls (two wasted draws each, 25-50 s apiece) while
+    # its other call sites did not; per model, one site's starvation switched thinking off at every site, and the
+    # 60-minute in-memory window had forgotten each starvation before the next call came (calls 30-180 min apart).
+    # The window is a day: per call site, starvation is structural (that prompt on that model), and a site whose
+    # window drains gets its chain-of-thought back and is measured again.
     think_off_adaptive_enabled: bool = True
     think_off_after_starved_draws: int = Field(default=2, ge=1, le=50)
-    think_off_window_minutes: int = Field(default=60, ge=1, le=1440)
+    think_off_window_minutes: int = Field(default=1440, ge=1, le=10080)
+    # §17.2237 — the same memory for a reply CUT at its budget with content (done_reason='length'): a call site whose
+    # structured / whole replies were cut `cut_budget_after_cut_draws` times inside the window draws its FIRST draw at
+    # the §17.1986 redraw budget instead of paying a cut draw before every redraw. Live: inkling-2-small at research
+    # extraction was cut on 393 of 1,061 first draws at 4,096 tokens (5,640 s of cut draws, each then redrawn at 8,192).
+    # A larger num_predict costs nothing on a reply that stops on its own.
+    cut_budget_adaptive_enabled: bool = True
+    cut_budget_after_cut_draws: int = Field(default=2, ge=1, le=50)
     # §17.773 — opt-in override to ALSO apply the constraint on Ollama. Default
     # OFF because the cloud proxy ignores ``format`` (live smoke); flip ON only in
     # a deployment whose Ollama roles run LOCAL models (llama.cpp enforces GBNF
@@ -2153,6 +2167,13 @@ class Settings(BaseSettings):
     # Anthropic providers, or seeded :cloud tags); otherwise cost stays $0 and
     # the token cap is the effective lever.
     cost_budget_default_max_usd: float = Field(default=0.0, ge=0.0)
+    # §17.2240 — USD per 1M tokens, ``{"<model>": [input, output]}``, read BEFORE the model_costs table. Ollama
+    # Cloud meters tokens on the current plans (ollama.com/pricing) but publishes no per-model rate the engine can
+    # read, so a `:cloud` tag is priced only when the operator writes its rate here. A hosted model with no rate
+    # anywhere records cost_usd NULL (unknown), never $0: every cloud call on the laptop (40k+) recorded $0, which
+    # read as "free" in every rollup and kept cost_budget_usd blind. A local Ollama model is $0 (it is).
+    # e.g. MODEL_PRICING_USD_PER_1M='{"deepseek-v4-pro:cloud":[0.6,2.4]}'
+    model_pricing_usd_per_1m: dict[str, list[float]] = Field(default_factory=dict)
     # §17.786 — full request/response trace capture. Sprint J.3's llm_call_logs
     # records only the METRICS of each LLM call (tokens/latency/cost); this valve
     # additionally captures the CONTENT — prompt or serialized messages, system,

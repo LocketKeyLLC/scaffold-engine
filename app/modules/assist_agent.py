@@ -3314,6 +3314,28 @@ async def _apply_goal_ledger(verdict: dict, *, ledger: Optional[dict], evidence:
 
 async def _judge_step_evidence(*, session_id: str, node_key: str, evidence: str, row, db,
                                keep_ledger: bool = False) -> dict:
+    """§17.2241 — the verdict of ``_judge_step_inner``, recorded (``_record_verdict``)."""
+    verdict = await _judge_step_inner(session_id=session_id, node_key=node_key, evidence=evidence, row=row, db=db,
+                                      keep_ledger=keep_ledger)
+    _record_verdict(session_id=session_id, node_key=node_key, verdict=verdict, source="judge_step_evidence")
+    return verdict
+
+
+def _record_verdict(*, session_id: str, node_key: str, verdict: dict | None, source: str) -> None:
+    """§17.2241 — every step verdict is kept: on the active turn's record (``assist_turn_runs.timings`` ->
+    ``annotations.verdicts``) and as one ``assist_step_verdict`` log line (a verdict outside a turn has only the
+    line). Fail-soft."""
+    try:
+        from app.utils import turn_timing
+        rec = turn_timing.note_verdict(node_key=node_key, verdict=verdict, source=source) or {}
+        logger.info("assist_step_verdict session_id=%s node_key=%s outcome=%s confidence=%s grounded_by=%s source=%s",
+                    session_id, node_key, rec.get("outcome"), rec.get("confidence"), rec.get("grounded_by"), source)
+    except Exception:
+        logger.debug("assist_step_verdict_unrecorded", exc_info=True)
+
+
+async def _judge_step_inner(*, session_id: str, node_key: str, evidence: str, row, db,
+                            keep_ledger: bool = False) -> dict:
     """§17.2141 — THE verdict a paste gets against one step, shared by the
     submit endpoint (`verify_submit_outcome`) and the out-of-cursor evidence
     match (`match_and_commit_evidence`). ``row`` carries the step's dag_node
@@ -4549,6 +4571,7 @@ async def reconcile_plan_against_facts(*, session_id: str, db) -> dict:
             verdict = await assist_guide.verify_step_success(
                 title=step["title"] or nk, task_prompt=step["prompt_template"] or "", tool="shell",
                 evidence=cand["fact"], done_criteria=dc, is_decision=is_decision_node(step["node_type"]))
+            _record_verdict(session_id=session_id, node_key=nk, verdict=verdict, source="reconcile_fact")
             if (verdict or {}).get("outcome") == "succeeded" and await _present_and_commit_step(
                     session_id=session_id, node_key=nk, evidence=f"[reconciled from a confirmed fact] {cand['fact']}", db=db):
                 completed.append({"node_key": nk, "title": step["title"]})

@@ -64,7 +64,7 @@ def test_explicit_think_is_never_overridden():
 def test_window_decays_and_restores_the_chain_of_thought(monkeypatch, caplog):
     m = "x"
     t = [1000.0]
-    monkeypatch.setattr(tp.time, "monotonic", lambda: t[0])
+    monkeypatch.setattr(tp.time, "time", lambda: t[0])
     tp.note_starved_draw(m); tp.note_starved_draw(m)
     assert tp.think_default(m) is False
     t[0] += 61 * 60
