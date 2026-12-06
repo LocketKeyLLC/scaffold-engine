@@ -2091,6 +2091,18 @@ class Settings(BaseSettings):
     # PalWorld server", and the operator spent three days installing an OS that
     # was not in the plan. Containers are exempt (a template ships a userspace).
     dag_os_install_gap_check_enabled: bool = True
+    # §17.2256 — model-based requirement-coverage critic. After the plan is generated and validated, ONE
+    # structured model call (call_kind ``plan.coverage_critic``) lists each goal / expected output / operator answer
+    # of the brief with the step(s) that cover it and names any requirement no step covers. An uncovered requirement
+    # gets the step the critic proposes, inserted before the well-formedness passes so it is edged and checked like
+    # any node (at most ``plan_coverage_critic_max_added`` per plan, never a loop); one it could not add is recorded
+    # in ``jobs.metadata.plan_coverage`` and the plan view. A critic error or timeout never blocks planning: the plan
+    # proceeds and the record says the critic did not run. Default OFF: it adds one model call per plan
+    # (§17.2210 measured a word-overlap critic at 70 false alarms in 184 goals, so the judgement is the model's).
+    plan_coverage_critic_enabled: bool = False
+    plan_coverage_critic_timeout_s: float = Field(default=240.0, ge=10.0, le=1800.0)
+    plan_coverage_critic_max_tokens: int = Field(default=8192, ge=1024, le=32768)
+    plan_coverage_critic_max_added: int = Field(default=3, ge=0, le=10)
 
     # §17.670 — converge multiple terminal leaves (dangling decisions + parallel
     # config steps that never join) into a SINGLE final sink, so the plan flows to

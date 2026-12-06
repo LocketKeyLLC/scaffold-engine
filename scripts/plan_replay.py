@@ -7,6 +7,9 @@ Two modes, both run inside the dev image with the live DATABASE_URL (``make``-fr
     python3 scripts/plan_replay.py --json out.json    # ... and the per-job rows as JSON
     python3 scripts/plan_replay.py --generate --jobs 5b4880c0,69fe61c4 --runs 3 --temperature 0 --out t0.json
                                                      # re-ask the planner model on stored briefs (costs model calls)
+    python3 scripts/plan_replay.py --critic --out critic.json
+                                                     # §17.2259: the coverage critic over every stored plan
+                                                     # (one model call per planned job)
 
 Offline mode calls no model: it reads each job's brief and the nodes its plan inserted (the rows sharing the
 earliest ``created_at`` -- one INSERT transaction), rebuilds the planner's task list from them, and reports what the
@@ -161,6 +164,48 @@ async def _generate(jobs: list[dict], runs: int, temperature: float) -> list[dic
     return rows
 
 
+def critic_row(job: dict, tasks: list[dict], result: Any) -> dict:
+    """§17.2259 — one job's coverage-critic verdict on its stored plan, as the harness reports it."""
+    return {
+        "job": job["id"], "title": (job.get("title") or "")[:60], "steps": len(tasks),
+        "ran": result.ran, "error": result.error, "model": result.model,
+        "requirements": len(result.requirements),
+        "covered": sum(1 for r in result.requirements if r["covered_by"]),
+        "uncovered": [{"requirement": u["requirement"], "why": u["why"],
+                       "step": (u.get("step") or {}).get("name"),
+                       "after": (u.get("step") or {}).get("depends_on")} for u in result.uncovered],
+        "contradictions_dropped": result.dropped,
+        "verdict": result.requirements,
+    }
+
+
+async def _critic(jobs: list[dict]) -> list[dict]:
+    """§17.2259 — run the coverage critic (``plan_critic.critique_plan``, the call ``generate_dag`` makes with the
+    flag on) over each stored plan, exactly as the planner's brief is built. One model call per job; nothing kept."""
+    from app.config import settings
+    from app.database import async_session
+    from app.modules import plan_critic
+    from app.modules.model_overrides import load_overrides_into_settings
+    from app.utils.http_clients import init_clients
+    # judge the way the server does: its startup builds the model clients (without them every call failed) and
+    # replays the operator's stored role overrides onto settings (as §17.2211a does for --generate)
+    init_clients()
+    async with async_session() as db:
+        n = await load_overrides_into_settings(db)
+    print(f"model_general={settings.model_general} (stored overrides applied: {n})", file=sys.stderr)
+    rows = []
+    for job in jobs:
+        tasks = reconstruct_tasks(job["nodes"])
+        if not tasks:
+            continue
+        res = await plan_critic.critique_plan(_brief_for(job), tasks, {"role": "model_general", "overrides": None})
+        rows.append(critic_row(job, tasks, res))
+        r = rows[-1]
+        print(f"  {job['id'][:8]} steps={r['steps']} ran={r['ran']} requirements={r['requirements']} "
+              f"uncovered={len(r['uncovered'])}" + (f" error={r['error']}" if r["error"] else ""), file=sys.stderr)
+    return rows
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--jobs", default="", help="comma-separated job id prefixes (default: every planned job)")
@@ -168,7 +213,9 @@ def main() -> int:
     ap.add_argument("--generate", action="store_true", help="re-ask the planner model (costs model calls)")
     ap.add_argument("--runs", type=int, default=2)
     ap.add_argument("--temperature", type=float, default=None)
-    ap.add_argument("--out", help="--generate: write plans + stability here")
+    ap.add_argument("--out", help="--generate / --critic: write the rows here")
+    ap.add_argument("--critic", action="store_true",
+                    help="§17.2259: ask the coverage critic about each stored plan (one model call per job)")
     args = ap.parse_args()
     only = [p.strip() for p in args.jobs.split(",") if p.strip()]
 
@@ -176,6 +223,20 @@ def main() -> int:
     jobs = asyncio.run(_load(only))
     if not jobs:
         print("no planned jobs on this database — nothing to replay.")
+        return 0
+    if args.critic:
+        rows = asyncio.run(_critic(jobs))
+        for r in rows:
+            print(f"{r['job'][:8]}  steps={r['steps']:>3}  ran={r['ran']!s:5}  covered {r['covered']}/"
+                  f"{r['requirements']}  uncovered={len(r['uncovered'])}  {r['title']}")
+            for u in r["uncovered"]:
+                print(f"    - {u['requirement']}  [{u['why']}]  -> would add {u['step']!r} after {u['after']}")
+        ran = [r for r in rows if r["ran"]]
+        print(f"TOTAL  {len(rows)} plans, critic ran on {len(ran)}, flagged {sum(1 for r in ran if r['uncovered'])} "
+              f"plans / {sum(len(r['uncovered']) for r in ran)} requirements of "
+              f"{sum(r['requirements'] for r in ran)}")
+        if args.out:
+            json.dump(rows, open(args.out, "w"), indent=1)
         return 0
     if args.generate:
         from app.config import settings

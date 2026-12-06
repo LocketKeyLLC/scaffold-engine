@@ -81,6 +81,19 @@ export function stoppedOnKey(nodes, jobStatus) {
   return failed.slice().sort((a, b) => score(b) - score(a) || (a.execution_order ?? 0) - (b.execution_order ?? 0))[0].node_key;
 }
 
+// §17.2256 — what the coverage critic left for the operator (job.metadata.plan_coverage): a brief requirement no step
+// covers, the steps it added, or that it did not run. [] when there is nothing to say. Pure, pinned by
+// tests/ui/plan_coverage_note.test.mjs.
+export function coverageNotes(job) {
+  const c = job && job.metadata && job.metadata.plan_coverage;
+  if (!c || typeof c !== "object") return [];
+  if (!c.ran) return [`The plan was not checked against what you asked for (${c.error || "the check failed"}).`];
+  const out = [];
+  for (const g of c.open || []) out.push(`No step covers “${g.requirement}” — you will have to do it yourself, or insert a step for it.`);
+  for (const g of c.added || []) out.push(`${g.repaired_by} was added: no planned step covered “${g.requirement}”.`);
+  return out;
+}
+
 function field(label, control, hint) {
   return el(
     "div",
@@ -108,6 +121,7 @@ export function renderPlan(container, jobId, opts = {}) {
   const LIVE_STATUSES = new Set(["executing", "running", "awaiting_decision", "researching", "planning"]);
 
   const warning = el("div", { class: "plan-warning hidden" });
+  const coverage = el("div", { class: "plan-warning hidden" });     // §17.2256
   // UX overhaul — the toolbar is the plan's verbs only: how to start (the
   // split button carries the Auto/Assist choice, §17.853), fit, and the edit
   // verbs behind one menu. The stage strip above says where the job is.
@@ -196,7 +210,7 @@ export function renderPlan(container, jobId, opts = {}) {
     }
   }
   loadChanges();
-  mount(container, header, mobileNote, reorderPanel, stage, warning, changesPanel);
+  mount(container, header, mobileNote, reorderPanel, stage, warning, coverage, changesPanel);
   mount(canvas, loading("Loading plan…"));
 
   const graph = createGraphCanvas(canvas);
@@ -237,6 +251,14 @@ export function renderPlan(container, jobId, opts = {}) {
         );
       } else {
         warning.classList.add("hidden");
+      }
+      const covNotes = coverageNotes(job);
+      if (covNotes.length) {
+        coverage.classList.remove("hidden");
+        mount(coverage, el("span", { class: "warn-icon", text: "⚠" }),
+          el("span", {}, ...covNotes.map((t) => el("div", { text: t }))));
+      } else {
+        coverage.classList.add("hidden");
       }
       graph.render(nodes, { parked: parked && parked.node_key });
       // §17.1513 — open the drawer only on the FIRST load. A poll tick must never re-open it:
