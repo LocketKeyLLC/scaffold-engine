@@ -1533,8 +1533,10 @@ async def retire_recipe_steps(db, session_id: str, recipe_id: str) -> list[str]:
                    node_key=r["node_key"], trigger="skip")
         await db.execute(text("UPDATE assist_steps SET status = 'skipped', updated_at = NOW() WHERE session_id = :sid AND node_key = :nk"),
                          {"sid": session_id, "nk": r["node_key"]})
-        await db.execute(text("UPDATE dag_nodes SET status = 'skipped', updated_at = NOW() WHERE job_id = :jid AND node_key = :nk"),
-                         {"jid": r["job_id"], "nk": r["node_key"]})
+        await db.execute(text("UPDATE dag_nodes SET status = 'skipped', updated_at = NOW(), status_reason = :why "
+                              "WHERE job_id = :jid AND node_key = :nk"),
+                         {"jid": r["job_id"], "nk": r["node_key"],      # §17.2208
+                          "why": f"retired: a newer version of recipe {recipe_id} replaces this step"})
     if keys:
         await db.commit()
         logger.info("recipe_steps_retired sid=%s recipe=%s keys=%s", session_id, recipe_id, keys)

@@ -763,16 +763,24 @@ async def apply_note_replan(
                                   preimages=[pi for pi in preimages if pi["node_key"] in reopened])
 
     if drop_keys:
+        # §17.2208 — a dropped step carries why (the proposal's own sentence) and, for a duplicate, the step it
+        # duplicates (§17.2207 superseded_by)
+        _drops = {p["node_key"]: p for p in proposals if p.get("action") == "drop"}
         res = (await db.execute(
             text("""
-                UPDATE dag_nodes
-                   SET status = 'skipped', updated_at = NOW()
-                 WHERE job_id = :jid
-                   AND node_key = ANY(:keys)
-                   AND status = 'pending'
-             RETURNING node_key
+                UPDATE dag_nodes d
+                   SET status = 'skipped', updated_at = NOW(),
+                       status_reason = r.why, superseded_by = NULLIF(r.sup, '')
+                  FROM unnest(CAST(:keys AS text[]), CAST(:whys AS text[]), CAST(:sups AS text[])) AS r(k, why, sup)
+                 WHERE d.job_id = :jid
+                   AND d.node_key = r.k
+                   AND d.status = 'pending'
+             RETURNING d.node_key
             """),
-            {"jid": job_id, "keys": drop_keys},
+            {"jid": job_id, "keys": drop_keys,
+             "whys": ["dropped from the plan: " + (str(_drops[k].get("proposed_change") or "").strip()
+                                                    or "the plan no longer needs it")[:900] for k in drop_keys],
+             "sups": [str(_drops[k].get("superseded_by") or "") for k in drop_keys]},
         )).mappings().all()
         dropped = [r["node_key"] for r in res]
         if dropped:

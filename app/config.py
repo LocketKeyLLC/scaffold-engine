@@ -1282,6 +1282,12 @@ class Settings(BaseSettings):
     # §17.1092 — split a lumped "validate everything" DAG node into one
     # validation node per check (prompt asks; this enforces). Default on.
     dag_split_validation_enabled: bool = True
+    # §17.2209 — state a step's planned `outputs` as its "Done when" in its notes when the notes give none. Changes
+    # what every step is judged against, unmeasured on live runs -> default OFF; `planned_outputs` is kept either way.
+    dag_outputs_done_when_enabled: bool = False
+    # §17.2211 — the DAG planner's sampling temperature (was a literal 0.3). The research proposed 0; that changes
+    # every plan, unmeasured -> unchanged default. Measure with `scripts/plan_replay.py --generate` first.
+    dag_generation_temperature: float = Field(default=0.3, ge=0.0, le=2.0)
     queue_zombie_run_cron: str = "*/10 * * * *"
     queue_zombie_run_max_age_minutes: int = Field(default=30, ge=5, le=1440)
     # §17.855 (audit "policy migration") — fold the deterministic phrase gates

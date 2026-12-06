@@ -434,10 +434,11 @@ async def withdraw_false_premise_questions(db: Any, superseded_by: str) -> list[
         reason = (f"asked before §17.2080 on a backtest that never ran (no return figure), so it judged nothing; "
                   f"superseded by {superseded_by}")
         moved = (await db.execute(text(
-            "UPDATE dag_nodes SET status = 'skipped', output_text = :o "
+            "UPDATE dag_nodes SET status = 'skipped', output_text = :o, status_reason = :o "     # §17.2208
             "WHERE job_id = :j AND node_key = :k AND status NOT IN ('done', 'skipped') RETURNING id"),
             {"o": f"Withdrawn by the engine (§17.2107): {reason}", "j": job_id, "k": STRATEGY_DECISION_KEY})).first()
-        prior = await transition(db, job_id, to="cancelled", set_columns={"error_summary": f"Withdrawn: {reason}"},
+        prior = await transition(db, job_id, to="cancelled", set_columns={"error_summary": f"Withdrawn: {reason}",
+                                                                           "superseded_by": str(superseded_by)},
                                  reason="strategy_question_withdrawn:premise_never_ran") if moved else None
         if prior is None:                   # answered or closed meanwhile: it is the operator's, untouched
             await db.rollback()

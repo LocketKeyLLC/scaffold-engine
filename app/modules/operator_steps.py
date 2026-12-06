@@ -545,9 +545,10 @@ async def resolve_operator(db: AsyncSession, job_id: str, node_key: str, choice:
     c = (choice or "").strip().lower()
     if c in ("skip", "skip this step"):
         upd = await db.execute(text(
-            "UPDATE dag_nodes SET status = 'skipped', output_text = :out, completed_at = NOW(), updated_at = NOW() "
-            "WHERE job_id = :jid AND node_key = :nk AND status = 'pending'"),
-            {"jid": job_id, "nk": node_key, "out": "Skipped by the operator (their part, Auto mode)."})
+            "UPDATE dag_nodes SET status = 'skipped', output_text = :out, completed_at = NOW(), updated_at = NOW(), "
+            "status_reason = :why WHERE job_id = :jid AND node_key = :nk AND status = 'pending'"),     # §17.2208
+            {"jid": job_id, "nk": node_key, "out": "Skipped by the operator (their part, Auto mode).",
+             "why": "skipped by the operator (their part, Auto mode)" + (f": {note.strip()[:900]}" if (note or "").strip() else "")})
         return {"outcome": "skipped" if upd.rowcount else "node_gone", "node_status": "skipped"}
     if c not in ("done", "i've done it — check", "i've done it", "yes", "checked"):
         return {"outcome": "bad_choice", "choices": list(CHOICES)}

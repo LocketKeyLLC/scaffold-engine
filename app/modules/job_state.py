@@ -57,7 +57,17 @@ SETTABLE_COLUMNS: frozenset[str] = frozenset({
     "error_summary", "refined_brief", "research_data", "workflow_summary",
     "dag_input_hash", "title", "input_text", "metadata", "compiled_output",
     "resume_attempts", "resume_done_marker", "completed_at",
+    "superseded_by",       # §17.2207 — the job that replaced this one (a cancel / withdraw names it)
 })
+
+# §17.2206 — the reason a transition gives is persisted with the status it explains: ``jobs.status_reason`` is written
+# by the same statement, and the 0013 trigger appends ``(from, to, reason, superseded_by, at)`` to ``job_events`` for
+# every status change (raw writers too). A status change whose statement wrote no reason carries NULL, never the
+# reason of an earlier change (the trigger scopes it).
+STATUS_REASON_MAX = 1000
+
+#: §17.2208 — what the 0013 trigger writes on a node moved to ``skipped`` whose writer gave no reason
+UNRECORDED_SKIP_REASON = "skipped with no reason recorded by the writer"
 
 ERROR_SUMMARY_MAX = 1000
 
@@ -126,8 +136,9 @@ async def transition(
     if to not in JOB_STATUSES:
         raise ValueError(f"job_state.transition: unknown target status {to!r}")
 
-    sets = ["status = :to", "updated_at = NOW()"]
-    params: dict[str, Any] = {"id": str(job_id), "to": to}
+    sets = ["status = :to", "updated_at = NOW()", "status_reason = :status_reason"]
+    params: dict[str, Any] = {"id": str(job_id), "to": to,
+                              "status_reason": (str(reason)[:STATUS_REASON_MAX] or None) if reason else None}
     for col, val in (set_columns or {}).items():
         if col not in SETTABLE_COLUMNS:
             raise ValueError(f"job_state.transition: column {col!r} is not transition-settable")
