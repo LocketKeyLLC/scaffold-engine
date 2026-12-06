@@ -117,6 +117,25 @@ def test_the_harness_counts_same_title_pairs_and_replays_2210():
 def test_title_stability_is_one_for_identical_plans_and_lower_for_drift():
     h = _harness()
     same = h.title_stability([["A", "B", "C"], ["a", "b ", "C"], ["A", "B", "C"]])
-    assert same == {"runs": 3, "node_counts": [3, 3, 3], "mean_title_jaccard": 1.0}
+    assert same == {"runs": 3, "failed": 0, "node_counts": [3, 3, 3], "mean_title_jaccard": 1.0}
     drift = h.title_stability([["A", "B", "C", "D"], ["A", "B", "E"]])
     assert drift["node_counts"] == [4, 3] and drift["mean_title_jaccard"] == round(2 / 5, 3)
+
+
+def test_a_run_with_no_plan_is_a_failure_not_perfect_stability():
+    """§17.2211a — live 2026-12-06: every draw failed (no model clients) and the harness printed
+    "steps=[0, 0, 0] mean title overlap=1.0", i.e. perfectly stable plans."""
+    h = _harness()
+    allfail = h.title_stability([[], [], []])
+    assert allfail == {"runs": 3, "failed": 3, "node_counts": [0, 0, 0], "mean_title_jaccard": None}
+    one_ok = h.title_stability([["A", "B"], [], ["A", "C"]])
+    assert one_ok["failed"] == 1 and one_ok["mean_title_jaccard"] == round(1 / 3, 3)
+    assert h.title_stability([["A"], []])["mean_title_jaccard"] is None
+
+
+def test_generate_builds_the_clients_and_applies_the_stored_overrides_before_planning():
+    import inspect
+    h = _harness()
+    src = inspect.getsource(h._generate)
+    assert src.index("init_clients()") < src.index("_generate_dag_with_validator")
+    assert src.index("load_overrides_into_settings(db)") < src.index("_generate_dag_with_validator")

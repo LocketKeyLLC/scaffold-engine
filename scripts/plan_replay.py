@@ -104,10 +104,14 @@ def _jaccard(a: set[str], b: set[str]) -> float:
 def title_stability(runs: list[list[str]]) -> dict:
     """How alike repeated plans of one brief are: node counts and the mean pairwise overlap of their (normalised)
     step titles. 1.0 = the same steps every time."""
-    sets = [{" ".join(n.lower().split()) for n in r} for r in runs]
+    # §17.2211a — a run that produced no plan is a failure, not "the same steps every time": an empty run is left
+    # out of the overlap and counted, and with fewer than two real plans there is no stability to report (None).
+    ok = [r for r in runs if r]
+    sets = [{" ".join(n.lower().split()) for n in r} for r in ok]
     pairs = list(itertools.combinations(range(len(sets)), 2))
-    mean = sum(_jaccard(sets[i], sets[j]) for i, j in pairs) / len(pairs) if pairs else 1.0
-    return {"runs": len(runs), "node_counts": [len(r) for r in runs], "mean_title_jaccard": round(mean, 3)}
+    mean = round(sum(_jaccard(sets[i], sets[j]) for i, j in pairs) / len(pairs), 3) if pairs else None
+    return {"runs": len(runs), "failed": len(runs) - len(ok), "node_counts": [len(r) for r in runs],
+            "mean_title_jaccard": mean}
 
 
 async def _load(only: list[str]) -> list[dict]:
@@ -146,7 +150,17 @@ def _brief_for(job: dict) -> dict:
 
 async def _generate(jobs: list[dict], runs: int, temperature: float) -> list[dict]:
     from app.config import settings
+    from app.database import async_session
     from app.modules import dag_generator as g
+    from app.modules.model_overrides import load_overrides_into_settings
+    from app.utils.http_clients import init_clients
+    # §17.2211a — plan the way the server does: its startup builds the model clients and replays the operator's
+    # stored role overrides onto settings. Without them every draw failed ("Ollama client not initialized") and the
+    # fallback model was tried instead of the live planner model.
+    init_clients()
+    async with async_session() as db:
+        n = await load_overrides_into_settings(db)
+    print(f"model_general={settings.model_general} (stored overrides applied: {n})", file=sys.stderr)
     settings.dag_generation_temperature = temperature
     rows = []
     for job in jobs:
@@ -182,11 +196,11 @@ def main() -> int:
         temp = settings.dag_generation_temperature if args.temperature is None else args.temperature
         rows = asyncio.run(_generate(jobs, max(1, args.runs), temp))
         for r in rows:
-            print(f"{r['job'][:8]}  T={r['temperature']}  steps={r['node_counts']}  "
+            print(f"{r['job'][:8]}  T={r['temperature']}  steps={r['node_counts']}  failed={r['failed']}  "
                   f"mean title overlap={r['mean_title_jaccard']}")
         if args.out:
             json.dump(rows, open(args.out, "w"), indent=1)
-        return 0
+        return 1 if any(r["failed"] for r in rows) else 0
 
     rows = [plan_report(j, reconstruct_tasks(j["nodes"])) for j in jobs]
     print(f"{'job':8}  {'steps':>5}  {'same-title':>10}  {'after 2210':>10}  {'no done-when':>12}  "
