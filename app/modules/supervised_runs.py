@@ -8746,7 +8746,8 @@ async def resolve_run(db: AsyncSession, job_id: str, node_key: str, choice: str,
         _verdict = verdict if verdict in ("passed", "failed") else None
         upd = await db.execute(
             text("UPDATE dag_nodes SET status = 'skipped', output_text = COALESCE(output_text, :out), completed_at = NOW(), "
-                 "updated_at = NOW(), last_verification_reason = COALESCE(:why, last_verification_reason) "
+                 "updated_at = NOW(), last_verification_reason = COALESCE(:why, last_verification_reason), "
+                 "status_reason = :out "                                                    # §17.2208
                  "WHERE job_id = :jid AND node_key = :nk AND status = 'pending'"),
             {"jid": job_id, "nk": node_key, "why": (f"skipped by the operator -- verdict {_verdict}" if _verdict else None),
              "out": "Skipped by the operator at the supervised-run pause."

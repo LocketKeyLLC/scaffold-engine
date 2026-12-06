@@ -56,4 +56,5 @@ async def test_phase2_cancelled_marks_job_cancelled():
     assert cancel_db_mock.commit.await_count == 1
     sql_obj, params = cancel_db_mock.execute.await_args.args
     assert "NOT IN ('cancelled', 'completed', 'failed')" in " ".join(str(sql_obj).split())
-    assert params == {"id": job_id, "to": "cancelled", "set_error_summary": "client_disconnect"}
+    assert params == {"id": job_id, "to": "cancelled", "set_error_summary": "client_disconnect",
+                      "status_reason": "phase2_client_disconnect"}   # §17.2206

@@ -91,7 +91,7 @@ async def test_default_guard_refuses_terminal_rows_in_sql():
     assert "jobs.status NOT IN ('cancelled', 'completed', 'failed')" in one
     assert "FOR UPDATE" in one, "prior status must be read under the row lock"
     assert "RETURNING prior.prior_status" in one
-    assert params == {"id": JID, "to": "executing"}
+    assert params == {"id": JID, "to": "executing", "status_reason": "t"}   # §17.2206 — the reason rides the statement
     assert len(db.calls) == 1, "success path is exactly one statement"
 
 

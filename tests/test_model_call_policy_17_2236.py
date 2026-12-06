@@ -325,7 +325,7 @@ async def test_an_unpriced_cloud_call_writes_null_cost():
 
 
 def test_the_migration_adds_the_columns_and_frees_cost():
-    src = (ROOT / "alembic/versions/0013_llm_call_fields.py").read_text()
+    src = (ROOT / "alembic/versions/0014_llm_call_fields.py").read_text()
     for frag in ("llm_call_logs ADD COLUMN IF NOT EXISTS done_reason", "starved BOOLEAN NOT NULL DEFAULT false",
                  "cost_usd DROP NOT NULL", "llm_traces ADD COLUMN IF NOT EXISTS role",
                  "retries INTEGER", "fallback_used BOOLEAN", "llm_traces ADD COLUMN IF NOT EXISTS done_reason",

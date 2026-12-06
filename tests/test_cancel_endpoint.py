@@ -171,7 +171,8 @@ async def test_cancel_update_sql_targets_active_only():
     assert "WITH prior AS" in sql_text
     assert "FOR UPDATE" in sql_text
     assert "RETURNING jobs.id, prior.prior_status" in sql_text
-    assert first_call.args[1] == {"job_id": str(job_id)}
+    from app.modules.execution_handler import OPERATOR_CANCEL_REASON   # §17.2207 — the reason rides the statement
+    assert first_call.args[1] == {"job_id": str(job_id), "reason": OPERATOR_CANCEL_REASON, "superseded_by": None}
 
 
 # ---------------------------------------------------------------------------

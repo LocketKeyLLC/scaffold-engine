@@ -32,9 +32,11 @@ from statistics import mean
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from app.modules.rag_pipeline import query_rag
+from app.modules.rag_pipeline import kb_rows_for_prompt, query_rag
 from app.utils.http_clients import init_clients
-from app.utils.retrieval_metrics import context_precision, context_recall
+from app.utils.retrieval_metrics import (
+    context_precision, context_recall, hit_at_k, ndcg_at_k, reciprocal_rank,
+)
 
 
 # ---------------------------------------------------------------------------
@@ -90,6 +92,27 @@ class QueryResult:
     # cites a source that actually supports it. Only with --citation-faithfulness;
     # None otherwise and None on a scorer miss (fail-soft).
     citation_faithfulness: float | None = None
+    # §17.2228 — two more lanes, each {"hit_at_5", "hit_at_10", "mrr",
+    # "ndcg_at_5", "ndcg_at_10", "n_rows"}:
+    #  - ``ranking``: query_rag at confidence_threshold=0 -- the full top_k the
+    #    retriever ranked, nothing filtered (how good is the ORDER);
+    #  - ``prompt``: the default-threshold response passed through the same
+    #    keep/drop rule the prompt renderer applies (kb_rows_for_prompt, relevance
+    #    floor) -- what a model actually receives.
+    # The legacy fields above stay on the default-threshold response, so they
+    # remain comparable with earlier baselines.
+    ranking: dict | None = None
+    prompt: dict | None = None
+
+
+def lane_metrics(expected_substrs: list[str], titles: list[str]) -> dict:
+    """§17.2228 — hit@5/@10, MRR and nDCG@5/@10 of one ranked title list."""
+    rels = _relevance_vector(expected_substrs, titles)
+    return {
+        "hit_at_5": hit_at_k(rels, 5), "hit_at_10": hit_at_k(rels, 10),
+        "mrr": reciprocal_rank(rels), "ndcg_at_5": ndcg_at_k(rels, 5),
+        "ndcg_at_10": ndcg_at_k(rels, 10), "n_rows": len(titles),
+    }
 
 
 def _relevance_vector(expected_substrs: list[str], titles: list[str]) -> list[bool]:
@@ -207,6 +230,13 @@ async def score_query(
     rows = results.get("results", [])
     retrieved_titles = [r.get("title", "") for r in rows]
     retrieved_ids = [r.get("entry_id", "") for r in rows]
+    # §17.2228 — the ranking lane (no threshold) and the prompt lane (what the
+    # renderer keeps of the default-threshold response).
+    ranked = await query_rag(query=query, top_k=top_k, domain=item.get("domain", "eng"),
+                             confidence_threshold=0.0)
+    ranking_titles = [r.get("title", "") for r in ranked.get("results", [])]
+    kept, _ = kb_rows_for_prompt(results)
+    prompt_titles = [d.get("title", "") for d, _note in kept]
 
     rels = _relevance_vector(expected_titles, retrieved_titles)
     n_rel = _n_relevant(item)
@@ -228,7 +258,17 @@ async def score_query(
         n_relevant=n_rel,
         faithfulness=faith,
         citation_faithfulness=cite_faith,
+        ranking=lane_metrics(expected_titles, ranking_titles),
+        prompt=lane_metrics(expected_titles, prompt_titles),
     )
+
+
+def _lane_summary(results: list[QueryResult], lane: str) -> dict:
+    """Mean of each §17.2228 lane metric over the queries."""
+    rows = [getattr(r, lane) for r in results if getattr(r, lane)]
+    if not rows:
+        return {}
+    return {k: mean(float(x[k]) for x in rows) for k in rows[0]}
 
 
 async def run(
@@ -268,6 +308,9 @@ async def run(
         # §17.798 — RAGAS-adjacent citation (attribution) faithfulness
         "mean_citation_faithfulness": mean(cite_scored) if cite_scored else None,
         "citation_faithfulness_scored": len(cite_scored),
+        # §17.2228 — the no-threshold ranking and what reaches a prompt.
+        "ranking_lane": _lane_summary(results, "ranking"),
+        "prompt_lane": _lane_summary(results, "prompt"),
         "per_query": [asdict(r) for r in results],
     }
 
@@ -296,6 +339,13 @@ def _print_report(summary: dict) -> None:
     else:
         print("Citation faithfulness:n/a  (pass --citation-faithfulness to score)")
     print(f"Exact-id coverage:    {summary['exact_id_coverage']:.1%}  (archival — see §17.229)")
+    for lane, label in (("ranking_lane", "Ranking (threshold 0)"),
+                        ("prompt_lane", "Prompt (threshold + floor)")):
+        m = summary.get(lane) or {}
+        if m:
+            print(f"{label + ':':28s}hit@5 {m['hit_at_5']:.1%}  hit@10 {m['hit_at_10']:.1%}  "
+                  f"MRR {m['mrr']:.3f}  nDCG@5 {m['ndcg_at_5']:.3f}  nDCG@10 {m['ndcg_at_10']:.3f}  "
+                  f"rows {m['n_rows']:.1f}  (§17.2228)")
     print("=" * 60)
     misses = [r for r in summary["per_query"] if not r["title_hit_at_10"]]
     if misses:

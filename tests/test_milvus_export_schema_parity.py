@@ -20,13 +20,13 @@ from pathlib import Path
 
 import pytest
 
-from app.utils.milvus_utils import build_toon_v2_schema
+from app.utils.milvus_utils import DERIVED_FIELDS, build_toon_v2_schema
 
 _EXPORT = Path(__file__).resolve().parent.parent / "scripts" / "milvus_export.py"
 
 # BM25's sparse vector is a FUNCTION output auto-generated from canonical_text on
 # insert — it is neither exported nor restored (it regenerates), so it's excluded.
-_FUNCTION_GENERATED = {"sparse_bm25"}
+_FUNCTION_GENERATED = set(DERIVED_FIELDS)  # §17.2226 — + search_text (derived, see with_derived_fields)
 
 
 def _export_fields() -> list[str]:

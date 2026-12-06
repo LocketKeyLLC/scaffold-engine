@@ -36,7 +36,7 @@ def test_schema_bm25_on_adds_sparse_field_and_function():
     s = build_toon_v2_schema(bm25=True)
     names = {f.name for f in s.fields}
     assert BM25_SPARSE_FIELD in names
-    assert len(s.fields) == 17
+    assert len(s.fields) == 18  # §17.2226 — + search_text (title + body), the BM25 input
     assert len(getattr(s, "functions", []) or []) == 1
 
 

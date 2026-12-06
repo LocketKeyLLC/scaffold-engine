@@ -1,7 +1,7 @@
 """llm_call_logs + llm_traces: why a reply stopped, starved draws, role/retries/fallback/ttft, unknown cost (§17.2236–2240)
 
-Revision ID: 0013_llm_call_fields
-Revises: 0012_assist_step_goal_ledger
+Revision ID: 0014_llm_call_fields
+Revises: 0013_job_events
 Create Date: 2026-12-06
 
 * ``llm_call_logs.done_reason`` / ``starved`` — the provider's stop reason and whether the draw spent its whole
@@ -15,8 +15,8 @@ from __future__ import annotations
 
 from alembic import op
 
-revision = "0013_llm_call_fields"
-down_revision = "0012_assist_step_goal_ledger"
+revision = "0014_llm_call_fields"
+down_revision = "0013_job_events"
 branch_labels = None
 depends_on = None
 
