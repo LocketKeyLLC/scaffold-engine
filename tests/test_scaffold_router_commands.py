@@ -932,33 +932,49 @@ class TestResearchCommand:
         ))
         assert called_with.get("topic") == url
 
-    def test_research_complete_suggests_go(self, pipe, monkeypatch):
-        """After research_complete, output should prompt the user to type /go.
+    @staticmethod
+    def _detached(monkeypatch, lines, captured=None):
+        """§17.2222 — research from chat is a detached run: POST /research/runs
+        (→ run_id), then GET /research/runs/{id}/stream carries the frames."""
+        class StartResponse:
+            status_code = 200
+            text = ""
+            def json(self):
+                return {"run_id": "11111111-2222-3333-4444-555555555555", "status": "started"}
 
-        X.18 — pre-X.18 patched ``_mod.requests.post`` but
-        ``_research_and_stream_raw`` actually fires through
-        ``_HTTP_SESSION.post`` (a Session, not the module-level
-        ``requests.post``). The patch never intercepted the real call,
-        so the test hit the live orchestrator and failed against
-        whatever stale state that had. Patch the right target now.
-        """
-        class FakeResponse:
+        class StreamResponse:
             status_code = 200
             def iter_lines(self, decode_unicode=True):
-                yield "event: research_complete"
-                yield (
-                    'data: {"topic": "Docker networking", "total_ingested": 12, '
-                    '"total_entries": 15, "iterations": 2, "duration_ms": 120000, '
-                    '"summary": "Docker uses bridge networks by default."}'
-                )
-                yield ""
+                yield from lines
             def close(self):
                 pass
 
-        monkeypatch.setattr(
-            _mod._HTTP_SESSION, "post", lambda *a, **kw: FakeResponse()
-        )
+        def fake_post(url, *a, **kw):
+            if captured is not None:
+                captured["url"] = url
+                captured["json"] = kw.get("json", {})
+            return StartResponse()
 
+        def fake_get(url, *a, **kw):
+            if captured is not None:
+                captured["stream_url"] = url
+            return StreamResponse()
+
+        monkeypatch.setattr(_mod._HTTP_SESSION, "post", fake_post)
+        monkeypatch.setattr(_mod._HTTP_SESSION, "get", fake_get)
+
+    def test_research_complete_suggests_go(self, pipe, monkeypatch):
+        """After research_complete, output should prompt the user to type /go.
+
+        X.18 — patch ``_HTTP_SESSION`` (a Session), not module ``requests``.
+        """
+        self._detached(monkeypatch, [
+            "event: research_complete",
+            ('data: {"topic": "Docker networking", "total_ingested": 12, '
+             '"total_entries": 15, "iterations": 2, "duration_ms": 120000, '
+             '"summary": "Docker uses bridge networks by default."}'),
+            "",
+        ])
         output = "".join(pipe._research_and_stream("Docker networking", "medium"))
         assert "/go" in output
         # §17.510 — research_complete still suggests /go, but no longer claims
@@ -969,26 +985,15 @@ class TestResearchCommand:
         assert "Research Complete" in output
 
     def test_awaiting_reply_renders_paused_block(self, pipe, monkeypatch):
-        """awaiting_reply SSE event renders the pause block with session id + hints.
-
-        X.18 — same patch-target fix as test_research_complete_suggests_go.
-        """
-        class FakeResponse:
-            status_code = 200
-            def iter_lines(self, decode_unicode=True):
-                yield "event: awaiting_reply"
-                yield (
-                    'data: {"session_id": "sess_abc123", '
-                    '"question": "Do you mean Docker Swarm or Kubernetes?", '
-                    '"topic": "container orchestration", '
-                    '"iteration": 2, "expires_in_seconds": 3600}'
-                )
-                yield ""
-            def close(self):
-                pass
-        monkeypatch.setattr(
-            _mod._HTTP_SESSION, "post", lambda *a, **kw: FakeResponse()
-        )
+        """awaiting_reply SSE event renders the pause block with session id + hints."""
+        self._detached(monkeypatch, [
+            "event: awaiting_reply",
+            ('data: {"session_id": "sess_abc123", '
+             '"question": "Do you mean Docker Swarm or Kubernetes?", '
+             '"topic": "container orchestration", '
+             '"iteration": 2, "expires_in_seconds": 3600}'),
+            "",
+        ])
         output = "".join(pipe._research_and_stream("container orchestration", "medium"))
         # Pause header rendered
         assert "Research paused" in output
@@ -1002,34 +1007,86 @@ class TestResearchCommand:
         assert "60 min" in output
 
     def test_research_reply_posts_to_reply_endpoint(self, pipe, monkeypatch):
-        """/research/reply dispatch posts to /research/reply with session_id + reply."""
+        """/research/reply starts a detached reply run with session_id + reply."""
         captured = {}
-        class FakeResponse:
-            status_code = 200
-            def iter_lines(self, decode_unicode=True):
-                yield "event: research_resumed"
-                yield 'data: {"session_id": "sess_xyz", "reply": "Kubernetes", "iteration": 3}'
-                yield ""
-            def close(self):
-                pass
-        def fake_post(url, *a, **kw):
-            captured["url"] = url
-            captured["json"] = kw.get("json", {})
-            return FakeResponse()
-        monkeypatch.setattr(_mod._HTTP_SESSION, "post", fake_post)
+        self._detached(monkeypatch, [
+            "event: research_resumed",
+            'data: {"session_id": "sess_xyz", "reply": "Kubernetes", "iteration": 3}',
+            "",
+        ], captured)
 
         output = "".join(
             pipe._research_reply_and_stream("sess_xyz", "Kubernetes")
         )
 
-        # Posted to the reply endpoint, not /research
-        assert captured["url"].endswith("/research/reply")
+        # §17.2222 — the detached reply endpoint, not the request-bound one
+        assert captured["url"].endswith("/research/runs/reply")
         # Correct schema: session_id + reply (not job_id / not answer)
         assert captured["json"].get("session_id") == "sess_xyz"
         assert captured["json"].get("reply") == "Kubernetes"
+        assert captured["stream_url"].endswith(
+            "/research/runs/11111111-2222-3333-4444-555555555555/stream")
         # Resume event rendered to chat
         assert "Resuming session" in output
         assert "sess_xyz" in output
+
+    def test_research_from_chat_is_a_detached_run_that_reattaches(self, pipe, monkeypatch):
+        """§17.2222 — `/research` from chat starts a DETACHED run (POST
+        /research/runs) and tails it; a dropped tail re-attaches after its last
+        frame id instead of ending the run. Pre-fix the chat POSTed the
+        request-bound `/research`, whose disconnect cancelled the session."""
+        posts, gets = [], []
+
+        class StartResponse:
+            status_code = 200
+            text = ""
+            def json(self):
+                return {"run_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"}
+
+        class DropsAfterOneFrame:
+            status_code = 200
+            def iter_lines(self, decode_unicode=True):
+                yield "id: 7-1"
+                yield "event: iteration_started"
+                yield 'data: {"iteration": 1}'
+                yield ""
+                raise ConnectionError("connection reset by peer")
+            def close(self):
+                pass
+
+        class Finishes:
+            status_code = 200
+            def iter_lines(self, decode_unicode=True):
+                yield "id: 7-2"
+                yield "event: research_complete"
+                yield ('data: {"topic": "t", "total_ingested": 3, "total_entries": 3, '
+                       '"iterations": 1, "duration_ms": 60000}')
+                yield ""
+            def close(self):
+                pass
+
+        streams = [DropsAfterOneFrame(), Finishes()]
+
+        def fake_post(url, *a, **kw):
+            posts.append(url)
+            return StartResponse()
+
+        def fake_get(url, *a, **kw):
+            gets.append((url, dict(kw.get("headers") or {})))
+            return streams.pop(0)
+
+        monkeypatch.setattr(_mod._HTTP_SESSION, "post", fake_post)
+        monkeypatch.setattr(_mod._HTTP_SESSION, "get", fake_get)
+        output = "".join(pipe._research_and_stream("vector databases compared", "medium"))
+
+        assert [p.rsplit("/", 2)[-2:] for p in posts] == [["research", "runs"]]
+        assert len(gets) == 2
+        assert all(u.endswith("/research/runs/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee/stream") for u, _ in gets)
+        assert "Last-Event-ID" not in gets[0][1]
+        assert gets[1][1].get("Last-Event-ID") == "7-1"      # resumes after the last frame seen
+        assert "re-attaching" in output
+        assert "Research Complete" in output
+        assert "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee" in output
 
 
 # =======================================================================

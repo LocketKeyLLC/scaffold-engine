@@ -313,41 +313,20 @@ async def _searxng_structured(query: str, max_results: int = 5) -> list[dict]:
     """§17.500 — structured SearXNG results ([{title, content, url}]) so we can
     fetch the result pages. Fail-soft → [].
 
-    §17.729 — brought in line with `execution_agent._searxng_search`: this DEEP
-    path (the one `/assist research` + `/assist fix` use — the reported "gave me
-    Ubuntu 22.04.3 from memory" failure went through here) still called
-    `categories=general` (additive, floods with keyword-matchers per §17.503)
-    with NO 0-results fallback. Now it uses the curated `engines` backbone,
-    retries the widest net on 0 results (§17.712), and RELEVANCE-FILTERS the
-    hits so a live keyword-matcher's navigational junk can't reach the fetcher.
-    """
-    from app.utils.http_clients import get_searxng_client
-    from app.modules.research_extractors import (
-        _engines_for_category, SEARXNG_FALLBACK_ENGINES, note_engine_health,
-        relevant_search_results,
-    )
+    §17.729 — the DEEP path `/assist research` + `/assist fix` use: curated
+    engines, a wide-net retry, relevance-filtered hits.
+
+    §17.2221 — through the one SearXNG search (`research_extractors.searxng_search`).
+    This copy's ``raise_for_status`` turned a SearXNG refusal into an exception
+    the engine snapshot never saw, and its fallback's answer was never
+    recorded: /health and the no-sources line (§17.2178) were blind to the
+    assist's own searches failing. The wide net is now also asked when nothing
+    RELEVANT survived, not only when nothing came back (the §17.1435 rule)."""
+    from app.modules.research_extractors import searxng_search
+
     try:
-        client = get_searxng_client()
-        _engines = _engines_for_category("general")
-        resp = await client.get(
-            "/search",
-            params={"q": query, "format": "json", "engines": _engines},
-        )
-        resp.raise_for_status()
-        _body = resp.json()
-        # §17.2203 — the assist's own searches feed §17.2178's engine snapshot,
-        # which the no-sources line reads to name the engines not responding.
-        note_engine_health(_engines, _body.get("unresponsive_engines") or [])
-        results = _body.get("results") or []
-        if not results:
-            fb = await client.get(
-                "/search",
-                params={"q": query, "format": "json",
-                        "engines": SEARXNG_FALLBACK_ENGINES},
-            )
-            if fb.status_code == 200:
-                results = fb.json().get("results") or []
-        results = relevant_search_results(query, results)
+        sr = await searxng_search(query, max_results=10_000)
+        results = sr.results
         # §17.1049 — the deployment's own pages are never sources; dropped
         # BEFORE the top-N slice so they cost no fetch.
         _excl = [r for r in results if _excluded_url(r.get("url", ""))]

@@ -38,6 +38,7 @@ from app.providers.base import ModelResponse, Tool
 
 # via _ra().get_generic_http_client(); also the patch target for url-mode tests.
 from app.utils.http_clients import get_generic_http_client
+from app.utils.github_page import fetch_github_page  # §17.2217 — patch target for tests
 from app.utils.llm_parsing import parse_json_array, parse_json_object, strip_think_tags
 from app.utils.tool_call_args import read_tool_args
 from app.utils.exc_text import describe_exc  # §17.2084
@@ -326,6 +327,19 @@ def _extract_text_and_date(html: str) -> tuple[str, str]:
     return text_out or "", date
 
 
+def _telemetry(state) -> dict:
+    """§17.2218 — the state's telemetry record, created on first use (test
+    stubs and pre-§17.2218 states carry none)."""
+    tel = getattr(state, "telemetry", None)
+    if not isinstance(tel, dict) or not isinstance(tel.get("iterations"), list):
+        tel = {"stop_reason": None, "iterations": []}
+        try:
+            state.telemetry = tel
+        except AttributeError:  # pragma: no cover - a frozen stub
+            pass
+    return tel
+
+
 def _coverage_pct(gaps: dict | None) -> float:
     """§17.1059 — the gap-analysis coverage as a number, never None (model
     JSON may carry the key with a null or a non-numeric value)."""
@@ -384,6 +398,13 @@ async def _fetch_and_extract(
     async def _fetch_one(url: str) -> dict | None:
         async with sem:
             try:
+                # §17.2217 — a github.com issue / README / file / release is
+                # read through the API (its content), not scraped (its chrome).
+                # None → not such a URL, or the API failed: fetch it as before.
+                gh = await fetch_github_page(url)
+                if gh is not None:
+                    _tick(url, ok=True)
+                    return {"url": url, "content": gh["text"], "date": gh["date"]}
                 # §17.612 (audit #6) — route through the §17.93 hardened fetch
                 # (SSRF pre/post-redirect host check + streamed research_max_url_bytes
                 # cap) instead of a raw client.get whose full body buffered into
@@ -906,9 +927,7 @@ async def _search_queries(
     state: ResearchState,
 ) -> list[dict]:
     """Run SearXNG searches with URL + case-insensitive query dedup."""
-    from app.utils.http_clients import get_searxng_client
-
-    client = get_searxng_client()
+    from app.modules.research_extractors import searxng_search
 
     def _gate(query_text: str, results: list[dict]) -> list[dict]:
         """§17.837 (plan 8.2 / audit M10) — the §17.729 relevance gate on the
@@ -959,115 +978,36 @@ async def _search_queries(
         query_key = query_text.lower()
         async with sem:
             try:
-                # §17.503 — send ONLY `engines`, NOT `categories`. SearXNG treats
-                # the two as ADDITIVE: passing `categories=it` activates *every*
-                # engine tagged `it` (including MDN, which keyword-matches
-                # aggressively) regardless of the curated `engines` list, so a
-                # clean homelab query flooded with developer.mozilla.org pages.
-                # Engines-only makes the curated list authoritative.
-                resp = await client.get(
-                    "/search",
-                    params={
-                        "q": query_text,
-                        "format": "json",
-                        "engines": _engines_for_category(q.get("search_category", "general")),
-                    },
+                # §17.2221 — the one SearXNG search (research_extractors.searxng_search):
+                # curated engines (§17.503), every answer AND failure recorded for
+                # /health, the §17.837 relevance gate, one wide-net retry when
+                # nothing relevant survived (§17.712/§17.1435), the outage line
+                # (§17.983). This copy used to differ: its fallback fired only on
+                # an EMPTY answer, so ten irrelevant hits never reached the wider net.
+                sr = await searxng_search(
+                    query_text,
+                    category=q.get("search_category", "general"),
+                    relevance=settings.research_relevance_gate_enabled,
+                    max_results=10,
                 )
-                if resp.status_code == 200:
-                    _body = resp.json()
-                    results = _body.get("results", [])[:10]
-                    # §17.1003 — same tracker as the planning path; an engine
-                    # refusing us repeatedly stops being asked for a while.
-                    from app.modules.research_extractors import note_engine_health
-                    note_engine_health(
-                        _engines_for_category(q.get("search_category", "general")),
-                        _body.get("unresponsive_engines") or [])
-                    _last_resp = None   # §17.983 — the fallback's reply, if made
-                    # §17.712 — 0-results fallback. The category engines returned
-                    # nothing (commonly a transient CAPTCHA/rate-limit on the
-                    # general engines). Retry ONCE with the widest general net so
-                    # a single blocked engine can't zero the query. Only on empty,
-                    # so it costs nothing on the common path.
-                    if not results:
-                        try:
-                            fb = await client.get(
-                                "/search",
-                                params={"q": query_text, "format": "json",
-                                        "engines": SEARXNG_FALLBACK_ENGINES},
-                            )
-                            _last_resp = fb
-                            if fb.status_code == 200:
-                                results = fb.json().get("results", [])[:10]
-                                if results:
-                                    logger.info(
-                                        "searxng_fallback_recovered: query=%s results=%d",
-                                        query_text, len(results),
-                                    )
-                        except Exception as e:
-                            logger.warning("searxng_fallback_failed: query='%s' error=%s",
-                                           query_text, e)
-                    # §17.812 (audit C5) — do NOT cache an EMPTY result list. A
-                    # transient CAPTCHA/rate-limit that zeroed the query (even
-                    # after the fallback) would otherwise be served from cache for
-                    # the full TTL (~1h) across ALL sessions, poisoning the query
-                    # AND bypassing the fallback retry on every later run. Cache
-                    # only real hits; an empty stays a cache-miss so it re-queries.
-                    if results:
-                        await _searxng_cache_set(query_text, results)
-                    # §17.983 — an empty result is not a finding, it is usually
-                    # an OUTAGE, and SearXNG says so in the same response.
-                    #
-                    # Live, found by the §17.982 end-to-end run: planning
-                    # research reported `queries_run=3 results_found=0` and the
-                    # DAG was built with no research at all. A direct call
-                    # returned HTTP 200 with:
-                    #
-                    #   unresponsive_engines: [["brave","Suspended: too many
-                    #   requests"], ["duckduckgo","CAPTCHA"], ["google",
-                    #   "Suspended: access denied"], ["startpage","Suspended:
-                    #   CAPTCHA"]]
-                    #
-                    # Every engine blocked. `unresponsive_engines` appears
-                    # NOWHERE in this codebase, so the §17.712 fallback fired,
-                    # also got nothing, and logged `results=0` — indistinguishable
-                    # from a genuinely obscure query. That is why §17.976 found
-                    # 19 guided steps with zero sources and no failure logged
-                    # against any of them.
-                    if not results:
-                        _dead = []
-                        for _r in (_last_resp, resp):
-                            if _r is None:
-                                continue
-                            try:
-                                _dead = _r.json().get("unresponsive_engines") or []
-                            except Exception:
-                                _dead = []
-                            if _dead:
-                                break
-                        logger.warning(
-                            "searxng_empty: query=%r suspended_engines=%r — an "
-                            "empty result with engines suspended is an outage, "
-                            "not an absence of material",
-                            query_text[:120], [list(d)[:2] for d in _dead][:6])
-                    logger.info("searxng_cache_miss: query=%s results=%d", query_text, len(results))
-                    state.search_history.add(query_key)
-                    # §17.837 — gate AFTER the raw cache write above.
-                    return q.get("facet", ""), _gate(query_text, results)
-                # §17.812 (audit C5) — non-200 (CAPTCHA / 429 / 403) was SILENT and
-                # burned the query for the whole session (search_history.add). Log
-                # it, flag degradation so the caller emits an SSE warning, and leave
-                # query_key UN-added so a later iteration can retry — mirroring the
-                # exception path below (its comment already says so).
-                logger.warning(
-                    "searxng_non_200: query='%s' status=%d", query_text, resp.status_code,
-                )
-                state.search_degraded = True
+                if sr.error is not None:
+                    # §17.812 (audit C5) — a non-200 / failed request is a blocked
+                    # backend: flag it so the caller emits the SSE warning.
+                    state.search_degraded = True
+                if sr.error is not None and not sr.results:
+                    # The query stays un-added so a later iteration may retry it.
+                    return q.get("facet", ""), []
+                # §17.812 (audit C5) — never cache an EMPTY list (a transient
+                # block would be served for the whole TTL); cache the RAW answer
+                # so the §17.837 gate re-applies on read after a flag flip.
+                if sr.raw and sr.results:
+                    await _searxng_cache_set(query_text, sr.raw[:10])
+                logger.info("searxng_cache_miss: query=%s results=%d", query_text, len(sr.results))
+                state.search_history.add(query_key)
+                return q.get("facet", ""), sr.results
             except Exception as e:
                 # Exception leaves query_key un-added so a later iteration may retry.
-                # §17.854 (audit D6) — flag degradation like the non-200 branch
-                # above; a fully-dead/refusing SearXNG used to yield a silent
-                # 'no_results' iteration break with no `search_degraded` SSE
-                # warning, so the operator saw an unexplained empty run.
+                # §17.854 (audit D6) — flag degradation like the non-200 branch.
                 logger.warning("research_search_failed: query='%s' error=%s", query_text, describe_exc(e))
                 state.search_degraded = True
             finally:
@@ -1250,7 +1190,7 @@ async def _extract_entries(
             # model is dropping to the non-LLM fallback. (§17.546)
             logger.warning(
                 "extraction_no_tool_args: batch=%d (LLM responded but emitted "
-                "no parseable `entries` tool-call; using non-LLM fallback)",
+                "no parseable `entries` tool-call; batch not extracted)",
                 i // batch_size + 1,
             )
         else:
@@ -1261,7 +1201,26 @@ async def _extract_entries(
                 resp.error if resp else "no-resp",
             )
 
-        if not entries:
+        if not entries and not settings.research_ingest_raw_on_extract_failure:
+            # §17.2216 — a failed extract is not a reason to ingest the page
+            # UNREAD: the raw chunk is whatever trafilatura kept (GitHub's
+            # "You signed in with another tab…" chrome, forum timestamps) and
+            # it landed in the KB as a 0.60-confidence `community` fact.
+            # Count it; never ingest it.
+            dropped = sum(1 for r in batch if len(r.get("content", "")) > 50)
+            logger.warning(
+                "extraction_failed_dropped: batch=%d chunks=%d urls=%s",
+                i // batch_size + 1, dropped,
+                sorted({r.get("url", "") for r in batch})[:5],
+            )
+            if fetch_progress is not None:
+                fetch_progress["extract_failed_batches"] = (
+                    fetch_progress.get("extract_failed_batches", 0) + 1
+                )
+                fetch_progress["extract_dropped_chunks"] = (
+                    fetch_progress.get("extract_dropped_chunks", 0) + dropped
+                )
+        elif not entries:
             for r in batch:
                 content = r.get("content", "")
                 if len(content) > 50:
@@ -1791,6 +1750,77 @@ def _render_options_block(data: dict) -> str:
     return "\n".join(lines)
 
 
+def _citation_regen_prompt(prompt: str, cf: dict) -> str:
+    """§17.2220 — the original cite-aware prompt plus the citations the judge
+    found unsupported, so the second draft knows what to fix."""
+    lines = []
+    for u in (cf.get("unsupported_citations") or [])[:10]:
+        tag = "a source number not in the list" if u.get("dangling") else f"source [{u.get('source_id')}]"
+        lines.append(f"- \"{(u.get('claim') or '')[:200]}\" cited {tag}, which does not support it")
+    return (
+        prompt
+        + "\n\nA previous draft of this summary cited sources that do not support "
+        "the sentence they were attached to:\n" + "\n".join(lines)
+        + "\n\nWrite the summary again. Cite a source only for what that numbered "
+        "source itself says; drop a sentence no source supports."
+    )
+
+
+async def _maybe_regenerate_low_citation_summary(
+    summary_text: str,
+    state: ResearchState,
+    cite_sources: list[dict],
+    *,
+    prompt: str,
+    system: str,
+    role: str,
+    overrides: dict | None,
+) -> str:
+    """§17.2220 — ONE bounded regeneration when the citation-faithfulness score
+    is below ``research_citation_regen_below`` (0 = off). Live 2026-12-05 a run
+    delivered 0.60 — four in ten citations unsupported — and nothing acted on
+    it. The second draft is re-scored and kept only when it scores HIGHER; any
+    failure (timeout, dead model, empty text, no score) keeps the first draft.
+    The outcome lands in ``state.telemetry["summary"]``."""
+    threshold = settings.research_citation_regen_below
+    cf = state.citation_faithfulness
+    if threshold <= 0 or not cf or not isinstance(cf.get("score"), (int, float)):
+        return summary_text
+    first = float(cf["score"])
+    if first >= threshold:
+        return summary_text
+    record: dict = {"citation_regen": True, "first_score": first, "kept": "first"}
+    _telemetry(state)["summary"] = record
+    try:
+        resp = await asyncio.wait_for(
+            model_router.generate(
+                _citation_regen_prompt(prompt, cf), role=role, overrides=overrides,
+                system=system, temperature=0.2, max_tokens=_SUMMARY_MAX_TOKENS,
+            ),
+            timeout=_SUMMARY_PROMPT_TIMEOUT_S,
+        )
+    except asyncio.TimeoutError:
+        record["error"] = "timeout"
+        logger.warning("citation_regen_timeout: topic=%s first=%.2f", state.topic, first)
+        return summary_text
+    second_text = strip_think_tags(resp.text or "") if resp.success else ""
+    if not second_text:
+        record["error"] = "empty" if resp.success else "llm_failed"
+        return summary_text
+    second = await _maybe_score_citation_faithfulness(second_text, cite_sources, overrides)
+    second_score = second.get("score") if second else None
+    record["second_score"] = second_score
+    logger.info(
+        "citation_regen: topic=%s first=%.2f second=%s threshold=%.2f",
+        state.topic, first, second_score, threshold,
+    )
+    if second and isinstance(second_score, (int, float)) and second_score > first:
+        state.citation_faithfulness = second
+        record["kept"] = "second"
+        return second_text
+    return summary_text
+
+
 async def _generate_summary(
     state: ResearchState,
     *,
@@ -1903,6 +1933,10 @@ async def _generate_summary(
         state.citation_faithfulness = await _maybe_score_citation_faithfulness(
             summary_text, cite_sources, overrides,
         )
+        summary_text = await _maybe_regenerate_low_citation_summary(
+            summary_text, state, cite_sources,
+            prompt=prompt, system=system, role=role, overrides=overrides,
+        )
     # §17.833 — record the numbered list (sans bulky text) for the payload and
     # pass it through so the rendered Sources block matches the inline [n]s.
     if cite_mode:
@@ -1964,7 +1998,14 @@ def _build_research_complete_payload(
             "ok": getattr(state, "fetch_ok", 0),
             "failed": getattr(state, "fetch_failed", 0),
             "fallback_entries": getattr(state, "fallback_entries", 0),
+            # §17.2216 — extract failures whose raw chunks were NOT ingested.
+            "extract_failed_batches": getattr(state, "extract_failed_batches", 0),
+            "extract_dropped_chunks": getattr(state, "extract_dropped_chunks", 0),
         },
+        # §17.2218 — why the run stopped, and its per-iteration record (also
+        # persisted in research_sessions.state_snapshot["telemetry"]).
+        "stop_reason": (getattr(state, "telemetry", None) or {}).get("stop_reason"),
+        "telemetry": getattr(state, "telemetry", None),
         # §17.831 — non-None when the summary is the fallback stub:
         # summary_timeout | summary_llm_failed | summary_empty.
         "summary_fallback": getattr(state, "summary_fallback", None),
@@ -2034,12 +2075,19 @@ async def _execute_iteration_loop(
         else None
     )
 
+    # §17.2218 — the stop reason defaults to the budget; every early exit
+    # below overwrites it with its own.
+    _tel = _telemetry(state)
+    _tel["stop_reason"] = "max_iterations"
     while state.iteration < state.max_iterations:
         state.iteration += 1
         _it_data = {
             "iteration": state.iteration,
             "query_count": len(queries),
         }
+        _it_t0 = time.monotonic()
+        _it_tel: dict = {"iteration": state.iteration, "queries": len(queries)}
+        _tel["iterations"].append(_it_tel)
         if _rp is not None:
             _rp.current_item = f"iteration {state.iteration}: searching"
             state.progress = _rp.snapshot()
@@ -2049,6 +2097,8 @@ async def _execute_iteration_loop(
 
         state.search_degraded = False  # §17.812 — reset per iteration
         results = await _search_queries(queries, state)
+        _it_tel["results"] = len(results)
+        _it_tel["search_degraded"] = bool(state.search_degraded)
         yield _sse("search_complete", {
             "iteration": state.iteration,
             "results_found": len(results),
@@ -2076,6 +2126,8 @@ async def _execute_iteration_loop(
                 "entries_ingested": 0,
                 "reason": "no_results",
             })
+            _tel["stop_reason"] = "no_results"
+            _it_tel["ms"] = int((time.monotonic() - _it_t0) * 1000)
             break
 
         # §17.831 (plan 8.1) — live fetch feedback. The extract stage opens with
@@ -2109,11 +2161,31 @@ async def _execute_iteration_loop(
         state.fetch_ok += fetch_prog.get("ok", 0)
         state.fetch_failed += fetch_prog.get("failed", 0)
         state.fallback_entries += fetch_prog.get("fallback_entries", 0)
+        state.extract_failed_batches += fetch_prog.get("extract_failed_batches", 0)
+        state.extract_dropped_chunks += fetch_prog.get("extract_dropped_chunks", 0)
+        _it_tel["results"] = len(results)
+        _it_tel["fetch"] = {k: fetch_prog.get(k, 0) for k in ("total", "ok", "failed")}
+        _it_tel["fetch"]["failed_reasons"] = dict(fetch_prog.get("failed_reasons") or {})
+        _it_tel["extracted"] = len(entries)
+        _it_tel["extract_failed_batches"] = fetch_prog.get("extract_failed_batches", 0)
+        _it_tel["extract_dropped_chunks"] = fetch_prog.get("extract_dropped_chunks", 0)
 
         yield _sse("extraction_complete", {
             "iteration": state.iteration,
             "entries_extracted": len(entries),
         })
+        if fetch_prog.get("extract_failed_batches"):
+            # §17.2216 — the operator sees that pages went unread, and how many.
+            yield _sse("warning", {
+                "iteration": state.iteration,
+                "stage": "extract",
+                "code": "extract_failed",
+                "message": (
+                    f"The extractor failed on {fetch_prog['extract_failed_batches']} "
+                    f"batch(es); {fetch_prog.get('extract_dropped_chunks', 0)} page "
+                    "chunk(s) were not ingested."
+                ),
+            })
 
         if entries:
             contradictions = _check_contradictions(entries)
@@ -2144,6 +2216,8 @@ async def _execute_iteration_loop(
             state.total_rejected += stats["rejected"]
             state.total_skipped_hash += stats["skipped_hash"]
             state.total_ingested += ingested
+        _it_tel["ingested"] = ingested
+        _it_tel["ms"] = int((time.monotonic() - _it_t0) * 1000)
 
         yield _sse("ingestion_complete", {
             "iteration": state.iteration,
@@ -2171,6 +2245,7 @@ async def _execute_iteration_loop(
             break
 
         if ingested == 0 and len(entries) > 0:
+            _tel["stop_reason"] = "all_duplicates"
             yield _sse("convergence", {
                 "reason": "all_duplicates",
                 "message": "All extracted entries were duplicates.",
@@ -2188,6 +2263,13 @@ async def _execute_iteration_loop(
         # this `None >= 85` (a hard TypeError mid-iteration, found by pyright).
         coverage = _coverage_pct(gaps)
         state.covered_facets.update(gaps.get("covered_facets", []))
+        _it_tel["gap"] = {
+            "coverage_pct": coverage,
+            "gap_queries": len(gaps.get("gap_queries") or []),
+            "gap_facets": len(gaps.get("gap_facets") or []),
+            "failed": gaps.get("reason") == "gap_analysis_failed",
+        }
+        _it_tel["ms"] = int((time.monotonic() - _it_t0) * 1000)
 
         yield _sse("gap_analysis", {
             "iteration": state.iteration,
@@ -2204,6 +2286,7 @@ async def _execute_iteration_loop(
             and (gaps.get("clarifying_question") or "").strip()
         ):
             question = gaps["clarifying_question"].strip()
+            _tel["stop_reason"] = "paused"
             await _pause_session(session_id, state, question)
             state.paused = True
             yield _sse("awaiting_reply", {
@@ -2216,6 +2299,7 @@ async def _execute_iteration_loop(
             return
 
         if coverage >= 85 and not gaps.get("gap_queries"):
+            _tel["stop_reason"] = "coverage_threshold"
             yield _sse("convergence", {
                 "reason": "coverage_threshold",
                 "coverage_pct": coverage,
@@ -2237,6 +2321,17 @@ async def _execute_iteration_loop(
                     "(iter=%s/%s)", state.iteration, state.max_iterations,
                 )
                 continue
+            # §17.2219 — the analyzer named no further query: the run stops
+            # here (live 2026-10-18/19: ce31a443 deep stopped at iteration 2/6
+            # on 55% coverage, 5f3aeb19 medium at 2/3 on 65%). It stopped SILENTLY — no
+            # convergence frame, no recorded reason — so a 55%-covered stop
+            # read the same as a budget-exhausted one. Say it, and record it.
+            _tel["stop_reason"] = "no_gap_queries"
+            yield _sse("convergence", {
+                "reason": "no_gap_queries",
+                "coverage_pct": coverage,
+                "gap_facets": gaps.get("gap_facets", []),
+            })
             break
         queries = new_queries
 
@@ -2334,6 +2429,17 @@ async def _ingest_and_finalize_direct(
         summary = summary_task.result()
 
     duration_ms = int((time.monotonic() - t0) * 1000)
+    # §17.2218 — a direct mode is one pass; say so rather than leave it unset.
+    _tel = _telemetry(state)
+    if not _tel.get("stop_reason"):
+        _tel["stop_reason"] = "direct_complete"
+    if not _tel["iterations"]:
+        _tel["iterations"].append({
+            "iteration": 1, "extracted": len(entries), "ingested": ingested,
+            "extract_failed_batches": getattr(state, "extract_failed_batches", 0),
+            "extract_dropped_chunks": getattr(state, "extract_dropped_chunks", 0),
+            "ms": duration_ms,
+        })
     await _update_session_iteration(session_id, state)
     await _finalize_session(session_id, "completed", duration_ms, summary)
 
@@ -2475,15 +2581,19 @@ async def _run_research_url_mode(
         "mode": "direct_url",
     })
 
-    if not await _robots_allowed(url):
-        raise RuntimeError(f"robots.txt disallows fetching {url}")
-
+    # §17.2217 — a github.com issue / README / file / release: its content
+    # through the API (no page fetch, so no robots/HTML step); None → as before.
+    gh_page = await fetch_github_page(url)
+    html: str | None = ""
     # §17.831 (plan 8.1) — surface WHICH failure it was. The old message
     # guessed "non-200 or exceeded cap" without knowing; the failure dict
     # carries the real reason from the fetch choke point.
     _url_fail: dict = {}
-    html = await _fetch_url_bounded(url, failure=_url_fail)
-    if not html:
+    if gh_page is None:
+        if not await _robots_allowed(url):
+            raise RuntimeError(f"robots.txt disallows fetching {url}")
+        html = await _fetch_url_bounded(url, failure=_url_fail)
+    if gh_page is None and not html:
         reason = _url_fail.get("reason", "fetch_error")
         cap_mb = settings.research_max_url_bytes // (1024 * 1024)
         detail = {
@@ -2500,7 +2610,9 @@ async def _run_research_url_mode(
         )
 
     from app.utils.html_extract import extract_text  # §17.1442
-    if is_pdf_text(html):
+    if gh_page is not None:
+        text_content = gh_page["text"]                                 # §17.2217 the API's content
+    elif is_pdf_text(html or ""):
         text_content = html                                            # §17.2029 a PDF, already its text
     else:
         text_content = await asyncio.to_thread(
@@ -2513,7 +2625,7 @@ async def _run_research_url_mode(
             f"(got {len(text_content or '')} chars)"
         )
 
-    page_title = await _extract_page_title(html, url)
+    page_title = gh_page["title"] if gh_page is not None else await _extract_page_title(html or "", url)
 
     yield _sse("search_complete", {
         "iteration": 1,
@@ -2642,11 +2754,25 @@ async def _run_research_url_mode(
             # error=None" with no signal for which path fell through.
             reason = _classify_extract_no_entries_reason(resp, parsed_args)
             logger.warning(
-                "url_mode_extract_no_entries: batch=%d reason=%s falling_back_to_chunks",
+                "url_mode_extract_no_entries: batch=%d reason=%s",
                 batch_idx, reason,
             )
 
-        if not batch_entries:
+        if not batch_entries and not settings.research_ingest_raw_on_extract_failure:
+            # §17.2216 — same rule as topic mode: an unread chunk is not a fact.
+            dropped = sum(1 for c in batch_chunks if len(c) > 50)
+            state.extract_failed_batches += 1
+            state.extract_dropped_chunks += dropped
+            logger.warning(
+                "url_mode_extract_dropped: batch=%d/%d chunks=%d url=%s",
+                batch_idx, total_batches, dropped, url,
+            )
+            logger.info(
+                "url_mode_extract_batch_done: batch=%d/%d "
+                "entries_from_llm=0 entries_from_chunks=0 dropped=%d total_entries_so_far=%d",
+                batch_idx, total_batches, dropped, len(entries),
+            )
+        elif not batch_entries:
             fallback_count = 0
             for c in batch_chunks:
                 if len(c) > 50:
@@ -2682,6 +2808,17 @@ async def _run_research_url_mode(
         "iteration": 1,
         "entries_extracted": len(entries),
     })
+    if state.extract_failed_batches:
+        yield _sse("warning", {
+            "iteration": 1,
+            "stage": "extract",
+            "code": "extract_failed",
+            "message": (
+                f"The extractor failed on {state.extract_failed_batches} of "
+                f"{total_batches} batch(es); {state.extract_dropped_chunks} page "
+                "chunk(s) were not ingested."
+            ),
+        })
 
     # Audit Finding C — unload extract model before embed loads. See
     # _unload_ollama_model docstring for context. §17.89 — resolve the model

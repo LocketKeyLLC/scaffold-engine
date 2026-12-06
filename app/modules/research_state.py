@@ -73,6 +73,16 @@ class ResearchState:
     fetch_ok: int = 0
     fetch_failed: int = 0
     fallback_entries: int = 0
+    # §17.2216 — extract batches the LLM failed on, and the raw chunks those
+    # batches carried that were DROPPED (not ingested) because of it.
+    extract_failed_batches: int = 0
+    extract_dropped_chunks: int = 0
+    # §17.2218 — the run's telemetry, persisted in state_snapshot["telemetry"]
+    # and carried on research_complete: why the loop stopped (`stop_reason`)
+    # and one record per iteration (queries, results, fetch, extract, ingest,
+    # gap analysis, wall time). Before this a run's stop reason and its
+    # per-iteration numbers lived only in SSE frames and (rotated) logs.
+    telemetry: dict = field(default_factory=lambda: {"stop_reason": None, "iterations": []})
     # §17.831 — why the summary fell back to the stub, or None when the real
     # summary was generated (`summary_timeout` / `summary_llm_failed` /
     # `summary_empty`). Pre-§17.831 timeout and dead-model were deliberately
@@ -299,6 +309,9 @@ def _build_snapshot(state: ResearchState) -> dict:
         },
         # §17.811 — progress + ETA snapshot for the read/reconnect surface.
         "progress": state.progress,
+        # §17.2218 — stop reason + per-iteration telemetry (getattr: test
+        # stubs and pickled pre-§17.2218 states may lack it).
+        "telemetry": getattr(state, "telemetry", None),
     }
 
 
@@ -466,6 +479,11 @@ def _rehydrate_state(row: dict) -> ResearchState:
     state.total_new = int(totals.get("new", 0))
     state.total_versioned = int(totals.get("versioned", 0))
     state.total_skipped_hash = int(totals.get("skipped_hash", 0))
+    # §17.2218 — a resumed run keeps the iterations it already recorded; its
+    # stop reason (`paused`) is not this run's, so it starts unset again.
+    tel = snap.get("telemetry")
+    if isinstance(tel, dict) and isinstance(tel.get("iterations"), list):
+        state.telemetry = {"stop_reason": None, "iterations": list(tel["iterations"])}
     return state
 
 

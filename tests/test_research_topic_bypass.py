@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from app.modules import research_agent as ra
+from app.providers.base import ToolCall
 
 
 async def _fetched_factory(url_to_body: dict[str, str]):
@@ -73,6 +74,9 @@ async def test_uncurated_url_still_runs_llm():
     fake_tc.function.name = "record_entries"
     fake_tc.function.arguments = '{"entries": [{"title": "T", "content": "C", "source": "https://random-blog.example/post"}]}'
     fake_resp.message.tool_calls = [fake_tc]
+    # §17.2216 — the parsed tool call the extractor reads (a failed extract is no longer ingested raw).
+    fake_resp.tool_calls = [ToolCall(id="t0", name="record_entries", arguments={"entries": [
+        {"title": "T", "content": "C", "source": "https://random-blog.example/post"}]})]
 
     tool_call_mock = AsyncMock(return_value=fake_resp)
     with patch.object(ra, "_fetch_and_extract",
@@ -109,6 +113,8 @@ async def test_mixed_curated_and_uncurated_splits_correctly():
     fake_tc.function.name = "record_entries"
     fake_tc.function.arguments = '{"entries": [{"title": "T", "content": "C", "source": "https://random-blog.example/post"}]}'
     fake_resp.message.tool_calls = [fake_tc]
+    fake_resp.tool_calls = [ToolCall(id="t0", name="record_entries", arguments={"entries": [
+        {"title": "T", "content": "C", "source": "https://random-blog.example/post"}]})]
 
     tool_call_mock = AsyncMock(return_value=fake_resp)
     with patch.object(ra, "_fetch_and_extract",

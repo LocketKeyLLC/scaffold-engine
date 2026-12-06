@@ -295,6 +295,7 @@ class TestResearchCompletePayload:
         )
         assert payload["fetch_stats"] == {
             "attempted": 30, "ok": 3, "failed": 27, "fallback_entries": 5,
+            "extract_failed_batches": 0, "extract_dropped_chunks": 0,
         }
         assert payload["summary_fallback"] == "summary_timeout"
 
@@ -304,5 +305,6 @@ class TestResearchCompletePayload:
         )
         assert payload["fetch_stats"] == {
             "attempted": 0, "ok": 0, "failed": 0, "fallback_entries": 0,
+            "extract_failed_batches": 0, "extract_dropped_chunks": 0,
         }
         assert payload["summary_fallback"] is None

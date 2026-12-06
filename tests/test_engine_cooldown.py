@@ -103,5 +103,8 @@ def test_the_planning_path_reports_engine_health():
     import inspect
 
     from app.modules import gt_extractor as gt
+    from app.modules import research_extractors as rx
 
-    assert "note_engine_health" in inspect.getsource(gt.search_searxng)
+    # §17.2221 — planning delegates to the one search, which feeds the tracker.
+    assert "searxng_search(" in inspect.getsource(gt.search_searxng)
+    assert "note_engine_health" in inspect.getsource(rx.searxng_search)

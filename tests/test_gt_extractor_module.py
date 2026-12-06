@@ -110,7 +110,7 @@ async def test_search_searxng_returns_trimmed_results():
         ],
     }
     fake_client.get.return_value = resp
-    with patch.object(gx, "get_searxng_client", return_value=fake_client):
+    with patch("app.utils.http_clients.get_searxng_client", return_value=fake_client):
         results = await gx._search_searxng("q")
     assert len(results) == 2
     assert results[0]["title"] == "t1"
@@ -122,7 +122,7 @@ async def test_search_searxng_returns_empty_on_non_200():
     resp = MagicMock()
     resp.status_code = 500
     fake_client.get.return_value = resp
-    with patch.object(gx, "get_searxng_client", return_value=fake_client):
+    with patch("app.utils.http_clients.get_searxng_client", return_value=fake_client):
         results = await gx._search_searxng("q")
     assert results == []
 
@@ -131,7 +131,7 @@ async def test_search_searxng_returns_empty_on_non_200():
 async def test_search_searxng_returns_empty_on_exception():
     fake_client = AsyncMock()
     fake_client.get.side_effect = RuntimeError("down")
-    with patch.object(gx, "get_searxng_client", return_value=fake_client):
+    with patch("app.utils.http_clients.get_searxng_client", return_value=fake_client):
         results = await gx._search_searxng("q")
     assert results == []
 
@@ -145,7 +145,7 @@ async def test_search_searxng_respects_max_results():
         "results": [{"title": f"t{i}", "url": f"u{i}", "content": ""} for i in range(20)],
     }
     fake_client.get.return_value = resp
-    with patch.object(gx, "get_searxng_client", return_value=fake_client):
+    with patch("app.utils.http_clients.get_searxng_client", return_value=fake_client):
         results = await gx._search_searxng("q", max_results=3)
     assert len(results) == 3
 
