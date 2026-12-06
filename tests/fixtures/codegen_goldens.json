@@ -1,5 +1,5 @@
 {
-  "_doc": "§17.428 codegen goldens. Each entry pairs a brief with a representative good_output and the STRUCTURAL assertions that output must satisfy. Assertions are deterministic (parse / defines symbol / banned + required substrings) — never exact-match, because LLM output is non-deterministic (see tests/_codegen_golden_checks.py and the test_retrieval_golden anti-brittleness note). The offline tier (test_codegen_golden.py) runs these checks against the committed good_output. The deferred live tier will run the same checks against real model output for each brief.",
+  "_doc": "§17.428 codegen goldens. Each entry pairs a brief with a representative good_output and the STRUCTURAL assertions that output must satisfy. Assertions are deterministic (parse / defines symbol / banned + required substrings) — never exact-match, because LLM output is non-deterministic (see app/modules/codegen_golden_checks.py and the test_retrieval_golden anti-brittleness note). The offline tier (test_codegen_golden.py) runs these checks against the committed good_output. The deferred live tier will run the same checks against real model output for each brief.",
   "goldens": [
     {
       "id": "module-function",

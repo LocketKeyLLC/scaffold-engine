@@ -3,7 +3,7 @@
 The deferred live counterpart to the offline golden harness (§17.428).
 Drives each self-contained golden brief as a one-node CodeGen job through
 the REAL model and runs the deterministic structural checkers
-(tests/_codegen_golden_checks) on the model's actual output_text.
+(app/modules/codegen_golden_checks) on the model's actual output_text.
 
 skip_verify=True on purpose: this tier measures RAW codegen output quality
 (does the model produce code satisfying the structural assertions for this
@@ -31,7 +31,7 @@ from app.config import settings
 from app.database import async_session
 from app.modules.execution_agent import execute_next_node
 from app.utils import http_clients
-from tests._codegen_golden_checks import check_golden
+from app.modules.codegen_golden_checks import check_golden
 
 pytestmark = pytest.mark.asyncio
 

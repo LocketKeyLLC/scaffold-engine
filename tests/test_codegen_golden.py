@@ -1,6 +1,6 @@
 """§17.428 — offline codegen golden tests.
 
-Runs the deterministic structural checkers (tests/_codegen_golden_checks.py)
+Runs the deterministic structural checkers (app/modules/codegen_golden_checks.py)
 against the committed good_output for each golden in
 tests/fixtures/codegen_goldens.json. No LLM, no services — part of the
 default suite + smoke tier.
@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from tests._codegen_golden_checks import check_golden, defines_symbol
+from app.modules.codegen_golden_checks import check_golden, defines_symbol
 
 pytestmark = pytest.mark.smoke
 

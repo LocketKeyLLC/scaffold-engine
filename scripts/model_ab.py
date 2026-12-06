@@ -66,7 +66,7 @@ def score_codegen(golden: dict, output: str, exec_verdict: str) -> dict:
     NOT counted against the model; it just means "couldn't run standalone").
     Kept import-light (caller supplies ``exec_verdict``) so it's unit-testable.
     """
-    from tests._codegen_golden_checks import check_golden
+    from app.modules.codegen_golden_checks import check_golden
 
     structural = check_golden(golden, output) if output else ["empty output"]
     passed = (not structural) and exec_verdict != "fail"
