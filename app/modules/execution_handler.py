@@ -475,8 +475,12 @@ async def resume_cancelled_job(
 _NON_CANCELLABLE_STATUSES: tuple[str, ...] = ("completed", "failed")
 
 
+#: §17.2207 — the reason a cancel records when the operator gives none
+OPERATOR_CANCEL_REASON = "cancelled by the operator (POST /jobs/{id}/cancel)"
+
+
 async def cancel_active_job(
-    job_id: UUID, db: AsyncSession,
+    job_id: UUID, db: AsyncSession, *, reason: str | None = None, superseded_by: str | None = None,
 ) -> dict:
     """Atomically transition a non-terminal job to ``cancelled``.
 
@@ -521,13 +525,15 @@ async def cancel_active_job(
             "  WHERE id = :job_id FOR UPDATE"
             ") "
             "UPDATE jobs "
-            "SET status = 'cancelled', updated_at = NOW() "
+            "SET status = 'cancelled', updated_at = NOW(), "
+            "    status_reason = :reason, superseded_by = :superseded_by "   # §17.2207
             "FROM prior "
             "WHERE jobs.id = prior.id "
             "  AND jobs.status NOT IN ('completed','failed','cancelled') "
             "RETURNING jobs.id, prior.prior_status"
         ),
-        {"job_id": str(job_id)},
+        {"job_id": str(job_id), "reason": (reason or "").strip()[:1000] or OPERATOR_CANCEL_REASON,
+         "superseded_by": superseded_by},
     )
     row = result.fetchone()
     if row is not None:

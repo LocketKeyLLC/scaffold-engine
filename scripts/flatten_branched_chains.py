@@ -41,7 +41,7 @@ from collections import deque
 from typing import Any
 
 from app.config import VALID_DOMAINS
-from app.utils.milvus_utils import COLLECTION_NAME, get_client
+from app.utils.milvus_utils import COLLECTION_NAME, get_client, with_derived_fields
 from app.modules.rag_pipeline import _predecessor_lock
 
 logger = logging.getLogger("scaffold.flatten_branched_chains")
@@ -142,7 +142,9 @@ async def _apply_rewrite(
         try:
             await loop.run_in_executor(
                 None,
-                lambda r=[full]: collection.upsert(collection_name=COLLECTION_NAME, data=r),
+                lambda r=[full]: collection.upsert(
+                    collection_name=COLLECTION_NAME,
+                    data=with_derived_fields(collection, r)),  # §17.2226
             )
         except Exception as e:
             logger.error(

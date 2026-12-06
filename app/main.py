@@ -607,6 +607,12 @@ async def lifespan(app: FastAPI):
             logger.warning("embedding_cache_warmup_hook_failed: err=%s", exc)
 
     logger.info("engine_started: log_level=%s", settings.log_level)
+    # §17.2246 — say at boot, not after the first missed alert, that alerts reach nobody.
+    try:
+        from app.observability.alerts import warn_if_no_destination
+        warn_if_no_destination(logger)
+    except Exception as exc:
+        logger.warning("alert_destination_check_failed: err=%s", exc)
     # §17.812 — init_clients() moved up (before crash-resume, audit C6); the
     # shared HTTP clients are already live by this point.
 

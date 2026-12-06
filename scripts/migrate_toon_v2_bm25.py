@@ -46,6 +46,7 @@ from app.utils.milvus_utils import (
     BM25_SPARSE_FIELD,
     build_toon_v2_index_params,
     build_toon_v2_schema,
+    with_derived_fields,
 )
 
 # The 16 persisted fields (everything except the generated sparse vector).
@@ -96,7 +97,8 @@ def dump_all(client: MilvusClient, name: str) -> list[dict]:
 def reinsert(client: MilvusClient, name: str, rows: list[dict], batch: int) -> int:
     inserted = 0
     for i in range(0, len(rows), batch):
-        chunk = [{k: r[k] for k in DUMP_FIELDS if k in r} for r in rows[i:i + batch]]
+        chunk = with_derived_fields(  # §17.2226 — search_text on the current layout
+            client, [{k: r[k] for k in DUMP_FIELDS if k in r} for r in rows[i:i + batch]], name)
         client.insert(collection_name=name, data=chunk)
         inserted += len(chunk)
         print(f"  inserted {inserted}/{len(rows)}")

@@ -656,6 +656,13 @@ async def build_health_response(app, migration_state) -> dict:
                 "by_comm": {},
             }
 
+    def _alert_destinations_safe():
+        try:
+            from app.observability.alerts import alert_destinations
+            return alert_destinations()
+        except Exception as exc:
+            return {"reaches_someone": None, "error": str(exc)[:120]}
+
     def _gate_health_safe():
         try:
             from app.modules.assist_gates import gate_health
@@ -787,6 +794,8 @@ async def build_health_response(app, migration_state) -> dict:
         # fail-soft handler). Degraded when any crashed; does not affect the
         # top-level status — the service is up, one of its guards is not.
         "assist_gates": _gate_health_safe(),
+        # §17.2246 — where an alert goes (push vs stored), and whether anyone is told.
+        "alerts": _alert_destinations_safe(),
     }
     pg_up = pg["status"] == "up"
     ollama_up = ollama["status"] == "up"
@@ -839,6 +848,9 @@ async def build_health_response(app, migration_state) -> dict:
             warnings.append(f"ollama pool member {_m.get('url')} is down — its calls go to the other servers")
     if ollama_up:
         warnings.extend(_model_role_warnings(set(ollama.get("models_loaded") or [])))
+    if checks["alerts"].get("reaches_someone") is False:
+        from app.observability.alerts import NO_DESTINATION_WARNING
+        warnings.append(NO_DESTINATION_WARNING)
 
     return {
         "status": status,

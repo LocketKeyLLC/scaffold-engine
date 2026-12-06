@@ -807,6 +807,8 @@ async def _set_node_status(
                 output_text = COALESCE(:output, output_text),
                 optimized_prompt = COALESCE(:optimized_prompt, optimized_prompt),
                 last_verification_reason = COALESCE(:verification_reason, last_verification_reason),
+                status_reason = COALESCE(:verification_reason,
+                                         CASE WHEN :status = 'skipped' THEN :output END, status_reason),
                 confidence = CASE WHEN :set_confidence
                              THEN CAST(:confidence AS double precision)
                              ELSE confidence END,
@@ -4237,7 +4239,7 @@ async def _pause_for_decision(job_id: str, _depth: int = 0) -> dict | None:
                 async with async_session() as db:
                     _upd = await db.execute(
                         text("UPDATE dag_nodes SET status = 'skipped', output_text = :out, completed_at = NOW(), "
-                             "updated_at = NOW(), last_verification_reason = :why "
+                             "updated_at = NOW(), last_verification_reason = :why, status_reason = :why "   # §17.2208
                              "WHERE job_id = :jid AND node_key = :nk AND status = 'pending'"),
                         {"jid": job_id, "nk": _nk, "out": "## Skipped — nothing to fix\n\n" + _unmet, "why": _unmet})
                     if _upd.rowcount:

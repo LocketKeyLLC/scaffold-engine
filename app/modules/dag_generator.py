@@ -488,7 +488,7 @@ async def _generate_dag_json(
         resp = await model_router.generate(
             prompt,
             system=DAG_SYSTEM,
-            temperature=0.3,
+            temperature=settings.dag_generation_temperature,   # §17.2211 — was a literal 0.3
             # §17.686 — scaled from 8192 so a full goal-completion DAG (up to
             # dag_max_nodes) fits without truncating mid-JSON (done=length).
             max_tokens=settings.dag_generation_max_tokens,
@@ -676,6 +676,7 @@ def connect_isolated_nodes(tasks: list[dict]) -> list[str]:
 # same deterministic post-pass shape as connect_isolated_nodes / converge.
 
 _VALIDATION_NAME_RE = re.compile(r"\b(validate|verify|verif|confirm|check|test)\b", re.IGNORECASE)
+_VALIDATION_LEAD_RE = re.compile(r"^\s*(?:validate|verify|confirm|check|test|ensure)\b\s*", re.IGNORECASE)
 # §17.1568 — a `.` ends the check's text only when a space (or the end) follows it: `/etc/gai.conf`,
 # `index.html`, `http://127.0.0.1:3001/api/health`, `10.11.11` are one token. Live, "Confirm … /etc/gai.conf is
 # unchanged …" was cut at `gai` and then split on the slashes into "Verify etc" + "Verify gai" (job 977a8a38).
@@ -740,6 +741,45 @@ def _check_clauses(text_in: str) -> list[str]:
     return out
 
 
+# §17.2210 — a split check keeps the subject of the step it came from. Live (laptop DB, 694 plan-time nodes over 28
+# jobs): 31 pairs of steps in one plan had the SAME title, every one a split fragment that had lost its subject --
+# "Verify responses" x3 (from "Verify Palworld endpoint" / "Verify Media endpoints" / …), "Verify api" x5, "Verify
+# Radarr" from both "Verify Radarr-Sonarr-Prowlarr wiring" and "Verify download client wiring", "Verify it can reach
+# its download client qBittorrent" from both the Radarr and the Sonarr connectivity check, "Verify they exist" /
+# "Verify are writable" (5db1b088, after §17.1568). Not overlapping work -- different checks nobody could tell apart.
+_CLAUSE_LEAD_RE = re.compile(
+    r"^(?:it|its|they|them|their|is|are|was|were|has|have|holds?|returns?|answers?|responds?"
+    r"|works?|runs?|serves?|reaches|can|configured|enabled|disabled|writable|readable|reachable|present"
+    r"|exists?|correct|valid)\b", re.IGNORECASE)
+_SPLIT_NAME_MAX = 72
+
+
+def _content_words(text_in: str) -> set[str]:
+    return {w.lower() for w in re.findall(r"[A-Za-z][A-Za-z0-9-]+", text_in or "")
+            if w.lower() not in _CHECK_STOP and w.lower() not in ("the", "a", "an", "of", "for", "to", "on", "in")}
+
+
+def _split_check_name(orig_name: str, clause: str, *, with_subject: bool = False) -> tuple[str, str]:
+    """§17.2210 — ``(name, check sentence)`` for one check split out of ``orig_name``. A clause with no subject of
+    its own ("responses", "correct JSON", "they exist", "Radarr" out of "… wiring") is stated about the original's
+    subject: "Verify Palworld endpoint: responses". A clause that names its own subject keeps its own words, unless
+    ``with_subject`` (its name collides with another step's: "the endpoint responds" out of five endpoints)."""
+    subject = _VALIDATION_LEAD_RE.sub("", orig_name or "").strip(" :.-—")
+    own = _content_words(clause)
+    needs_subject = bool(_CLAUSE_LEAD_RE.match(clause.strip())) or len(own) <= 2
+    if with_subject and subject and _content_words(subject) and subject.lower() not in clause.lower():
+        stated = f"{subject}: {clause}"
+    elif subject and _content_words(subject) and needs_subject and not (own & _content_words(subject)):
+        stated = f"{subject}: {clause}"
+    else:
+        stated = clause
+    name = "Verify " + stated
+    if len(name) > _SPLIT_NAME_MAX:                # §17.1568 — cut at a word, never inside a path or URL
+        cut = name[:_SPLIT_NAME_MAX]
+        name = cut.rsplit(" ", 1)[0] if " " in cut else cut
+    return name, stated
+
+
 def _validation_shaped(t: dict) -> bool:
     if str(t.get("type", "")).lower() in ("validation", "checkpoint"):
         return True
@@ -770,24 +810,33 @@ def split_bundled_validation(tasks: list[dict]) -> list[dict]:
     split_map: dict[str, list[str]] = {}
     new_tasks: list[dict] = []
     consumed: set[str] = set()
+    origin: dict[str, tuple[dict, str]] = {}
     for orig, clauses in plans:
         consumed.add(orig["id"])
         deps = [d for d in (orig.get("depends_on") or []) if d in ids]
         made: list[str] = []
         for i, clause in enumerate(clauses):
             nid = orig["id"] if i == 0 else f"{orig['id']}v{i + 1}"
-            name = "Verify " + clause
-            if len(name) > 60:                     # §17.1568 — cut at a word, never inside a path or URL
-                name = name[:60].rsplit(" ", 1)[0] if " " in name[:60] else name[:60]
+            name, stated = _split_check_name(str(orig.get("name") or ""), clause)     # §17.2210
             new_tasks.append({
                 **{k: v for k, v in orig.items() if k not in ("is_deliverable",)},
                 "id": nid, "name": name, "type": "validation",
-                "depends_on": list(deps), "notes": f"Verify: {clause}. (split from {orig['id']}: {orig.get('name') or ''})",
+                "depends_on": list(deps), "notes": f"Verify: {stated}. (split from {orig['id']}: {orig.get('name') or ''})",
                 "is_deliverable": False,
             })
             made.append(nid)
+            origin[nid] = (orig, clause)
         split_map[orig["id"]] = made
         logger.warning("dag_validation_split node=%s -> %d checks: %r", orig["id"], len(made), clauses)
+    # §17.2210 — a split check whose name another step of the plan also has is stated about its own step's subject
+    taken: dict[str, int] = {}
+    for t in [t for t in real if t["id"] not in consumed] + new_tasks:
+        taken[str(t.get("name") or "").lower()] = taken.get(str(t.get("name") or "").lower(), 0) + 1
+    for t in new_tasks:
+        if taken.get(str(t["name"]).lower(), 0) > 1:
+            orig, clause = origin[t["id"]]
+            t["name"], stated = _split_check_name(str(orig.get("name") or ""), clause, with_subject=True)
+            t["notes"] = f"Verify: {stated}. (split from {orig['id']}: {orig.get('name') or ''})"
     # everything else: repoint a depends_on that named a split original to all its parts
     rebuilt: list[dict] = []
     for t in real:
@@ -2174,6 +2223,16 @@ async def generate_dag(
             "dag_deliverable_overmark_cleared: job=%s nodes=%s", job_id, _demarked,
         )
 
+    # §17.2209 — the planner's own `outputs` for a step are what finishing it produces: kept on the node
+    # (`planned_outputs`, always) and, with the flag on, stated in a step whose notes give no "Done when" of their
+    # own, so the walkthrough, the executor and the verifier judge the step against the planner's bar. Before the
+    # provenance pass below, so a value the outputs state is marked like any other.
+    if settings.dag_outputs_done_when_enabled:
+        _bars = outputs_as_done_when(normalized)
+        if _bars:
+            warnings.append(f"outputs_as_done_when: {len(_bars)} step(s) state the planner's outputs as their "
+                            f"done-when ({', '.join(_bars[:10])})")
+
     # §17.1038 — plan-level value provenance: every address / port / version /
     # URL a task states is traced to the brief, the operator's request and the
     # research record. A value none of them mentions is kept but marked ASSUMED
@@ -2203,12 +2262,13 @@ async def generate_dag(
                         (job_id, node_key, title, node_type, status,
                          depends_on, assigned_model, prompt_template,
                          execution_order, tool, domain, is_output_node,
-                         is_deliverable, tool_config)
+                         is_deliverable, tool_config, planned_outputs)
                     VALUES
                         (:job_id, :node_key, :title, :node_type, 'pending',
                          :depends_on, :assigned_model, :prompt_template,
                          :execution_order, :tool, :domain, :is_output_node,
-                         :is_deliverable, CAST(:tool_config AS jsonb))
+                         :is_deliverable, CAST(:tool_config AS jsonb),
+                         CAST(:planned_outputs AS jsonb))
                 """),
                 {
                     "job_id": uid,
@@ -2228,6 +2288,8 @@ async def generate_dag(
                     # the MCP tool. Non-MCP nodes leave it NULL.
                     "tool_config": json.dumps(task["tool_config"])
                     if task.get("tool_config") is not None else None,
+                    # §17.2209 — the planner's outputs, kept (they were normalized and then dropped here)
+                    "planned_outputs": json.dumps(_outs) if (_outs := planned_outputs_of(task)) else None,
                 },
             )
 
@@ -2271,6 +2333,33 @@ async def generate_dag(
 # ---------------------------------------------------------------------------
 # Node count enforcement
 # ---------------------------------------------------------------------------
+
+_DONE_WHEN_RE = re.compile(r"\bdone when\b", re.IGNORECASE)
+
+
+def planned_outputs_of(task: dict) -> list[str]:
+    """§17.2209 — the planner's ``outputs`` for a step: the non-empty strings, whitespace-normalised, at most 8."""
+    raw = task.get("outputs")
+    if not isinstance(raw, list):
+        return []
+    return [" ".join(str(o).split())[:300] for o in raw if isinstance(o, str) and o.strip()][:8]
+
+
+def outputs_as_done_when(tasks: list[dict]) -> list[str]:
+    """§17.2209 — state each step's planned outputs as its "Done when", in its notes, when the notes give none of
+    their own. Mutates ``tasks``; returns the ids changed. A step whose notes already say "Done when" keeps its own
+    bar (406 of 1,293 live nodes do); a step with no outputs (the engine's own inserted steps) is left alone."""
+    changed: list[str] = []
+    for t in tasks:
+        outs = planned_outputs_of(t)
+        notes = str(t.get("notes") or "")
+        if not outs or _DONE_WHEN_RE.search(notes):
+            continue
+        bar = "; ".join(o.rstrip(".") for o in outs)
+        t["notes"] = (notes.rstrip() + "\n\n" if notes.strip() else "") + f"Done when: {bar}."
+        changed.append(str(t.get("id")))
+    return changed
+
 
 def _enforce_node_count(
     tasks: list[dict], min_count: int = 3, max_count: int = 10

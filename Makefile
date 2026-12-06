@@ -18,7 +18,7 @@ API_URL   ?= http://localhost:8000
 # §17.854 (audit H7) — completed the phony list: coverage/backup/restore/rebaseline/ci-smoke/
 # test-ui/lint-migrations/check-env-example/check-version/clean-pyc/bench-check-rag-* were real
 # targets missing here, so a same-named file at repo root would make them silently no-op.
-.PHONY: audit-gate _ensure_dev _ensure_dev_image test-db test-db-reset test-integration test-integration-lane test-runner-loop test test-pipelines test-all test-cli test-sdk agent eval bench bench-rag bench-embed bench-check bench-check-rag bench-check-rag-embed bench-check-rag-search bench-check-rag-rerank bench-check-embed bench-check-pipeline coverage backup restore rebaseline ci-smoke test-ui lint-migrations check-env-example check-pipe-exit check-version build build-dev logs logs-follow logs-errors logs-jobs logs-research logs-since restart dev-up migrate clean clean-pyc status status-raw health ci help bootstrap bootstrap-host bootstrap-host-check doctor doctor-explain apply-preset model-portability init sync-valves sync-api-key signin-link costs reindex openapi-snapshot openapi-check sync-schemas check-schemas sync-sse-events check-sse-events sync-next-actions check-next-actions check-rerank-drift check-tuned-picks ci-tier-0 ci-tier-2 hooks-install idea resume explain whatnow confirm retry skip node-logs config audit key-add key-list key-revoke
+.PHONY: audit-gate _ensure_dev _ensure_dev_image test-db test-db-reset test-integration test-integration-lane test-runner-loop test test-pipelines test-all test-cli test-sdk agent eval bench bench-rag bench-embed bench-check bench-check-rag bench-check-rag-embed bench-check-rag-search bench-check-rag-rerank bench-check-embed bench-check-pipeline coverage backup restore rebaseline ci-smoke test-ui lint-migrations check-env-example check-pipe-exit check-version build build-dev logs logs-follow logs-errors logs-jobs logs-research logs-since restart dev-up migrate clean clean-pyc status status-raw health ci help bootstrap bootstrap-host bootstrap-host-check doctor doctor-explain apply-preset model-portability init sync-valves sync-api-key signin-link costs reindex openapi-snapshot openapi-check sync-schemas check-schemas sync-sse-events check-sse-events sync-next-actions check-next-actions check-rerank-drift check-tuned-picks ci-tier-0 ci-tier-2 retrieval-golden nightly-evals hooks-install idea resume explain whatnow confirm retry skip node-logs config audit key-add key-list key-revoke
 
 ## ──────────────────────────────────────────────
 ## Testing
@@ -101,6 +101,11 @@ DEAD_MILVUS_URI := http://127.0.0.1:9
 # tests/conftest.py also re-points a live REDIS_URL at this address, so a lane that forgets is still safe.
 DEAD_REDIS_URL := redis://127.0.0.1:9/0
 _TEST_RUN = $(_TEST_RUN_PRE) -e MILVUS_URI=$(DEAD_MILVUS_URI) -e REDIS_URL=$(DEAD_REDIS_URL) scaffold-engine:dev
+# §17.2249 — an EVAL process (goldens, the retrieval golden) runs against the live models and READS the live
+# corpus, so it cannot take the dead Milvus; instead every pymilvus write method raises (tests/_corpus_guard_site/
+# sitecustomize.py installs the §17.2082 corpus guard at interpreter start, before `app`), and Redis is dead (its
+# users are fail-soft; nothing an eval does belongs in the live caches). The nightly runs only these.
+_EVAL_GUARD_ENV = -e SCAFFOLD_CORPUS_WRITE_GUARD=1 -e PYTHONPATH=/code/tests/_corpus_guard_site:/code:/code/sdk -e REDIS_URL=$(DEAD_REDIS_URL)
 
 _ensure_dev_image:
 	@docker image inspect scaffold-engine:dev >/dev/null 2>&1 \
@@ -330,7 +335,7 @@ ci-tier-0: check-schemas check-sse-events check-next-actions check-rerank-drift 
 			tests/test_the_runtime_image_carries_the_labs_tests_17_1998.py \
 			tests/test_integration_tests_ask_the_engine_on_their_own_db_17_2053.py \
 			tests/test_route_ownership_inventory.py tests/test_no_public_ipv4_literals.py \
-			tests/test_client_contract_parity_17_2183.py \
+			tests/test_client_contract_parity_17_2183.py tests/test_ci_shard_17_2248.py \
 			--noconftest -o addopts="" -p no:cacheprovider -q || exit 1; \
 	else \
 		printf '\033[1;33m⚠ host pytest not found — skipped the inventory scans (byte-equal gates above still ran). Full coverage: make test\033[0m\n'; \
@@ -554,13 +559,22 @@ ci-tier-2: ## §17.247 — Integration check: full-stack doctor + drift gate + g
 	printf '\033[1;36m-- step 3/6: make check-rerank-drift --\033[0m\n'; \
 	$(MAKE) check-rerank-drift; \
 	printf '\033[1;36m-- step 4/6: golden retrieval sidecar --\033[0m\n'; \
-	mkdir -p /tmp/ci-tier-2; \
+	$(MAKE) retrieval-golden; \
+	printf '\033[1;36m-- step 5/6: bench regression gates (§17.352) --\033[0m\n'; \
+	$(MAKE) bench-check; \
+	printf '\033[1;36m-- step 6/6: local-runner loop end to end (§17.1153) --\033[0m\n'; \
+	$(MAKE) test-runner-loop; \
+	printf '\033[1;32mAll tier 2 checks passed.\033[0m\n'
+
+retrieval-golden: ## §17.2249 — the golden retrieval gate (§17.550 corpus set, floors cov5>=70%/mrr>=0.55) on the LIVE corpus, read-only: corpus write guard on, Redis dead. ci-tier-2 step 4 and the nightly run it.
+	@set -euo pipefail; \
+	mkdir -p /tmp/ci-tier-2; rm -f /tmp/ci-tier-2/retrieval_report_ci_tier_2.json; \
 	docker run --rm \
 		--network ai-network \
 		--env-file .env \
 		--memory 6g \
 		--user 1000:1000 \
-		-e HF_HUB_OFFLINE=1 \
+		-e HF_HUB_OFFLINE=1 $(_EVAL_GUARD_ENV) \
 		-e HF_HOME=/sidecar-hf \
 		-v "$$PWD:/code:ro" \
 		-v /tmp/ci-tier-2:/host-tmp \
@@ -578,12 +592,7 @@ ci-tier-2: ## §17.247 — Integration check: full-stack doctor + drift gate + g
 	minmrr=float(os.environ.get('RETRIEVAL_MIN_MRR','0.55')); \
 	print('  coverage_at_5=%.1f%%  coverage_at_10=%.1f%%  mean_mrr=%.3f  (§17.550 corpus set; floors cov5>=%.0f%% mrr>=%.2f)' % (c5*100,c10*100,mrr,min5*100,minmrr)); \
 	sys.exit(0 if (c5>=min5 and mrr>=minmrr) else 1)" \
-	|| { printf '\033[1;31m✗ retrieval quality below floor — corpus golden set §17.550 (override: RETRIEVAL_MIN_COV5 / RETRIEVAL_MIN_MRR)\033[0m\n'; exit 1; }; \
-	printf '\033[1;36m-- step 5/6: bench regression gates (§17.352) --\033[0m\n'; \
-	$(MAKE) bench-check; \
-	printf '\033[1;36m-- step 6/6: local-runner loop end to end (§17.1153) --\033[0m\n'; \
-	$(MAKE) test-runner-loop; \
-	printf '\033[1;32mAll tier 2 checks passed.\033[0m\n'
+	|| { printf '\033[1;31m✗ retrieval quality below floor — corpus golden set §17.550 (override: RETRIEVAL_MIN_COV5 / RETRIEVAL_MIN_MRR)\033[0m\n'; exit 1; };
 
 check-tuned-picks: ## §17.1174 — Verify the tuned cloud picks agree across presets/tuned-cloud.env ↔ the SPA wizard's CLOUD_PICKS ↔ the docker-compose opt-in comment (CI gate; they had drifted on 4 of 9 roles)
 	@python3 scripts/check_tuned_picks.py
@@ -901,10 +910,12 @@ goldens: ## §17.1073 — run the routing + verifier goldens on the pinned model
 		model=$$MG; [ "$$task" = verifier ] && model=$${MV:-$$MG}; \
 		printf '\033[1m▶ goldens: %s on %s\033[0m\n' "$$task" "$$model"; \
 		docker run --rm --network ai-network --env-file .env -e DATABASE_URL="$$(docker exec $(CONTAINER) printenv DATABASE_URL)" \
-			-e SCAFFOLD_RUN_MIGRATIONS_ON_STARTUP=false --user $$(id -u):$$(id -g) -e HOME=/tmp \
+			-e SCAFFOLD_RUN_MIGRATIONS_ON_STARTUP=false --user $$(id -u):$$(id -g) -e HOME=/tmp $(_EVAL_GUARD_ENV) \
 			-v $(CURDIR)/app:/code/app:ro -v $(CURDIR)/scripts:/code/scripts:ro -v $(CURDIR)/tests:/code/tests:ro -v $(CURDIR)/.profiles:/code/.profiles -w /code \
 			scaffold-engine:dev sh -c "python scripts/model_ab.py --task $$task --models $$model --repeat $(or $(REPEAT),1) --outfile /code/.profiles/ab_$$task.jsonl > /tmp/ab.log 2>&1; rc=\$$?; grep -vE '^\{\"event\"' /tmp/ab.log | tail -4; exit \$$rc" || exit 1; \
 	done
+nightly-evals: ## §17.2249 — Tier 2 / goldens, unattended: integration lane (throwaway DB) + goldens + the retrieval golden, each logged, the run recorded in system_flags.last_nightly_evals (alerts on failure/staleness). Live Milvus is only read. Schedule: scripts/install_nightly_evals_timer.sh. DRY=1 prints the plan.
+	@bash scripts/nightly_evals.sh $(if $(DRY),--dry-run,)
 migration: ## §17.1075 — new Alembic revision: make migration m="add foo column" (hand-written op.* calls; multi-statement OK)
 	@[ -n "$(m)" ] || { echo 'usage: make migration m="message"'; exit 1; }
 	docker run --rm --network ai-network --env-file .env --user $$(id -u):$$(id -g) -e HOME=/tmp -v $(CURDIR):/work -w /work scaffold-engine:dev alembic revision -m "$(m)"

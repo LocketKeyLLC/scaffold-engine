@@ -84,10 +84,11 @@ class TestComputeCostUsd:
         # Only the (clamped 0) prompt × 2.50 + 50 × 10.00 / 1M = 0.0005
         assert cost == pytest.approx(0.0005)
 
-    async def test_blank_provider_or_model_returns_zero(self):
+    async def test_blank_provider_or_model_is_unknown(self):
+        """§17.2240 — nothing names the model's price: unknown (NULL), not $0."""
         db = _mock_db_no_rate()
-        assert await compute_cost_usd(db, "", "model", 100, 100) == 0.0
-        assert await compute_cost_usd(db, "provider", "", 100, 100) == 0.0
+        assert await compute_cost_usd(db, "", "model", 100, 100) is None
+        assert await compute_cost_usd(db, "provider", "", 100, 100) is None
 
 
 @pytest.mark.smoke

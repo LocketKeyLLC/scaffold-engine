@@ -1233,6 +1233,16 @@ class CancelJobResult(BaseModel):
     status_after: str
 
 
+class CancelJobInput(BaseModel):
+    """§17.2207 — optional body of POST /jobs/{job_id}/cancel: why the job is
+    cancelled and, when another job replaces it, which one. Both land on the job
+    (``jobs.status_reason`` / ``jobs.superseded_by``) and in its ``job_events``
+    history. No body (or ``{}``) records the operator cancel as the reason."""
+    model_config = ConfigDict(extra="forbid")
+    reason: str | None = Field(default=None, max_length=1000)
+    superseded_by: UUID | None = None
+
+
 # §17.145 — Spec confirmation gate (engineering-design pipeline).
 
 class SpecRead(BaseModel):

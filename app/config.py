@@ -484,6 +484,14 @@ class Settings(BaseSettings):
     # falls back to the LIKE path even when this flag is True. Set True only
     # after migrating. See app/modules/rag_pipeline.py::_keyword_search.
     rag_bm25_enabled: bool = Field(default=False)
+    # §17.2229 — markdown ingest (GitHub / HF modes) folds a fence-split chunk
+    # shorter than rag_chunk_min_chars into its neighbour while the result stays
+    # within rag_chunk_max_chars (app/utils/markdown_chunker.merge_small_chunks).
+    # Replayed on the live corpus's 1,690 split chunks (116 documents):
+    # under-200-char chunks 833 -> 26, rows 1,690 -> 925, median 580 chars.
+    # 0 turns the fold off. Applies to future ingests only.
+    rag_chunk_min_chars: int = Field(default=200, ge=0, le=5000)
+    rag_chunk_max_chars: int = Field(default=1000, ge=100, le=20000)
     # §17.433 — code-execution sandbox sidecar (scaffold-coderunner). Base URL
     # the orchestrator uses to run untrusted LLM-generated code + its tests in
     # isolation (the software-path ground-truth oracle). Empty (default) =
@@ -680,7 +688,7 @@ class Settings(BaseSettings):
     # deepseek-v4-flash 24/24 @3.75s and glm-5.1 24/24 @10.27s were the only
     # perfect scorers; gemma4 scored 9/12 and failed confidence-grading 3/3,
     # glm-5.3-flash took the §17.854 attribution bait 2/3.
-    model_research_extract: str = "qwen2.5:7b"  # §17.819 local-safe (tuned cloud pick: inkling-2-small:cloud, §17.1953)
+    model_research_extract: str = "qwen2.5:7b"  # §17.819 local-safe (tuned cloud pick: deepseek-v4-pro:cloud, §17.2239)
     model_cloud_heavy: str = "qwen3.5:latest"  # §17.819 local-safe: escalation target = biggest local tag
     model_cloud_alt: str = "qwen3.5:latest"  # §17.819 local-safe (tuned cloud pick: deepseek-v4-pro:cloud, §17.1624)
     model_fallback: str = "qwen3.5:latest"
@@ -819,9 +827,23 @@ class Settings(BaseSettings):
     # every call that leaves `think` unset gets think=False on the FIRST draw
     # (explicit think= is never overridden). The window decays. See
     # app/utils/think_policy.py; the flip logs `think_policy_flipped`.
+    # §17.2236 — the policy is kept per CALL SITE (call_kind × model), not per model, and it outlives a restart: a
+    # starved draw is a row in llm_call_logs (`starved`), read back once per process. Live 2026-12-04..05 the
+    # verifier model starved at the citation checker on 5 of 7 calls (two wasted draws each, 25-50 s apiece) while
+    # its other call sites did not; per model, one site's starvation switched thinking off at every site, and the
+    # 60-minute in-memory window had forgotten each starvation before the next call came (calls 30-180 min apart).
+    # The window is a day: per call site, starvation is structural (that prompt on that model), and a site whose
+    # window drains gets its chain-of-thought back and is measured again.
     think_off_adaptive_enabled: bool = True
     think_off_after_starved_draws: int = Field(default=2, ge=1, le=50)
-    think_off_window_minutes: int = Field(default=60, ge=1, le=1440)
+    think_off_window_minutes: int = Field(default=1440, ge=1, le=10080)
+    # §17.2237 — the same memory for a reply CUT at its budget with content (done_reason='length'): a call site whose
+    # structured / whole replies were cut `cut_budget_after_cut_draws` times inside the window draws its FIRST draw at
+    # the §17.1986 redraw budget instead of paying a cut draw before every redraw. Live: inkling-2-small at research
+    # extraction was cut on 393 of 1,061 first draws at 4,096 tokens (5,640 s of cut draws, each then redrawn at 8,192).
+    # A larger num_predict costs nothing on a reply that stops on its own.
+    cut_budget_adaptive_enabled: bool = True
+    cut_budget_after_cut_draws: int = Field(default=2, ge=1, le=50)
     # §17.773 — opt-in override to ALSO apply the constraint on Ollama. Default
     # OFF because the cloud proxy ignores ``format`` (live smoke); flip ON only in
     # a deployment whose Ollama roles run LOCAL models (llama.cpp enforces GBNF
@@ -1294,6 +1316,12 @@ class Settings(BaseSettings):
     # §17.1092 — split a lumped "validate everything" DAG node into one
     # validation node per check (prompt asks; this enforces). Default on.
     dag_split_validation_enabled: bool = True
+    # §17.2209 — state a step's planned `outputs` as its "Done when" in its notes when the notes give none. Changes
+    # what every step is judged against, unmeasured on live runs -> default OFF; `planned_outputs` is kept either way.
+    dag_outputs_done_when_enabled: bool = False
+    # §17.2211 — the DAG planner's sampling temperature (was a literal 0.3). The research proposed 0; that changes
+    # every plan, unmeasured -> unchanged default. Measure with `scripts/plan_replay.py --generate` first.
+    dag_generation_temperature: float = Field(default=0.3, ge=0.0, le=2.0)
     queue_zombie_run_cron: str = "*/10 * * * *"
     queue_zombie_run_max_age_minutes: int = Field(default=30, ge=5, le=1440)
     # §17.855 (audit "policy migration") — fold the deterministic phrase gates
@@ -2151,6 +2179,13 @@ class Settings(BaseSettings):
     # Anthropic providers, or seeded :cloud tags); otherwise cost stays $0 and
     # the token cap is the effective lever.
     cost_budget_default_max_usd: float = Field(default=0.0, ge=0.0)
+    # §17.2240 — USD per 1M tokens, ``{"<model>": [input, output]}``, read BEFORE the model_costs table. Ollama
+    # Cloud meters tokens on the current plans (ollama.com/pricing) but publishes no per-model rate the engine can
+    # read, so a `:cloud` tag is priced only when the operator writes its rate here. A hosted model with no rate
+    # anywhere records cost_usd NULL (unknown), never $0: every cloud call on the laptop (40k+) recorded $0, which
+    # read as "free" in every rollup and kept cost_budget_usd blind. A local Ollama model is $0 (it is).
+    # e.g. MODEL_PRICING_USD_PER_1M='{"deepseek-v4-pro:cloud":[0.6,2.4]}'
+    model_pricing_usd_per_1m: dict[str, list[float]] = Field(default_factory=dict)
     # §17.786 — full request/response trace capture. Sprint J.3's llm_call_logs
     # records only the METRICS of each LLM call (tokens/latency/cost); this valve
     # additionally captures the CONTENT — prompt or serialized messages, system,
@@ -2355,6 +2390,22 @@ class Settings(BaseSettings):
     # §17.2198 — backup.stale fires when the newest backup scripts/backup.sh recorded (system_flags.last_backup)
     # is older than this, or none was ever recorded. 0 disables. Nightly timer → 36 h tolerates one missed run.
     alert_backup_max_age_hours: int = Field(default=36, ge=0, le=8760)
+    # §17.2247 — disk + Docker volume alerts. Nothing watched either: the Phoenix volume reached 27.9 GB and this
+    # filesystem has filled from Docker before. `disk.free_low` fires when a filesystem holding one of these
+    # paths (inside the container; "/" is the overlay on Docker's root fs, i.e. the host disk every volume lives
+    # on) has less than alert_disk_free_min_gb free OR less than alert_disk_free_min_pct % free; 0 disables
+    # either. `disk.volume_large` fires per Docker volume above its limit (by-name override, else the default;
+    # 0 disables) — sizes come from system_flags.volume_usage, recorded on the host by
+    # scripts/record_volume_usage.sh (the container cannot see other volumes).
+    alert_disk_paths: list[str] = Field(default_factory=lambda: ["/"])
+    alert_disk_free_min_gb: float = Field(default=20.0, ge=0.0, le=1_000_000.0)
+    alert_disk_free_min_pct: float = Field(default=10.0, ge=0.0, le=100.0)
+    alert_volume_max_gb: float = Field(default=40.0, ge=0.0, le=1_000_000.0)
+    alert_volume_max_gb_by_name: dict[str, float] = Field(default_factory=dict)
+    # §17.2249 — the nightly evals (scripts/nightly_evals.sh records system_flags.last_nightly_evals): a failed
+    # run fires `evals.nightly_failed`; a record older than this fires `evals.nightly_stale`. 0 disables the age
+    # check. No record at all stays silent (the timer is not installed); `make doctor` says so.
+    alert_nightly_evals_max_age_hours: int = Field(default=36, ge=0, le=8760)
 
     # §17.386 — /health window for the OOM-event summary. Aggregates
     # `system_alerts` rows with kind='container.oom_killed' (written by

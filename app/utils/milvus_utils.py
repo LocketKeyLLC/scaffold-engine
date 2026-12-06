@@ -21,6 +21,34 @@ VECTOR_FIELD = "dense_vector"
 # §17.431 — BM25 sparse field + Function (added only when bm25 is enabled).
 BM25_SPARSE_FIELD = "sparse_bm25"
 BM25_FUNCTION_NAME = "bm25_canonical_text"
+# §17.2226 — the BM25 input. The first BM25 layout (§17.431) fed the Function
+# canonical_text alone, so a keyword the entry carries only in its title could
+# never score: on the live corpus (5,245 rows, 2026-12-06) 77.6% of rows have a
+# title token that is not in the body ("Blutopia is private HD movies/TV
+# tracker", "encode/httpx: docs/advanced/event-hooks.md#prose-2"). The current
+# layout feeds the Function ``search_text`` = title + body. ``search_text`` is
+# DERIVED: written by ``with_derived_fields`` on every write path, never exported
+# (a restore recomputes it).
+#
+# The analyzer is the standard one (what canonical_text had), chosen by
+# measurement, not the english one: on a copy of the live corpus in a throwaway
+# Milvus, the 42 golden queries (golden_set + golden_set_corpus), production
+# fusion + CrossEncoder rerank of the top 10:
+#   body only, standard (live today)   hit@5 39/42  MRR 0.796  nDCG@10 0.731
+#   title+body, standard (this layout) hit@5 40/42  MRR 0.800  nDCG@10 0.749
+#   title+body, english                hit@5 37/42  MRR 0.778  nDCG@10 0.720
+#   body only, english                 hit@5 39/42  MRR 0.785  nDCG@10 0.725
+# The BM25 leg alone: MRR 0.739 -> 0.802 with titles. English stemming let the
+# ~170 one-line "<tracker> is a private ... tracker" facts outrank the target on
+# tracker questions.
+SEARCH_TEXT_FIELD = "search_text"
+BM25_SEARCH_TEXT_FUNCTION_NAME = "bm25_search_text"
+BM25_ANALYZER_PARAMS = {"type": "standard"}
+#: Columns a writer never supplies from a backup: the Function's sparse output
+#: and the derived search text. Export leaves them out; restore regenerates them.
+DERIVED_FIELDS = frozenset({BM25_SPARSE_FIELD, SEARCH_TEXT_FIELD})
+#: Milvus VARCHAR max_length is in bytes; the derived text is capped to fit.
+_VARCHAR_MAX_BYTES = 65535
 
 
 # ---------------------------------------------------------------------------
@@ -103,23 +131,43 @@ def _bm25_default(bm25: bool | None) -> bool:
     return settings.rag_bm25_enabled if bm25 is None else bm25
 
 
-def build_toon_v2_schema(*, bm25: bool | None = None):
+def build_search_text(title: str | None, canonical_text: str | None) -> str:
+    """§17.2226 — the BM25 input for one row: the title, then the body.
+
+    Capped to the VARCHAR byte limit on a character boundary (a long body loses
+    its tail, never the title)."""
+    t = (title or "").strip()
+    body = canonical_text or ""
+    text_ = f"{t}\n{body}" if t else body
+    raw = text_.encode("utf-8")
+    if len(raw) <= _VARCHAR_MAX_BYTES:
+        return text_
+    return raw[:_VARCHAR_MAX_BYTES].decode("utf-8", errors="ignore")
+
+
+def build_toon_v2_schema(*, bm25: bool | None = None, search_text: bool = True):
     """Build the canonical toon_v2 TOON schema (16 fields, 512d vector).
 
-    §17.431 — when ``bm25`` (or settings.rag_bm25_enabled) is True, also adds
-    an analyzer to ``canonical_text``, a ``sparse_bm25`` SPARSE_FLOAT_VECTOR
-    field, and a BM25 ``Function`` that auto-generates the sparse vector from
-    ``canonical_text`` on insert (17 fields + 1 function). Default (flag off)
-    is the unchanged 16-field schema.
+    §17.431 — when ``bm25`` (or settings.rag_bm25_enabled) is True, also adds a
+    ``sparse_bm25`` SPARSE_FLOAT_VECTOR field and a BM25 ``Function`` that
+    auto-generates the sparse vector on insert. Default (flag off) is the
+    unchanged 16-field schema.
+
+    §17.2226 — with BM25 on, the Function reads ``search_text`` (title + body,
+    standard analyzer, see BM25_ANALYZER_PARAMS): 18 fields + 1 function. ``search_text=False`` builds the
+    §17.431 layout (analyzer on canonical_text, Function over canonical_text,
+    17 fields) — what a collection created before §17.2226 carries; kept so a
+    test or a rollback can build it.
     """
     use_bm25 = _bm25_default(bm25)
+    use_search_text = use_bm25 and search_text
     schema = MilvusClient.create_schema(auto_id=False, enable_dynamic_field=False)
     schema.add_field("entry_id", DataType.VARCHAR, max_length=128, is_primary=True)
     schema.add_field("title", DataType.VARCHAR, max_length=512)
     # §17.431 — BM25 requires an analyzer on the text input field.
     schema.add_field(
         "canonical_text", DataType.VARCHAR, max_length=65535,
-        **({"enable_analyzer": True} if use_bm25 else {}),
+        **({"enable_analyzer": True} if use_bm25 and not use_search_text else {}),
     )
     schema.add_field("domain", DataType.VARCHAR, max_length=128, is_partition_key=True)
     schema.add_field("domain_tags", DataType.ARRAY, element_type=DataType.VARCHAR,
@@ -135,11 +183,16 @@ def build_toon_v2_schema(*, bm25: bool | None = None):
     schema.add_field("updated_at", DataType.INT64)
     schema.add_field("expires_at", DataType.INT64)
     schema.add_field("dense_vector", DataType.FLOAT_VECTOR, dim=DIM)
+    if use_search_text:
+        schema.add_field(
+            SEARCH_TEXT_FIELD, DataType.VARCHAR, max_length=_VARCHAR_MAX_BYTES,
+            enable_analyzer=True, analyzer_params=dict(BM25_ANALYZER_PARAMS),
+        )
     if use_bm25:
         schema.add_field(BM25_SPARSE_FIELD, DataType.SPARSE_FLOAT_VECTOR)
         schema.add_function(Function(
-            name=BM25_FUNCTION_NAME,
-            input_field_names=["canonical_text"],
+            name=BM25_SEARCH_TEXT_FUNCTION_NAME if use_search_text else BM25_FUNCTION_NAME,
+            input_field_names=[SEARCH_TEXT_FIELD if use_search_text else "canonical_text"],
             output_field_names=[BM25_SPARSE_FIELD],
             function_type=FunctionType.BM25,
         ))
@@ -198,6 +251,69 @@ def collection_has_bm25(client: "MilvusClient") -> bool:
         # cache an error-derived answer and re-check next time.
         logger.warning("collection_has_bm25_check_failed: err=%s", describe_exc(e))
         raise
+
+
+def embedder_model_id() -> str:
+    """§17.2231 — the ``model_id`` every toon_v2 writer stamps on a row: the
+    model that actually produced the vector (``model_embedder_pipeline``).
+
+    The live corpus carried two labels for one embedder: rows written before
+    §17.854 (2026-08-28) say ``nomic-embed-text-mrl512`` (the static
+    ``model_embedder_id`` label), later rows ``nomic-embed-text``, and
+    ``scripts/reindex.py`` still stamped the static label. Every writer now
+    asks here; ``scripts/normalize_model_id.py`` relabels the old rows."""
+    return settings.model_embedder_pipeline
+
+
+#: §17.2231 — earlier labels of the CURRENT embedder: same model, same 512-dim
+#: MRL truncation, same document text; only the label differed.
+LEGACY_MODEL_ID_ALIASES: dict[str, str] = {
+    "nomic-embed-text-mrl512": "nomic-embed-text",
+}
+
+
+def collection_field_names(client: "MilvusClient", name: str = COLLECTION_NAME) -> frozenset[str]:
+    """The field names of collection ``name`` (one describe_collection)."""
+    desc = client.describe_collection(name)
+    return frozenset(str(f.get("name")) for f in desc.get("fields", []))
+
+
+# §17.2226 — per-(client, collection) memo of "does this collection carry
+# search_text". The layout only changes by a migration followed by a restart
+# (scripts/migrate_toon_v2_search_text.py says so), so a per-client memo is safe;
+# an error is never memoized (describe raises through).
+_search_text_present: dict[tuple[int, str], bool] = {}
+
+
+def collection_has_search_text(client: "MilvusClient", name: str = COLLECTION_NAME) -> bool:
+    key = (id(client), name)
+    hit = _search_text_present.get(key)
+    if hit is None:
+        hit = SEARCH_TEXT_FIELD in collection_field_names(client, name)
+        _search_text_present[key] = hit
+    return hit
+
+
+def with_derived_fields(client: "MilvusClient", rows: list[dict],
+                        name: str = COLLECTION_NAME) -> list[dict]:
+    """§17.2226 — the ONE place a row bound for toon_v2 gets its derived columns.
+
+    Every writer (ingest, reindex, restore, chain flattening, the migration)
+    passes its rows through here: when the target collection carries
+    ``search_text`` each row gets it (title + body, recomputed so an edited
+    title or body never leaves a stale one); on a pre-§17.2226 collection any
+    ``search_text`` key is dropped (an unknown field fails the insert). The
+    Function's sparse output is never supplied. Returns new dicts; the caller's
+    rows are not mutated. Blocking (one describe per client on first use) —
+    call it off the event loop, as the upsert itself is."""
+    has = collection_has_search_text(client, name)
+    out: list[dict] = []
+    for r in rows:
+        row = {k: v for k, v in r.items() if k not in DERIVED_FIELDS}
+        if has:
+            row[SEARCH_TEXT_FIELD] = build_search_text(r.get("title"), r.get("canonical_text"))
+        out.append(row)
+    return out
 
 
 def _auto_create_collection() -> None:
