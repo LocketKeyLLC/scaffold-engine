@@ -106,3 +106,19 @@ def test_the_dot_counts_the_servers_own_pulse_interval():
     page = re.search(r"^export const PULSE_EVERY_MS = (\d+);$", SRC, re.M)
     assert server and page
     assert int(page.group(1)) == int(server.group(1)) * 1000
+
+
+# ── §17.2204 — the Park dialog's reason travels with the request ─────────────
+
+@pytest.mark.parametrize("reason", ["the router only lets me set DNS servers", "needs a new license: ask finance"])
+def test_the_park_dialog_sends_a_reason_the_server_keeps(reason):
+    assert 'return r ? `${PARK_COMMAND} — ${r}` : PARK_COMMAND;' in SRC, "parkCommand's shape changed — update"
+    cmd = f"{_js_const('PARK_COMMAND')} — {reason}"
+    assert _routes(cmd) == "park"
+    assert assist_park.park_reason(cmd) == reason
+
+
+@pytest.mark.parametrize("msg", ["park this please tell me what parking does", "can you park this?",
+                                 "how do I park this step later"])
+def test_a_question_about_parking_is_not_a_park_request(msg):
+    assert not assist_park.is_park_request(msg) and assist_park.park_reason(msg) is None

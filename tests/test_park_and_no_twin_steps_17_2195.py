@@ -277,3 +277,51 @@ async def test_park_then_unpark_round_trip():
             assert st in ("presented", "pending")
     finally:
         await _drop(jid)
+
+
+async def test_a_reason_given_with_the_park_request_wins():
+    """§17.2204 — "park this — <reason>" (the ⋯ More dialog) keeps THAT reason over earlier messages."""
+    from app.database import async_session
+    from app.modules import assist_turn
+    jid, sid = await _seed([("T37", "Validate entire build", "running", "presented", [])])
+    try:
+        async with async_session() as db:
+            await db.execute(text("INSERT INTO assist_turns (session_id, job_id, node_key, role, kind, content) "
+                                  "VALUES (:s, :j, 'T37', 'operator', 'message', :c)"),
+                             {"s": sid, "j": jid, "c": "it wouldn't allow me to port forward."})
+            await db.commit()
+        with patch.object(assist_turn, "_claim_and_guide", _noop_guide):
+            async with async_session() as db:
+                await _collect(assist_turn._park_flow(sid, "T37", [], db,
+                                                      request="park this — the ISP modem is locked"))
+            async with async_session() as db:
+                meta = (await db.execute(text("SELECT evidence_meta FROM assist_steps WHERE session_id = :s "
+                                              "AND node_key = 'T37'"), {"s": sid})).scalar()
+        assert meta["parked"]["reason"] == "the ISP modem is locked"
+    finally:
+        await _drop(jid)
+
+
+async def test_a_park_turn_with_a_reason_keeps_it_without_asking_the_model():
+    """§17.2204 — the whole turn: "park this — <reason>" is routed before the model (§17.2200) and the
+    reason given in it is the one kept."""
+    from app.database import async_session
+    from app.modules import assist_agent, assist_turn
+    jid, sid = await _seed([("T37", "Validate entire build", "pending", "presented", [])])
+    try:
+        async def _no_model(*a, **k):
+            raise AssertionError("a park request must not reach the decide model")
+        with patch.object(assist_turn, "_claim_and_guide", _noop_guide), \
+             patch.object(assist_agent, "ingest_turn", side_effect=lambda **k: None), \
+             patch("app.model_router.tool_call", side_effect=_no_model), \
+             patch("app.model_router.chat", side_effect=_no_model):
+            async with async_session() as db:
+                await _collect(assist_turn._run_turn_inner(
+                    session_id=sid, message="park this — the ISP modem is locked", command="message",
+                    node_key="T37", history=[], db=db, handled={}))
+        async with async_session() as db:
+            meta = (await db.execute(text("SELECT evidence_meta FROM assist_steps WHERE session_id = :s "
+                                          "AND node_key = 'T37'"), {"s": sid})).scalar()
+        assert meta["parked"]["reason"] == "the ISP modem is locked"
+    finally:
+        await _drop(jid)

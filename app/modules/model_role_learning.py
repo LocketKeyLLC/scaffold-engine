@@ -213,6 +213,7 @@ async def run_learning_cycle(db) -> dict:
     candidates_cfg: dict = settings.model_role_learning_candidates or {}
     staged: list[dict] = []
     skipped: list[str] = []
+    failed: list[str] = []
 
     # Import here (not at module load) so the LLM/HTTP stack is only pulled in
     # when the cycle actually runs — mirrors _execute_model_ab_job.
@@ -270,21 +271,24 @@ async def run_learning_cycle(db) -> dict:
         except asyncio.CancelledError:
             raise
         except Exception as exc:
+            failed.append(role)
             logger.exception(
                 'event="model_role_learning_failed" role=%s err=%s', role, exc
             )
 
     logger.info(
-        'event="model_role_learning_cycle_done" staged=%d skipped=%d',
-        len(staged), len(skipped),
+        'event="model_role_learning_cycle_done" staged=%d skipped=%d failed=%d',
+        len(staged), len(skipped), len(failed),
     )
-    return {"staged": staged, "skipped": skipped}
+    return {"staged": staged, "skipped": skipped, "failed": failed}
 
 
 #: §17.2197 — when the last cycle STARTED, kept in system_flags so a restart does not reset the clock.
 LAST_RUN_FLAG = "model_role_learning_last_run"
 #: how often the scheduler asks "is a cycle due?" — the cycle itself still runs once per interval.
 CHECK_EVERY_S = 3600
+#: §17.2204 — when every attempted role failed, the next cycle is due this soon instead of a full interval.
+RETRY_AFTER_ALL_FAILED_S = 86400
 
 
 async def _last_run_at(db):
@@ -322,15 +326,25 @@ async def due(db, *, now=None) -> bool:
 
 async def tick() -> None:
     """APScheduler entrypoint — one learning cycle when one is due. Fail-soft (governance)."""
-    from datetime import datetime, timezone
+    from datetime import datetime, timedelta, timezone
     try:
         async with async_session() as db:
             if not await due(db):
                 return
             # Marked at the START: a cycle that crashes waits a full interval instead of retrying hourly.
-            await _mark_run(db, datetime.now(timezone.utc))
+            started = datetime.now(timezone.utc)
+            await _mark_run(db, started)
             logger.info('event="model_role_learning_cycle_started"')
-            await run_learning_cycle(db)
+            out = await run_learning_cycle(db)
+            # §17.2204 — a cycle in which EVERY attempted role failed scored nothing: retry in a day, not a week.
+            # (First live run: 8 of 8 roles failed on missing golden files and the weekly mark hid it.)
+            if out.get("failed") and not out.get("staged") and len(out["failed"]) == (
+                    len(ROLE_TASKS) - len(out.get("skipped") or [])):
+                retry_at = started - timedelta(seconds=settings.model_role_learning_interval_seconds) \
+                    + timedelta(seconds=RETRY_AFTER_ALL_FAILED_S)
+                await _mark_run(db, retry_at)
+                logger.error('event="model_role_learning_all_failed" roles=%s retry_in_s=%d',
+                             ",".join(out["failed"]), RETRY_AFTER_ALL_FAILED_S)
     except asyncio.CancelledError:
         logger.warning('event="model_role_learning_tick_cancelled"')
         raise

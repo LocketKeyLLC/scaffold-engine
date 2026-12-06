@@ -456,6 +456,11 @@ export function expectedWaitHint(ew, key, elapsedMs, live = true) {
 // to the production matchers, so a phrase the server stops understanding fails there, not in front of
 // the operator.
 export const PARK_COMMAND = "park this";
+// §17.2204 — the server keeps a reason given with the request ("park this — <reason>", assist_park.park_reason).
+export function parkCommand(reason) {
+  const r = String(reason || "").replace(/\s+/g, " ").trim().slice(0, 400);
+  return r ? `${PARK_COMMAND} — ${r}` : PARK_COMMAND;
+}
 // §17.2199 — the verbs the Ctrl/Cmd-K palette offers while a walkthrough is open (exact verb labels).
 export const PALETTE_VERBS = [
   "✓ Done → next step", "↻ Re-show step", "🩺 Verify state", "🔧 Fix error", "⏩ Skip",
@@ -1188,13 +1193,14 @@ export function renderChat(container, sessionId, opts = {}) {
       const nk = workingKey(session, steps);
       if (!nk) { toast("No step in flight.", "err"); return; }
       if (guiding) { toast("The engine is still on the last turn — wait for it, or press ■ Stop first.", ""); return; }
-      const ok = await askConfirm(
-        `Set ${nk} aside and move on? The steps that don't need it carry on, and it stays in your plan marked ⏸.\n\n`
-        + "The reason kept with it is the last thing you said on this step about why it can't be done "
-        + "(e.g. “the router only lets me set DNS servers”) — if you haven't said, type that first and send it. "
-        + `Without one it is recorded as depending on something outside your control.\n\nBring it back any time with the Unpark button beside it in the plan, or by typing ${unparkCommand(nk)}.`,
-        { title: `Park ${nk}?`, confirmText: "Park it" });
-      if (ok) await sendText(PARK_COMMAND);
+      const reason = await askText(
+        `Set ${nk} aside and move on? The steps that don't need it carry on, and it stays in your plan marked ⏸. `
+        + "Why can't it be done right now? The reason is kept with the step "
+        + "(blank = the last thing you said on this step about why, or “depends on something outside your control”). "
+        + `Bring it back any time with the Unpark button beside it in the plan, or by typing ${unparkCommand(nk)}.`,
+        { title: `Park ${nk}?`, placeholder: "e.g. the router only lets me set DNS servers", confirmText: "Park it",
+          allowEmpty: true });
+      if (reason !== null) await sendText(parkCommand(reason));
     }),
     verb("➕ Add a step…", "Add a new step to the plan — the engine drafts it from what you describe and walks you through it", async () => {
       if (guiding) { toast("The engine is still on the last turn — wait for it, or press ■ Stop first.", ""); return; }

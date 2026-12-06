@@ -304,6 +304,7 @@ ci-tier-0: check-schemas check-sse-events check-next-actions check-rerank-drift 
 	@if command -v pytest >/dev/null 2>&1; then \
 		SCAFFOLD_REQUIRE_AST_GREP=1 PYTHONPATH=$(CURDIR):$(CURDIR)/sdk pytest \
 			tests/test_sse_event_inventory.py \
+			tests/test_runtime_image_ships_goldens_17_2204.py \
 			tests/test_sdk_schema_parity.py \
 			tests/test_settings_patch_scan.py \
 			tests/test_compose_code_default_parity.py \

@@ -321,12 +321,13 @@ export function askChoice(message, options, { title = "Choose one", cancelText =
 // or null on Cancel / Escape / an empty box. Enter submits. The same §17.1118 dialog contract as askConfirm;
 // focus lands in the box.
 export function askText(message, { title = "Type a line", placeholder = "", confirmText = "OK",
-                                   cancelText = "Cancel" } = {}) {
+                                   cancelText = "Cancel", allowEmpty = false } = {}) {
   return new Promise((resolve) => {
     let done = false;
     const finish = (v) => { if (done) return; done = true; shell.close(); resolve(v); };
     const input = el("input", { class: "input modal-input", type: "text", placeholder, "aria-label": title });
-    const submit = () => finish(input.value.trim() || null);
+    // §17.2204 — allowEmpty: an empty submit is "" (a deliberate blank), Cancel is still null.
+    const submit = () => finish(input.value.trim() || (allowEmpty ? "" : null));
     input.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); submit(); } });
     const ok = el("button", { class: "btn btn-sm btn-primary", text: confirmText, onClick: submit });
     const no = el("button", { class: "btn btn-sm btn-ghost", text: cancelText, onClick: () => finish(null) });

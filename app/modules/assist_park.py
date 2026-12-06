@@ -40,7 +40,11 @@ _PROMPT_LINE_RE = re.compile(r"^\S+@\S+?:[^\n]*[#$]", re.M)
 #: the engine's own runner report rides in the operator's slot (§17.1446)
 _OWN_REPORT_RE = re.compile(r"^\s*\[local-runner\]")
 _PARK_RE = re.compile(r"(?i)^\s*(?:please\s+|ok(?:ay)?[,\s]+|yes[,\s]+)*park\s+(?:this|it|that|the\s+step|this\s+step)"
-                      r"(?:\s+(?:step|one|for\s+now))*\s*[.!]*\s*$")
+                      r"(?:\s+(?:step|one|for\s+now))*\s*[.!]*"
+                      # §17.2204 — an optional reason after a separator ("park this — the router only lets me set
+                      # DNS"); the ⋯ More → Park this step… dialog sends that shape. Without a separator a longer
+                      # message is not a park request (it may be a question about parking).
+                      r"(?:\s*(?:—|–|-{1,2}|:|;|,\s*because|\s+because)\s*(?P<reason>\S.{0,399}?))?\s*$", re.S)
 _UNPARK_RE = re.compile(r"(?i)^\s*(?:please\s+)?(?:un-?park|resume)\s+(?:step\s+)?([A-Za-z]+\d+)\s*[.!]*\s*$")
 
 REPEAT_RATIO = 0.9
@@ -74,6 +78,13 @@ def repeats_itself(msg: str, earlier: Iterable[str]) -> bool:
 
 def is_park_request(msg: str) -> bool:
     return bool(_PARK_RE.match(msg or ""))
+
+
+def park_reason(msg: str) -> Optional[str]:
+    """§17.2204 — the reason given IN the park request ("park this — <reason>"), or None."""
+    m = _PARK_RE.match(msg or "")
+    r = (m.group("reason") or "").strip(" .!") if m else ""
+    return r or None
 
 
 def unpark_target(msg: str) -> Optional[str]:
