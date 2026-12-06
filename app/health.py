@@ -226,8 +226,15 @@ async def _check_searxng() -> dict:
         out["cooling_engines"] = snap["cooling"]
         out["suspended_engines"] = (last.get("suspended") or [])[:6]
         out["engines_observed_age_s"] = last.get("age_s")
+        # §17.2221 — SearXNG itself refused/failed the last real search (every
+        # search path now records this through research_extractors.searxng_search).
+        if last.get("error"):
+            out["last_search_error"] = last["error"]
         out["status"] = "degraded" if snap["degraded"] else "up"
-        if out["status"] == "degraded":
+        if last.get("error"):
+            out["hint"] = (f"the last search got no answer from SearXNG ({last['error']}) — "
+                           "research, planning and assist searches return nothing until it clears")
+        elif out["status"] == "degraded":
             out["hint"] = ("the primary search engines are suspended or "
                            "CAPTCHA'd — research is falling back to the wider "
                            "engine net and may return less, or nothing")

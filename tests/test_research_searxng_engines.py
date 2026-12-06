@@ -29,7 +29,7 @@ async def test_search_queries_sends_engines_not_categories():
     resp = MagicMock(status_code=200)
     # Non-empty so the §17.712 0-results fallback does NOT fire (single call).
     resp.json = MagicMock(return_value={"results": [
-        {"url": "http://x", "title": "t", "content": "c"}]})
+        {"url": "http://x", "title": "homelab proxmox setup guide", "content": "c"}]})
     client = MagicMock()
     client.get = AsyncMock(return_value=resp)
 
@@ -231,6 +231,6 @@ def test_disabling_in_searxng_config_would_not_have_been_enough():
     for fn_src in (inspect.getsource(rx),):
         assert "engines" in fn_src
     # The app always names engines explicitly; that is why the list is load-bearing.
-    from app.modules import gt_extractor as gt
-
-    assert '"engines": _engines_for_category' in inspect.getsource(gt.search_searxng)
+    # §17.2221 — every caller goes through the one search, which does.
+    src = inspect.getsource(rx.searxng_search)
+    assert '"engines": engines' in src and "_engines_for_category(category)" in src

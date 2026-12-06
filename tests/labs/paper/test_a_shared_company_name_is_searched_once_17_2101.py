@@ -108,6 +108,6 @@ async def test_the_shared_search_keeps_a_result_about_any_of_its_tickers() -> No
     ], "unresponsive_engines": []})
     client = MagicMock()
     client.get = AsyncMock(return_value=resp)
-    with patch("app.modules.gt_extractor.get_searxng_client", return_value=client):
+    with patch("app.utils.http_clients.get_searxng_client", return_value=client):
         items = await pni.fetch_news_items("Alphabet stock news", max_results=10, tickers=["GOOG", "GOOGL"])
     assert [i["url"] for i in items] == ["https://wire.invented-news.test/goog-deal"]

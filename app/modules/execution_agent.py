@@ -1783,55 +1783,27 @@ from app.modules.execution_evidence import (
 # ── Tool Dispatch ────────────────────────────────────────────
 
 async def _searxng_search(query: str, max_results: int = 5) -> str:
-    """Call SearXNG JSON API, return formatted results."""
-    try:
-        from app.utils.http_clients import get_searxng_client
-        from app.modules.research_extractors import (
-            _engines_for_category, SEARXNG_FALLBACK_ENGINES,
-            note_engine_health, relevant_search_results,
-        )
-        client = get_searxng_client()
-        # §17.712 — use the curated `engines` backbone (NOT `categories=general`,
-        # which is additive and floods with aggressive keyword-matchers per
-        # §17.503) + a 0-results fallback to the widest net, so a transient
-        # CAPTCHA on the general engines doesn't return "No search results".
-        _engines = _engines_for_category("general")
-        resp = await client.get(
-            "/search",
-            params={"q": query, "format": "json", "engines": _engines},
-        )
-        resp.raise_for_status()
-        data = resp.json()
-        # §17.2203 — feed §17.2178's engine snapshot (the no-sources line names
-        # the engines that were not responding).
-        note_engine_health(_engines, data.get("unresponsive_engines") or [])
-        # §17.729 — drop keyword-matcher junk (e.g. bing returning "Download
-        # Google Chrome" for a Proxmox query) BEFORE the top-N slice, so the
-        # cap keeps relevant hits rather than junk that outranked them.
-        # §17.1435 — and fall back when NOTHING RELEVANT survives, not only when nothing came back: ten
-        # irrelevant hits from the one engine still answering used to count as "results".
-        results = relevant_search_results(query, data.get("results", []))
-        if not results:
-            fb = await client.get(
-                "/search",
-                params={"q": query, "format": "json",
-                        "engines": SEARXNG_FALLBACK_ENGINES},
-            )
-            if fb.status_code == 200:
-                results = relevant_search_results(query, fb.json().get("results", []))
-        results = results[:max_results]
-        if not results:
-            return "No search results found."
-        lines = []
-        for i, r in enumerate(results, 1):
-            title = r.get("title", "Untitled")
-            snippet = r.get("content", "No snippet")
-            url = r.get("url", "")
-            lines.append(f"[{i}] {title}\n    {snippet}\n    {url}")
-        return "\n\n".join(lines)
-    except Exception as e:
-        logger.warning("searxng_search_failed: %s", describe_exc(e))
-        return f"SearXNG search failed: {describe_exc(e)}"
+    """Search SearXNG, return formatted results.
+
+    §17.2221 — through the one SearXNG search (`research_extractors.searxng_search`):
+    curated engines (§17.712), relevance gate + a wide-net retry when nothing
+    relevant survived (§17.729 / §17.1435), and every answer AND failure
+    recorded for /health — this copy's ``raise_for_status`` used to turn a
+    SearXNG 429 into an exception that /health never heard about."""
+    from app.modules.research_extractors import searxng_search
+
+    sr = await searxng_search(query, max_results=max_results)
+    if not sr.results:
+        if sr.error is not None:
+            return f"SearXNG search failed: {sr.error}"
+        return "No search results found."
+    lines = []
+    for i, r in enumerate(sr.results, 1):
+        title = r.get("title", "Untitled")
+        snippet = r.get("content", "No snippet")
+        url = r.get("url", "")
+        lines.append(f"[{i}] {title}\n    {snippet}\n    {url}")
+    return "\n\n".join(lines)
 
 def _fenced_kb_block(rag_block: str) -> str:
     """§17.2163 — retrieved passages are data, fenced (a passage can carry text

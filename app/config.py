@@ -1041,6 +1041,18 @@ class Settings(BaseSettings):
     # Default ON (§17.2058: the code default is the deployed one); one LLM judge-call per scored answer.
     citation_faithfulness_check_enabled: bool = True
     citation_faithfulness_model_role: str = "model_verifier"
+    # §17.2220 — a research summary whose citation-faithfulness score is BELOW
+    # this is regenerated ONCE with the unsupported citations named, re-scored,
+    # and the better-scoring text kept. 0 = off. Live 2026-12-05: a run
+    # delivered 0.60. Off by default until a before/after on real runs is
+    # measured (one extra summary + one judge call, only on a low score).
+    research_citation_regen_below: float = Field(default=0.0, ge=0.0, le=1.0)
+    # §17.2216 — when the LLM extract of a fetched page/snippet batch fails,
+    # the old behaviour ingested the RAW chunks (source_type=community):
+    # measured 2026-12-06, 212 of 361 Jellyfin rows in toon_v2 were such raw
+    # chunks, 30 of them GitHub page chrome ("You signed in with another
+    # tab…"). False = a failed batch is counted and dropped, never ingested.
+    research_ingest_raw_on_extract_failure: bool = False
     # §17.662 — after a research run, surface a small set of user-tailored
     # decision OPTIONS ("branch out into choices that suit the user's needs")
     # when the topic is decision-shaped. ONLY-WHEN-APPLICABLE: the model returns

@@ -25,7 +25,7 @@ from app.utils.github_ingest import (
     check_github_rate_limit,
 )
 from app.providers.base import Tool
-from app.utils.http_clients import get_github_client, get_searxng_client
+from app.utils.http_clients import get_github_client
 from app.utils.tool_call_args import read_tool_args
 from app.utils.topic_detection import detect_topic_id as _topic_detect_impl
 
@@ -169,80 +169,21 @@ async def search_searxng(
     google, startpage) while `bing` returned 10 results for the same query — and
     `bing` was already in the fallback backbone this function never used.
     """
-    from app.modules.research_extractors import (
-        _engines_for_category, SEARXNG_FALLBACK_ENGINES, relevant_search_results,
-        note_engine_health,
-    )
-    try:
-        client = get_searxng_client()
-        resp = await client.get(
-            "/search",
-            params={"q": query, "format": "json",
-                    "engines": _engines_for_category(category)},
-        )
-        if resp.status_code != 200:
-            logger.warning("SearXNG returned %d for query: %s", resp.status_code, query)
-            return []
+    from app.modules.research_extractors import searxng_search
 
-        data = resp.json()
-        # §17.1003 — feed the cooldown tracker. Recording only failures would
-        # make a blip permanent, so this records which engines ANSWERED too.
-        note_engine_health(_engines_for_category(category),
-                           data.get("unresponsive_engines") or [])
-        # §17.988 — the §17.729 relevance gate, which `execution_agent`,
-        # `research_agent` and `assist_research_lib` all apply and this path
-        # never did. Its docstring claims it "defends EVERY SearXNG path";
-        # this was the one it never reached — the same omission §17.984 found
-        # here for the engine list, in the same function family.
-        #
-        # Measured live: with four of five engines suspended, `bing` is the
-        # sole responder and keyword-matches the LEADING word. The query
-        # "best local markdown to pdf libraries for python cpu" returned Best
-        # Buy's storefront, the Merriam-Webster and Cambridge entries for
-        # "best", and a Best Buy store locator. `results_found=40` looked
-        # healthy; the content was worthless, and the distiller correctly
-        # returned zero entries from it 6 times out of 6. "best" is already in
-        # `_QUERY_FILLER`, so this gate drops every one of those.
-        results = [r for r in relevant_search_results(query, data.get("results", []))
-                   if keep is None or keep(r)][:max_results]
-        # §17.712 — one retry on the widest net, so a single blocked engine
-        # cannot zero a planning query. Only on empty, so it is free normally.
-        if not results:
-            try:
-                fb = await client.get(
-                    "/search",
-                    params={"q": query, "format": "json",
-                            "engines": SEARXNG_FALLBACK_ENGINES},
-                )
-                if fb.status_code == 200:
-                    data = fb.json()
-                    results = [r for r in relevant_search_results(query, data.get("results", []))
-                               if keep is None or keep(r)][:max_results]
-                    if results:
-                        logger.info("gt_searxng_fallback_recovered: query=%r results=%d",
-                                    query[:100], len(results))
-            except Exception as e:
-                logger.warning("gt_searxng_fallback_failed: query=%r err=%s",
-                               query[:100], e)
-        # §17.983 — an empty result with engines suspended is an OUTAGE, and the
-        # response says which. Without this the planning phase reported
-        # `results_found=0` indistinguishably from a genuinely obscure query.
-        if not results:
-            dead = [list(d)[:2] for d in (data.get("unresponsive_engines") or [])]
-            logger.warning(
-                "gt_searxng_empty: query=%r suspended_engines=%r", query[:100], dead[:6])
-        return [
-            {
-                "title": r.get("title", ""),
-                "url": r.get("url", ""),
-                "content": r.get("content", ""),
-                "publishedDate": r.get("publishedDate"),
-            }
-            for r in results
-        ]
-    except Exception as e:
-        logger.error("SearXNG search failed: %s", e)
-        return []
+    # §17.2221 — the one SearXNG search (curated engines, health recorded on
+    # every answer and failure, relevance gate + the caller's ``keep``, one
+    # wide-net retry when nothing kept survived, the outage line).
+    sr = await searxng_search(query, category=category, keep=keep, max_results=max_results)
+    return [
+        {
+            "title": r.get("title", ""),
+            "url": r.get("url", ""),
+            "content": r.get("content", ""),
+            "publishedDate": r.get("publishedDate"),
+        }
+        for r in sr.results
+    ]
 
 
 # ---------------------------------------------------------------------------

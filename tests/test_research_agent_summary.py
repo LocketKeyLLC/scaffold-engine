@@ -297,11 +297,22 @@ class TestBoundedToolCall:
         async def _fake_fetch(rs, progress=None):
             return []
 
+        # §17.2216 — the raw-chunk fallback is now opt-in (a failed batch is
+        # dropped by default; tests/test_research_tierc_17_2216.py); this pins
+        # the timeout → fallback wiring with the legacy path switched on.
+        with patch("app.modules.research_agent._bounded_tool_call",
+                   new=_timeout_call), \
+             patch("app.modules.research_agent._fetch_and_extract",
+                   new=_fake_fetch), \
+             patch("app.modules.research_agent.settings.research_ingest_raw_on_extract_failure", True):
+            out = await _extract_entries(results, topic="t")
+            prog: dict = {}
         with patch("app.modules.research_agent._bounded_tool_call",
                    new=_timeout_call), \
              patch("app.modules.research_agent._fetch_and_extract",
                    new=_fake_fetch):
-            out = await _extract_entries(results, topic="t")
+            dropped = await _extract_entries(results, topic="t", fetch_progress=prog)
+        assert dropped == [] and prog["extract_dropped_chunks"] == 2
 
         # Each result becomes one chunk-based entry via the fallback path.
         assert len(out) == 2

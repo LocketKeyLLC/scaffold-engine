@@ -28,23 +28,26 @@ import pytest
 
 # ── §17.984 — planning used the blocked default set, with no fallback ─────
 
-
 def test_planning_search_uses_the_curated_engines_not_categories():
     """§17.712 hardened execution_agent and §17.729 hardened
     assist_research_lib. gt_extractor — the one PLANNING uses — was never done,
     so it still asked for `categories=general`: the broad default set, which is
-    both flood-prone and exactly the set that gets CAPTCHA'd."""
-    from app.modules import gt_extractor
+    both flood-prone and exactly the set that gets CAPTCHA'd.
 
-    src = inspect.getsource(gt_extractor.search_searxng)
-    assert '"categories": "general"' not in src
+    §17.2221 — planning now goes through the one search
+    (`research_extractors.searxng_search`); the rule is checked there."""
+    from app.modules import gt_extractor, research_extractors
+
+    assert "searxng_search(" in inspect.getsource(gt_extractor.search_searxng)
+    src = inspect.getsource(research_extractors.searxng_search)
+    assert '"categories"' not in src
     assert "_engines_for_category" in src
 
 
 def test_planning_search_retries_on_empty():
-    from app.modules import gt_extractor
+    from app.modules import research_extractors
 
-    src = inspect.getsource(gt_extractor.search_searxng)
+    src = inspect.getsource(research_extractors.searxng_search)
     assert "SEARXNG_FALLBACK_ENGINES" in src
     # The retry must be conditional on empty, or every query costs two calls.
     # Anchored on the USE, not the import — the name appears in both, and
@@ -68,26 +71,23 @@ def test_no_caller_is_left_on_categories_general():
 # ── §17.983 — an empty result names the suspended engines ────────────────
 
 
-@pytest.mark.parametrize("mod_name,fn_name", [
-    ("app.modules.gt_extractor", "search_searxng"),
-    ("app.modules.research_agent", None),
-])
-def test_an_empty_search_logs_the_suspended_engines(mod_name, fn_name):
-    import importlib
+def test_an_empty_search_logs_the_suspended_engines():
+    """§17.2221 — every caller (research, planning, execution, assist) goes
+    through `research_extractors.searxng_search`; the outage line lives there."""
+    from app.modules import research_extractors
 
-    mod = importlib.import_module(mod_name)
-    src = inspect.getsource(getattr(mod, fn_name) if fn_name else mod)
-    assert "unresponsive_engines" in src, mod_name
-    assert "suspended_engines" in src, mod_name
+    src = inspect.getsource(research_extractors.searxng_search)
+    assert "unresponsive_engines" in src
+    assert "suspended_engines" in src
 
 
 def test_the_empty_log_is_a_warning_not_an_info():
     """`results=0` was already logged at INFO and read as ordinary. The whole
     point is that this one is not ordinary."""
-    from app.modules import gt_extractor
+    from app.modules import research_extractors
 
-    src = inspect.getsource(gt_extractor.search_searxng)
-    i = src.index("gt_searxng_empty")
+    src = inspect.getsource(research_extractors.searxng_search)
+    i = src.index("searxng_empty")
     assert "logger.warning" in src[max(0, i - 120):i]
 
 
@@ -375,10 +375,12 @@ def test_the_gate_drops_keyword_matcher_junk():
 def test_the_gate_is_applied_on_both_the_primary_and_fallback_paths():
     """The 0-results fallback re-queries a WIDER engine net — the one most
     likely to return junk — so gating only the primary would leak it back in."""
-    from app.modules import gt_extractor
+    from app.modules import research_extractors
 
-    src = inspect.getsource(gt_extractor.search_searxng)
-    assert src.count("relevant_search_results(") == 2, (
+    src = inspect.getsource(research_extractors.searxng_search)
+    assert "relevant_search_results(" in src
+    # §17.2221 — one `_kept` filter (the gate + the caller's keep), applied to both answers.
+    assert "results = _kept(raw)" in src and "fb_kept = _kept(fb_raw)" in src, (
         "expected the gate on both the primary query and the fallback re-query")
 
 

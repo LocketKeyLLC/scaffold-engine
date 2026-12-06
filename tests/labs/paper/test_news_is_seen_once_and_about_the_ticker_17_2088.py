@@ -135,7 +135,7 @@ PRIMARY = {"results": [
 @pytest.mark.asyncio
 async def test_only_news_about_the_ticker_is_kept_and_searched_on_the_news_engines() -> None:
     client = _searxng(PRIMARY)
-    with patch("app.modules.gt_extractor.get_searxng_client", return_value=client):
+    with patch("app.utils.http_clients.get_searxng_client", return_value=client):
         items = await pni.fetch_news_items(pni.news_query("D"), max_results=10, ticker="D")
 
     assert [i["url"] for i in items] == ["https://wire.invented-news.test/dominion-funds",
@@ -157,7 +157,7 @@ async def test_nothing_about_the_ticker_falls_back_to_the_wide_net() -> None:
          "content": "Imaging news for clinics."},   # shares the query's words, never names Caterpillar
     ]}
     client = _searxng(junk, rescue)
-    with patch("app.modules.gt_extractor.get_searxng_client", return_value=client):
+    with patch("app.utils.http_clients.get_searxng_client", return_value=client):
         items = await pni.fetch_news_items(pni.news_query("CAT"), max_results=10, ticker="CAT")
 
     assert [i["url"] for i in items] == ["https://wire.invented-news.test/cat-dividend"]
