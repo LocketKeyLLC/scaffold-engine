@@ -206,17 +206,17 @@ async def test_a_dated_snapshot_id_is_priced_by_its_alias():
         return rows.get((provider, model))
 
     with patch.object(ct, "_lookup_rate_exact", _exact):
-        assert await ct._lookup_rate(None, "openai", "gpt-4o-2024-08-06") == (2.5, 10.0)
-        assert await ct._lookup_rate(None, "anthropic", "claude-sonnet-4-5-20250929") == (3.0, 15.0)
-        assert await ct._lookup_rate(None, "openai", "gpt-4o") == (2.5, 10.0)
-        # an undated miss stays a miss (gpt-4o-mini is not gpt-4o)
-        assert await ct._lookup_rate(None, "openai", "gpt-4o-mini") == (0.0, 0.0)
+        assert await ct._find_rate(None, "openai", "gpt-4o-2024-08-06") == (2.5, 10.0)
+        assert await ct._find_rate(None, "anthropic", "claude-sonnet-4-5-20250929") == (3.0, 15.0)
+        assert await ct._find_rate(None, "openai", "gpt-4o") == (2.5, 10.0)
+        # an undated miss stays a miss (gpt-4o-mini is not gpt-4o) — §17.2240: unknown, not $0
+        assert await ct._find_rate(None, "openai", "gpt-4o-mini") is None
 
 
 async def test_an_unpriced_hosted_call_warns_once_per_model(caplog):
     from app.utils import cost_tracking as ct
     ct._ZERO_COST_WARNED.clear()
-    with patch.object(ct, "_lookup_rate", AsyncMock(return_value=(0.0, 0.0))):
+    with patch.object(ct, "_find_rate", AsyncMock(return_value=None)):
         for _ in range(3):
             await ct.compute_cost_usd(None, "openai", "gpt-9", 100, 100)
         await ct.compute_cost_usd(None, "ollama", "qwen3:4b", 100, 100)

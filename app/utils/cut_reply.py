@@ -24,6 +24,23 @@ from typing import Any
 TEXT_READ_CALL_IDS = frozenset({"coaxed_0", "text_call_0"})
 
 
+def stop_reason(resp: Any) -> str | None:
+    """The provider's own stop reason for a reply: Ollama ``done_reason``, Anthropic ``stop_reason``, OpenAI
+    ``choices[0].finish_reason``; None when the reply names none. §17.2238 — the call log and the trace record
+    it. Defensive on every field; never raises."""
+    try:
+        raw = getattr(resp, "raw", None) or {}
+        if not isinstance(raw, dict):
+            return None
+        reason = raw.get("done_reason") or raw.get("stop_reason")
+        choices = raw.get("choices")
+        if reason is None and isinstance(choices, list) and choices and isinstance(choices[0], dict):
+            reason = choices[0].get("finish_reason")
+        return str(reason)[:32] if reason else None
+    except Exception:
+        return None
+
+
 def reply_was_cut(resp: Any, budget: int | None = None) -> bool:
     """True when the reply stopped at its token limit, not at its end.
 
@@ -32,13 +49,7 @@ def reply_was_cut(resp: Any, budget: int | None = None) -> bool:
     reason stopped normally. Only when no reason is known does the count decide (completion tokens ≥ ``budget``).
     Defensive on every field; never raises."""
     try:
-        raw = getattr(resp, "raw", None) or {}
-        reason = None
-        if isinstance(raw, dict):
-            reason = raw.get("done_reason") or raw.get("stop_reason")
-            choices = raw.get("choices")
-            if reason is None and isinstance(choices, list) and choices and isinstance(choices[0], dict):
-                reason = choices[0].get("finish_reason")
+        reason = stop_reason(resp)
         if reason:
             return str(reason) in ("length", "max_tokens")
         used = getattr(resp, "tokens_completion", None)

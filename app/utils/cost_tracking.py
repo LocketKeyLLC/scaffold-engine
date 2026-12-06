@@ -174,17 +174,38 @@ _DATED_SUFFIX_RE = re.compile(r"-(?:\d{4}-\d{2}-\d{2}|\d{8})$")
 _ZERO_COST_WARNED: set[tuple[str, str]] = set()
 
 
-async def _lookup_rate(db, provider: str, model: str) -> tuple[float, float]:
-    """Return ``(input_per_1m_usd, output_per_1m_usd)`` for the given
-    provider/model. Missing row → (0, 0) so unknown providers and local
-    Ollama models surface as zero cost without seed updates.
+def _configured_rate(model: str) -> tuple[float, float] | None:
+    """§17.2240 — the operator's rate for ``model`` from ``settings.model_pricing_usd_per_1m`` (``[in, out]``)."""
+    try:
+        from app.config import settings
+        table = getattr(settings, "model_pricing_usd_per_1m", None) or {}
+        v = table.get(model)
+        if v is None and _DATED_SUFFIX_RE.search(model or ""):
+            v = table.get(_DATED_SUFFIX_RE.sub("", model))
+        if isinstance(v, (list, tuple)) and len(v) == 2:
+            return float(v[0]), float(v[1])
+    except Exception:
+        logger.debug("model_pricing_unreadable model=%s", model, exc_info=True)
+    return None
 
-    §17.2159 — an exact miss on a dated snapshot id retries the undated alias.
-    """
+
+async def _find_rate(db, provider: str, model: str) -> tuple[float, float] | None:
+    """§17.2240 — the rate for a call, or None when nothing prices it: the configured table first, then the
+    model_costs row (exact, then the undated alias of a dated snapshot id, §17.2159)."""
+    rate = _configured_rate(model)
+    if rate is not None:
+        return rate
     rate = await _lookup_rate_exact(db, provider, model)
     if rate is None and model and _DATED_SUFFIX_RE.search(model):
         rate = await _lookup_rate_exact(db, provider, _DATED_SUFFIX_RE.sub("", model))
-    return rate or (0.0, 0.0)
+    return rate
+
+
+def _runs_locally(provider: str, model: str) -> bool:
+    """A model on the host's own Ollama costs nothing per token; an Ollama Cloud tag (``:cloud`` / ``-cloud``) is
+    metered by ollama.com like any hosted API."""
+    m = (model or "").lower()
+    return provider == "ollama" and not (m.endswith(":cloud") or m.endswith("-cloud"))
 
 
 async def _lookup_rate_exact(db, provider: str, model: str) -> tuple[float, float] | None:
@@ -213,27 +234,32 @@ async def compute_cost_usd(
     model: str,
     prompt_tokens: int,
     completion_tokens: int,
-) -> float:
+) -> float | None:
     """Compute total USD cost for one LLM call.
 
     Formula: ``(prompt_tokens × input_rate + completion_tokens × output_rate) / 1_000_000``.
-    Missing rate row → 0. Negative or zero token counts → 0 (defensive
-    against partial provider responses).
+    Negative or zero token counts → 0 (defensive against partial provider responses).
+
+    §17.2240 — the rate comes from ``settings.model_pricing_usd_per_1m``, else the model_costs table. A local
+    Ollama model is $0. A hosted model (Ollama Cloud tag, OpenAI, Anthropic, …) with no rate anywhere is UNKNOWN:
+    ``None`` (cost_usd NULL), never $0 — 40k+ cloud calls recorded $0 and every rollup read them as free.
     """
     if prompt_tokens <= 0 and completion_tokens <= 0:
         return 0.0
-    in_rate, out_rate = await _lookup_rate(db, provider, model)
-    if in_rate == 0.0 and out_rate == 0.0:
-        # §17.2159 — a hosted call priced at $0 makes cost_budget_usd blind;
-        # say so once per model instead of silently recording nothing.
-        if provider and provider != "ollama" and (provider, model) not in _ZERO_COST_WARNED:
+    rate = await _find_rate(db, provider, model)
+    if rate is None:
+        if _runs_locally(provider, model):
+            return 0.0
+        # §17.2159 — an unpriced hosted call makes cost_budget_usd blind; say so once per model.
+        if (provider, model) not in _ZERO_COST_WARNED:
             _ZERO_COST_WARNED.add((provider, model))
             logger.warning(
-                "llm_cost_unpriced provider=%s model=%s -- no model_costs row; "
-                "this call (and cost_budget_usd) counts $0 until one is added",
+                "llm_cost_unpriced provider=%s model=%s -- no rate in MODEL_PRICING_USD_PER_1M or model_costs; "
+                "its calls record cost_usd NULL (unknown) and cost_budget_usd cannot count them until one is added",
                 provider, model,
             )
-        return 0.0
+        return None
+    in_rate, out_rate = rate
     pt = max(0, prompt_tokens)
     ct = max(0, completion_tokens)
     return (pt * in_rate + ct * out_rate) / 1_000_000.0
@@ -270,6 +296,15 @@ async def record_llm_call(resp) -> None:
     # §17.1139 (ledger L-7) — keep WHY it failed: the provider's/driver's text,
     # bounded. A zero-latency `success=false` row was unclassifiable before.
     error = None if success else (str(getattr(resp, "error", "") or "")[:300] or None)
+    # §17.2236/§17.2238 — why the reply stopped, and whether it was a starved draw (the budget spent with nothing
+    # usable): the think policy reads its window back from these, and they make a cap hit measurable per call site.
+    try:
+        from app.utils.cut_reply import stop_reason
+        from app.utils.think_policy import is_starved
+        done_reason = stop_reason(resp)
+        starved = bool(success and is_starved(resp))
+    except Exception:
+        done_reason, starved = None, False
 
     job_id = current_job_id.get()
     node_id = current_node_id.get()
@@ -292,11 +327,11 @@ async def record_llm_call(resp) -> None:
                     "INSERT INTO llm_call_logs ("
                     "  job_id, node_id, provider, model, "
                     "  prompt_tokens, completion_tokens, latency_ms, "
-                    "  cost_usd, success, call_kind, error"
+                    "  cost_usd, success, call_kind, error, done_reason, starved"
                     ") VALUES ("
                     "  :job_id, :node_id, :provider, :model, "
                     "  :prompt_tokens, :completion_tokens, :latency_ms, "
-                    "  :cost_usd, :success, :call_kind, :error"
+                    "  :cost_usd, :success, :call_kind, :error, :done_reason, :starved"
                     ")"
                 ),
                 {
@@ -311,6 +346,8 @@ async def record_llm_call(resp) -> None:
                     "success": success,
                     "call_kind": kind,
                     "error": error,
+                    "done_reason": done_reason,
+                    "starved": starved,
                 },
             )
             await db.commit()
