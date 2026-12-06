@@ -350,6 +350,94 @@ def _coverage_pct(gaps: dict | None) -> float:
         return 0.0
 
 
+# §17.2260 — gap follow-up: when gap analysis names no further query while
+# coverage is still low, the uncovered facets become the next queries.
+_FOLLOWUP_STOPWORDS = frozenset({
+    "a", "an", "and", "are", "as", "at", "be", "by", "can", "cover", "does",
+    "do", "for", "from", "how", "in", "into", "is", "it", "its", "of", "on",
+    "or", "partial", "people", "the", "their", "them", "these", "this", "those",
+    "to", "via", "vs", "what", "when", "where", "which", "while", "who", "why",
+    "with", "without", "etc", "e.g", "i.e", "now", "still", "that", "than",
+    "then", "there", "they", "should", "would", "could", "will", "about",
+    "after", "before", "even", "every", "each", "same", "such", "also", "not",
+    "no", "yes", "have", "has", "had", "get", "need", "needed", "using", "use",
+})
+_FOLLOWUP_TOKEN_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9+._/-]*[A-Za-z0-9+]|[A-Za-z0-9]")
+_FOLLOWUP_FACET_WORDS = 7
+_FOLLOWUP_ANCHOR_WORDS = 2
+_GAP_FOLLOWUP_MAX_QUERIES = 8
+
+
+def _followup_keywords(text: str) -> list[str]:
+    """Content tokens of ``text`` in order, case-insensitively deduplicated,
+    stopwords and bare numbers dropped."""
+    out: list[str] = []
+    seen: set[str] = set()
+    for tok in _FOLLOWUP_TOKEN_RE.findall(text or ""):
+        low = tok.lower()
+        if low in _FOLLOWUP_STOPWORDS or low.isdigit() or low in seen:
+            continue
+        seen.add(low)
+        out.append(tok)
+    return out
+
+
+def _facet_key(facet: str) -> str:
+    """A facet label without its parenthetical qualifier, lowercased — the gap
+    analyzer reports "Usenet alternative (partial: …)" for the outline's
+    "Usenet alternative"."""
+    return re.sub(r"\s+", " ", re.sub(r"\([^)]*\)", " ", facet or "")).strip(" .:;-").lower()
+
+
+def _gap_followup_facets(gaps: dict, outline_facets: list, covered_facets) -> list[str]:
+    """§17.2260 — the facets a follow-up should search: the analyzer's own
+    ``gap_facets`` when it named any, else the outline facets no covered facet
+    matches (by label without its parenthetical)."""
+    named = [str(f).strip() for f in (gaps.get("gap_facets") or []) if str(f or "").strip()]
+    if named:
+        return named
+    covered = {_facet_key(str(f)) for f in (covered_facets or [])}
+    return [
+        str(f).strip() for f in (outline_facets or [])
+        if str(f or "").strip() and _facet_key(str(f)) not in covered
+    ]
+
+
+def _gap_followup_queries(
+    topic: str, facets: list[str], search_history,
+) -> list[dict]:
+    """§17.2260 — deterministic follow-up queries: each facet's first content
+    words plus up to two topic anchor terms (the topic's proper nouns — product
+    and project names — absent from the facet), so "semi-private trackers"
+    searches as "Prowlarr Sonarr semi-private trackers" rather than bare. A
+    query already searched this run (after the recency cue the search step
+    adds) is skipped."""
+    topic_words = _followup_keywords(topic)
+    proper = [w for w in topic_words if w[0].isupper() or any(c.isdigit() for c in w)]
+    anchors_pool = proper or topic_words
+    history = {str(h).lower() for h in (search_history or ())}
+    seen: set[str] = set()
+    out: list[dict] = []
+    for facet in facets:
+        words = _followup_keywords(facet)[:_FOLLOWUP_FACET_WORDS]
+        if not words:
+            continue
+        lower = {w.lower() for w in words}
+        anchors = [a for a in anchors_pool if a.lower() not in lower][:_FOLLOWUP_ANCHOR_WORDS]
+        query = " ".join(anchors + words)
+        key = query.lower()
+        if key in seen or key in history or _apply_recency_cue(query).lower() in history:
+            continue
+        seen.add(key)
+        out.append({
+            "query": query, "facet": facet, "priority": "high",
+            "search_category": "general",
+        })
+        if len(out) >= _GAP_FOLLOWUP_MAX_QUERIES:
+            break
+    return out
+
+
 async def _fetch_and_extract(
     results: list[dict], progress: dict | None = None,
 ) -> list[dict]:
@@ -2038,6 +2126,54 @@ def _build_research_complete_payload(
 # Iteration loop (shared by run_research + resume_research, #50)
 # =============================================================================
 
+
+async def _gap_followup_model_queries(
+    state: ResearchState,
+    gaps: dict,
+    *,
+    overrides: dict | None,
+    session_id: str | None,
+) -> list[dict]:
+    """§17.2260 — the follow-up's ONE model call, made only when the facets
+    give no new query (none is known, or each facet's query already ran) yet
+    coverage is low: a single plan_research call (no retry) asked
+    for queries on what the assessment says is missing. Fail-soft: [] stops
+    the run as before."""
+    covered = sorted(str(f) for f in state.covered_facets)
+    prompt = (
+        f"Decompose this research topic into search queries:\n\nTOPIC: {state.topic}"
+        + (f"\n\nAlready covered facets (do NOT repeat): {', '.join(covered)}" if covered else "")
+        + "\n\nFocus specifically on what the coverage assessment says is missing: "
+        + _fence(str(gaps.get("assessment") or "uncovered aspects of the topic")[:1500],
+                 "coverage assessment")
+    )
+    resp = await _bounded_tool_call(
+        messages=[
+            {"role": "system", "content": _sys(DECOMPOSE_SYSTEM_V1)},
+            {"role": "user", "content": prompt},
+        ],
+        tools=[PLAN_RESEARCH_TOOL],
+        role="model_verifier", overrides=overrides, temperature=0.4, max_tokens=2048,
+        session_id=session_id,
+    )
+    parsed = read_tool_args(resp) or {}
+    history = {str(h).lower() for h in state.search_history}
+    out: list[dict] = []
+    for q in parsed.get("queries") or []:
+        if not isinstance(q, dict) or not str(q.get("query") or "").strip():
+            continue
+        text = str(q["query"]).strip()
+        if text.lower() in history or _apply_recency_cue(text).lower() in history:
+            continue
+        out.append({
+            "query": text, "facet": str(q.get("facet") or ""),
+            "priority": "high", "search_category": q.get("search_category") or "general",
+        })
+        if len(out) >= _GAP_FOLLOWUP_MAX_QUERIES:
+            break
+    return out
+
+
 async def _execute_iteration_loop(
     state: ResearchState,
     session_id: str,
@@ -2079,6 +2215,12 @@ async def _execute_iteration_loop(
     # below overwrites it with its own.
     _tel = _telemetry(state)
     _tel["stop_reason"] = "max_iterations"
+    # §17.2260 — gap follow-up bookkeeping. Rounds already taken survive a
+    # pause/resume through the telemetry record; `_followup_from` holds the
+    # coverage the last follow-up started from until its iteration is judged.
+    _fu_tel = _tel.get("gap_followup") if isinstance(_tel.get("gap_followup"), dict) else None
+    _followups_used = len((_fu_tel or {}).get("rounds") or [])
+    _followup_from: float | None = None
     while state.iteration < state.max_iterations:
         state.iteration += 1
         _it_data = {
@@ -2306,6 +2448,23 @@ async def _execute_iteration_loop(
             })
             break
 
+        # §17.2260 — judge the follow-up iteration that just ran: one that
+        # adds no coverage ends the run (a failed gap analysis is no verdict).
+        if _followup_from is not None and gaps.get("reason") != "gap_analysis_failed":
+            _from, _followup_from = _followup_from, None
+            _rounds = (_tel.get("gap_followup") or {}).get("rounds") or []
+            if _rounds:
+                _rounds[-1]["coverage_after"] = coverage
+            if coverage <= _from:
+                _tel["stop_reason"] = "gap_followup_no_gain"
+                yield _sse("convergence", {
+                    "reason": "gap_followup_no_gain",
+                    "coverage_pct": coverage,
+                    "coverage_before": _from,
+                    "gap_facets": gaps.get("gap_facets", []),
+                })
+                break
+
         new_queries = gaps.get("gap_queries", [])
         if not new_queries:
             # §17.613 (audit #28) — distinguish a parse FAILURE from a genuine
@@ -2326,9 +2485,70 @@ async def _execute_iteration_loop(
             # on 55% coverage, 5f3aeb19 medium at 2/3 on 65%). It stopped SILENTLY — no
             # convergence frame, no recorded reason — so a 55%-covered stop
             # read the same as a budget-exhausted one. Say it, and record it.
-            _tel["stop_reason"] = "no_gap_queries"
+            # §17.2260 — unless coverage is still below the follow-up
+            # threshold: then the uncovered facets become the next queries.
+            _below = settings.research_gap_followup_below
+            if _below > 0 and coverage < _below * 100:
+                if _followups_used < settings.research_gap_followup_max:
+                    _fu_facets = _gap_followup_facets(
+                        gaps, state.outline_facets, state.covered_facets,
+                    )
+                    _fu_source = "facets"
+                    _fu_queries = _gap_followup_queries(
+                        topic, _fu_facets, state.search_history,
+                    )
+                    if not _fu_queries:
+                        # no facet known, or every facet query already ran
+                        _fu_source = "model"
+                        _fu_queries = await _gap_followup_model_queries(
+                            state, gaps, overrides=overrides, session_id=session_id,
+                        )
+                    if _fu_queries:
+                        _followups_used += 1
+                        _followup_from = coverage
+                        _fu = _tel.setdefault("gap_followup", {"rounds": []})
+                        _fu.setdefault("rounds", []).append({
+                            "after_iteration": state.iteration,
+                            "coverage_pct": coverage,
+                            "source": _fu_source,
+                            "facets": _fu_facets[:_GAP_FOLLOWUP_MAX_QUERIES],
+                            "queries": [q["query"] for q in _fu_queries],
+                        })
+                        _it_tel["gap_followup"] = {
+                            "source": _fu_source, "queries": len(_fu_queries),
+                        }
+                        logger.info(
+                            "research_gap_followup: session=%s iter=%s coverage=%s "
+                            "source=%s queries=%d", session_id, state.iteration,
+                            coverage, _fu_source, len(_fu_queries),
+                        )
+                        yield _sse("gap_followup", {
+                            "iteration": state.iteration,
+                            "round": _followups_used,
+                            "coverage_pct": coverage,
+                            "source": _fu_source,
+                            "gap_facets": _fu_facets,
+                            "queries": [q["query"] for q in _fu_queries],
+                            "message": (
+                                f"Gap analysis named no new query at {coverage:g}% "
+                                f"coverage; following up {len(_fu_queries)} "
+                                "uncovered facet(s)."
+                            ),
+                        })
+                        queries = _fu_queries
+                        continue
+                    _tel.setdefault("gap_followup", {"rounds": []})["skipped"] = "no_new_queries"
+                    _tel["stop_reason"] = "no_gap_queries"
+                else:
+                    _tel["stop_reason"] = "gap_followup_exhausted"
+            else:
+                _tel["stop_reason"] = "no_gap_queries"
+            # §17.2260 — keep the facet NAMES this stop left open (the per-
+            # iteration record holds only their count), so a later replay can
+            # say what a follow-up would have searched.
+            _tel["stop_gap_facets"] = [str(f) for f in (gaps.get("gap_facets") or [])][:12]
             yield _sse("convergence", {
-                "reason": "no_gap_queries",
+                "reason": _tel["stop_reason"],
                 "coverage_pct": coverage,
                 "gap_facets": gaps.get("gap_facets", []),
             })
