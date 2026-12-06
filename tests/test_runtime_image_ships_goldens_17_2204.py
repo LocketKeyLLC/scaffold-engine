@@ -12,7 +12,13 @@ import fnmatch
 import pathlib
 import re
 
+import pytest
+
 ROOT = pathlib.Path(__file__).resolve().parents[1]
+# Host-only like §17.1998's image test: the container lane (CI unit tests) does not mount the Dockerfile; this runs
+# for real in `make ci-tier-0`, which lists it.
+pytestmark = pytest.mark.skipif(not (ROOT / "Dockerfile").exists(),
+                                reason="host-only static gate — runs in `make ci-tier-0`, not the container lane")
 
 
 def _runtime_copies() -> list[str]:
