@@ -968,6 +968,38 @@
         "title": "BriefUpdateResponse",
         "type": "object"
       },
+      "CancelJobInput": {
+        "additionalProperties": false,
+        "description": "§17.2207 — optional body of POST /jobs/{job_id}/cancel: why the job is\ncancelled and, when another job replaces it, which one. Both land on the job\n(``jobs.status_reason`` / ``jobs.superseded_by``) and in its ``job_events``\nhistory. No body (or ``{}``) records the operator cancel as the reason.",
+        "properties": {
+          "reason": {
+            "anyOf": [
+              {
+                "maxLength": 1000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "superseded_by": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Superseded By"
+          }
+        },
+        "title": "CancelJobInput",
+        "type": "object"
+      },
       "CancelJobResult": {
         "description": "§17.322 — POST /jobs/{job_id}/cancel response.\n\nStatus-conditional cancel that distinguishes three operator-relevant\noutcomes via HTTP code + body shape:\n\n- 200 + ``cancelled=True, was_already_cancelled=False`` — flipped from\n  an active status (pending/refining/awaiting_confirmation/researching/\n  planning/executing/running/blocked/assisted_*) to ``cancelled``.\n- 200 + ``cancelled=True, was_already_cancelled=True`` — already\n  ``cancelled`` before the call; idempotent OK. The router exposes\n  this so chat clients can render a different message (\"already\n  cancelled\" vs \"now cancelled\") without re-querying state.\n- 409 (no body field) — job is in a terminal non-cancellable status\n  (``completed`` or ``failed``); current_status returned in the\n  HTTPException detail so the client can guide the operator.\n\n``status_before`` captures the row's status at the moment of the\nUPDATE attempt. For ``was_already_cancelled=True`` it equals\n``'cancelled'``; for the active→cancelled flip it carries the prior\nstatus (operator-debugging signal — useful when the cancel races\nagainst an ``/execute/all`` SSE).",
         "properties": {
@@ -9983,7 +10015,7 @@
     },
     "/jobs/{job_id}/cancel": {
       "post": {
-        "description": "§17.322 — operator-driven cancel for a non-terminal job.\n\nSymmetric to ``POST /jobs/{job_id}/resume`` (§17.130): resume is\ncancelled→executing; cancel is active→cancelled. Replaces the\nSQL-only drain mechanism §17.321 had to use for the 4 stuck\n``awaiting_confirmation`` jobs.\n\nStatus codes:\n  - 200 + ``CancelJobResult{cancelled=True, was_already_cancelled=False}``\n    on a successful active→cancelled flip (any of pending /\n    refining / awaiting_confirmation / researching / planning /\n    executing / running / blocked / assisted_*)\n  - 200 + ``CancelJobResult{cancelled=True, was_already_cancelled=True}``\n    when the job was already cancelled; idempotent OK\n  - 404 if no job with that ID exists\n  - 409 if the job is in a terminal non-cancellable state\n    (``completed`` or ``failed``); ``current_status`` in detail\n  - 422 on malformed UUID\n\nNo request body. Cancellation reason is operator-context; if a\nstructured reason field becomes useful (audit trail, scheduled\ncancels) a v2 schema can accept it. Pre-v1 the\n``ideation_workflow._cancel_job`` helper writes\n``error_summary='client_disconnect'`` for SSE-disconnect paths and\nis unaffected by this endpoint.",
+        "description": "§17.322 — operator-driven cancel for a non-terminal job.\n\nSymmetric to ``POST /jobs/{job_id}/resume`` (§17.130): resume is\ncancelled→executing; cancel is active→cancelled. Replaces the\nSQL-only drain mechanism §17.321 had to use for the 4 stuck\n``awaiting_confirmation`` jobs.\n\nStatus codes:\n  - 200 + ``CancelJobResult{cancelled=True, was_already_cancelled=False}``\n    on a successful active→cancelled flip (any of pending /\n    refining / awaiting_confirmation / researching / planning /\n    executing / running / blocked / assisted_*)\n  - 200 + ``CancelJobResult{cancelled=True, was_already_cancelled=True}``\n    when the job was already cancelled; idempotent OK\n  - 404 if no job with that ID exists\n  - 409 if the job is in a terminal non-cancellable state\n    (``completed`` or ``failed``); ``current_status`` in detail\n  - 422 on malformed UUID\n\n§17.2207 — optional body ``{\"reason\": \"...\", \"superseded_by\": \"<job id>\"}``:\nboth are stored on the job and in its ``job_events`` history; without one\nthe reason recorded is the operator cancel itself. Pre-v1 the\n``ideation_workflow._cancel_job`` helper writes\n``error_summary='client_disconnect'`` for SSE-disconnect paths and\nis unaffected by this endpoint.",
         "operationId": "cancel_job_endpoint_jobs__job_id__cancel_post",
         "parameters": [
           {
@@ -10000,6 +10032,23 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/CancelJobInput"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "content": {

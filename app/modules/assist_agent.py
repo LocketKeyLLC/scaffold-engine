@@ -3840,11 +3840,14 @@ async def submit_step(
         node_res = await db.execute(
             text("""
                 UPDATE dag_nodes
-                   SET status = 'skipped', updated_at = NOW(), completed_at = NOW()
+                   SET status = 'skipped', updated_at = NOW(), completed_at = NOW(),
+                       status_reason = :why
                  WHERE job_id = :jid AND node_key = :nk
                    AND status NOT IN ('done', 'skipped')
             """),
-            {"jid": job_id, "nk": node_key},
+            {"jid": job_id, "nk": node_key,       # §17.2208 — the operator's skip, with their note when they gave one
+             "why": "skipped by the operator in Assist" + (f": {friction_note.strip()[:900]}"
+                                                            if (friction_note or "").strip() else "")},
         )
         committed_status = "skipped"
     else:
@@ -4601,7 +4604,8 @@ async def reconcile_plan_against_facts(*, session_id: str, db) -> dict:
             seen_drop.add(nk)
             proposals.append({"node_key": nk, "action": "drop",
                               "current_assumption": (by_key.get(nk, {}) or {}).get("title", ""),
-                              "proposed_change": f"Duplicate of {keep} (same work) — drop the redundant step"})
+                              "proposed_change": f"Duplicate of {keep} (same work) — drop the redundant step",
+                              "superseded_by": keep})          # §17.2207
 
     # §17.1104b — STAGE the drops as a pending_replan so the operator's "Apply"
     # in the modal applies them through the engine's own /replan/apply →
