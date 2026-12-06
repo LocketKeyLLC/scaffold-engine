@@ -57,8 +57,22 @@ env:
 
 jobs:
   unit-tests:
-    name: Unit Tests (no live services)
+    name: Unit Tests ${{ matrix.shard }}/4 (no live services)
+    # §17.2248 — one run per commit. A same-repo branch fires `push` AND `pull_request` for the same head SHA,
+    # and both ran the whole job (2026-12-06, fix/17-2205: two ~30-min Unit Tests runs). The push run covers
+    # it (§17.1179 keeps push on every branch); the PR run is skipped. A fork PR has no push run here, so it
+    # still runs on pull_request.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-latest
+    # §17.2248 — the suite was one serial pytest: 27 of the job's 30 minutes (main 223bf170, 2026-12-06). Four
+    # shards of whole files (tests/ci_shard.py, balanced by test count) run in parallel on GitHub-hosted runners
+    # (nothing here lands on the self-hosted engine box). Each writes its coverage data; unit-coverage combines
+    # them and applies COVERAGE_MIN to the whole. Shard 1 also runs the one-off lanes (Trivy, integration-db,
+    # pipelines, CLI, SDK). The shard count is the `4` here and in the pytest line below.
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
     permissions:
       contents: read
       packages: read   # §17.588 — pull the prebuilt CI image from ghcr
@@ -188,6 +202,7 @@ jobs:
       # report-only, but the report now lands in the job summary + a warning
       # annotation instead of being buried mid-log where nobody ever saw it.
       - name: Trivy image scan (report-only)
+        if: matrix.shard == 1
         continue-on-error: true
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25  # v0.36.0
         with:
@@ -203,7 +218,7 @@ jobs:
       # annotation when there are findings. Blocking on HIGH+fixable is a
       # deliberate later step (plan note) — this makes report-only honest.
       - name: Publish Trivy report to job summary (§17.830)
-        if: always()
+        if: always() && matrix.shard == 1
         run: |
           {
             echo "### Trivy image scan — HIGH/CRITICAL, fixable only (report-only)"
@@ -274,6 +289,8 @@ jobs:
           # pipelines/ dir is owned by the runner uid; make it group/other
           # writable so the valve bootstrap can create valves.json.
           chmod -R a+w pipelines || true
+          # §17.2248 — this shard's coverage data + pytest output, combined by unit-coverage.
+          mkdir -p covdata && chmod 777 covdata
           # §17.827 (plan 7.3) — the three §17.589 --ignore'd modules
           # (execution_agent_sse / execution_agent_concurrency / sse_streaming)
           # are un-ignored: §17.589 blamed missing Redis/Milvus/Ollama, but an
@@ -288,7 +305,8 @@ jobs:
             -e SEARXNG_URL=$SEARXNG_URL \
             -e SCAFFOLD_API_KEY=$SCAFFOLD_API_KEY \
             -e PYTHONPATH=/code:/code/sdk \
-            -e COVERAGE_FILE=/tmp/.coverage \
+            -e COVERAGE_FILE=/covdata/.coverage.shard${{ matrix.shard }} \
+            -v "$PWD/covdata:/covdata" \
             -v "$PWD/app:/code/app:ro" \
             -v "$PWD/tests:/code/tests:ro" \
             -v "$PWD/cli:/code/cli:ro" \
@@ -312,9 +330,10 @@ jobs:
             pytest tests/ --timeout=30 -v \
               -m "not integration" \
               --ignore-glob='*/test_scaffold_router_*' \
+              -p tests.ci_shard --shard ${{ matrix.shard }}/4 \
               --cov=app --cov-branch \
-              --cov-report=term-missing:skip-covered \
-              --cov-fail-under=${COVERAGE_MIN} 2>&1 | tee /tmp/unit-tests.out
+              --cov-report= 2>&1 | tee /tmp/unit-tests.out
+          cp /tmp/unit-tests.out covdata/pytest-shard${{ matrix.shard }}.out
         # §17.828 (plan 7.5) — `-m "not integration"` replaces the fragile
         # `-k "not integration"` node-id SUBSTRING match: the marker is
         # registered in pyproject, auto-applied to tests/integration/ by its
@@ -332,18 +351,22 @@ jobs:
       # environment probes going dark) and nothing else watches the number.
       # Observed baseline: 14 skipped (2026-08-25). Loose threshold — catches
       # a JUMP, not +1.
-      - name: Report skip count (§17.828)
+      # §17.2248 — this shard's line; the skip-count alert is on the SUM, in unit-coverage.
+      - name: Report this shard's pytest result (§17.828)
         if: always()
-        env:
-          SKIP_ALERT_MAX: "25"
         run: |
           line=$(grep -oE '[0-9]+ passed[^=]*' /tmp/unit-tests.out | tail -1 || true)
-          echo "### unit-tests pytest result" >> "$GITHUB_STEP_SUMMARY"
+          echo "### unit-tests shard ${{ matrix.shard }}/4 pytest result" >> "$GITHUB_STEP_SUMMARY"
           echo "${line:-no pytest summary line found}" >> "$GITHUB_STEP_SUMMARY"
-          skipped=$(echo "$line" | grep -oE '[0-9]+ skipped' | grep -oE '[0-9]+' || true)
-          if [ "${skipped:-0}" -gt "$SKIP_ALERT_MAX" ]; then
-            echo "::warning title=unit-tests skip count jumped::${skipped} tests skipped (baseline 14, alert >${SKIP_ALERT_MAX}). Check for new collect_ignore entries / module-level skips."
-          fi
+
+      - name: Upload this shard's coverage data
+        uses: actions/upload-artifact@v7
+        with:
+          name: unit-cov-shard-${{ matrix.shard }}
+          path: covdata/
+          include-hidden-files: true
+          overwrite: true
+          retention-days: 3
 
       # §17.826 (audit M11, plan 7.1) — the OWUI pipelines lane, run the way the
       # Makefile declares CORRECT: --noconftest. tests/conftest.py eager-loads
@@ -369,6 +392,7 @@ jobs:
       # against the reasons, so a new file is collected unless someone names
       # why it cannot be.
       - name: Integration lane (tests/integration/*_db, Postgres only)
+        if: matrix.shard == 1
         run: |
           docker run --rm \
             --network host \
@@ -414,6 +438,7 @@ jobs:
       # off-network: 1178 passed). pipelines/ stays the rw mount from the
       # chmod above (valve bootstrap writes valves.json on a fresh checkout).
       - name: Pipelines lane (test_scaffold_router_*, --noconftest)
+        if: matrix.shard == 1
         run: |
           docker run --rm \
             -e SCAFFOLD_API_KEY=$SCAFFOLD_API_KEY \
@@ -432,6 +457,7 @@ jobs:
       # Same commands the Makefile runs, in the same image. Both are pure-mock
       # httpx suites (verified off-network: 167 + 146 passed).
       - name: CLI suite (cli/tests)
+        if: matrix.shard == 1
         run: |
           docker run --rm \
             -v "$PWD/cli:/code/cli:ro" \
@@ -440,12 +466,74 @@ jobs:
             python -m pytest tests/ --timeout=10 -q
 
       - name: SDK suite (sdk/tests)
+        if: matrix.shard == 1
         run: |
           docker run --rm \
             -v "$PWD/sdk:/code/sdk:ro" \
             -w /code/sdk \
             scaffold-orchestrator:ci \
             python -m pytest tests/ --timeout=10 -q
+
+  # §17.2248 — the coverage gate over ALL shards (a shard alone covers a quarter of app/), and the skip count
+  # over the whole run. Pulls the prebuilt image for its `coverage` (the same one the shards ran).
+  unit-coverage:
+    name: Unit coverage gate (all shards)
+    needs: unit-tests
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: unit-cov-shard-*
+          path: covdata
+          merge-multiple: true
+
+      - name: Log in to ghcr
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Combine coverage + gate at COVERAGE_MIN
+        run: |
+          owner=$(echo '${{ github.repository_owner }}' | tr '[:upper:]' '[:lower:]')
+          img="ghcr.io/${owner}/scaffold-orchestrator-ci:latest"
+          docker pull "$img"
+          n=$(ls covdata/.coverage.shard* 2>/dev/null | wc -l)
+          [ "$n" -eq 4 ] || { echo "::error::expected 4 shard coverage files, found $n"; ls -la covdata; exit 1; }
+          chmod 777 covdata
+          docker run --rm \
+            -e COVERAGE_FILE=/covdata/.coverage \
+            -v "$PWD/covdata:/covdata" \
+            -v "$PWD/app:/code/app:ro" \
+            -v "$PWD/pyproject.toml:/code/pyproject.toml:ro" \
+            -w /code \
+            "$img" \
+            sh -c 'coverage combine --keep /covdata && coverage report --skip-covered --show-missing --fail-under=${{ env.COVERAGE_MIN }}'
+
+      - name: Report skip count (§17.828)
+        if: always()
+        env:
+          SKIP_ALERT_MAX: "25"
+        run: |
+          total=0
+          echo "### unit-tests pytest result (all shards)" >> "$GITHUB_STEP_SUMMARY"
+          for f in covdata/pytest-shard*.out; do
+            line=$(grep -oE '[0-9]+ passed[^=]*' "$f" | tail -1 || true)
+            echo "- $(basename "$f" .out): ${line:-no pytest summary line found}" >> "$GITHUB_STEP_SUMMARY"
+            sk=$(echo "$line" | grep -oE '[0-9]+ skipped' | grep -oE '[0-9]+' || true)
+            total=$(( total + ${sk:-0} ))
+          done
+          echo "skipped in total: $total" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$total" -gt "$SKIP_ALERT_MAX" ]; then
+            echo "::warning title=unit-tests skip count jumped::${total} tests skipped (baseline 14, alert >${SKIP_ALERT_MAX}). Check for new collect_ignore entries / module-level skips."
+          fi
 
   # Full integration tests require Ollama + Milvus + SearXNG.
   # Enable this job on a self-hosted runner with GPU/CPU inference.

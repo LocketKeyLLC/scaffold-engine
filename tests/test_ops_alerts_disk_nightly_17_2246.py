@@ -1,0 +1,383 @@
+"""§17.2246 / §17.2247 / §17.2249 — alerts say when they reach nobody; disk and Docker volumes alert; the
+Tier 2 / golden evals run nightly on this machine and their outcome alerts.
+
+Live 2026-12-06: ALERT_WEBHOOK_URL and ALERT_FILE_PATH were unset (alerts went to system_alerts, which no UI reads,
+and the log); nothing watched free disk or the 27.9 GB Phoenix volume; the Goldens workflow had reported "NOT RUN"
+every night and Tier 2 was gated off. The shell scripts run for real with `docker` / `make` / `curl` / `systemctl`
+stand-ins on PATH; the threshold checks run against the test database.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import pathlib
+import shutil
+import stat
+import subprocess
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import text
+
+from app.auth import require_api_key
+from app.config import settings
+from app.observability import alerts, thresholds
+
+REPO = pathlib.Path(__file__).resolve().parents[1]
+_WEBHOOK = "https://ntfy.lan.invalid/topic-s3cr3t-path"
+
+
+# ── §17.2246 — where alerts go ──────────────────────────────────────────────
+
+@pytest.mark.parametrize("webhook, file_path, db, reaches, push, stored", [
+    ("", "", True, False, [], ["system_alerts", "log"]),
+    ("", "/var/log/scaffold/alerts.jsonl", True, False, [], ["system_alerts", "file", "log"]),
+    ("", "", False, False, [], ["log"]),
+    (_WEBHOOK, "", True, True, ["webhook"], ["system_alerts", "log"]),
+])
+def test_alert_destinations_say_whether_anyone_is_told(monkeypatch, webhook, file_path, db, reaches, push, stored):
+    monkeypatch.setattr(settings, "alert_webhook_url", webhook)
+    monkeypatch.setattr(settings, "alert_file_path", file_path)
+    monkeypatch.setattr(settings, "alert_db_enabled", db)
+    d = alerts.alert_destinations()
+    assert d["reaches_someone"] is reaches and d["push"] == push and d["stored"] == stored
+    assert "s3cr3t" not in json.dumps(d), "the destination report must never carry the webhook URL"
+
+
+@pytest.mark.parametrize("webhook, warned", [("", True), (_WEBHOOK, False)])
+def test_the_startup_log_says_alerts_reach_nobody(monkeypatch, caplog, webhook, warned):
+    monkeypatch.setattr(settings, "alert_webhook_url", webhook)
+    log = logging.getLogger("scaffold.test_2246")
+    with caplog.at_level(logging.WARNING, logger="scaffold.test_2246"):
+        assert alerts.warn_if_no_destination(log) is warned
+    lines = [r.getMessage() for r in caplog.records]
+    assert any("alerts_have_no_destination" in m and "ALERT_WEBHOOK_URL is unset" in m for m in lines) is warned
+    main_src = (REPO / "app" / "main.py").read_text()
+    assert "warn_if_no_destination(logger)" in main_src     # the lifespan calls it
+
+
+@pytest.fixture
+def client():
+    from app.main import app
+    app.dependency_overrides[require_api_key] = lambda: "test"
+    try:
+        yield TestClient(app)
+    finally:
+        app.dependency_overrides.pop(require_api_key, None)
+
+
+@pytest.mark.parametrize("webhook", ["", _WEBHOOK])
+def test_health_carries_the_destination_and_warns_when_there_is_none(client, monkeypatch, webhook):
+    monkeypatch.setattr(settings, "alert_webhook_url", webhook)
+    resp = client.get("/health")
+    body = resp.json()
+    assert body["checks"]["alerts"]["reaches_someone"] is bool(webhook)
+    assert (alerts.NO_DESTINATION_WARNING in body["warnings"]) is (not webhook)
+    assert "s3cr3t" not in resp.text, "/health is unauthenticated; a webhook path is its credential"
+    from app.native_chat.renderers import health
+    shown = health(body)                                    # the operator's "health" in chat
+    assert ("alerts have no destination" in shown) is (not webhook)
+    assert ("- alerts: no_destination" in shown) is (not webhook) and ("- alerts: pushed" in shown) is bool(webhook)
+
+
+# ── §17.2247 — disk free ────────────────────────────────────────────────────
+
+_GIB = 1024 ** 3
+
+
+def _fake_statvfs(table):
+    def statvfs(path):
+        if path not in table:
+            raise FileNotFoundError(path)
+        fsid, total_gib, free_gib = table[path]
+        return SimpleNamespace(f_fsid=fsid, f_frsize=4096, f_blocks=int(total_gib * _GIB / 4096),
+                               f_bavail=int(free_gib * _GIB / 4096))
+    return statvfs
+
+
+def test_measure_disk_reports_each_filesystem_once():
+    rows = thresholds.measure_disk(
+        ["/", "/var/log/scaffold", "/data", "/gone"],
+        statvfs=_fake_statvfs({"/": (1, 225, 59), "/var/log/scaffold": (1, 225, 59), "/data": (2, 100, 4)}),
+    )
+    assert [r["path"] for r in rows] == ["/", "/data"]          # "/var/log/scaffold" is the same fs; "/gone" skipped
+    assert rows[0]["free_gb"] == pytest.approx(59, abs=0.1) and rows[1]["free_pct"] == pytest.approx(4.0, abs=0.1)
+
+
+async def test_low_disk_fires_per_filesystem_and_a_healthy_one_does_not(monkeypatch):
+    monkeypatch.setattr(settings, "alert_disk_paths", ["/", "/data", "/scratch"])
+    monkeypatch.setattr(settings, "alert_disk_free_min_gb", 20.0)
+    monkeypatch.setattr(settings, "alert_disk_free_min_pct", 10.0)
+    fake = _fake_statvfs({"/": (1, 225, 59), "/data": (2, 100, 4), "/scratch": (3, 1000, 50)})
+    emit = AsyncMock(return_value={"emitted": True})
+    summary = {"fired": []}
+    with patch.object(thresholds._alerts, "emit", emit):
+        out = await thresholds._check_disk_free(db=None, summary=summary, statvfs=fake)
+    assert out["low"] == ["/data", "/scratch"]                 # 4 GB / 4 % ; 50 GB but 5 %
+    kinds = [c.kwargs["kind"] for c in emit.await_args_list]
+    assert kinds == ["disk.free_low", "disk.free_low"]
+    first, second = (c.kwargs for c in emit.await_args_list)
+    assert first["severity"] == "critical" and "4.0 GB free" in first["message"]
+    assert second["severity"] == "warning" and "5.0% free < 10%" in second["message"]
+    assert first["dedup_key"] != second["dedup_key"]
+
+
+async def test_the_disk_alert_is_off_at_zero(monkeypatch):
+    monkeypatch.setattr(settings, "alert_disk_free_min_gb", 0.0)
+    monkeypatch.setattr(settings, "alert_disk_free_min_pct", 0.0)
+    assert await thresholds._check_disk_free(db=None, summary={"fired": []}) is None
+
+
+# ── §17.2247 — Docker volume sizes (recorded on the host) ───────────────────
+
+async def _set_flag(key, value):
+    from app.database import async_session
+    async with async_session() as db:
+        await db.execute(text("DELETE FROM system_flags WHERE key = :k"), {"k": key})
+        if value is not None:
+            await db.execute(text("INSERT INTO system_flags (key, value) VALUES (:k, CAST(:v AS jsonb))"),
+                             {"k": key, "v": json.dumps(value)})
+        await db.commit()
+
+
+async def _run_check(fn, **kw):
+    from app.database import async_session
+    summary = {"fired": []}
+    emit = AsyncMock(return_value={"emitted": True})
+    with patch.object(thresholds._alerts, "emit", emit):
+        async with async_session() as db:
+            out = await fn(db=db, summary=summary, **kw)
+    return out, emit, summary
+
+
+async def test_a_volume_over_its_limit_alerts_by_name(monkeypatch):
+    monkeypatch.setattr(settings, "alert_volume_max_gb", 40.0)
+    monkeypatch.setattr(settings, "alert_volume_max_gb_by_name", {"open-webui": 3.0, "milvus-data-v2": 0.0})
+    now = datetime.now(timezone.utc)
+    await _set_flag("volume_usage", {"at": (now - timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M:%SZ"), "volumes": {
+        "scaffold-engine_phoenix-data": 45_000_000_000, "scaffold-postgres-data": 670_700_000,
+        "open-webui": 3_986_000_000, "milvus-data-v2": 99_000_000_000, "junk": "n/a"}})
+    try:
+        out, emit, summary = await _run_check(thresholds._check_volume_sizes, now=now)
+        assert out["large"] == ["open-webui", "scaffold-engine_phoenix-data"]   # milvus: limit 0 = not watched
+        assert out["age_hours"] == pytest.approx(2, abs=0.1)
+        msgs = {c.kwargs["payload"]["volume"]: c.kwargs for c in emit.await_args_list}
+        assert msgs["scaffold-engine_phoenix-data"]["kind"] == "disk.volume_large"
+        assert "45.0 GB (limit 40 GB" in msgs["scaffold-engine_phoenix-data"]["message"]
+        assert "phoenix_retention.py" in msgs["scaffold-engine_phoenix-data"]["message"]
+        assert [f[0] for f in summary["fired"]] == ["disk.volume_large:open-webui",
+                                                     "disk.volume_large:scaffold-engine_phoenix-data"]
+    finally:
+        await _set_flag("volume_usage", None)
+
+
+async def test_no_volume_record_is_unmeasured_not_an_alert(monkeypatch):
+    monkeypatch.setattr(settings, "alert_volume_max_gb", 40.0)
+    await _set_flag("volume_usage", None)
+    out, emit, _ = await _run_check(thresholds._check_volume_sizes)
+    assert out == {"measured_at": None, "large": []} and not emit.await_count
+
+
+# ── §17.2249 — the nightly record ───────────────────────────────────────────
+
+def _at(now, hours):
+    return (now - timedelta(hours=hours)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+@pytest.mark.parametrize("record, kinds", [
+    (None, []),
+    ({"ok": True, "failed": [], "hours": 3}, []),
+    ({"ok": False, "failed": ["goldens", "retrieval-golden"], "hours": 3}, ["evals.nightly_failed"]),
+    ({"ok": True, "failed": [], "hours": 60}, ["evals.nightly_stale"]),
+    ({"ok": False, "failed": ["integration-lane"], "hours": 60}, ["evals.nightly_failed", "evals.nightly_stale"]),
+])
+async def test_the_nightly_record_alerts_on_failure_and_staleness(monkeypatch, record, kinds):
+    monkeypatch.setattr(settings, "alert_nightly_evals_max_age_hours", 36)
+    now = datetime.now(timezone.utc)
+    value = None if record is None else {"at": _at(now, record["hours"]), "ok": record["ok"],
+                                         "failed": record["failed"], "log_dir": "/home/x/.cache/scaffold-nightly/1"}
+    await _set_flag("last_nightly_evals", value)
+    try:
+        out, emit, _ = await _run_check(thresholds._check_nightly_evals, now=now)
+        assert [c.kwargs["kind"] for c in emit.await_args_list] == kinds
+        if record is None:
+            assert out == {"last_at": None}
+        if "evals.nightly_failed" in kinds:
+            msg = emit.await_args_list[0].kwargs["message"]
+            assert all(f in msg for f in record["failed"]) and "/home/x/.cache/scaffold-nightly/1" in msg
+    finally:
+        await _set_flag("last_nightly_evals", None)
+
+
+async def test_evaluate_thresholds_reports_disk_volumes_and_nightly(monkeypatch):
+    from app.database import async_session
+    with patch.object(thresholds._alerts, "emit", AsyncMock(return_value={})):
+        async with async_session() as db:
+            summary = await thresholds.evaluate_thresholds(db)
+    assert {"disk", "volumes", "nightly_evals"} <= set(summary)
+    assert summary["disk"]["filesystems"], "the container's / must be measurable"
+
+
+# ── the host scripts ────────────────────────────────────────────────────────
+
+_FAKE_DOCKER = r"""#!/bin/bash
+echo "docker $*" >> "$FAKE_LOG"
+case "$1" in
+  system) cat "$FAKE_DF_JSON" ;;
+  exec) cat > "$FAKE_STDIN" ;;
+esac
+"""
+
+
+def _bin(tmp: pathlib.Path, **extra: str) -> pathlib.Path:
+    b = tmp / "bin"
+    b.mkdir(exist_ok=True)
+    tools = {"docker": _FAKE_DOCKER, "systemctl": '#!/bin/bash\necho "systemctl $*" >> "$FAKE_LOG"\n', **extra}
+    for name, body in tools.items():
+        (b / name).write_text(body)
+        (b / name).chmod(stat.S_IRWXU)
+    return b
+
+
+def _repo(tmp: pathlib.Path, *, guard: bool = True) -> pathlib.Path:
+    root = tmp / "repo"
+    (root / "scripts").mkdir(parents=True)
+    for f in ("record_volume_usage.sh", "nightly_evals.sh", "install_nightly_evals_timer.sh"):
+        shutil.copy(REPO / "scripts" / f, root / "scripts" / f)
+    shutil.copy(REPO / "Makefile", root / "Makefile")
+    if guard:
+        (root / "tests" / "_corpus_guard_site").mkdir(parents=True)
+        shutil.copy(REPO / "tests" / "_corpus_guard_site" / "sitecustomize.py",
+                    root / "tests" / "_corpus_guard_site" / "sitecustomize.py")
+        shutil.copy(REPO / "tests" / "_live_write_guard.py", root / "tests" / "_live_write_guard.py")
+    return root
+
+
+def _run(script, tmp, *args, **env):
+    e = {"PATH": f"{tmp / 'bin'}:/usr/local/bin:/usr/bin:/bin", "HOME": str(tmp / "home"), "FAKE_LOG": str(tmp / "calls.log"),
+         "FAKE_STDIN": str(tmp / "stdin.sql"), "TMPDIR": str(tmp)} | {k: str(v) for k, v in env.items()}
+    (tmp / "home").mkdir(exist_ok=True)
+    return subprocess.run(["bash", str(script), *args], cwd=script.parents[1], env=e, capture_output=True,
+                          text=True, timeout=60)
+
+
+def test_record_volume_usage_parses_docker_sizes_and_records_them_as_a_variable(tmp_path):
+    _bin(tmp_path)
+    root = _repo(tmp_path)
+    df = tmp_path / "df.json"
+    df.write_text(json.dumps([
+        {"Name": "scaffold-engine_phoenix-data", "Size": "27.89GB"}, {"Name": "scaffold-postgres-data", "Size": "670.7MB"},
+        {"Name": "app", "Size": "12.25kB"}, {"Name": "scaffold-engine_searxng-cache", "Size": "0B"},
+        {"Name": "x'; DROP TABLE jobs; --", "Size": "1GB"}, {"Name": "odd", "Size": "N/A"}]))
+    r = _run(root / "scripts" / "record_volume_usage.sh", tmp_path, "--dry-run", FAKE_DF_JSON=df)
+    assert r.returncode == 0, r.stderr
+    rec = json.loads(r.stdout)
+    assert rec["volumes"] == {"scaffold-engine_phoenix-data": 27_890_000_000, "scaffold-postgres-data": 670_700_000,
+                              "app": 12_250, "scaffold-engine_searxng-cache": 0}
+    assert "exec" not in (tmp_path / "calls.log").read_text(), "a dry run writes nothing"
+    r = _run(root / "scripts" / "record_volume_usage.sh", tmp_path, FAKE_DF_JSON=df)
+    assert r.returncode == 0, r.stderr
+    call = [ln for ln in (tmp_path / "calls.log").read_text().splitlines() if " exec " in ln][-1]
+    assert "-v rec={" in call and "phoenix" in call
+    sql = (tmp_path / "stdin.sql").read_text()
+    assert ":'rec'::jsonb" in sql and "phoenix" not in sql, "the record is a psql variable, never spliced into SQL"
+
+
+_FAKE_MAKE = r"""#!/bin/bash
+echo "make $*" >> "$FAKE_LOG"
+for f in ${FAKE_MAKE_FAIL:-}; do [ "$1" = "$f" ] && { echo "boom in $1"; exit 2; }; done
+echo "ok $1"
+"""
+
+
+def _nightly_bin(tmp):
+    return _bin(tmp, make=_FAKE_MAKE, curl="#!/bin/bash\nexit ${FAKE_CURL_RC:-0}\n")
+
+
+def test_nightly_dry_run_prints_the_plan_and_runs_nothing(tmp_path):
+    _nightly_bin(tmp_path)
+    root = _repo(tmp_path)
+    r = _run(root / "scripts" / "nightly_evals.sh", tmp_path, "--dry-run")
+    assert r.returncode == 0, r.stderr
+    for step in ("make test-integration-lane INTEGRATION_LANE_LOG_DIR=", "make goldens", "make retrieval-golden"):
+        assert step in r.stdout
+    assert not (tmp_path / "calls.log").exists()
+
+
+def test_nightly_runs_every_step_records_the_outcome_and_fails_when_one_fails(tmp_path):
+    _nightly_bin(tmp_path)
+    root = _repo(tmp_path)
+    logs = tmp_path / "nightly"
+    r = _run(root / "scripts" / "nightly_evals.sh", tmp_path, NIGHTLY_LOG_ROOT=logs, FAKE_MAKE_FAIL="goldens")
+    assert r.returncode == 1 and "FAILED: goldens" in r.stdout
+    calls = (tmp_path / "calls.log").read_text()
+    order = [ln.split()[1] for ln in calls.splitlines() if ln.startswith("make ")]
+    assert order == ["test-integration-lane", "goldens", "retrieval-golden"]   # a failure does not stop the night
+    (run_dir,) = list(logs.iterdir())
+    summary = json.loads((run_dir / "summary.json").read_text())
+    assert summary["ok"] is False and summary["failed"] == ["goldens"]
+    assert summary["steps"]["retrieval-golden"]["rc"] == 0 and summary["steps"]["goldens"]["rc"] == 2
+    assert "boom in goldens" in (run_dir / "goldens.log").read_text()
+    exec_line = [ln for ln in calls.splitlines() if ln.startswith("docker exec")][-1]
+    assert '"failed": ["goldens"]' in exec_line and "last_nightly_evals" in (tmp_path / "stdin.sql").read_text()
+
+
+def test_nightly_passes_clean_and_keeps_only_the_newest_logs(tmp_path):
+    _nightly_bin(tmp_path)
+    root = _repo(tmp_path)
+    logs = tmp_path / "nightly"
+    for i in range(5):
+        (logs / f"2026010{i}T000000Z").mkdir(parents=True)
+    r = _run(root / "scripts" / "nightly_evals.sh", tmp_path, "--no-record", NIGHTLY_LOG_ROOT=logs, NIGHTLY_KEEP=3)
+    assert r.returncode == 0 and "nightly evals passed" in r.stdout, r.stdout + r.stderr
+    assert len(list(logs.iterdir())) == 3
+    assert "docker exec" not in (tmp_path / "calls.log").read_text()
+
+
+@pytest.mark.parametrize("guard, env, code, why", [
+    (False, {}, 3, "write guard"),
+    (True, {"NIGHTLY_STEPS": "goldens rm-rf"}, 2, "unknown step"),
+    (True, {"FAKE_CURL_RC": "7"}, 5, "stack is not up"),
+])
+def test_nightly_refuses_without_the_guard_an_unknown_step_or_a_down_stack(tmp_path, guard, env, code, why):
+    _nightly_bin(tmp_path)
+    root = _repo(tmp_path, guard=guard)
+    r = _run(root / "scripts" / "nightly_evals.sh", tmp_path, **env)
+    assert r.returncode == code and why in r.stderr
+    assert "make " not in ((tmp_path / "calls.log").read_text() if (tmp_path / "calls.log").exists() else "")
+
+
+def test_the_nightly_timer_unit_runs_the_recorder_then_the_evals(tmp_path):
+    _bin(tmp_path)
+    root = _repo(tmp_path)
+    r = _run(root / "scripts" / "install_nightly_evals_timer.sh", tmp_path, "--print")
+    assert r.returncode == 0 and not (tmp_path / "home" / ".config").exists()
+    assert f"ExecStartPre=-/bin/bash {root}/scripts/record_volume_usage.sh" in r.stdout
+    assert f"ExecStart=/bin/bash {root}/scripts/nightly_evals.sh" in r.stdout
+    r = _run(root / "scripts" / "install_nightly_evals_timer.sh", tmp_path, "--at", "05:10")
+    assert r.returncode == 0, r.stderr
+    timer = (tmp_path / "home" / ".config" / "systemd" / "user" / "scaffold-nightly-evals.timer").read_text()
+    assert "OnCalendar=*-*-* 05:10:00" in timer and "Persistent=false" in timer
+    assert "enable --now scaffold-nightly-evals.timer" in (tmp_path / "calls.log").read_text()
+    assert _run(root / "scripts" / "install_nightly_evals_timer.sh", tmp_path, "--at", "5am").returncode == 2
+
+
+def _recipe(mk: str, target: str) -> str:
+    import re
+    return re.search(rf"^{re.escape(target)}:.*\n((?:\t.*\n)+)", mk, re.M).group(1)
+
+
+def test_every_eval_the_nightly_runs_carries_the_corpus_write_guard():
+    mk = (REPO / "Makefile").read_text()
+    guard = mk.split("\n_EVAL_GUARD_ENV = ", 1)[1].split("\n", 1)[0]
+    assert "SCAFFOLD_CORPUS_WRITE_GUARD=1" in guard and "PYTHONPATH=/code/tests/_corpus_guard_site:" in guard
+    assert "REDIS_URL=$(DEAD_REDIS_URL)" in guard
+    for target in ("goldens", "retrieval-golden"):
+        body = _recipe(mk, target)
+        assert body.count("docker run") == 1 and body.count("$(_EVAL_GUARD_ENV)") == 1, target
+    assert "$(MAKE) retrieval-golden" in _recipe(mk, "ci-tier-2")
+    assert "rm -f /tmp/ci-tier-2/retrieval_report_ci_tier_2.json" in _recipe(mk, "retrieval-golden")
+    assert "scripts/nightly_evals.sh" in _recipe(mk, "nightly-evals")
