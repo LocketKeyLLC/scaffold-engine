@@ -21,6 +21,9 @@ def health(d: dict[str, Any]) -> str:
         lat = chk.get("latency_ms")
         extra = f" ({lat} ms)" if lat is not None else ""
         lines.append(f"- {name}: {s}{extra}")
+    # §17.2246 — the advisory warnings (e.g. "alerts have no destination") were dropped here.
+    for w in d.get("warnings") or []:
+        lines.append(f"- ⚠ {w}")
     return "\n".join(lines)
 
 

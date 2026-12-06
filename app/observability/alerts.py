@@ -87,6 +87,43 @@ async def _is_in_cooldown(db, dedup_key: str, cooldown_seconds: int) -> bool:
         return False
 
 
+# ── Destinations (§17.2246) ─────────────────────────────────────────
+
+#: §17.2246 — what /health, `make doctor` and the startup log say when no alert reaches a person.
+NO_DESTINATION_WARNING = (
+    "alerts have no destination: ALERT_WEBHOOK_URL is unset, so every threshold alert (backup.stale, "
+    "disk.free_low, errors, cost, latency …) is only written to system_alerts and the engine log, which "
+    "nobody reads unprompted. Set ALERT_WEBHOOK_URL to an ntfy / Slack / Discord / any JSON receiver."
+)
+
+
+def alert_destinations() -> dict[str, Any]:
+    """§17.2246 — where an emitted alert goes, and whether any of it reaches a person.
+
+    Live 2026-12-05: ``alert_webhook_url`` was empty and ``alert_file_path`` unset, so the alerts that fired
+    (latency, unresolved errors) went to ``system_alerts`` (no UI reads it) and the log. Only the webhook pushes;
+    the table, the file and the log are places someone has to go and look. Carries no URL — /health is
+    unauthenticated and a webhook's path is its credential."""
+    push = ["webhook"] if settings.alert_webhook_url else []
+    stored = (["system_alerts"] if settings.alert_db_enabled else []) + (
+        ["file"] if settings.alert_file_path else []) + ["log"]
+    return {
+        "status": "pushed" if push else "no_destination",
+        "push": push,
+        "stored": stored,
+        "reaches_someone": bool(push),
+        "evaluation_enabled": bool(settings.alert_eval_enabled),
+    }
+
+
+def warn_if_no_destination(log: logging.Logger) -> bool:
+    """§17.2246 — the startup line: True (and one WARNING) when no alert reaches a person."""
+    if alert_destinations()["reaches_someone"]:
+        return False
+    log.warning("alerts_have_no_destination: %s", NO_DESTINATION_WARNING)
+    return True
+
+
 # ── File sink ───────────────────────────────────────────────────────
 
 def _write_file_sink(path: str, record: dict[str, Any]) -> None:
