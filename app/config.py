@@ -484,6 +484,14 @@ class Settings(BaseSettings):
     # falls back to the LIKE path even when this flag is True. Set True only
     # after migrating. See app/modules/rag_pipeline.py::_keyword_search.
     rag_bm25_enabled: bool = Field(default=False)
+    # §17.2229 — markdown ingest (GitHub / HF modes) folds a fence-split chunk
+    # shorter than rag_chunk_min_chars into its neighbour while the result stays
+    # within rag_chunk_max_chars (app/utils/markdown_chunker.merge_small_chunks).
+    # Replayed on the live corpus's 1,690 split chunks (116 documents):
+    # under-200-char chunks 833 -> 26, rows 1,690 -> 925, median 580 chars.
+    # 0 turns the fold off. Applies to future ingests only.
+    rag_chunk_min_chars: int = Field(default=200, ge=0, le=5000)
+    rag_chunk_max_chars: int = Field(default=1000, ge=100, le=20000)
     # §17.433 — code-execution sandbox sidecar (scaffold-coderunner). Base URL
     # the orchestrator uses to run untrusted LLM-generated code + its tests in
     # isolation (the software-path ground-truth oracle). Empty (default) =

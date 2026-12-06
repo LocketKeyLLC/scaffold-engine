@@ -8,7 +8,10 @@ Cache key format: embedv4:{pipeline_model}:d{dim}:{sha256(normalized_text)}
   TTL (queries and index living in two vector spaces at once). The v3→v4 bump
   invalidates the old keys in one step (they read as a miss → re-embed).
 - v4 folds embedding_dim into the key so dim changes auto-invalidate (#45 follow-up).
-- Old embedv2/embedv3 keys expire naturally via Redis TTL.
+- Old embedv2/embedv3 keys expire naturally via Redis TTL -- but keys written
+  before the TTL existed (the pre-§17.83 ``embed:qwen3-embedding-8b-mrl512:*``
+  family, 546 live on 2026-12-06, TTL -1) never do: ``scripts/clean_embedding_cache.py``
+  lists every key of the family that the current cache can never read (§17.2232).
 - Stores truncated 512d embeddings, not full 4096d.
 - Binary float32 encoding: ~4x smaller than JSON.
 """
@@ -17,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
+import re
 from collections import OrderedDict
 from typing import Any
 
@@ -33,6 +37,25 @@ _REDIS_FAILURE_THRESHOLD = 3
 
 # Cache key version prefix (bump on wire-format or key-schema change)
 _KEY_PREFIX = "embedv4"  # §17.812 (M7) — was embedv3; now keys on pipeline model
+
+
+#: §17.2232 — every key the embedding cache has ever written: ``embed:``
+#: (pre-versioned), ``embedv2:`` .. ``embedv4:``.
+EMBED_KEY_FAMILY = re.compile(r"^embed(?:v\d+)?:")
+
+
+def current_key_prefix(model_id: str | None = None, dim: int | None = None) -> str:
+    """The prefix of every key the cache reads today:
+    ``embedv4:{pipeline model}:d{dim}:``."""
+    return (f"{_KEY_PREFIX}:{model_id or settings.model_embedder_pipeline}"
+            f":d{dim or settings.embedding_dim}:")
+
+
+def is_stale_embedding_key(key: str, prefix: str) -> bool:
+    """True for an embedding-cache key the current cache can never read (an
+    older key version, another embedder, another dim). Keys outside the family
+    are never stale here -- they belong to someone else."""
+    return bool(EMBED_KEY_FAMILY.match(key)) and not key.startswith(prefix)
 
 
 def normalize_cache_text(text: str) -> str:
@@ -103,7 +126,7 @@ class EmbeddingCache:
 
     def _cache_key(self, text: str) -> str:
         h = hashlib.sha256(normalize_cache_text(text).encode()).hexdigest()
-        return f"{_KEY_PREFIX}:{self.model_id}:d{self.dim}:{h}"
+        return f"{current_key_prefix(self.model_id, self.dim)}{h}"
 
     def _decode_validated(self, blob: bytes, key: str) -> list[float] | None:
         """Decode + length check. Returns None on mismatch and logs."""
@@ -240,7 +263,7 @@ class EmbeddingCache:
             return {"loaded": 0, "skipped": 0, "scanned": 0}
         budget = min(n, cap)
 
-        pattern = f"{_KEY_PREFIX}:{self.model_id}:d{self.dim}:*"
+        pattern = f"{current_key_prefix(self.model_id, self.dim)}*"
         try:
             r = await self._get_redis()
         except Exception as e:
