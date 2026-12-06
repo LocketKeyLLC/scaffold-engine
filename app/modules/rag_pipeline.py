@@ -41,7 +41,9 @@ from pymilvus import MilvusClient
 
 if TYPE_CHECKING:
     from app.modules._rag_protocol import IngestStatsDict, RagMetadataDict, RagResponseDict
-from app.utils.milvus_utils import get_client, hit_entry_id
+from app.utils.milvus_utils import (
+    embedder_model_id, get_client, hit_entry_id, with_derived_fields,
+)
 from app.modules import rag_dedup as _rag_dedup
 from app.utils.rag_result_cache import get_rag_result_cache
 from app.rerankers import rerank as cross_encoder_rerank
@@ -1384,6 +1386,43 @@ KB_NOTHING_RELEVANT = ("No knowledge base results found: the knowledge base "
                        "has nothing relevant to this")
 
 
+def kb_rows_for_prompt(resp: dict, *, floor: float | None = None
+                       ) -> tuple[list[tuple[dict, str]], dict]:
+    """The retrieved rows that reach a prompt, each with its relevance note --
+    the keep/drop rule of ``render_kb_results`` (below), factored out (§17.2228)
+    so ``scripts/score_retrieval.py`` scores what a prompt actually receives
+    instead of the raw ranking. Returns ``(kept, stats)``."""
+    results = list(resp.get("results") or [])
+    md = resp.get("metadata") or {}
+    stats = {"retrieved": len(results), "kept": 0, "weak": 0,
+             "dropped_floor": 0, "dropped_unscored": 0}
+    floor = float(settings.rag_relevance_floor if floor is None else floor)
+    thr = float(md.get("confidence_threshold") or CONFIDENCE_THRESHOLD)
+    scored_resp = bool(md.get("reranked"))
+    kept: list[tuple[dict, str]] = []
+    for d in results:
+        sc_map = d.get("scores") or {}
+        score = float(sc_map.get("rerank", sc_map.get("final", 0.0)) or 0.0)
+        if scored_resp:
+            # A cached pre-§17.2203 row carries no flag; its head was scored.
+            if d.get("reranked") is False:
+                stats["dropped_unscored"] += 1
+                continue
+            if score < floor:
+                stats["dropped_floor"] += 1
+                continue
+            if score >= thr and not d.get("below_threshold"):
+                note = f"close match, relevance {score:.2f}"
+            else:
+                note = f"weak match, relevance {score:.2f} — may not apply here"
+                stats["weak"] += 1
+        else:
+            note = "relevance not scored"
+        kept.append((d, note))
+    stats["kept"] = len(kept)
+    return kept, stats
+
+
 def render_kb_results(resp: dict, *, floor: float | None = None,
                       content_chars: int | None = 500) -> tuple[str, dict]:
     """§17.2203 — the ONE renderer for retrieved KB passages in a prompt.
@@ -1408,37 +1447,16 @@ def render_kb_results(resp: dict, *, floor: float | None = None,
     No results at all → ``empty_kb_text`` (an outage is not an absence).
     """
     results = list(resp.get("results") or [])
-    md = resp.get("metadata") or {}
-    stats = {"retrieved": len(results), "kept": 0, "weak": 0,
-             "dropped_floor": 0, "dropped_unscored": 0}
     if not results:
-        return empty_kb_text(resp), stats
+        return empty_kb_text(resp), {"retrieved": 0, "kept": 0, "weak": 0,
+                                     "dropped_floor": 0, "dropped_unscored": 0}
     floor = float(settings.rag_relevance_floor if floor is None else floor)
-    thr = float(md.get("confidence_threshold") or CONFIDENCE_THRESHOLD)
-    scored_resp = bool(md.get("reranked"))
+    kept, stats = kb_rows_for_prompt(resp, floor=floor)
     lines: list[str] = []
-    for d in results:
-        sc_map = d.get("scores") or {}
-        score = float(sc_map.get("rerank", sc_map.get("final", 0.0)) or 0.0)
-        if scored_resp:
-            # A cached pre-§17.2203 row carries no flag; its head was scored.
-            if d.get("reranked") is False:
-                stats["dropped_unscored"] += 1
-                continue
-            if score < floor:
-                stats["dropped_floor"] += 1
-                continue
-            if score >= thr and not d.get("below_threshold"):
-                note = f"close match, relevance {score:.2f}"
-            else:
-                note = f"weak match, relevance {score:.2f} — may not apply here"
-                stats["weak"] += 1
-        else:
-            note = "relevance not scored"
+    for d, note in kept:
         body = d.get("content") or ""
         lines.append(f"[{len(lines) + 1}] ({note}) {d.get('title') or 'Unknown'}\n"
                      f"    {body[:content_chars] if content_chars else body}")
-    stats["kept"] = len(lines)
     if not lines:
         n = len(results)
         return (f"{KB_NOTHING_RELEVANT} (none of the {n} retrieved "
@@ -1551,6 +1569,40 @@ async def _walk_to_latest_version(
         current_version = next_version
 
     return current_eid, current_version
+
+
+def _toon_row(p: dict, *, domain: str, version: int, supersedes_id: str,
+              now: int, vector: list[float]) -> tuple[str, list[dict]]:
+    """The toon_v2 row ingest writes for one prepared entry -- ONE builder for the
+    new-entry and version-chain paths (§17.2226; they were two copies)."""
+    _slug = re.sub(r"[^a-z0-9]+", "-", p["title"].lower()).strip("-")[:60]
+    entry_id = f"scaffold-{_slug or 'untitled'}-{p['ch'][:8]}"
+    return entry_id, [{
+        "entry_id": entry_id,
+        "title": p["title"],
+        "canonical_text": p["content"],
+        "domain": domain,
+        "domain_tags": p["domain_tags"],
+        "confidence_score": float(p["confidence"]),
+        "source_type": p["source_type"],
+        "source_url": p["source_url"],
+        "content_hash": p["ch"],
+        # §17.854 (E4) / §17.2231 — the ACTUAL vector-producing model, one label.
+        "model_id": embedder_model_id(),
+        "version": version,
+        "supersedes_id": supersedes_id,
+        "created_at": now,
+        "updated_at": now,
+        "expires_at": compute_expires_at(p["source_type"], now),
+        "dense_vector": vector,
+    }]
+
+
+def _upsert_rows(collection: "MilvusClient", rows: list[dict]) -> None:
+    """Blocking upsert of ingest rows, with the derived columns (§17.2226
+    ``search_text``) the collection's layout needs. Run in an executor."""
+    collection.upsert(collection_name=COLLECTION_NAME,
+                      data=with_derived_fields(collection, rows))
 
 
 async def ingest_entries(
@@ -1824,30 +1876,13 @@ async def ingest_entries(
                             "version_chain_linked: v%d supersedes='%s' sim=%.4f title='%s'",
                             new_version, latest_eid, sim_score, p["title"][:50],
                         )
-                        _slug = re.sub(r"[^a-z0-9]+", "-", p["title"].lower()).strip("-")[:60]
-                        topic_slug = _slug or "untitled"
-                        entry_id = f"scaffold-{topic_slug}-{p['ch'][:8]}"
-                        row = [{
-                            "entry_id": entry_id,
-                            "title": p["title"],
-                            "canonical_text": p["content"],
-                            "domain": domain,
-                            "domain_tags": p["domain_tags"],
-                            "confidence_score": float(p["confidence"]),
-                            "source_type": p["source_type"],
-                            "source_url": p["source_url"],
-                            "content_hash": p["ch"],
-                            "model_id": settings.model_embedder_pipeline,  # §17.854 (E4): the ACTUAL vector-producing model, not the static label
-                            "version": new_version,
-                            "supersedes_id": new_supersedes,
-                            "created_at": now,
-                            "updated_at": now,
-                            "expires_at": compute_expires_at(p["source_type"], now),
-                            "dense_vector": vector,
-                        }]
+                        entry_id, row = _toon_row(
+                            p, domain=domain, version=new_version,
+                            supersedes_id=new_supersedes, now=now, vector=vector,
+                        )
                         try:
                             await loop.run_in_executor(
-                                None, lambda r=row: collection.upsert(collection_name=COLLECTION_NAME, data=r)
+                                None, lambda r=row: _upsert_rows(collection, r)
                             )
                             stats["versioned"] += 1
                             # §17.172 — dedup_log 'versioned' append happens
@@ -1875,32 +1910,14 @@ async def ingest_entries(
 
         # §17.269 — only NEW entries (no predecessor) reach here. Version-
         # chain entries took the lock + upsert path above and `continue`d.
-        _slug = re.sub(r"[^a-z0-9]+", "-", p["title"].lower()).strip("-")[:60]
-        topic_slug = _slug or "untitled"
-        entry_id = f"scaffold-{topic_slug}-{p['ch'][:8]}"
-
-        row = [{
-            "entry_id": entry_id,
-            "title": p["title"],
-            "canonical_text": p["content"],
-            "domain": domain,
-            "domain_tags": p["domain_tags"],
-            "confidence_score": float(p["confidence"]),
-            "source_type": p["source_type"],
-            "source_url": p["source_url"],
-            "content_hash": p["ch"],
-            "model_id": settings.model_embedder_pipeline,  # §17.854 (E4): the ACTUAL vector-producing model, not the static label
-            "version": new_version,
-            "supersedes_id": new_supersedes,
-            "created_at": now,
-            "updated_at": now,
-            "expires_at": compute_expires_at(p["source_type"], now),
-            "dense_vector": vector,
-        }]
+        entry_id, row = _toon_row(
+            p, domain=domain, version=new_version,
+            supersedes_id=new_supersedes, now=now, vector=vector,
+        )
 
         try:
             await loop.run_in_executor(
-                None, lambda r=row: collection.upsert(collection_name=COLLECTION_NAME, data=r)
+                None, lambda r=row: _upsert_rows(collection, r)
             )
             stats["new"] += 1
             if p["provenance"] or p["raw_upstream_hash"]:

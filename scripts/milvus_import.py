@@ -18,7 +18,7 @@ from __future__ import annotations
 import json
 import sys
 
-from app.utils.milvus_utils import COLLECTION_NAME, get_client
+from app.utils.milvus_utils import COLLECTION_NAME, get_client, with_derived_fields
 
 BATCH = 200
 
@@ -36,11 +36,11 @@ def main() -> int:
             continue
         buf.append(json.loads(line))
         if len(buf) >= BATCH:
-            client.upsert(collection_name=COLLECTION_NAME, data=buf)
+            client.upsert(collection_name=COLLECTION_NAME, data=with_derived_fields(client, buf))  # §17.2226
             total += len(buf)
             buf = []
     if buf:
-        client.upsert(collection_name=COLLECTION_NAME, data=buf)
+        client.upsert(collection_name=COLLECTION_NAME, data=with_derived_fields(client, buf))  # §17.2226
         total += len(buf)
     client.flush(COLLECTION_NAME)
     stats = client.get_collection_stats(COLLECTION_NAME)

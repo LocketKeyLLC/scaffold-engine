@@ -285,14 +285,14 @@ async def test_reindex_all_default_fans_across_every_valid_domain():
 
 
 # ---------------------------------------------------------------------------
-# _build_upsert_row — defaults model_id to settings.model_embedder_id when
+# _build_upsert_row — defaults model_id to the embedder that made the vector when
 # new_embedder isn't supplied.
 # ---------------------------------------------------------------------------
 def test_build_upsert_row_defaults_model_id_to_current_setting():
     from app.config import settings
     src = _make_entry("e1")
     row = reindex_mod._build_upsert_row(src, [0.1] * 4, None, now_ms=42)
-    assert row["model_id"] == settings.model_embedder_id
+    assert row["model_id"] == settings.model_embedder_pipeline  # §17.2231: the vector-producing model
     assert row["updated_at"] == 42
     assert row["entry_id"] == "e1"
 
