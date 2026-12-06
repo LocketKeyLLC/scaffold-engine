@@ -42,7 +42,7 @@ async def run_research_github_mode(
     from app.modules.provenance import build_provenance
     from app.config import settings as _settings
     from app.utils.fetch_cache import get_fetch_cache
-    from app.utils.markdown_chunker import split_markdown_by_kind
+    from app.utils.markdown_chunker import chunk_markdown  # §17.2229
     # §17.298 — late-bound to break the research_agent ↔ research_modes
     # import cycle. See research_modes/__init__.py for the rationale.
     from app.modules.research_agent import _ingest_and_finalize_direct
@@ -150,7 +150,7 @@ async def run_research_github_mode(
         source_type = f.get("source_type", "tech_docs")
         body = f["content"]
         if source_type in _MARKDOWN_SPLIT_SOURCE_TYPES:
-            parts = split_markdown_by_kind(body)
+            parts = chunk_markdown(body)
         else:
             parts = [(body, "prose")]
         for i, (chunk_text, chunk_kind) in enumerate(parts):
