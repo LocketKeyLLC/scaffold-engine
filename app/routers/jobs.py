@@ -45,6 +45,7 @@ from app.schemas import (
     DecideResult,
     BriefUpdateInput,
     BriefUpdateResponse,
+    CancelJobInput,
     CancelJobResult,
     DeleteResponse,
     JOB_STATUSES,
@@ -403,6 +404,7 @@ async def decide_endpoint(
 )
 async def cancel_job_endpoint(
     job_id: UuidPath,
+    body: CancelJobInput | None = None,
     db: AsyncSession = Depends(get_db),
     principal: Principal = Depends(get_principal),
 ):
@@ -425,9 +427,9 @@ async def cancel_job_endpoint(
         (``completed`` or ``failed``); ``current_status`` in detail
       - 422 on malformed UUID
 
-    No request body. Cancellation reason is operator-context; if a
-    structured reason field becomes useful (audit trail, scheduled
-    cancels) a v2 schema can accept it. Pre-v1 the
+    §17.2207 — optional body ``{"reason": "...", "superseded_by": "<job id>"}``:
+    both are stored on the job and in its ``job_events`` history; without one
+    the reason recorded is the operator cancel itself. Pre-v1 the
     ``ideation_workflow._cancel_job`` helper writes
     ``error_summary='client_disconnect'`` for SSE-disconnect paths and
     is unaffected by this endpoint.
@@ -450,7 +452,11 @@ async def cancel_job_endpoint(
     except Exception as exc:  # a cancel must never 500 on the broker
         logger.warning('event="run_broker_cancel_failed" job=%s error=%s', job_id, exc)
 
-    outcome = await cancel_active_job(parsed_id, db)
+    outcome = await cancel_active_job(
+        parsed_id, db,
+        reason=(body.reason if body else None),
+        superseded_by=(str(body.superseded_by) if body and body.superseded_by else None),
+    )
 
     if outcome["outcome"] == "not_found":
         raise HTTPException(status_code=404, detail=f"job not found: {job_id}")

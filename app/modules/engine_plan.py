@@ -1418,7 +1418,8 @@ async def apply_to_job(db, job_id: str, *, edited_by: str | None = None, only_re
         if t.get("status") == "skipped" and status.get(t["id"]) in ("pending", "failed"):
             await db.execute(_text_sql(
                 "UPDATE dag_nodes SET status = 'skipped', completed_at = NOW(), updated_at = NOW(), "
-                "last_verification_reason = :why WHERE job_id = :j AND node_key = :k AND status IN ('pending', 'failed')"),
+                "last_verification_reason = :why, status_reason = :why "                     # §17.2208
+                "WHERE job_id = :j AND node_key = :k AND status IN ('pending', 'failed')"),
                 {"j": job_id, "k": t["id"], "why": "§17.1928 no review finds anything left to fix in its module"})
             await node_editor._audit(db, job_id, t["id"], "skipped", {"status": status[t["id"]]},
                                      {"status": "skipped"}, edited_by)
