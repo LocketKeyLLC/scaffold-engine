@@ -2351,6 +2351,22 @@ class Settings(BaseSettings):
     # §17.2198 — backup.stale fires when the newest backup scripts/backup.sh recorded (system_flags.last_backup)
     # is older than this, or none was ever recorded. 0 disables. Nightly timer → 36 h tolerates one missed run.
     alert_backup_max_age_hours: int = Field(default=36, ge=0, le=8760)
+    # §17.2247 — disk + Docker volume alerts. Nothing watched either: the Phoenix volume reached 27.9 GB and this
+    # filesystem has filled from Docker before. `disk.free_low` fires when a filesystem holding one of these
+    # paths (inside the container; "/" is the overlay on Docker's root fs, i.e. the host disk every volume lives
+    # on) has less than alert_disk_free_min_gb free OR less than alert_disk_free_min_pct % free; 0 disables
+    # either. `disk.volume_large` fires per Docker volume above its limit (by-name override, else the default;
+    # 0 disables) — sizes come from system_flags.volume_usage, recorded on the host by
+    # scripts/record_volume_usage.sh (the container cannot see other volumes).
+    alert_disk_paths: list[str] = Field(default_factory=lambda: ["/"])
+    alert_disk_free_min_gb: float = Field(default=20.0, ge=0.0, le=1_000_000.0)
+    alert_disk_free_min_pct: float = Field(default=10.0, ge=0.0, le=100.0)
+    alert_volume_max_gb: float = Field(default=40.0, ge=0.0, le=1_000_000.0)
+    alert_volume_max_gb_by_name: dict[str, float] = Field(default_factory=dict)
+    # §17.2249 — the nightly evals (scripts/nightly_evals.sh records system_flags.last_nightly_evals): a failed
+    # run fires `evals.nightly_failed`; a record older than this fires `evals.nightly_stale`. 0 disables the age
+    # check. No record at all stays silent (the timer is not installed); `make doctor` says so.
+    alert_nightly_evals_max_age_hours: int = Field(default=36, ge=0, le=8760)
 
     # §17.386 — /health window for the OOM-event summary. Aggregates
     # `system_alerts` rows with kind='container.oom_killed' (written by

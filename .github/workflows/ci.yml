@@ -67,6 +67,11 @@ env:
 jobs:
   ui-tests:
     name: "SPA JS unit tests (§17.814)"
+    # §17.2248 — one run per commit. A same-repo branch fires `push` AND `pull_request` for the same head SHA,
+    # and both ran the whole job (2026-12-06, fix/17-2205: two ~30-min Unit Tests runs). The push run covers
+    # it (§17.1179 keeps push on every branch); the PR run is skipped. A fork PR has no push run here, so it
+    # still runs on pull_request.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -76,6 +81,11 @@ jobs:
 
   smoke:
     name: "Tier 1 · Smoke (unit tests)"
+    # §17.2248 — one run per commit. A same-repo branch fires `push` AND `pull_request` for the same head SHA,
+    # and both ran the whole job (2026-12-06, fix/17-2205: two ~30-min Unit Tests runs). The push run covers
+    # it (§17.1179 keeps push on every branch); the PR run is skipped. A fork PR has no push run here, so it
+    # still runs on pull_request.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-latest
     # §17.584 — raised 10→20: the smoke suite grew past the 10-min budget
     # (was timing out mid-run and canceling the job). ~681 tests at §17.102;
@@ -224,6 +234,11 @@ jobs:
   # opens the PRs that clear these.
   security:
     name: "Dependency CVE scan (pip-audit)"
+    # §17.2248 — one run per commit. A same-repo branch fires `push` AND `pull_request` for the same head SHA,
+    # and both ran the whole job (2026-12-06, fix/17-2205: two ~30-min Unit Tests runs). The push run covers
+    # it (§17.1179 keeps push on every branch); the PR run is skipped. A fork PR has no push run here, so it
+    # still runs on pull_request.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -278,6 +293,11 @@ jobs:
   # state before any sidecar fires).
   tool-audit:
     name: "Tool audit gate (pyright · vulture · hadolint)"
+    # §17.2248 — one run per commit. A same-repo branch fires `push` AND `pull_request` for the same head SHA,
+    # and both ran the whole job (2026-12-06, fix/17-2205: two ~30-min Unit Tests runs). The push run covers
+    # it (§17.1179 keeps push on every branch); the PR run is skipped. A fork PR has no push run here, so it
+    # still runs on pull_request.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     # §17.1141 (ledger O-2) — the advisory tools' zero state, enforced: pyright 0
     # errors over the whole app (basic mode), vulture clean at 100 % confidence,
     # hadolint no warning/error on the Dockerfile. Its own job because pyright
