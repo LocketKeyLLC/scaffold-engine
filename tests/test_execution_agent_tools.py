@@ -24,6 +24,7 @@ class TestSearXNGSearchErrorHandling:
     async def test_http_error_returns_failure_string(self):
         from app.modules.execution_agent import _searxng_search
         resp = MagicMock()
+        resp.status_code = 503
         resp.raise_for_status.side_effect = httpx.HTTPStatusError(
             "503", request=MagicMock(), response=MagicMock(status_code=503)
         )
@@ -42,7 +43,7 @@ class TestSearXNGSearchErrorHandling:
     async def test_empty_results_returns_no_results(self):
         from app.modules.execution_agent import _searxng_search
         resp = MagicMock()
-        resp.raise_for_status = MagicMock()
+        resp.status_code = 200  # §17.2221 — the one search reads the status, not raise_for_status
         resp.json.return_value = {"results": []}
         client = self._mock_client(response=resp)
         with patch("app.utils.http_clients.get_searxng_client", return_value=client):
@@ -52,7 +53,7 @@ class TestSearXNGSearchErrorHandling:
     async def test_success_formats_results(self):
         from app.modules.execution_agent import _searxng_search
         resp = MagicMock()
-        resp.raise_for_status = MagicMock()
+        resp.status_code = 200  # §17.2221 — the one search reads the status, not raise_for_status
         # §17.729 — a realistic result shares a distinctive token with the query
         # (the relevance filter drops results that share none).
         resp.json.return_value = {"results": [

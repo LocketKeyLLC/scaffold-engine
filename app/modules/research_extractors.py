@@ -875,7 +875,7 @@ _COOLDOWN_S = 900.0
 _MIN_ENGINES = 2
 _engine_streak: dict[str, int] = {}
 _engine_cooldown_until: dict[str, float] = {}
-_last_search: dict = {"at": 0.0, "asked": [], "dead": []}
+_last_search: dict = {"at": 0.0, "asked": [], "dead": [], "error": None}
 
 
 def engine_health_snapshot(category: str = "general") -> dict:
@@ -892,10 +892,24 @@ def engine_health_snapshot(category: str = "general") -> dict:
     last = None
     if _last_search["at"]:
         last = {"age_s": int(_t.monotonic() - _last_search["at"]), "asked": list(_last_search["asked"]),
-                "suspended": [list(p) for p in _last_search["dead"]]}
+                "suspended": [list(p) for p in _last_search["dead"]],
+                # §17.2221 — SearXNG itself refused or failed the last search (HTTP 429/5xx, timeout)
+                "error": _last_search.get("error")}
     all_dead = bool(last and last["asked"] and {p[0] for p in last["suspended"]} >= set(last["asked"]))
+    failed = bool(last and last["error"])
     return {"backbone": backbone, "cooling": cooling, "answering": answering,
-            "degraded": len(answering) < _MIN_ENGINES or all_dead, "last_search": last}
+            "degraded": len(answering) < _MIN_ENGINES or all_dead or failed, "last_search": last}
+
+
+def note_search_failure(requested: str, reason: str) -> None:
+    """§17.2221 — the last search got no engine answer at all: SearXNG returned
+    a non-200 or the request failed. Recorded for /health (which reads it, not
+    a search of its own); engines' streaks are untouched — this is SearXNG's
+    failure, not an engine's."""
+    import time as _t
+
+    asked = sorted({e.strip() for e in (requested or "").split(",") if e.strip()})
+    _last_search.update(at=_t.monotonic(), asked=asked, dead=[], error=reason[:120])
 
 
 def note_engine_health(requested: str, unresponsive: list) -> None:
@@ -919,7 +933,7 @@ def note_engine_health(requested: str, unresponsive: list) -> None:
             dead.add(name.strip())
             pairs.append([name.strip(), str(item[1]) if isinstance(item, (list, tuple)) and len(item) > 1 else ""])
     # §17.2178 — the last REAL search's answer, which /health reads instead of searching itself
-    _last_search.update(at=_t.monotonic(), asked=sorted(asked), dead=pairs)
+    _last_search.update(at=_t.monotonic(), asked=sorted(asked), dead=pairs, error=None)
     for engine in asked:
         if engine in dead:
             _engine_streak[engine] = _engine_streak.get(engine, 0) + 1
@@ -953,6 +967,99 @@ def _engines_for_category(category: str) -> str:
     if len(kept) < _MIN_ENGINES:
         return engines
     return ",".join(kept)
+
+
+class SearxResult:
+    """§17.2221 — one SearXNG search's answer.
+
+    ``results`` — what the caller keeps (relevance-gated + ``keep``-filtered,
+    capped); ``raw`` — the answering response's unfiltered results (research
+    caches these so a later flag flip re-gates them); ``error`` — why the
+    PRIMARY request got no engine answer (``http_<status>`` / exception name),
+    None when SearXNG answered; ``fallback_used`` — the wide net was asked."""
+
+    __slots__ = ("results", "raw", "error", "fallback_used")
+
+    def __init__(self, results: list[dict], raw: list[dict], error: str | None, fallback_used: bool):
+        self.results = results
+        self.raw = raw
+        self.error = error
+        self.fallback_used = fallback_used
+
+
+async def searxng_search(
+    query: str, *,
+    category: str = "general",
+    relevance: bool = True,
+    keep=None,
+    max_results: int = 10,
+) -> SearxResult:
+    """§17.2221 — THE SearXNG search. Four copies of this lived in research
+    (`_search_queries`), planning (`gt_extractor.search_searxng`), node
+    execution (`execution_agent._searxng_search`) and assist
+    (`assist_research_lib._searxng_structured`), each fixed separately
+    (§17.712, §17.729, §17.983, §17.984, §17.988, §17.1435, §17.2203) and each
+    still different: assist and execution raised on a non-200 and recorded
+    nothing, no copy recorded the FALLBACK's answer, and a SearXNG 429 never
+    reached /health — the engine snapshot only ever heard from 200s, so
+    /health said ``up`` through a refusal.
+
+    One path now: the curated ``engines`` for the category (never
+    ``categories``, §17.503) → every answer and every failure recorded for
+    /health (``note_engine_health`` / ``note_search_failure``) → relevance gate
+    (§17.729) and the caller's ``keep`` → ONE retry on the widest net when
+    nothing the caller would keep survived (§17.712 / §17.1435) → the outage
+    line when still empty (§17.983). Never raises."""
+    from app.utils.http_clients import get_searxng_client
+
+    def _kept(raw: list[dict]) -> list[dict]:
+        out = relevant_search_results(query, raw) if relevance else list(raw)
+        return [r for r in out if keep is None or keep(r)]
+
+    async def _ask(engines: str) -> tuple[list[dict] | None, list, str | None]:
+        try:
+            resp = await get_searxng_client().get(
+                "/search", params={"q": query, "format": "json", "engines": engines},
+            )
+        except Exception as e:  # noqa: BLE001 — recorded, never raised
+            reason = type(e).__name__
+            note_search_failure(engines, reason)
+            logger.warning("searxng_request_failed: query=%r err=%s: %s", query[:100], reason, e)
+            return None, [], reason
+        if resp.status_code != 200:
+            reason = f"http_{resp.status_code}"
+            note_search_failure(engines, reason)
+            logger.warning("searxng_non_200: query=%r status=%d", query[:100], resp.status_code)
+            return None, [], reason
+        try:
+            body = resp.json()
+        except ValueError:
+            note_search_failure(engines, "bad_json")
+            return None, [], "bad_json"
+        dead = body.get("unresponsive_engines") or []
+        note_engine_health(engines, dead)
+        return list(body.get("results") or []), dead, None
+
+    primary = _engines_for_category(category)
+    raw, dead, error = await _ask(primary)
+    raw = raw or []
+    results = _kept(raw)
+    fallback_used = False
+    if not results:
+        fallback_used = True
+        fb_raw, fb_dead, _fb_err = await _ask(SEARXNG_FALLBACK_ENGINES)
+        if fb_raw:
+            fb_kept = _kept(fb_raw)
+            if fb_kept:
+                logger.info("searxng_fallback_recovered: query=%r results=%d", query[:100], len(fb_kept))
+            raw, results = fb_raw, fb_kept
+        dead = fb_dead or dead
+    if not results:
+        logger.warning(
+            "searxng_empty: query=%r error=%s suspended_engines=%r — an empty "
+            "result with engines suspended is an outage, not an absence of material",
+            query[:120], error, [list(d)[:2] for d in dead][:6])
+    return SearxResult(results[:max_results], raw, error, fallback_used)
 
 
 # =============================================================================

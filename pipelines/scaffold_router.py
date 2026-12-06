@@ -2540,18 +2540,72 @@ class Pipeline:
     # ------------------------------------------------------------------
 
     def _research_and_stream(self, topic: str, depth: str = "medium"):
-        yield from self._research_and_stream_raw(
-            "/research",
+        yield from self._research_detached(
+            "/research/runs",
             {"topic": topic, "depth": depth,
              "model_overrides": self._model_overrides()},
         )
 
     def _research_reply_and_stream(self, session_id: str, user_reply: str):
-        yield from self._research_and_stream_raw(
-            "/research/reply",
+        yield from self._research_detached(
+            "/research/runs/reply",
             {"session_id": session_id, "reply": user_reply,
              "model_overrides": self._model_overrides()},
         )
+
+    #: §17.2222 — how many times a dropped tail of one research run is re-attached.
+    _RESEARCH_REATTACH_MAX = 3
+
+    def _research_detached(self, start_path: str, body: dict):
+        """§17.2222 — research from chat runs DETACHED (the §17.1120 broker run).
+
+        The streaming ``POST /research`` tied the run to this chat request: OWUI
+        closing the response (a tab closed, a proxy timeout, the pipelines
+        container restarting) propagated into the generator and the 20–60 min
+        session finalized as ``cancelled`` (``client_disconnect``). Now the run
+        is started with ``POST /research/runs`` and this chat only TAILS it
+        (``GET /research/runs/{id}/stream``): a dropped tail re-attaches after
+        its last frame (``Last-Event-ID``), and a chat that goes away leaves the
+        run going — its result lands in ``/research/list`` and the KB."""
+        url = f"{self.valves.orchestrator_url}{start_path}"
+        try:
+            r = _HTTP_SESSION.post(url, json=body, headers=self._auth_headers(), timeout=(10, 60))
+        except requests.exceptions.ConnectionError as e:
+            yield f"⚠️ Research could not start: cannot reach orchestrator: {e}"
+            return
+        except Exception as e:
+            yield f"⚠️ Research could not start: {e}"
+            return
+        if r.status_code >= 400:
+            try:
+                err = r.json().get("detail", r.text[:200])
+            except Exception:
+                err = (r.text or "")[:200]
+            hint = self._drift_hint() if r.status_code == 401 else ""
+            yield f"⚠️ Research failed (HTTP {r.status_code}): {err}{hint}"
+            return
+        try:
+            run_id = str(r.json().get("run_id") or "")
+        except Exception:
+            run_id = ""
+        if not run_id:
+            yield "⚠️ Research started but the orchestrator returned no run id — check `/research/list`."
+            return
+        yield (f"_Run `{run_id}` — it keeps going if this chat closes; "
+               "the result lands in `/research/list` and the knowledge base._\n\n")
+        last_id: list = []
+        for attempt in range(self._RESEARCH_REATTACH_MAX + 1):
+            dropped: list = []
+            yield from self._research_and_stream_raw(
+                f"/research/runs/{run_id}/stream", None,
+                method="GET", last_id=last_id, dropped=dropped,
+            )
+            if not dropped:
+                return
+            if attempt < self._RESEARCH_REATTACH_MAX:
+                yield f"\n_(stream dropped: {dropped[0]} — re-attaching to run `{run_id}`)_\n"
+        yield (f"\n⚠️ Lost the stream of run `{run_id}` {self._RESEARCH_REATTACH_MAX + 1} times. "
+               "The research is still running on the server — check `/research/list` for its result.\n")
 
     # ------------------------------------------------------------------
     # /assist — Assistant Mode chat surface
@@ -3760,8 +3814,15 @@ class Pipeline:
         *,
         stop_event: "threading.Event | None" = None,
         r_holder: "list | None" = None,
+        method: str = "POST",
+        last_id: "list | None" = None,
     ) -> None:
-        """POST `url` and stream SSE events into event_queue.
+        """POST `url` (or GET it, §17.2222) and stream SSE events into event_queue.
+
+        §17.2222 — ``method="GET"`` tails a detached run's stream. ``last_id``
+        (a one-element list) carries the last SSE ``id:`` seen, both ways: its
+        value is sent as ``Last-Event-ID`` (a re-attach resumes after it) and
+        it is updated as frames arrive.
 
         Queue messages (tuples of length 3):
           ("connected",    None, None)
@@ -3791,10 +3852,18 @@ class Pipeline:
         read_timeout = max(30, keep)
 
         try:
-            r = _HTTP_SESSION.post(
-                url, json=payload, headers=self._auth_headers(),
-                stream=True, timeout=(30, read_timeout),
-            )
+            if method == "GET":
+                headers = self._auth_headers()
+                if last_id and last_id[0]:
+                    headers = {**headers, "Last-Event-ID": str(last_id[0])}
+                r = _HTTP_SESSION.get(
+                    url, headers=headers, stream=True, timeout=(30, read_timeout),
+                )
+            else:
+                r = _HTTP_SESSION.post(
+                    url, json=payload, headers=self._auth_headers(),
+                    stream=True, timeout=(30, read_timeout),
+                )
         except requests.exceptions.ConnectionError as e:
             event_queue.put(("error", f"cannot reach orchestrator: {e}", None)); return
         except Exception as e:
@@ -3845,6 +3914,10 @@ class Pipeline:
                         elif line.startswith(":"):
                             # SSE comment frames (e.g. ": keepalive") — ignore.
                             pass
+                        elif line.startswith("id:"):
+                            # §17.2222 — the broker's resumable frame id.
+                            if last_id is not None:
+                                last_id[:1] = [line[3:].strip()]
                         else:
                             malformed_lines += 1
                     # Iterator exhausted — server closed cleanly
@@ -3892,7 +3965,9 @@ class Pipeline:
     # ------------------------------------------------------------------
 
     def _research_and_stream_raw(
-        self, url_path: str, body: dict,
+        self, url_path: str, body: dict | None,
+        *, method: str = "POST", last_id: "list | None" = None,
+        dropped: "list | None" = None,
     ) -> Generator[str, None, None]:
         q = queue.Queue()
         # §17.262 — early-exit plumbing so a GeneratorExit (client
@@ -3902,10 +3977,14 @@ class Pipeline:
         stop_event = threading.Event()
         r_holder: list = []
         url = f"{self.valves.orchestrator_url}{url_path}"
+        reader_kwargs: dict = {"stop_event": stop_event, "r_holder": r_holder}
+        if method != "POST" or last_id is not None:
+            # §17.2222 — tailing a detached run (GET + Last-Event-ID).
+            reader_kwargs.update(method=method, last_id=last_id)
         reader = threading.Thread(
             target=self._stream_sse_to_queue,
-            args=(url, body, q),
-            kwargs={"stop_event": stop_event, "r_holder": r_holder},
+            args=(url, body or {}, q),
+            kwargs=reader_kwargs,
             daemon=True,
         )
         reader.start()
@@ -3929,6 +4008,11 @@ class Pipeline:
                     yield f"⚠️ Research failed (HTTP {f1}): {err}"
                     return
                 if msg_type == "error":
+                    if dropped is not None:
+                        # §17.2222 — a detached run's tail dropped; the run is
+                        # still going. The caller re-attaches.
+                        dropped[:1] = [str(f1)]
+                        return
                     yield f"\n⚠️ Connection error during research: {f1}"
                     return
                 if msg_type == "done":
@@ -3942,6 +4026,10 @@ class Pipeline:
 
                 if event_type == "heartbeat":
                     yield "\u200b"
+                elif event_type == "stream_stalled" and dropped is not None:
+                    # §17.2222 — a silent tail is re-attached, not abandoned.
+                    dropped[:1] = ["stream stalled"]
+                    return
                 elif event_type == "stream_stalled":
                     yield (f"\n⚠️ **Stream stalled** — no data in {payload.get('idle_seconds','?')}s. "
                            f"Research may still be running in the background — "
