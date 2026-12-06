@@ -373,6 +373,7 @@ def _begin_trace(
     system: str | None = None,
     temperature: float | None = None,
     max_tokens: int | None = None,
+    role: str | None = None,
 ) -> None:
     """§17.786 — stash the in-flight request for the trace writer.
 
@@ -385,7 +386,7 @@ def _begin_trace(
         from app.utils.trace_capture import set_current_request
         set_current_request(
             kind, prompt=prompt, messages=messages, system=system,
-            temperature=temperature, max_tokens=max_tokens,
+            temperature=temperature, max_tokens=max_tokens, role=role,
         )
     except Exception:
         logger.debug("begin_trace_escape", exc_info=True)
@@ -866,12 +867,14 @@ async def generate(
                 response_schema=response_schema,
             ),
             max_tokens, where="generate", who=role or model or settings.model_general,
+            policy_model=_model_for_policy(model, role, overrides),
         )
     _reject_role_model_collision(role, model)
     _begin_trace(
         "generate", prompt=prompt, system=system,
-        temperature=temperature, max_tokens=max_tokens,
+        temperature=temperature, max_tokens=max_tokens, role=role,
     )
+    await _think_policy.hydrate()   # §17.2236 — once per process
     if role:
         resolved_model, provider = _resolve_role(role, overrides)
         schema = _effective_response_schema(response_schema, provider)
@@ -911,14 +914,19 @@ async def generate(
     return await _record_call(resp)
 
 
-async def _whole_reply(draw, budget: int, *, where: str, who: str) -> ModelResponse:
+async def _whole_reply(draw, budget: int, *, where: str, who: str, policy_model: str = "") -> ModelResponse:
     """§17.1986 — one draw of a reply that is only usable whole. Cut at its limit (``cut_reply.reply_was_cut``),
     it is redrawn once at ``cut_reply.redraw_budget``; still cut, it is refused: ``success=False``, an error that
     says so, and ``raw["cut_at"]`` the budget it stopped at (``cut_reply.cut_at``). The text stays for a caller
-    that reports what was cut; it is never handed on as a success."""
+    that reports what was cut; it is never handed on as a success.
+
+    §17.2237 — a call site whose whole replies keep being cut starts at the redraw budget (``think_policy``)."""
+    await _think_policy.hydrate()
+    budget = _think_policy.budget_for(policy_model, budget)
     resp = await draw(budget)
     if not resp.success or not _cut_reply.reply_was_cut(resp, budget):
         return resp
+    _think_policy.note_cut_draw(policy_model, where=where, budget=budget)
     bigger = _cut_reply.redraw_budget(budget, getattr(resp, "tokens_completion", None),
                                       settings.cut_reply_redraw_max_tokens)
     if bigger > budget:
@@ -980,9 +988,13 @@ async def generate_json(
         text = r.text or ""
         return (parse_json_array(text) if as_array else parse_json_object(text)), r
 
+    await _think_policy.hydrate()   # §17.2236 — once per process
+    policy_model = _model_for_policy(model, role, overrides)
+    max_tokens = _think_policy.budget_for(policy_model, max_tokens)   # §17.2237
     parsed, resp = await _draw(max_tokens)
     if parsed is None or not _cut_reply.reply_was_cut(resp, max_tokens):
         return parsed, resp
+    _think_policy.note_cut_draw(policy_model, where="generate_json", budget=max_tokens)   # §17.2237
     who = role or model or settings.model_general
     bigger = _cut_reply.redraw_budget(max_tokens, getattr(resp, "tokens_completion", None),
                                       settings.cut_reply_redraw_max_tokens)
@@ -1041,12 +1053,14 @@ async def chat(
                 max_tokens=budget, fallback=fallback, think=think, response_schema=response_schema,
             ),
             max_tokens, where="chat", who=role or model or settings.model_general,
+            policy_model=_model_for_policy(model, role, overrides),
         )
     _reject_role_model_collision(role, model)
     _begin_trace(
         "chat", messages=messages,
-        temperature=temperature, max_tokens=max_tokens,
+        temperature=temperature, max_tokens=max_tokens, role=role,
     )
+    await _think_policy.hydrate()   # §17.2236 — once per process
     if role:
         resolved_model, provider = _resolve_role(role, overrides)
         schema = _effective_response_schema(response_schema, provider)
@@ -1229,9 +1243,13 @@ async def tool_call(
     route = dict(model=model, role=role, overrides=overrides, temperature=temperature,
                  tool_choice=tool_choice, fallback=fallback, draws=draws,
                  require_nonempty=require_nonempty, think=think)
+    await _think_policy.hydrate()   # §17.2236 — once per process
+    policy_model = _model_for_policy(model, role, overrides)
+    max_tokens = _think_policy.budget_for(policy_model, max_tokens)   # §17.2237
     resp = await _tool_call_draws(messages, tools, max_tokens=max_tokens, **route)
     if not _cut_structured(resp, max_tokens):
         return resp
+    _think_policy.note_cut_draw(policy_model, where="tool_call", budget=max_tokens)   # §17.2237
     who = role or model or settings.model_general
     bigger = _cut_reply.redraw_budget(max_tokens, getattr(resp, "tokens_completion", None),
                                       settings.cut_reply_redraw_max_tokens)
@@ -1353,7 +1371,7 @@ async def _tool_call_draws(
         # decision. `generate` has had this rescue since §17.876
         # (`llm_think_off_rescue`); tool_call did not. Remaining draws run with
         # think=False so the budget goes to the answer.
-        if _draw_starved(resp):
+        if _think_policy.is_starved(resp):   # §17.2236 — the same test the call log records
             _think_policy.note_starved_draw(
                 getattr(resp, "model", "") or _model_for_policy(model, role, overrides),
                 where="tool_call", budget=max_tokens,
@@ -1427,7 +1445,7 @@ async def _tool_call_once(
     _reject_role_model_collision(role, model)
     _begin_trace(
         "tool_call", messages=messages,
-        temperature=temperature, max_tokens=max_tokens,
+        temperature=temperature, max_tokens=max_tokens, role=role,
     )
 
     if role:
@@ -1525,6 +1543,18 @@ async def _native_first_then_coax(
         # Record its cost/latency before the coax fallback, else it's lost from
         # llm_call_logs (the caller only records the returned coax response).
         await _record_call(resp)
+        # §17.2236 — a native draw that STARVED (reasoning ate the budget) is not a model that answered in prose:
+        # the coax draw at the same budget with the same reasoning starves again. Live 2026-12-04..05 the
+        # citation checker paid two starved draws (25-50 s each) per call before the draw loop's rescue; the
+        # coax draw now runs with thinking off unless the caller chose it.
+        if _think_policy.is_starved(resp):
+            _think_policy.note_starved_draw(model, where="tool_call_native", budget=max_tokens)
+            if think is None:
+                think = False
+                logger.warning(
+                    "tool_call_native_starved_coax_think_off: model=%s role=%s budget=%d — the coax draw runs "
+                    "with think=False (§17.2236)", model, role, max_tokens,
+                )
         return await _tool_call_via_coaxing(
             provider, model, messages, tools,
             temperature=temperature, max_tokens=max_tokens,
@@ -1637,7 +1667,7 @@ async def embed(
     """
     _reject_role_model_collision(role, model)
     inputs = text if isinstance(text, list) else [text]
-    _begin_trace("embed", messages=[{"role": "input", "content": s} for s in inputs])
+    _begin_trace("embed", messages=[{"role": "input", "content": s} for s in inputs], role=role)
 
     if role:
         resolved_model, provider = _resolve_role(role, overrides)

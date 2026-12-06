@@ -29,6 +29,7 @@ current_turn_timer: ContextVar[Optional["TurnTimer"]] = ContextVar(
 )
 
 _LABEL_MAX = 60
+_VERDICTS_MAX = 20
 _SLUG_RE = re.compile(r"[^a-z0-9]+")
 
 
@@ -81,6 +82,12 @@ class TurnTimer:
     def annotate(self, key: str, value: Any) -> None:
         self.annotations[key] = value
 
+    def note_verdict(self, verdict: dict[str, Any]) -> None:
+        """§17.2241 — keep one step verdict on the turn's record (``annotations.verdicts``, bounded)."""
+        vs = self.annotations.setdefault("verdicts", [])
+        if len(vs) < _VERDICTS_MAX:
+            vs.append(verdict)
+
     # -- llm ---------------------------------------------------------------
     def note_llm(self, latency_ms: int) -> None:
         ms = max(0, int(latency_ms or 0))
@@ -125,6 +132,31 @@ def note_llm_call(latency_ms: int) -> None:
     t = current_turn_timer.get()
     if t is not None:
         t.note_llm(latency_ms)
+
+
+def note_verdict(*, node_key: str | None, verdict: dict | None, source: str) -> dict | None:
+    """§17.2241 — one step-verification verdict, as the record keeps it: outcome, confidence, the step, what
+    grounded it, and which path asked (``source``). Kept on the active turn (``assist_turn_runs.timings`` ->
+    ``annotations.verdicts``) and returned for the caller's log line. Verdicts were not persisted anywhere: their
+    rate, confidence and grounding could not be measured. Never raises."""
+    try:
+        v = verdict or {}
+        rec = {
+            "node_key": (node_key or "")[:64] or None,
+            "outcome": str(v.get("outcome") or "")[:24] or None,
+            "confidence": str(v.get("confidence") or "")[:16] or None,
+            "grounded_by": str(v.get("grounded_by") or "")[:32] or None,
+            "source": source[:32],
+        }
+        if v.get("goal_met_via_alternative"):
+            rec["goal_met_via_alternative"] = True
+        t = current_turn_timer.get()
+        if t is not None:
+            rec["at_ms"] = t.elapsed_ms()
+            t.note_verdict(rec)
+        return rec
+    except Exception:
+        return None
 
 
 def default_call_kind() -> str | None:

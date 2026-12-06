@@ -395,6 +395,21 @@ def _clear_runner_policy_cache():
 
 
 @pytest.fixture(autouse=True)
+def _call_site_policy_in_memory():
+    """§17.2236 — the think-off / cut-budget policy reads its window back from llm_call_logs once per process. A
+    test lane must not: a row another test wrote would flip a later test's call site. Each test starts with an
+    empty, already-hydrated policy (a test of the read-back resets it with ``hydrated=False`` itself)."""
+    try:
+        from app.utils import think_policy
+    except Exception:  # pragma: no cover — app not importable in some lanes
+        yield
+        return
+    think_policy.reset()
+    yield
+    think_policy.reset()
+
+
+@pytest.fixture(autouse=True)
 def _clear_recent_sends():
     """§17.2202 — the duplicate-send debounce remembers each session's last started message turn in module
     state; a test that starts a turn must not make the next test's identical send look like a double click."""

@@ -66,6 +66,7 @@ def set_current_request(
     system: str | None = None,
     temperature: float | None = None,
     max_tokens: int | None = None,
+    role: str | None = None,
 ) -> None:
     """Stash a snapshot of the in-flight LLM request for the trace writer.
 
@@ -87,9 +88,19 @@ def set_current_request(
             "system": system,
             "temperature": temperature,
             "max_tokens": max_tokens,
+            "role": role,
         })
     except Exception:
         logger.debug("set_current_request_escape", exc_info=True)
+
+
+def _int_or_none(v) -> int | None:
+    return int(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+
+
+def _stop_reason(resp) -> str | None:
+    from app.utils.cut_reply import stop_reason
+    return stop_reason(resp)
 
 
 def _truncate(value: str | None, limit: int) -> str | None:
@@ -147,6 +158,24 @@ def _serialize_tool_calls(resp) -> str | None:
         return None
 
 
+def _ttft_ms(resp) -> int | None:
+    """§17.2238 — time to first token: the provider's own figure when it set one, else Ollama's load + prompt-eval
+    durations (ns) from the raw reply — what a non-streamed draw waited before its first token. None when unknown."""
+    try:
+        v = getattr(resp, "ttft_ms", None)
+        if isinstance(v, (int, float)) and v >= 0:
+            return int(v)
+        raw = getattr(resp, "raw", None)
+        if not isinstance(raw, dict):
+            return None
+        parts = [raw.get("load_duration"), raw.get("prompt_eval_duration")]
+        if not any(isinstance(p, (int, float)) for p in parts):
+            return None
+        return int(sum(p for p in parts if isinstance(p, (int, float))) / 1_000_000)
+    except Exception:
+        return None
+
+
 async def record_trace(resp) -> None:
     """Insert one ``llm_traces`` row for a completed LLM call.
 
@@ -197,6 +226,14 @@ async def record_trace(resp) -> None:
         "latency_ms": int(getattr(resp, "total_duration_ms", 0) or 0),
         "success": bool(getattr(resp, "success", False)),
         "error": _truncate(getattr(resp, "error", None), limit),
+        # §17.2238 — which role asked, how many retries and whether the fallback model answered, why the reply
+        # stopped, and how long until its first token: a trace said none of these, so a starved draw, a fallback
+        # answer and a slow prompt looked like any other row.
+        "role": (snapshot or {}).get("role"),
+        "retries": _int_or_none(getattr(resp, "retries", None)),
+        "fallback_used": getattr(resp, "fallback_used", False) is True,
+        "done_reason": _stop_reason(resp),
+        "ttft_ms": _ttft_ms(resp),
     }
 
     try:
@@ -207,13 +244,13 @@ async def record_trace(resp) -> None:
                     "  job_id, node_id, call_kind, request_kind, provider, model, "
                     "  system_prompt, request_content, response_content, tool_calls, "
                     "  temperature, max_tokens, prompt_tokens, completion_tokens, "
-                    "  latency_ms, success, error"
+                    "  latency_ms, success, error, role, retries, fallback_used, done_reason, ttft_ms"
                     ") VALUES ("
                     "  :job_id, :node_id, :call_kind, :request_kind, :provider, :model, "
                     "  :system_prompt, :request_content, :response_content, "
                     "  CAST(:tool_calls AS JSONB), "
                     "  :temperature, :max_tokens, :prompt_tokens, :completion_tokens, "
-                    "  :latency_ms, :success, :error"
+                    "  :latency_ms, :success, :error, :role, :retries, :fallback_used, :done_reason, :ttft_ms"
                     ")"
                 ),
                 params,
