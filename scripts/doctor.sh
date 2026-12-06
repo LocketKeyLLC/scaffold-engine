@@ -59,7 +59,7 @@ explain() {
 # below; needs a manual update when sections are added or renamed,
 # but the cost is one line per change and the operator-facing clarity
 # is worth it.
-printf '%s┌── make doctor ──%s pre-flight diagnostic, 12 sections, read-only.%s\n' \
+printf '%s┌── make doctor ──%s pre-flight diagnostic, read-only.%s\n' \
     "$C_INFO" "$C_RST" "$C_RST"
 printf '%s│%s   1. .env                          (required secrets present)\n' \
     "$C_INFO" "$C_RST"
@@ -84,6 +84,10 @@ printf '%s│%s  10. Cold-backup mount guard       (no /mnt/adamssd in compose/.
 printf '%s│%s  11. API key 6-surface sync        (read-side: .env + 5x valves.json + bashrc + 2 containers)\n' \
     "$C_INFO" "$C_RST"
 printf '%s│%s  12. MODEL_RERANKER default drift  (Dockerfile ARG ↔ app/config.py ↔ .env.example — §17.245)\n' \
+    "$C_INFO" "$C_RST"
+printf '%s│%s  13. Docker disk                   (/ free, dangling images, build cache)\n' \
+    "$C_INFO" "$C_RST"
+printf '%s│%s  14. Scheduled ops                 (backup + nightly-evals timers installed — §17.2249)\n' \
     "$C_INFO" "$C_RST"
 printf '%s└──%s pass --explain to see what each section verifies inline.\n\n' \
     "$C_INFO" "$C_RST"
@@ -200,6 +204,17 @@ else
                 *)    fail "$sub: $status" ;;
             esac
         done
+        # §17.2246 — /health's advisory warnings were never shown here; the alert-destination one is the reason
+        # (alerts that reach nobody). Each warning is one WARN line.
+        while IFS= read -r w; do
+            [[ -n "$w" ]] && warn "$w"
+        done < <(printf '%s' "$HEALTH_JSON" | jq -r '.warnings[]? // empty' 2>/dev/null)
+        reach="$(printf '%s' "$HEALTH_JSON" | jq -r '.checks.alerts.reaches_someone // "?"' 2>/dev/null)"
+        case "$reach" in
+            true) pass "alerts are pushed to: $(printf '%s' "$HEALTH_JSON" | jq -r '.checks.alerts.push | join(", ")')" ;;
+            false) : ;;   # already said by the /health warning above
+            *) warn "/health does not say where alerts go (pre-§17.2246 image?)" ;;
+        esac
     else
         info "jq not installed — skipping per-subsystem parse; raw response:"
         printf '         %s\n' "$HEALTH_JSON" | head -c 400
@@ -609,6 +624,24 @@ else
     else
         pass "disk and image count are healthy"
     fi
+fi
+
+# ---- 14. Scheduled ops (§17.2249) ---------------------------------------
+# The engine alerts on a STALE backup or nightly-eval record, but a timer that was never installed records
+# nothing, and "never recorded" is silent for the nightly by design. Say here which of them is not scheduled.
+hdr "Scheduled ops"
+if ! command -v systemctl >/dev/null 2>&1; then
+    warn "systemctl not on PATH — cannot see the backup / nightly-evals timers"
+else
+    for t in "scaffold-backup:scripts/install_backup_timer.sh" "scaffold-nightly-evals:scripts/install_nightly_evals_timer.sh" \
+             ; do
+        unit="${t%%:*}"; installer="${t#*:}"
+        if systemctl --user is-enabled "$unit.timer" >/dev/null 2>&1; then
+            pass "$unit.timer enabled ($(systemctl --user show "$unit.timer" -p NextElapseUSecRealtime --value 2>/dev/null || echo '?'))"
+        else
+            warn "$unit.timer is not installed — nothing runs it. Install: bash $installer"
+        fi
+    done
 fi
 
 # ---- summary ---------------------------------------------------------

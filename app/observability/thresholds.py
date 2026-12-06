@@ -245,7 +245,176 @@ async def evaluate_thresholds(db, *, unresolved_count: int | None = None) -> dic
     if backup is not None:
         summary["backup"] = backup
 
+    # 6. §17.2247 — free space on the engine's filesystems, and Docker volume sizes.
+    disk = await _check_disk_free(db=db, summary=summary)
+    if disk is not None:
+        summary["disk"] = disk
+    volumes = await _check_volume_sizes(db=db, summary=summary)
+    if volumes is not None:
+        summary["volumes"] = volumes
+
+    # 7. §17.2249 — the nightly evals ran, and passed.
+    nightly = await _check_nightly_evals(db=db, summary=summary)
+    if nightly is not None:
+        summary["nightly_evals"] = nightly
+
     return summary
+
+
+_GB = 1024 ** 3   # disk: GiB, as `df -h` prints
+_VOL_GB = 1000 ** 3   # volumes: GB, as `docker system df` prints
+
+
+async def _read_flag(db, key: str) -> dict | None:
+    """One ``system_flags`` JSON object, or None when absent / unreadable / not an object. Never raises."""
+    try:
+        async with savepoint(db):  # §17.1132 — a failure here rolls back ONLY this optional read
+            raw = (await db.execute(text("SELECT value FROM system_flags WHERE key = :k"), {"k": key})).scalar()
+    except Exception as exc:
+        logger.debug("threshold_flag_query_failed: key=%s err=%s", key, exc)
+        return None
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except ValueError:
+            return None
+    return raw if isinstance(raw, dict) else None
+
+
+def _parse_at(raw: dict) -> datetime | None:
+    try:
+        at = datetime.fromisoformat(str(raw.get("at") or "").replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return at if at.tzinfo else at.replace(tzinfo=timezone.utc)
+
+
+def measure_disk(paths: list[str], *, statvfs=None) -> list[dict]:
+    """§17.2247 — free/total bytes of the filesystem under each path, one row per FILESYSTEM (paths on the same
+    device are one row, named by the first). A path that cannot be measured is skipped (logged)."""
+    import os
+
+    statvfs = statvfs or os.statvfs
+    seen: set = set()
+    out: list[dict] = []
+    for path in paths:
+        try:
+            st = statvfs(path)
+        except OSError as exc:
+            logger.debug("threshold_disk_statvfs_failed: path=%s err=%s", path, exc)
+            continue
+        dev = (getattr(st, "f_fsid", None), st.f_blocks, st.f_frsize)
+        if dev in seen:
+            continue
+        seen.add(dev)
+        total = st.f_blocks * st.f_frsize
+        free = st.f_bavail * st.f_frsize
+        if total <= 0:
+            continue
+        out.append({"path": path, "free_bytes": free, "total_bytes": total,
+                    "free_gb": round(free / _GB, 1), "free_pct": round(100.0 * free / total, 1)})
+    return out
+
+
+async def _check_disk_free(*, db, summary: dict[str, Any], statvfs=None) -> dict | None:
+    """``disk.free_low`` per filesystem below ``alert_disk_free_min_gb`` or ``alert_disk_free_min_pct``."""
+    min_gb, min_pct = settings.alert_disk_free_min_gb, settings.alert_disk_free_min_pct
+    if min_gb <= 0 and min_pct <= 0:
+        return None
+    rows = measure_disk(list(settings.alert_disk_paths or []), statvfs=statvfs)
+    low = []
+    for r in rows:
+        reasons = []
+        if min_gb > 0 and r["free_gb"] < min_gb:
+            reasons.append(f"{r['free_gb']} GB free < {min_gb:g} GB")
+        if min_pct > 0 and r["free_pct"] < min_pct:
+            reasons.append(f"{r['free_pct']}% free < {min_pct:g}%")
+        if not reasons:
+            continue
+        low.append(r["path"])
+        result = await _alerts.emit(
+            kind="disk.free_low", severity="critical" if r["free_pct"] < 5 else "warning",
+            message=(f"The filesystem under {r['path']} has {r['free_gb']} GB free of "
+                     f"{round(r['total_bytes'] / _GB, 1)} GB ({'; '.join(reasons)}). Docker volumes, images and the "
+                     "build cache share it: `make doctor` (Docker disk), `docker system df -v`, `make prune-images`."),
+            payload={**r, "min_gb": min_gb, "min_pct": min_pct},
+            dedup_key=f"disk.free_low:{r['path']}", db=db,
+        )
+        summary["fired"].append((f"disk.free_low:{r['path']}", result))
+    return {"filesystems": rows, "low": low}
+
+
+async def _check_volume_sizes(*, db, summary: dict[str, Any], now: datetime | None = None) -> dict | None:
+    """``disk.volume_large`` per Docker volume above its limit, from ``system_flags.volume_usage`` (written on the
+    host by scripts/record_volume_usage.sh: ``{"at", "volumes": {name: bytes}}``). No record → nothing to judge,
+    reported as unmeasured, never an alert (the recorder is not installed; `make doctor` says so)."""
+    default = settings.alert_volume_max_gb
+    by_name = dict(settings.alert_volume_max_gb_by_name or {})
+    if default <= 0 and not any(v > 0 for v in by_name.values()):
+        return None
+    raw = await _read_flag(db, "volume_usage")
+    if raw is None or not isinstance(raw.get("volumes"), dict):
+        return {"measured_at": None, "large": []}
+    at = _parse_at(raw)
+    now = now or datetime.now(timezone.utc)
+    out = {"measured_at": at.isoformat() if at else None,
+           "age_hours": round((now - at).total_seconds() / 3600, 1) if at else None, "large": []}
+    for name, size in sorted(raw["volumes"].items()):
+        try:
+            size_gb = float(size) / _VOL_GB
+        except (TypeError, ValueError):
+            continue
+        limit = float(by_name.get(name, default))
+        if limit <= 0 or size_gb <= limit:
+            continue
+        out["large"].append(name)
+        result = await _alerts.emit(
+            kind="disk.volume_large", severity="warning",
+            message=(f"Docker volume {name} is {size_gb:.1f} GB (limit {limit:g} GB, measured "
+                     f"{at:%Y-%m-%d %H:%M} UTC). " if at else
+                     f"Docker volume {name} is {size_gb:.1f} GB (limit {limit:g} GB). ")
+                    + "Prune what it keeps (Phoenix: scripts/phoenix_retention.py) or raise "
+                      "ALERT_VOLUME_MAX_GB_BY_NAME for it.",
+            payload={"volume": name, "size_gb": round(size_gb, 2), "limit_gb": limit,
+                     "measured_at": out["measured_at"]},
+            dedup_key=f"disk.volume_large:{name}", db=db,
+        )
+        summary["fired"].append((f"disk.volume_large:{name}", result))
+    return out
+
+
+async def _check_nightly_evals(*, db, summary: dict[str, Any], now: datetime | None = None) -> dict | None:
+    """``evals.nightly_failed`` when the newest nightly eval run (``system_flags.last_nightly_evals``, written by
+    scripts/nightly_evals.sh) failed a step; ``evals.nightly_stale`` when it is older than
+    ``alert_nightly_evals_max_age_hours``. No record: silent (the timer is not installed)."""
+    raw = await _read_flag(db, "last_nightly_evals")
+    if raw is None:
+        return {"last_at": None}
+    at = _parse_at(raw)
+    now = now or datetime.now(timezone.utc)
+    failed = [str(f) for f in (raw.get("failed") or [])]
+    out = {"last_at": at.isoformat() if at else None,
+           "age_hours": round((now - at).total_seconds() / 3600, 1) if at else None,
+           "ok": bool(raw.get("ok")) and not failed, "failed": failed}
+    if not out["ok"]:
+        result = await _alerts.emit(
+            kind="evals.nightly_failed", severity="warning",
+            message=(f"The nightly evals of {at:%Y-%m-%d %H:%M} UTC failed: {', '.join(failed) or 'unknown step'}. "
+                     if at else f"The last nightly evals failed: {', '.join(failed) or 'unknown step'}. ")
+                    + f"Logs: {raw.get('log_dir') or '~/.cache/scaffold-nightly'}.",
+            payload=out, dedup_key=f"evals.nightly_failed:{out['last_at']}", db=db,
+        )
+        summary["fired"].append(("evals.nightly_failed", result))
+    max_h = settings.alert_nightly_evals_max_age_hours
+    if max_h > 0 and (at is None or (now - at).total_seconds() / 3600 > max_h):
+        result = await _alerts.emit(
+            kind="evals.nightly_stale", severity="warning",
+            message=(f"The nightly evals last ran {out['age_hours']} h ago (limit {max_h} h). Check the timer: "
+                     "systemctl --user status scaffold-nightly-evals.timer"),
+            payload={**out, "max_age_hours": max_h}, dedup_key="evals.nightly_stale", db=db,
+        )
+        summary["fired"].append(("evals.nightly_stale", result))
+    return out
 
 
 async def _check_backup_age(*, db, summary: dict[str, Any], now: datetime | None = None) -> dict | None:

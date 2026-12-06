@@ -112,6 +112,10 @@ omit = ["app/__main__.py"]
 # CWD-relative .coverage SQLite DB. Pin it under writable /tmp.
 data_file = "/tmp/.coverage"
 
+# §17.2248 — the CI shards record /code/app/...; a combine anywhere else maps it onto ./app.
+[tool.coverage.paths]
+source = ["app/", "/code/app/"]
+
 [tool.coverage.report]
 show_missing = true
 skip_empty = true
