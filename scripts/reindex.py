@@ -53,7 +53,9 @@ from typing import Any
 from app import model_router
 from app.config import VALID_DOMAINS, settings
 from app.utils.embedding_cache import truncate_and_normalize
-from app.utils.milvus_utils import COLLECTION_NAME, get_client
+from app.utils.milvus_utils import (
+    COLLECTION_NAME, embedder_model_id, get_client, with_derived_fields,
+)
 
 logger = logging.getLogger("scaffold.reindex")
 
@@ -215,7 +217,8 @@ def _default_upsert_fn(collection):
     async def _upsert(row: dict) -> None:
         await loop.run_in_executor(
             None,
-            lambda: collection.upsert(collection_name=COLLECTION_NAME, data=[row]),
+            lambda: collection.upsert(collection_name=COLLECTION_NAME,
+                                      data=with_derived_fields(collection, [row])),  # §17.2226
         )
     return _upsert
 
@@ -231,7 +234,7 @@ def _build_upsert_row(
     to ``new_embedder`` when supplied, else the current settings value."""
     out: dict[str, Any] = {f: src.get(f) for f in _PRESERVED_FIELDS}
     out["dense_vector"] = new_vector
-    out["model_id"] = new_embedder or settings.model_embedder_id
+    out["model_id"] = new_embedder or embedder_model_id()  # §17.2231
     out["updated_at"] = now_ms
     return out
 
@@ -401,7 +404,7 @@ def main(argv: list[str] | None = None) -> int:
     # rewrite must not advance the recorded identity. Must run after the
     # per-partition loop above computes `totals`.
     if not args.dry_run and not totals["errors"]:
-        new_id = args.new_embedder or settings.model_embedder_id
+        new_id = args.new_embedder or embedder_model_id()  # §17.2231
         try:
             asyncio.run(_record_active_embedder(new_id))
             print(f"\nRecorded active_embedder_id={new_id!r} in cache_metadata "

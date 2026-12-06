@@ -62,3 +62,58 @@ def split_markdown_by_kind(text: str) -> list[tuple[str, str]]:
         # always gets at least one tuple for non-empty input.
         result = [(text.strip(), "prose")]
     return result
+
+
+def merge_small_chunks(
+    chunks: list[tuple[str, str]], *, min_chars: int, max_chars: int,
+) -> list[tuple[str, str]]:
+    """§17.2229 — fold chunks shorter than ``min_chars`` into a neighbour.
+
+    The fence split alone left half of every split document as micro-chunks:
+    on the live corpus (2026-12-06) 833 of the 1,690 ``#code-N`` / ``#prose-N``
+    rows were under 200 characters ("make test-go", a one-line lead-in to the
+    next code block). Each is a row the embedder sees without its context and
+    the reranker scores alone. Here a chunk joins the one before it while
+    either is under ``min_chars`` and the joined text stays within
+    ``max_chars``; order is kept, nothing is dropped. A code piece folded into
+    other text keeps its fence so the merged chunk still reads as markdown; the
+    merged chunk's kind is the kind holding most of its characters.
+    ``min_chars <= 0`` returns the chunks unchanged.
+    """
+    if min_chars <= 0 or len(chunks) < 2:
+        return list(chunks)
+    groups: list[list[tuple[str, str]]] = []
+    for text_, kind in chunks:
+        if groups:
+            cur = groups[-1]
+            cur_len = sum(len(t) + 8 for t, _ in cur)  # + separator / fence
+            if ((cur_len < min_chars or len(text_) < min_chars)
+                    and cur_len + len(text_) + 8 <= max_chars):
+                cur.append((text_, kind))
+                continue
+        groups.append([(text_, kind)])
+    out: list[tuple[str, str]] = []
+    for g in groups:
+        if len(g) == 1:
+            out.append(g[0])
+            continue
+        if all(k == "code" for _, k in g):
+            body = "\n\n".join(t for t, _ in g)
+        else:
+            body = "\n\n".join(f"```\n{t}\n```" if k == "code" else t for t, k in g)
+        code_chars = sum(len(t) for t, k in g if k == "code")
+        kind = "code" if code_chars * 2 > sum(len(t) for t, _ in g) else "prose"
+        out.append((body, kind))
+    return out
+
+
+def chunk_markdown(text: str) -> list[tuple[str, str]]:
+    """The markdown chunking ingest uses: the fence split, then small chunks
+    folded into their neighbours (§17.2229, ``rag_chunk_min_chars`` /
+    ``rag_chunk_max_chars``)."""
+    from app.config import settings
+    return merge_small_chunks(
+        split_markdown_by_kind(text),
+        min_chars=int(settings.rag_chunk_min_chars),
+        max_chars=int(settings.rag_chunk_max_chars),
+    )

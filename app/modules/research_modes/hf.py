@@ -29,7 +29,7 @@ async def run_research_hf_mode(
     from app.utils.hf_ingest import fetch_hf, HFNotFoundError, HFRateLimitError
     from app.modules.provenance import build_provenance
     from app.utils.fetch_cache import get_fetch_cache
-    from app.utils.markdown_chunker import split_markdown_by_kind
+    from app.utils.markdown_chunker import chunk_markdown  # §17.2229
     # §17.298 — late-bound to break the research_agent ↔ research_modes
     # import cycle. See research_modes/__init__.py for the rationale.
     from app.modules.research_agent import _ingest_and_finalize_direct
@@ -101,7 +101,7 @@ async def run_research_hf_mode(
         item_source_type = it.get("source_type", "tech_docs")
         body = it["content"]
         if item_source_type in _HF_MARKDOWN_SPLIT_TYPES:
-            parts = split_markdown_by_kind(body)
+            parts = chunk_markdown(body)
         else:
             parts = [(body, "prose")]
         for i, (chunk_text, chunk_kind) in enumerate(parts):
