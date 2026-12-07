@@ -3,13 +3,13 @@
 #
 # Pinned to match requirements.txt / requirements-dev.txt production versions
 # (#82) so CI never drifts from what the container actually runs.
-fastapi==0.165.0
+fastapi==0.165.1
 starlette==1.10.0  # §17.584 — CVE-2026-48710 + PYSEC-2026-248/249 (see requirements.txt)
-uvicorn[standard]==0.54.0
+uvicorn[standard]==0.55.0
 sqlalchemy[asyncio]==2.1.9
 asyncpg==0.32.0
 pydantic==2.14.4
-pydantic-settings==2.16.3
+pydantic-settings==2.16.4
 httpx==0.29.0
 # §17.772 — Model Context Protocol SDK (both sides: engine-as-server + MCP DAG
 # nodes). Kept in lockstep with requirements.txt; mcp 2.0 ships its own
@@ -17,13 +17,13 @@ httpx==0.29.0
 mcp==2.3.0
 mcp-types==2.3.0
 sse-starlette==3.7.1
-httpx2==2.16.2
-httpcore2==2.16.2
+httpx2==2.18.0
+httpcore2==2.18.0
 PyJWT==2.15.1
 truststore==0.10.5
-pymilvus==3.0.3
+pymilvus==3.0.4
 setuptools==84.2.1  # §17.585
-json_repair==0.64.9
+json_repair==0.64.10
 requests==2.34.2
 structlog==26.1.0
 prometheus-client==0.26.0
@@ -56,7 +56,7 @@ tree-sitter==0.27.0
 tree-sitter-bash==0.25.1
 # §17.1066 — browser-fingerprint retry on 403/429 for research fetches
 curl_cffi==0.17.0
-hypothesis==6.170.17  # §17.1068 — property tests in the smoke lane
+hypothesis==6.170.28  # §17.1068 — property tests in the smoke lane
 # §17.1072 — instructor-backed decide path (trial, default off)
 instructor==1.18.0
 # §17.1074 — the assist step state machine (declaration + oracle)
