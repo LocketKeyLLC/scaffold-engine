@@ -99,7 +99,7 @@ async def reindex_partition(
     new_provider: str | None,
     batch_size: int,
     dry_run: bool,
-    now_ms: int,
+    now: int,
     embed_fn=None,
     upsert_fn=None,
 ) -> dict[str, int]:
@@ -177,7 +177,7 @@ async def reindex_partition(
                 stats["errors"] += 1
                 continue
             truncated = truncate_and_normalize(vec)
-            payload = _build_upsert_row(row, truncated, new_embedder, now_ms)
+            payload = _build_upsert_row(row, truncated, new_embedder, now)
             try:
                 await upsert_fn(payload)
                 stats["reembedded"] += 1
@@ -227,15 +227,16 @@ def _build_upsert_row(
     src: dict,
     new_vector: list[float],
     new_embedder: str | None,
-    now_ms: int,
+    now: int,
 ) -> dict:
     """Carry every preserved field through; only vector / model_id / updated_at
-    change. ``model_id`` records which embedder produced the new vector — set
-    to ``new_embedder`` when supplied, else the current settings value."""
+    change. ``now`` is epoch seconds, the corpus unit (§17.2273). ``model_id``
+    records which embedder produced the new vector — ``new_embedder`` when
+    supplied, else the current settings value."""
     out: dict[str, Any] = {f: src.get(f) for f in _PRESERVED_FIELDS}
     out["dense_vector"] = new_vector
     out["model_id"] = new_embedder or embedder_model_id()  # §17.2231
-    out["updated_at"] = now_ms
+    out["updated_at"] = now
     return out
 
 
@@ -258,7 +259,11 @@ async def reindex_all(
         collection = get_client(raise_on_missing=True)
 
     targets = [domain] if domain else sorted(VALID_DOMAINS)
-    now_ms = int(time.time() * 1000)
+    # §17.2273 — epoch SECONDS, the unit ingest writes (rag_pipeline: now =
+    # int(time.time())) and every toon_v2 reader assumes (staleness compares
+    # expires_at against int(time.time())). This was ``* 1000`` (ms), which
+    # stamped every re-embedded row's updated_at ~1000x ahead of its siblings.
+    now = int(time.time())
     out: dict[str, dict[str, int]] = {}
     for d in targets:
         logger.info("reindex_partition_start: domain=%s", d)
@@ -268,7 +273,7 @@ async def reindex_all(
             new_provider=new_provider,
             batch_size=batch_size,
             dry_run=dry_run,
-            now_ms=now_ms,
+            now=now,
         )
         out[d] = stats
         logger.info("reindex_partition_done: domain=%s stats=%s", d, stats)
