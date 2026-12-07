@@ -76,6 +76,9 @@ export function feedText(event, d) {
       return { cls: "warn", text: `Contradictions detected (${n(d.count)})` };
     case "gap_analysis":
       return { text: `Gap analysis — coverage ${d.coverage_pct != null ? Math.round(d.coverage_pct) + "%" : "?"}; gaps: ${(d.gap_facets || []).join(", ") || "none"}` };
+    case "gap_followup":
+      // §17.2260 — low coverage, no gap query: the uncovered facets are searched next
+      return { cls: "warn", text: `Follow-up on uncovered facets — coverage ${d.coverage_pct != null ? Math.round(d.coverage_pct) + "%" : "?"}; ${(d.queries || []).length} queries: ${(d.gap_facets || []).join(", ") || "?"}` };
     case "convergence":
       return { cls: "ok", text: `Converged — ${d.reason || d.message || ""}` };
     case "content_truncated":
@@ -122,6 +125,7 @@ const RESEARCH_ICON = {
   ingestion_complete: "⬇",
   contradictions_detected: "⚡",
   gap_analysis: "◑",
+  gap_followup: "↻",
   convergence: "✓",
   awaiting_reply: "❓",
   research_complete: "★",

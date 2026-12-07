@@ -112,6 +112,10 @@ ITERATION_STARTED = "iteration_started"
 ITERATION_COMPLETE = "iteration_complete"
 CONVERGENCE = "convergence"
 GAP_ANALYSIS = "gap_analysis"
+# §17.2260 — gap analysis named no query at low coverage; the uncovered
+# facets become the next iteration's queries ({round, coverage_pct, source,
+# gap_facets, queries, message}).
+GAP_FOLLOWUP = "gap_followup"
 CACHE_HIT_UPSTREAM = "cache_hit_upstream"
 SOURCE_REF_RESOLVED = "source_ref_resolved"
 DISTILL_BYPASSED = "distill_bypassed"

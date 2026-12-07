@@ -4077,6 +4077,13 @@ class Pipeline:
                     if payload.get("assessment"):
                         yield f"   {payload['assessment']}\n"
                     yield "\n"
+                elif event_type == "gap_followup":
+                    # §17.2260 — low coverage, no gap query: follow up the uncovered facets
+                    yield f"🔁 Following up {len(payload.get('queries') or [])} uncovered facet(s) at {payload.get('coverage_pct','?')}% coverage"
+                    facets = payload.get("gap_facets") or []
+                    if facets:
+                        yield f": {', '.join(facets)}"
+                    yield "\n"
                 elif event_type == "convergence":
                     yield f"✅ Converged: {payload.get('reason','')}\n\n"
                 elif event_type == "awaiting_reply":
