@@ -14,7 +14,7 @@
 # §17.2176 — the image's default user stays the unprivileged `coderunner`
 # (runs share its uid: isolation.mode() says so). docker-compose.yml runs it
 # as root with ONLY CAP_SETUID/SETGID/CHOWN so each run gets its own uid.
-FROM python:3.14.9-slim@sha256:35caba83af2fe6da9a5d922f9b0156f21d1246a48278c58a08bd253303ba42e8 AS runtime
+FROM python:3.14.10-slim@sha256:f57c4c23b985d95deea5bc5249e2f9c8a512b4cc9d5d3fd31900cbd2f5f0a604 AS runtime
 
 ENV DEBIAN_FRONTEND=noninteractive
 
