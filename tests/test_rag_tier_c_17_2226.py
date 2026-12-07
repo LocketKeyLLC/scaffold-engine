@@ -223,7 +223,7 @@ def test_migration_is_a_no_op_on_a_migrated_source():
 
 def test_reindex_stamps_the_vector_producing_model():
     reindex = _script("reindex")
-    row = reindex._build_upsert_row({"entry_id": "e"}, [0.1], None, now_ms=1)
+    row = reindex._build_upsert_row({"entry_id": "e"}, [0.1], None, now=1)
     assert row["model_id"] == settings.model_embedder_pipeline != settings.model_embedder_id
 
 

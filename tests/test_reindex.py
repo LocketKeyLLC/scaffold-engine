@@ -123,7 +123,7 @@ async def test_dry_run_makes_no_upserts():
     stats = await reindex_mod.reindex_partition(
         col, "eng",
         new_embedder=None, new_provider=None,
-        batch_size=10, dry_run=True, now_ms=1234,
+        batch_size=10, dry_run=True, now=1234,
         embed_fn=embed, upsert_fn=upsert,
     )
     assert stats["scanned"] == 2
@@ -149,14 +149,14 @@ async def test_live_run_reembeds_and_upserts_each_entry():
         col, "eng",
         new_embedder="new-embedder",
         new_provider=None,
-        batch_size=1, dry_run=False, now_ms=5555,
+        batch_size=1, dry_run=False, now=5555,
         embed_fn=embed, upsert_fn=_upsert,
     )
     assert stats == {"scanned": 2, "reembedded": 2, "skipped_empty": 0, "errors": 0}
     assert embed.call_count == 2
     assert len(upsert_calls) == 2
     # Each upsert preserves every original field with three exceptions:
-    # dense_vector (new), model_id (new-embedder), updated_at (now_ms).
+    # dense_vector (new), model_id (new-embedder), updated_at (now).
     first = upsert_calls[0]
     assert first["entry_id"] == "e1"
     assert first["title"] == "A"
@@ -185,7 +185,7 @@ async def test_skips_entries_with_empty_embedding_text():
     stats = await reindex_mod.reindex_partition(
         col, "eng",
         new_embedder=None, new_provider=None,
-        batch_size=10, dry_run=False, now_ms=1,
+        batch_size=10, dry_run=False, now=1,
         embed_fn=embed, upsert_fn=upsert,
     )
     assert stats["skipped_empty"] == 1
@@ -219,7 +219,7 @@ async def test_embed_failure_counted_as_errors_does_not_stop_iteration():
     stats = await reindex_mod.reindex_partition(
         col, "eng",
         new_embedder=None, new_provider=None,
-        batch_size=1, dry_run=False, now_ms=1,
+        batch_size=1, dry_run=False, now=1,
         embed_fn=_embed, upsert_fn=upsert,
     )
     assert stats["scanned"] == 2
@@ -241,7 +241,7 @@ async def test_embed_length_mismatch_skips_batch_with_errors():
     stats = await reindex_mod.reindex_partition(
         col, "eng",
         new_embedder=None, new_provider=None,
-        batch_size=10, dry_run=False, now_ms=1,
+        batch_size=10, dry_run=False, now=1,
         embed_fn=embed, upsert_fn=upsert,
     )
     assert stats["scanned"] == 3
@@ -291,7 +291,7 @@ async def test_reindex_all_default_fans_across_every_valid_domain():
 def test_build_upsert_row_defaults_model_id_to_current_setting():
     from app.config import settings
     src = _make_entry("e1")
-    row = reindex_mod._build_upsert_row(src, [0.1] * 4, None, now_ms=42)
+    row = reindex_mod._build_upsert_row(src, [0.1] * 4, None, now=42)
     assert row["model_id"] == settings.model_embedder_pipeline  # §17.2231: the vector-producing model
     assert row["updated_at"] == 42
     assert row["entry_id"] == "e1"
@@ -299,8 +299,56 @@ def test_build_upsert_row_defaults_model_id_to_current_setting():
 
 def test_build_upsert_row_explicit_new_embedder_wins():
     src = _make_entry("e1")
-    row = reindex_mod._build_upsert_row(src, [0.1] * 4, "new-tag", now_ms=42)
+    row = reindex_mod._build_upsert_row(src, [0.1] * 4, "new-tag", now=42)
     assert row["model_id"] == "new-tag"
+
+
+# ---------------------------------------------------------------------------
+# §17.2273 — reindex stamps updated_at in epoch SECONDS, the unit ingest writes.
+# ---------------------------------------------------------------------------
+@pytest.mark.asyncio
+async def test_reindex_all_stamps_updated_at_in_ingest_seconds(monkeypatch):
+    """The production entry point (``reindex_all``) over several rows in two
+    partitions: every upserted row's ``updated_at`` is the value ingest writes
+    at the same clock (``now = int(time.time())`` fed to rag_pipeline's
+    ``_toon_row``), never milliseconds. It was ``int(time.time() * 1000)`` —
+    a re-embedded row read ~1000x newer than its siblings."""
+    from app.modules import rag_pipeline as rp
+
+    clock = 1_765_100_000.75
+    monkeypatch.setattr(reindex_mod.time, "time", lambda: clock)
+    ingest_now = int(clock)  # what rag_pipeline's ingest computes as ``now``
+    _eid, ingest_rows = rp._toon_row(
+        {"title": "t", "content": "c", "domain_tags": [], "confidence": 0.5,
+         "source_type": "tech_docs", "source_url": "", "ch": "abcdef0123"},
+        domain="eng", version=1, supersedes_id="", now=ingest_now, vector=[0.0])
+
+    created = ingest_now - 86_400
+    col = _FakeCollection({
+        "eng": [[_make_entry("e1", created_at=created, updated_at=created),
+                 _make_entry("e2", created_at=created, updated_at=created)], []],
+        "ops": [[_make_entry("o1", domain="ops", created_at=created,
+                             updated_at=created)], []],
+    })
+
+    async def _embed(texts):
+        return [[0.1] * 512 for _ in texts]
+
+    monkeypatch.setattr(reindex_mod, "_default_embed_fn", lambda *_a: _embed)
+    monkeypatch.setattr(reindex_mod, "with_derived_fields", lambda _c, rows: rows)
+    monkeypatch.setattr(reindex_mod, "VALID_DOMAINS", {"eng", "ops"})
+
+    out = await reindex_mod.reindex_all(
+        new_embedder=None, new_provider=None, domain=None,
+        batch_size=10, dry_run=False, collection=col,
+    )
+    assert out["eng"]["reembedded"] == 2 and out["ops"]["reembedded"] == 1
+    assert sorted(r["entry_id"] for r in col.upsert_calls) == ["e1", "e2", "o1"]
+    for row in col.upsert_calls:
+        assert row["updated_at"] == ingest_rows[0]["updated_at"] == ingest_now
+        assert row["updated_at"] < 10**12  # seconds, not ms
+        assert row["created_at"] == created  # preserved, same unit
+        assert 0 <= row["updated_at"] - row["created_at"] < 10 * 86_400
 
 
 # ---------------------------------------------------------------------------
