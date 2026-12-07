@@ -2,7 +2,13 @@
   {
     "id": "request-property-max-length-set",
     "text_contains": "`message` request property's maxLength was set to `10000`",
-    "reason": "§17.2129 — POST /route's message is prompt-embedded by the classifier; it gets the same MAX_QUERY_LEN cap every other free-text query field has (an unbounded body was an unbounded LLM prompt).",
+    "reason": "\u00a717.2129 \u2014 POST /route's message is prompt-embedded by the classifier; it gets the same MAX_QUERY_LEN cap every other free-text query field has (an unbounded body was an unbounded LLM prompt).",
     "expires": "2026-12-31"
+  },
+  {
+    "id": "request-property-type-changed",
+    "text_contains": "the `file` request property `format` changed from `none` to `binary`",
+    "reason": "deps batch #1321 \u2014 fastapi 0.165.1 now emits format: binary for UploadFile fields. The endpoint always took a multipart file; only the schema's description changed, no client sends anything different.",
+    "expires": "2027-01-31"
   }
 ]
