@@ -2010,6 +2010,7 @@ async def generate_dag(
 
     # 3b-4b. Node-count enforcement + normalize + semantic validation
     # (single try/except so any ValueError from these steps fails the job cleanly)
+    _coverage: dict | None = None      # §17.2256 — the coverage critic's record (None when the critic is off)
     try:
         tasks = _enforce_node_count(tasks, max_count=settings.dag_max_nodes)
         normalized, errors, normalize_warnings = _normalize_tasks(tasks)
@@ -2028,6 +2029,19 @@ async def generate_dag(
                     f"validation_split: a bundled validation node was split into "
                     f"one check per node ({len(_added)} added: {', '.join(_added[:6])})"
                 )
+        # §17.2256 — the model judges whether the plan does what the brief asks. A requirement no step covers gets
+        # the step the critic proposes, inserted HERE so the passes below wire and validate it like any planner
+        # node (bounded: plan_coverage_critic_max_added, one pass). A critic failure never blocks the plan.
+        if settings.plan_coverage_critic_enabled:
+            from app.modules import plan_critic
+            _verdict = await plan_critic.critique_plan(brief_data, normalized, route_kwargs)
+            _gaps = (plan_critic.repair_plan(normalized, _verdict,
+                                             max_added=settings.plan_coverage_critic_max_added)
+                     if _verdict.ran else [])
+            _coverage = plan_critic.coverage_record(_verdict, _gaps)
+            for _w in plan_critic.coverage_warnings(_coverage):
+                validator_warnings.append(_w)
+                logger.warning("dag_coverage: job=%s %s", job_id, _w)
         # §17.668 — connectivity guarantee: wire any isolated node (zero edges)
         # into the graph. Catches the is_deliverable-marked orphans that
         # detect_dead_ends/auto_link_dead_ends miss (see connect_isolated_nodes).
@@ -2299,9 +2313,27 @@ async def generate_dag(
         # mid-flight failure doesn't leave a hash pointing at no DAG.
         # §17.1107 (ledger S-3) — guarded: a cancel during DAG generation is
         # no longer resurrected to 'executing' by this success write.
+        # §17.2256 — the coverage critic's record (what it judged, what it added, every gap left open, or why it
+        # did not run) is kept on the job, where the plan view reads it, and an open gap is named in the status
+        # reason (a job_events row) — never only in a response nobody stored.
+        _reason = "dag_generated"
+        if _coverage is not None:
+            from app.modules import plan_critic as _pc
+            await db.execute(
+                text("UPDATE jobs SET metadata = COALESCE(metadata, '{}'::jsonb) || CAST(:m AS jsonb) "
+                     "WHERE id = :id"),
+                {"id": uid, "m": json.dumps({"plan_coverage": _coverage})},
+            )
+            _reason += _pc.status_note(_coverage)
+        else:   # a re-plan with the critic off must not keep showing the earlier plan's record
+            await db.execute(
+                text("UPDATE jobs SET metadata = metadata - 'plan_coverage' "
+                     "WHERE id = :id AND metadata -> 'plan_coverage' IS NOT NULL"),
+                {"id": uid},
+            )
         await transition(
             db, uid, to="executing", set_columns={"dag_input_hash": current_hash},
-            reason="dag_generated",
+            reason=_reason,
         )
         await db.commit()
     except Exception as exc:
@@ -2327,6 +2359,7 @@ async def generate_dag(
         "duration_ms": gen_result["duration_ms"],
         "validator_attempts": gen_result["attempts"],
         "validator_calls": gen_result["validator_calls"],
+        "plan_coverage": _coverage,     # §17.2256 — None when the critic is off
     }
 
 
