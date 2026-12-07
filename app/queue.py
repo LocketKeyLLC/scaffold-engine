@@ -156,6 +156,19 @@ async def zombie_run_sweep(timestamp: int) -> dict:
     return {"marked": n, "ts": timestamp}
 
 
-async def apply_schema() -> None:
+async def apply_schema() -> bool:
+    """Apply procrastinate's schema once; a database that already has it is
+    left alone and ``False`` is returned.
+
+    §17.2272 — procrastinate's schema script is plain CREATE TYPE/TABLE, so a
+    second run fails on ``type "procrastinate_job_status" already exists``.
+    ``make test-db`` runs this on every lane against a test DB it keeps, and
+    the first nightly eval (2026-12-07) failed its integration lane on it."""
     async with app.open_async():
+        row = await app.connector.execute_query_one_async(
+            "SELECT to_regclass('procrastinate_jobs') IS NOT NULL AS present")
+        if row["present"]:
+            logger.info("queue_schema: already present, not re-applied")
+            return False
         await app.schema_manager.apply_schema_async()
+        return True

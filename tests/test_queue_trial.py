@@ -127,3 +127,41 @@ async def test_learning_task_skips_when_it_succeeded_within_the_interval(monkeyp
     async def never(task, seconds): return None
     monkeypatch.setattr(q, "_succeeded_within", never)
     assert (await q.model_role_learning(4)) == {"ran": "model_role_learning", "ts": 4} and tick.await_count == 1
+
+
+class _SchemaApp:
+    """procrastinate.App stand-in: records whether the schema script ran."""
+
+    def __init__(self, present):
+        from contextlib import asynccontextmanager
+        from types import SimpleNamespace
+        self.ran = []
+        self.queries = []
+
+        async def one(query, **_):
+            self.queries.append(query)
+            return {"present": present}
+
+        async def apply():
+            self.ran.append(True)
+
+        self.connector = SimpleNamespace(execute_query_one_async=one)
+        self.schema_manager = SimpleNamespace(apply_schema_async=apply)
+
+        @asynccontextmanager
+        async def open_async():
+            yield self
+        self.open_async = open_async
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("present,applied", [(True, False), (False, True)])
+async def test_apply_schema_runs_only_on_a_database_without_the_queue_tables(monkeypatch, present, applied):
+    """§17.2272 — the nightly's `make test-db` re-ran the CREATE TYPE script on
+    the kept test DB and failed (DuplicateObject); an existing schema is skipped."""
+    from app import queue as q
+    fake = _SchemaApp(present)
+    monkeypatch.setattr(q, "app", fake)
+    assert await q.apply_schema() is applied
+    assert fake.ran == ([True] if applied else [])
+    assert len(fake.queries) == 1 and "procrastinate_jobs" in fake.queries[0]
