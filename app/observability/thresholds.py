@@ -580,10 +580,15 @@ async def tick() -> None:
         async with async_session() as db:
             unresolved = await refresh_gauges(db)
             summary = await evaluate_thresholds(db, unresolved_count=unresolved)
-            if summary.get("fired"):
+            # §17.2278 — summary["fired"] lists every emit ATTEMPT, including ones the cooldown held back (nothing
+            # stored or sent). Counted raw, the log read "fired" every 5 min while no alert was written.
+            results = [r for _, r in summary.get("fired") or [] if isinstance(r, dict)]
+            stored = [k for k, r in summary.get("fired") or [] if isinstance(r, dict) and r.get("emitted")]
+            held = sum(1 for r in results if r.get("suppressed"))
+            if stored:
                 logger.info(
-                    'event="threshold_eval_fired" count=%d window_m=%d',
-                    len(summary["fired"]), summary["window_minutes"],
+                    'event="threshold_eval_fired" count=%d held=%d kinds=%s window_m=%d',
+                    len(stored), held, ",".join(stored), summary["window_minutes"],
                 )
             else:
                 # INFO (not DEBUG) so the operator has a positive heartbeat
@@ -592,9 +597,9 @@ async def tick() -> None:
                 # to completion. unresolved/cost surfaced so a clean tick
                 # still answers "what did it see?" at a glance.
                 logger.info(
-                    'event="threshold_eval_clean" window_m=%d '
+                    'event="threshold_eval_clean" window_m=%d held=%d '
                     'unresolved=%d cost_usd=%.4f p95_breaches=%d',
-                    summary["window_minutes"],
+                    summary["window_minutes"], held,
                     int(summary.get("unresolved_errors") or 0),
                     float(summary.get("total_cost_usd") or 0.0),
                     len(summary.get("p95_breaches") or []),
