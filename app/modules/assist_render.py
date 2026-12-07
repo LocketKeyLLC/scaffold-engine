@@ -777,9 +777,38 @@ def render_status_panel(recap: str | None) -> str:
 # live session's 44 notes: 5 model-shaped tokens overall, of which the
 # hardware-adjacency test keeps exactly the two real ones (SAX1V1K, ES2251) and
 # drops `apt-secure` and `RestartSec`.
+#
+# §17.2268 — the letter and digit lookaheads are bounded to the TOKEN. They were
+# `[^\s]*`, i.e. "somewhere before the next space", so in a pasted Node.js trace
+# (`node:internal/modules/cjs/loader:1210`) every bare word borrowed the digits
+# at the end of the colon/slash run: "node internal modules loader main nodes"
+# became six hardware IDs and led every KB hint of the live session (120/120
+# asks, §17.2267a); `RestartSec=30` matched the same way. `_model_tokens` adds
+# the shape rules a regex cannot carry cleanly (see there).
 _MODEL_TOKEN_RE = re.compile(
-    r"\b(?=[A-Za-z0-9-]{4,24}\b)(?=[^\s]*[A-Za-z]{2})(?=[^\s]*\d)"
+    r"\b(?=[A-Za-z0-9-]{4,24}\b)(?=[A-Za-z0-9-]*[A-Za-z]{2})(?=[A-Za-z0-9-]*\d)"
     r"[A-Za-z][A-Za-z0-9-]{3,23}\b")
+# A model named after its vendor/family word ("Tesla P40", "HP E2500"): one
+# capital + digits has too few letters for `_MODEL_TOKEN_RE`, so it counts only
+# right after a capitalised alphabetic word.
+_SHORT_MODEL_RE = re.compile(r"\b[A-Z][A-Za-z]+ ([A-Z]\d{2,5})\b")
+# Software / format / interface identifiers have the shape lowercase letters +
+# trailing digits ("ipv6", "sha256", "ext4", "eth0", "vmbr0", "amd64"); a
+# lowercase hex run is a hash or a container id. Neither names a device.
+_CODE_TOKEN_RE = re.compile(r"[a-z]+\d+|[0-9a-f]{7,}")
+
+
+def _model_tokens(text_: str) -> list[str]:
+    """§17.2268 — the model-number tokens in one note, in order (the ONE rule
+    `hardware_identifiers` and `hardware_for_text` share)."""
+    found = [(m.start(), m.group(0)) for m in _MODEL_TOKEN_RE.finditer(text_ or "")]
+    found += [(m.start(1), m.group(1)) for m in _SHORT_MODEL_RE.finditer(text_ or "")]
+    out: list[str] = []
+    for _, tok in sorted(found):
+        if _CODE_TOKEN_RE.fullmatch(tok) or tok in out:
+            continue
+        out.append(tok)
+    return out
 _HARDWARE_NOUN_RE = re.compile(
     r"\b(router|modem|switch|gateway|motherboard|mainboard|server|chassis|gpu|"
     r"graphics\s+card|nic|adapter|controller|enclosure|drive|ssd|hdd|cpu|"
@@ -804,7 +833,7 @@ def hardware_identifiers(operator_notes: list | None) -> list[str]:
         text_ = (n.get("text") if isinstance(n, dict) else str(n)) or ""
         if not _HARDWARE_NOUN_RE.search(text_):
             continue
-        for tok in _MODEL_TOKEN_RE.findall(text_):
+        for tok in _model_tokens(text_):
             if tok not in out:
                 out.append(tok)
     return out[:8]
@@ -830,7 +859,7 @@ def hardware_for_text(text: str, operator_notes: list | None) -> list[str]:
         note = (n.get("text") if isinstance(n, dict) else str(n)) or ""
         if not _HARDWARE_NOUN_RE.search(note):
             continue
-        models = [m for m in _MODEL_TOKEN_RE.findall(note) if m not in out]
+        models = [m for m in _model_tokens(note) if m not in out]
         if not models:
             continue
         # Distinctive words of the note: the hardware nouns it uses plus any

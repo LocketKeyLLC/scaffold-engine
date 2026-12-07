@@ -1294,6 +1294,15 @@ class Settings(BaseSettings):
     assist_research_rerank_once: bool = True
     assist_rerank_max_candidates: int = Field(default=10, ge=1, le=64)
     assist_rerank_union_candidates: int = Field(default=16, ge=1, le=64)
+    # §17.2269/2270 — how the assist ask path queries the local KB
+    # (assist_research_lib.kb_retrieval_queries). Measured on the laptop
+    # session's 120 real asks (§17.2271): see the sprint log for the numbers.
+    #   assist_kb_paste_focus        — a pasted terminal/log turn is searched and
+    #     reranked with the step's OPEN/GOAL + ≤3 failure lines, not the paste.
+    #   assist_kb_rerank_on_question — the hint biases only the search; the
+    #     rerank query is the question (+ ≤150 chars of OPEN/GOAL).
+    assist_kb_paste_focus: bool = True
+    assist_kb_rerank_on_question: bool = True
     assist_guide_model_role: str = "model_general"
     # §17.2190 — write the NEXT step's walkthrough while the operator works on the current one
     # (app/modules/assist_guide_prefetch.py). Measured: preparing a step's walkthrough was 39% of the operator's

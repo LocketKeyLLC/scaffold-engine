@@ -396,10 +396,70 @@ async def _deep_web_sources(query: str, *, top_n: int, skip=None,
     return out
 
 
+def _cut_words(text: Optional[str], limit: int) -> str:
+    t = " ".join((text or "").split())
+    return t if len(t) <= limit else t[:limit].rsplit(" ", 1)[0]
+
+
+def kb_retrieval_queries(
+    query: str, *, extra: Optional[str] = None, goal: Optional[str] = None,
+) -> tuple[str, Optional[str]]:
+    """§17.2269/2270 — what the local KB is SEARCHED with and what its hits are
+    RERANKED against, for one operator turn. Returns ``(search, rerank)``;
+    ``rerank`` is None when it equals ``search`` (the pre-§17.2270 behaviour).
+
+    Measured on the laptop session's 120 real asks (§17.2267a):
+
+    - 74% of them are PASTED terminal output. The whole paste was both the
+      embedding/BM25 query and the CrossEncoder query, and MiniLM scores
+      unrelated rows ~0.99 against a wall of shell output, so the relevance
+      floor and the "close match" label meant nothing. A paste is now searched
+      with a FOCUSED query — the step's OPEN/GOAL (``goal``) plus at most three
+      failure lines printed in it (`symptom_lines`); the typed commands (≤3,
+      ≤100 chars each) stand in only when there is neither. Never the paste.
+    - The hint (``extra``: hardware, recap OPEN/GOAL, brief, substitution
+      keys — up to 420 chars) was appended to the RERANK query too, so a
+      ten-word question was scored as a 70-word one. The hint still biases the
+      embedding/BM25 search; the rerank query is the question (or the focused
+      query) plus at most 150 chars of ``goal``.
+
+    Each half has its own kill switch (``assist_kb_paste_focus``,
+    ``assist_kb_rerank_on_question``); both off reproduces the old query.
+    """
+    from app.modules.assist_evidence import is_pasted_output, split_paste, symptom_lines
+    q = (query or "").strip()
+    extra_ = (extra or "").strip()
+    goal150 = _cut_words(goal, 150)
+    base = q
+    focused = False
+    if settings.assist_kb_paste_focus and q and is_pasted_output(q):
+        parts = ([goal150] if goal150 else []) + symptom_lines(q, limit=3)
+        if not parts:
+            # Neither a goal nor a failure: the typed commands are what the paste is about.
+            # Measured (§17.2271): adding them ALONGSIDE goal + failures kept more
+            # distractors (0.85–0.97) than on-subject rows, so they are the fallback only.
+            from app.modules.assist_guide import _SHELL_PROMPT_PREFIX_RE
+            from app.modules.assist_paste import SENTINEL_ECHO_RE
+            cmds = [_SHELL_PROMPT_PREFIX_RE.sub("", c).strip() for c in split_paste(q)[0]]
+            cmds = [c[1:].strip() if c.startswith("$") else c for c in cmds]
+            cmds = [c for c in cmds if not SENTINEL_ECHO_RE.match(c)]
+            parts = list(dict.fromkeys(c[:100] for c in cmds if c))[:3]
+        if parts:
+            base, focused = "\n".join(parts), True
+    search = f"{base}\n{extra_}" if extra_ else base
+    if not settings.assist_kb_rerank_on_question:
+        return search, None
+    rerank = base
+    if not focused and goal150 and goal150.lower() not in base.lower():
+        rerank = f"{base}\n{goal150}"
+    return search, (None if rerank == search else rerank)
+
+
 async def _confirm_query(
     query: str, *, node_key: str, domain: Optional[str], deep: bool = False,
     kb_query_extra: Optional[str] = None, web_query: Optional[str] = None,
     operator_text: Optional[str] = None, include_kb: bool = True,
+    kb_goal: Optional[str] = None,
 ) -> list[dict]:
     """Confirm one query via Milvus (local KB) + web.
 
@@ -424,12 +484,15 @@ async def _confirm_query(
     from app.modules.execution_agent import _milvus_search, _searxng_search
 
     sources: list[dict] = []
-    kb_query = f"{query}\n{kb_query_extra.strip()}" if (kb_query_extra or "").strip() else query
+    # §17.2269/2270 — a paste is searched by its focus, and the hits are
+    # reranked against the question, not the question + the whole hint.
+    kb_query, kb_rerank = kb_retrieval_queries(query, extra=kb_query_extra, goal=kb_goal)
     web_q = (web_query or "").strip() or query
     _record_search()  # §17.2203
     if include_kb:
         milvus = await _milvus_search(kb_query, node_key=node_key, domain=domain,
-                                      max_candidates=settings.assist_rerank_max_candidates)
+                                      max_candidates=settings.assist_rerank_max_candidates,
+                                      rerank_query=kb_rerank)
         _record_search(kb_text=milvus)  # §17.2203
         if _is_useful_grounding(milvus):
             sources.append({"query": query, "kind": "milvus", "text": milvus.strip()})
@@ -934,6 +997,7 @@ async def research_one(
         question, node_key=node_key, domain=domain, deep=True,
         kb_query_extra=context_hint, web_query=web_q,
         operator_text=question,  # §17.1049 — a page quoting the question is an echo
+        kb_goal=goal_terms,  # §17.2269/2270 — the step's OPEN/GOAL focuses a paste and the rerank
     )
     # §17.1086 — and the PROBLEM-CLASS query: the operator's specifics removed,
     # the vendor kept, so the threads written by everyone who hit this before

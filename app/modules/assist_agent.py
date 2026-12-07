@@ -2735,7 +2735,11 @@ def _recap_goal_terms(step_recap: str | None, limit: int = 220) -> str:
             if not st:
                 continue
         if cur:
-            buckets[cur].append(st.lstrip("-• ").strip())
+            item = st.lstrip("-• ").strip()
+            # §17.2269 — "OPEN: none." is the recap saying there is nothing open,
+            # not a term; it led the KB rerank query of every such step.
+            if item.rstrip(".").strip().lower() not in ("none", "n/a", "nothing"):
+                buckets[cur].append(item)
     # OPEN before GOAL: OPEN is what is BLOCKING right now ("operator cannot
     # find port forwarding"), GOAL is the whole step ("validate the entire
     # build") and would eat the budget describing work that is already done.
