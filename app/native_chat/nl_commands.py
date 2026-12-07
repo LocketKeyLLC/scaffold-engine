@@ -157,6 +157,7 @@ _RESEARCH_EVENT_LABELS = {
     "extraction_complete": "Extracted sources",
     "ingestion_complete": "Ingested findings",
     "gap_analysis": "Assessing coverage",
+    "gap_followup": "Following up uncovered facets",
     "convergence": "Converged",
     "awaiting_reply": "Paused — needs a clarification",
 }

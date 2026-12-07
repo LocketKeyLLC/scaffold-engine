@@ -484,6 +484,10 @@ def _rehydrate_state(row: dict) -> ResearchState:
     tel = snap.get("telemetry")
     if isinstance(tel, dict) and isinstance(tel.get("iterations"), list):
         state.telemetry = {"stop_reason": None, "iterations": list(tel["iterations"])}
+        # §17.2260 — the gap follow-up rounds already taken count against
+        # research_gap_followup_max after a resume too.
+        if isinstance(tel.get("gap_followup"), dict):
+            state.telemetry["gap_followup"] = dict(tel["gap_followup"])
     return state
 
 
