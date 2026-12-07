@@ -88,7 +88,7 @@ opentelemetry-instrumentation-asyncpg==0.66b2
 # (`provider_connections.api_key_enc`). Already present transitively; pinned
 # explicitly because it is now a DIRECT dependency of app/utils/secrets.py and
 # the "pinned everything" invariant applies to direct deps.
-cryptography==50.0.2
+cryptography==51.0.1
 # §17.1057 — hardened XML parsing for forum/RSS ingest (semgrep use-defused-xml)
 defusedxml==0.7.1
 # §17.1064 — credential redaction at the assist capture funnel
