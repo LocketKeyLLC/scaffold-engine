@@ -383,10 +383,15 @@ async def _check_volume_sizes(*, db, summary: dict[str, Any], now: datetime | No
     return out
 
 
+# §17.2277 — a cooldown no dedup key outlives: the alert fires once per distinct key.
+_ONCE_PER_KEY_S = 400 * 86400
+
+
 async def _check_nightly_evals(*, db, summary: dict[str, Any], now: datetime | None = None) -> dict | None:
     """``evals.nightly_failed`` when the newest nightly eval run (``system_flags.last_nightly_evals``, written by
     scripts/nightly_evals.sh) failed a step; ``evals.nightly_stale`` when it is older than
-    ``alert_nightly_evals_max_age_hours``. No record: silent (the timer is not installed)."""
+    ``alert_nightly_evals_max_age_hours``. No record: silent (the timer is not installed). The failed alert fires once
+    per run (its key names the run; §17.2277); the stale alert repeats on the normal cooldown until a run lands."""
     raw = await _read_flag(db, "last_nightly_evals")
     if raw is None:
         return {"last_at": None}
@@ -403,6 +408,9 @@ async def _check_nightly_evals(*, db, summary: dict[str, Any], now: datetime | N
                      if at else f"The last nightly evals failed: {', '.join(failed) or 'unknown step'}. ")
                     + f"Logs: {raw.get('log_dir') or '~/.cache/scaffold-nightly'}.",
             payload=out, dedup_key=f"evals.nightly_failed:{out['last_at']}", db=db,
+            # §17.2277 — ONE alert per failed run: the key names the run, so the cooldown never expires. With the
+            # default 1 h cooldown this re-fired every hour until the next run (4× by 15:00 on 2026-12-07).
+            cooldown_seconds=_ONCE_PER_KEY_S,
         )
         summary["fired"].append(("evals.nightly_failed", result))
     max_h = settings.alert_nightly_evals_max_age_hours

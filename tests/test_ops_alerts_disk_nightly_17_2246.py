@@ -212,6 +212,56 @@ async def test_the_nightly_record_alerts_on_failure_and_staleness(monkeypatch, r
         await _set_flag("last_nightly_evals", None)
 
 
+async def test_a_failed_nightly_run_alerts_once_not_every_hour(monkeypatch):
+    """§17.2277 — the hourly threshold tick re-fired evals.nightly_failed for the SAME run once the 1 h
+    cooldown passed (4 identical alerts by mid-afternoon). Real emit + real system_alerts: the first alert
+    is backdated 2 h, the run is checked again (suppressed), then a NEW failed run alerts once more."""
+    from app.database import async_session
+    monkeypatch.setattr(settings, "alert_nightly_evals_max_age_hours", 0)
+    monkeypatch.setattr(settings, "alert_webhook_url", "")
+    monkeypatch.setattr(settings, "alert_file_path", "")
+    monkeypatch.setattr(settings, "alert_cooldown_seconds", 3600)
+    now = datetime.now(timezone.utc)
+    runs = [_at(now, 30), _at(now, 6)]
+
+    async def check(at):
+        await _set_flag("last_nightly_evals", {"at": at, "ok": False, "failed": ["integration-lane"],
+                                               "log_dir": "/home/x/.cache/scaffold-nightly/1"})
+        async with async_session() as db:
+            await thresholds._check_nightly_evals(db=db, summary={"fired": []}, now=now)
+
+    async def rows():
+        async with async_session() as db:
+            r = await db.execute(text("SELECT dedup_key FROM system_alerts WHERE kind = 'evals.nightly_failed' "
+                                      "ORDER BY dedup_key"))
+            return [x[0] for x in r]
+
+    async def backdate():
+        async with async_session() as db:
+            await db.execute(text("UPDATE system_alerts SET created_at = created_at - interval '2 hours' "
+                                  "WHERE kind = 'evals.nightly_failed'"))
+            await db.commit()
+
+    async with async_session() as db:
+        await db.execute(text("DELETE FROM system_alerts WHERE kind = 'evals.nightly_failed'"))
+        await db.commit()
+    try:
+        await check(runs[0])
+        assert len(await rows()) == 1
+        await backdate()  # the hour passes
+        await check(runs[0])  # the same failed run, next hourly tick
+        await check(runs[0])
+        assert len(await rows()) == 1
+        await check(runs[1])  # a NEW failed run alerts
+        got = await rows()
+        assert len(got) == 2 and len(set(got)) == 2
+    finally:
+        await _set_flag("last_nightly_evals", None)
+        async with async_session() as db:
+            await db.execute(text("DELETE FROM system_alerts WHERE kind = 'evals.nightly_failed'"))
+            await db.commit()
+
+
 async def test_evaluate_thresholds_reports_disk_volumes_and_nightly(monkeypatch):
     from app.database import async_session
     with patch.object(thresholds._alerts, "emit", AsyncMock(return_value={})):
