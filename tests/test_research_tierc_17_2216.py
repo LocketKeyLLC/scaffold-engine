@@ -224,7 +224,10 @@ async def test_the_stop_reason_and_each_iteration_are_recorded_and_persisted():
     async def _persist(sid, st, coverage=None):
         snapshots.append(json.loads(json.dumps(_build_snapshot(st))))
 
-    with patch.object(ra, "_search_queries", AsyncMock(return_value=[
+    # The gap follow-up (§17.2260) is pinned OFF: this is the stop-on-no-gap-queries shape, and an env that turns
+    # the follow-up on (the laptop's .env sets RESEARCH_GAP_FOLLOWUP_BELOW=0.7) would run a second iteration.
+    with patch.object(ra.settings, "research_gap_followup_below", 0.0), \
+         patch.object(ra, "_search_queries", AsyncMock(return_value=[
             {"url": "http://a", "title": "t", "content": "c", "facet": "a"}] * 3)), \
          patch.object(ra, "_extract_entries", side_effect=_extract), \
          patch.object(ra, "_analyze_gaps", AsyncMock(return_value={
