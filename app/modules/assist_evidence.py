@@ -140,6 +140,35 @@ def split_paste(text: str) -> tuple[list[str], list[str]]:
     return commands, output
 
 
+def _is_paste(commands: list[str], output: list[str]) -> bool:
+    """The ONE rule for "this turn is pasted terminal output, not prose": a typed
+    command line, or more printed lines than a person writes in a message."""
+    return bool(commands) or len(output) > 4
+
+
+def is_pasted_output(text: str) -> bool:
+    """§17.2269 — the operator's turn is a terminal/log paste (or a local-runner
+    record, whose `$ cmd` lines are commands). Same rule `derive_need` uses."""
+    return _is_paste(*split_paste(text))
+
+
+def symptom_lines(text: str, limit: int = 3, width: int = 160) -> list[str]:
+    """§17.2269 — up to ``limit`` distinct PRINTED lines of a paste that read as a
+    failure (the fix path's symptom vocabulary), prompt prefixes and volatile
+    tokens (timestamps, PIDs) removed, each cut to ``width`` chars."""
+    from app.modules.assist_guide import _SHELL_PROMPT_PREFIX_RE, _SYMPTOM_LINE_RE, _VOLATILE_TOKEN_RE
+    out: list[str] = []
+    for ln in split_paste(text)[1]:
+        if not re.search(_SYMPTOM_LINE_RE, ln, re.IGNORECASE):
+            continue
+        t = " ".join(_VOLATILE_TOKEN_RE.sub(" ", _SHELL_PROMPT_PREFIX_RE.sub("", ln)).split())[:width]
+        if t and t.lower() not in {o.lower() for o in out}:
+            out.append(t)
+        if len(out) >= limit:
+            break
+    return out
+
+
 def recap_open_lines(step_recap: Optional[str]) -> list[str]:
     """The OPEN bullets of a step recap (§17.738 shape), then GOAL as fallback.
 
@@ -161,7 +190,8 @@ def recap_open_lines(step_recap: Optional[str]) -> list[str]:
                 continue
         if cur:
             item = st.lstrip("-•* ").strip()
-            if item:
+            # §17.2269 — "OPEN: none." means nothing is open (same rule as _recap_goal_terms)
+            if item and item.rstrip(".").strip().lower() not in ("none", "n/a", "nothing"):
                 buckets[cur].append(item)
     return buckets["OPEN"] + buckets["GOAL"]
 
@@ -301,7 +331,7 @@ def derive_need(
             reason="printed line reads as a failure",
         )
 
-    is_prose = not commands and len(output) <= 4
+    is_prose = not _is_paste(commands, output)
     if assume_question or (is_prose and raw and (
             raw.endswith("?") or _QUESTION_LEAD_RE.match(raw))):
         # The step's OPEN item aims the search (§17.1022) ONLY when the

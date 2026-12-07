@@ -891,8 +891,14 @@ async def query_rag(
     query_intent: str = "general",
     max_candidates: int | None = None,
     doc_truncate: int | None = None,
+    rerank_query: str | None = None,
 ) -> "RagResponseDict":
     """Full RAG pipeline: embed → search → fuse → rerank → filter → supersede-sweep.
+
+    §17.2270 — ``rerank_query`` is what the CrossEncoder scores the shortlist
+    against when it differs from the SEARCH query (the assist ask path searches
+    with the question + a project hint but reranks on the question). None →
+    ``query``, so every existing caller is unchanged.
 
     ``query_intent`` selects the embedder instruction template (§17.118).
     See ``EMBED_QUERY_TEMPLATES`` in ``app/utils/embedding.py`` for the
@@ -917,9 +923,12 @@ async def query_rag(
     # latency dashboards). The cached metadata.latency_ms is the ORIGINAL
     # retrieval's latency, not the cache-hit time — cache-hit time is sub-
     # millisecond and not interesting to track.
+    rerank_query = rerank_query if (rerank_query or "").strip() and rerank_query != query else None
+    # §17.2270 — a different rerank query is a different result: it joins the cache key.
+    cache_query = query if rerank_query is None else f"{query}\n\x1frerank:{rerank_query}"
     rag_cache = get_rag_result_cache()
     cached = await rag_cache.get(
-        query, domain, top_k, confidence_threshold,
+        cache_query, domain, top_k, confidence_threshold,
         skip_rerank, include_history, query_intent,
         max_candidates=max_candidates,
         doc_truncate=doc_truncate,
@@ -1000,7 +1009,8 @@ async def query_rag(
         if skip_rerank:
             rerank_meta["skipped_rerank"] = True
     else:
-        ranked_pool, rerank_meta = await _rerank(query, fused, top_k, max_candidates=max_candidates, doc_truncate=doc_truncate)
+        ranked_pool, rerank_meta = await _rerank(rerank_query or query, fused, top_k,
+                                                 max_candidates=max_candidates, doc_truncate=doc_truncate)
         ranked = ranked_pool[:top_k]
 
     warnings.extend(rerank_meta.get("warnings", []))
@@ -1193,7 +1203,7 @@ async def query_rag(
         },
     }
     await rag_cache.put(
-        query, domain, top_k, confidence_threshold,
+        cache_query, domain, top_k, confidence_threshold,
         skip_rerank, include_history, query_intent,
         response,
         max_candidates=max_candidates,
