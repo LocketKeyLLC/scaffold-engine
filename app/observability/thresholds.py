@@ -390,7 +390,8 @@ _ONCE_PER_KEY_S = 400 * 86400
 async def _check_nightly_evals(*, db, summary: dict[str, Any], now: datetime | None = None) -> dict | None:
     """``evals.nightly_failed`` when the newest nightly eval run (``system_flags.last_nightly_evals``, written by
     scripts/nightly_evals.sh) failed a step; ``evals.nightly_stale`` when it is older than
-    ``alert_nightly_evals_max_age_hours``. No record: silent (the timer is not installed)."""
+    ``alert_nightly_evals_max_age_hours``. No record: silent (the timer is not installed). The failed alert fires once
+    per run (its key names the run; §17.2277); the stale alert repeats on the normal cooldown until a run lands."""
     raw = await _read_flag(db, "last_nightly_evals")
     if raw is None:
         return {"last_at": None}
