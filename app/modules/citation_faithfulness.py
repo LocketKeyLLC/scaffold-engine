@@ -53,6 +53,45 @@ def _attach_trailing_markers(answer: str) -> str:
     return _TRAILING_MARKERS_RE.sub(lambda m: f" {m.group(2).strip()}{m.group(1)} ", answer)
 
 
+# §17.2283 — a markdown answer's line structure is a claim boundary too. Split
+# on punctuation alone, a heading had no terminal punctuation, so it glued onto
+# the next sentence ("# Title ## Why it matters The ARC is…"), and every list
+# item carried its "- " bullet. Live 2026-12-08 (research c4432f87): 21 of 40
+# scored claims were glued or marked, and the judge counted a title as an
+# unsupported claim. A heading, a list item, a quote, a table row and a blank
+# line each start a new block; a hard-wrapped prose line stays joined.
+_BLOCK_START_RE = re.compile(r"^\s*(?:#{1,6}\s|[-*+]\s|\d{1,3}[.)]\s|>|\|)")
+_HEADING_RE = re.compile(r"^\s*#{1,6}\s")
+_LEAD_MARK_RE = re.compile(r"^(?:#{1,6}\s+|[-*+]\s+|\d{1,3}[.)]\s+|>\s*|\|\s*)+")
+
+
+def _blocks(answer: str) -> list[str]:
+    """Pure: the answer's markdown blocks, each joined to one line."""
+    blocks: list[str] = []
+    cur: list[str] = []
+    for line in answer.splitlines():
+        if not line.strip() or _BLOCK_START_RE.match(line):
+            if cur:
+                blocks.append(" ".join(cur))
+            cur = [line] if line.strip() else []
+            if _HEADING_RE.match(line):
+                blocks.append(line)
+                cur = []
+        else:
+            cur.append(line)
+    if cur:
+        blocks.append(" ".join(cur))
+    return blocks
+
+
+def _sentences(answer: str) -> list[str]:
+    """Pure: sentences within markdown blocks, leading block markers dropped."""
+    out: list[str] = []
+    for block in _blocks(_attach_trailing_markers(answer)):
+        out.extend(_SENT_SPLIT_RE.split(_LEAD_MARK_RE.sub("", block.strip())))
+    return out
+
+
 _MAX_INSTANCES = 40  # bound the judge prompt (and cost) on citation-dense answers
 _MAX_SOURCE_CHARS = 2_000  # per cited source shown to the judge
 _MAX_CLAIM_CHARS = 500
@@ -132,7 +171,7 @@ def parse_citations(answer: str, n_sources: int) -> list[dict]:
     """
     instances: list[dict] = []
     seen: set[tuple[str, int]] = set()
-    for sentence in _SENT_SPLIT_RE.split(_attach_trailing_markers(answer or "")):
+    for sentence in _sentences(answer or ""):
         ids: list[int] = []
         for m in _CITE_RE.finditer(sentence):
             ids.extend(int(x) for x in re.split(r"\s*,\s*", m.group(1)))
