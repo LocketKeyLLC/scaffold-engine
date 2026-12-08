@@ -112,6 +112,7 @@ def alert_destinations() -> dict[str, Any]:
         "push": push,
         "stored": stored,
         "reaches_someone": bool(push),
+        "webhook_format": settings.alert_webhook_format if push else None,  # §17.2280
         "evaluation_enabled": bool(settings.alert_eval_enabled),
     }
 
@@ -139,14 +140,26 @@ def _write_file_sink(path: str, record: dict[str, Any]) -> None:
 
 # ── Public emit ─────────────────────────────────────────────────────
 
-async def _post_webhook(record: dict[str, Any], alert_id: str | None) -> None:
-    """§17.835 — POST one alert to the configured webhook. Never raises.
+# §17.2280 — ntfy priorities: 5 urgent (bypasses Do Not Disturb on Android), 4 high, 3 default, 2 low.
+_NTFY_PRIORITY = {"critical": "5", "warning": "4", "info": "2"}
+_NTFY_TAGS = {"critical": "rotating_light", "warning": "warning", "info": "information_source"}
 
-    Body = the full record plus a Slack-compatible ``text`` one-liner (and a
-    ``title`` for ntfy-style receivers), so the same generic JSON POST lands
-    usefully on Slack/Discord incoming webhooks, ntfy's JSON publish
-    endpoint, Matrix hookshot, or a bespoke receiver.
-    """
+
+def _webhook_request(record: dict[str, Any], alert_id: str | None) -> dict[str, Any]:
+    """The httpx ``post`` keywords for one alert, by ``alert_webhook_format`` (§17.2280)."""
+    if settings.alert_webhook_format == "ntfy":
+        # ntfy reads the body as the message and the title/priority/tags from headers. Header values must be
+        # latin-1, so a non-latin-1 character in the kind is replaced, not allowed to fail the post.
+        sev = record.get("severity") or "warning"
+        return {
+            "content": str(record.get("message") or "").encode("utf-8"),
+            "headers": {
+                "Title": f"scaffold-engine: {record['kind']}".encode("latin-1", "replace").decode("latin-1"),
+                "Priority": _NTFY_PRIORITY.get(sev, "3"),
+                "Tags": ",".join(t for t in (_NTFY_TAGS.get(sev), str(record["kind"]).split(".")[0]) if t)
+                .encode("latin-1", "replace").decode("latin-1"),
+            },
+        }
     body = {
         "text": f"[{record['severity']}] {record['kind']}: {record['message']}",
         "title": f"scaffold-engine alert: {record['kind']}",
@@ -154,6 +167,17 @@ async def _post_webhook(record: dict[str, Any], alert_id: str | None) -> None:
     }
     if alert_id:
         body["id"] = alert_id
+    return {"json": body}
+
+
+async def _post_webhook(record: dict[str, Any], alert_id: str | None) -> None:
+    """§17.835 — POST one alert to the configured webhook. Never raises.
+
+    The request shape follows ``alert_webhook_format`` (``_webhook_request``): the full JSON record with a
+    Slack-style ``text`` line, or (§17.2280) an ntfy topic publish — plain message body, title/priority/tags as
+    headers.
+    """
+    request = _webhook_request(record, alert_id)
     try:
         try:
             # §17.2152 — the webhook client, not the outbound-guarded generic
@@ -162,7 +186,7 @@ async def _post_webhook(record: dict[str, Any], alert_id: str | None) -> None:
             client = get_webhook_http_client()
             resp = await client.post(
                 settings.alert_webhook_url,
-                json=body,
+                **request,
                 timeout=settings.alert_webhook_timeout_seconds,
             )
         except RuntimeError:
@@ -175,7 +199,7 @@ async def _post_webhook(record: dict[str, Any], alert_id: str | None) -> None:
             async with httpx.AsyncClient() as one_shot:
                 resp = await one_shot.post(
                     settings.alert_webhook_url,
-                    json=body,
+                    **request,
                     timeout=settings.alert_webhook_timeout_seconds,
                 )
         if resp.status_code >= 400:

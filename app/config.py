@@ -2418,14 +2418,15 @@ class Settings(BaseSettings):
     alert_file_path: str = ""              # empty disables file sink
     alert_db_enabled: bool = True
     # §17.835 (plan 8.7) — optional webhook sink: every emitted (non-suppressed)
-    # alert is POSTed as JSON to this URL. Empty = disabled (the default).
-    # The body carries both a Slack-compatible `text` one-liner and the full
-    # record (`kind`/`severity`/`message`/`payload`/…), so it works out of the
-    # box with Slack/Discord incoming webhooks, ntfy's JSON publish endpoint,
-    # Matrix hookshot, or any generic JSON receiver. Operator-configured
-    # endpoint (like the OTel exporter) — deliberately NOT behind the §17.93
-    # SSRF guard, so LAN targets (a local ntfy) work.
+    # alert is POSTed to this URL. Empty = disabled (the default).
+    # Operator-configured endpoint (like the OTel exporter) — deliberately NOT
+    # behind the §17.93 SSRF guard, so LAN targets (a local ntfy) work.
     alert_webhook_url: str = ""
+    # §17.2280 — the body the webhook gets. "json": the full record plus a Slack-style `text` one-liner (Slack
+    # incoming webhooks, Matrix hookshot, a bespoke receiver). "ntfy": the URL is an ntfy TOPIC URL
+    # (http://ntfy/<topic>); the body is the plain message and the title/priority/tags ride as headers, so the phone
+    # shows a readable notification. Posting the "json" body to a topic URL shows the raw JSON as the message.
+    alert_webhook_format: Literal["json", "ntfy"] = "json"
     alert_webhook_timeout_seconds: float = Field(default=5.0, ge=0.5, le=60.0)
     alert_cooldown_seconds: int = Field(default=3600, ge=0, le=86400)
 
