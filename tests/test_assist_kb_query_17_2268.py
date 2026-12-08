@@ -274,3 +274,57 @@ async def test_query_rag_searches_with_query_and_reranks_with_rerank_query():
         assert seen["rerank"] == "question\nlong hint", "no rerank_query → the search query, as before"
         assert cache.get.await_args.args[0] == "question\nlong hint"
         assert key_with != "question\nlong hint", "a different rerank query must not share a cache entry"
+
+
+class _Lines:
+    def __init__(self):
+        import logging
+        self.lines: list[str] = []
+        self.handler = logging.Handler(logging.DEBUG)
+        self.handler.emit = lambda r: self.lines.append(r.getMessage())
+
+    def __enter__(self):
+        import logging
+        self._lvl = lib.logger.level
+        lib.logger.addHandler(self.handler)
+        lib.logger.setLevel(logging.INFO)
+        return self.lines
+
+    def __exit__(self, *exc):
+        lib.logger.removeHandler(self.handler)
+        lib.logger.setLevel(self._lvl)
+
+
+async def _kb_log(ask: str, **kw) -> str:
+    from app.modules import execution_agent as ea
+    with _Lines() as lines, patch.object(ea, "_milvus_search", AsyncMock(return_value="")), \
+            patch.object(ea, "_searxng_search", AsyncMock(return_value="")):
+        await lib._confirm_query(ask, node_key="T37", domain=None, **kw)
+    hits = [ln for ln in lines if ln.startswith("assist_kb_query ")]
+    assert len(hits) == 1, lines
+    return hits[0]
+
+
+@pytest.mark.asyncio
+async def test_a_focused_paste_leaves_a_trace_with_no_text_in_it():
+    """§17.2281 — the paste path was invisible in the logs; it now logs flags and sizes, never the ask."""
+    line = await _kb_log(PASTE_ASK, kb_query_extra=HINT, kb_goal=T37_GOAL)
+    assert "node_key=T37 pasted=True focused=True rerank_differs=True" in line, line
+    assert f"ask_chars={len(PASTE_ASK)} " in line
+    for leak in ("curl", "pct exec", "localhost", "tlsv1"):
+        assert leak not in line, (leak, line)
+
+
+@pytest.mark.asyncio
+async def test_prose_logs_unfocused_and_the_switch_off_logs_a_paste_it_did_not_focus(monkeypatch):
+    assert "pasted=False focused=False" in await _kb_log(PROSE_ASK, kb_query_extra=HINT, kb_goal=None)
+    monkeypatch.setattr(settings, "assist_kb_paste_focus", False)
+    assert "pasted=True focused=False" in await _kb_log(PASTE_ASK, kb_query_extra=HINT, kb_goal=T37_GOAL)
+
+
+@pytest.mark.asyncio
+async def test_the_guide_prepass_that_skips_the_kb_logs_nothing():
+    from app.modules import execution_agent as ea
+    with _Lines() as lines, patch.object(ea, "_searxng_search", AsyncMock(return_value="")):
+        await lib._confirm_query(PASTE_ASK, node_key="T37", domain=None, include_kb=False)
+    assert not [ln for ln in lines if ln.startswith("assist_kb_query ")]
