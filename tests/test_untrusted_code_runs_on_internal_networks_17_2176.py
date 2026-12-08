@@ -20,7 +20,8 @@ UNTRUSTED = {"scaffold-coderunner", "scaffold-rehearsal", "scaffold-enginetest",
 #: loopback ports for operator probing, which an internal-only network drops; moving them is the operator's call.
 EDA_ON_AI_NETWORK = {"scaffold-ngspice", "scaffold-verilator", "scaffold-symbiyosys"}
 TRUSTED = {"open-webui", "pipelines", "reranker", "queue", "searxng", "scaffold-postgres", "scaffold-orchestrator",
-           "milvus-standalone", "scaffold-redis", "scaffold-phoenix"}
+           "milvus-standalone", "scaffold-redis", "scaffold-phoenix",
+           "scaffold-ntfy"}  # §17.2280 — the alert push receiver: runs no job code; its LAN port is for the phone
 
 
 def _nets(svc: dict) -> list[str]:
