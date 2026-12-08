@@ -84,9 +84,17 @@ class TestAdvanceEndpoint:
         assert resp.status_code == 422
         assert "pattern" in resp.text
 
-    def _wire(self, monkeypatch, *, research, dag, execute_gen=None):
+    def _wire(self, monkeypatch, *, research, dag, execute_gen=None, persisted=0):
+        class _Count:
+            def scalar(self_): return persisted
+
+        class _DB:
+            async def execute(self_, stmt, params=None):
+                assert "FROM dag_nodes" in str(stmt), str(stmt)
+                return _Count()
+
         class _CM:
-            async def __aenter__(self_): return object()
+            async def __aenter__(self_): return _DB()
             async def __aexit__(self_, *a): return False
         async def _models_ok(overrides=None): return None
         async def _overrides(job_id, mo): return mo or {}
@@ -105,19 +113,22 @@ class TestAdvanceEndpoint:
     _UUID = "00000000-0000-0000-0000-000000000000"
 
     def test_plan_only_emits_phases_and_complete(self, client, monkeypatch):
-        self._wire(monkeypatch, research={"ok": True}, dag={"node_count": 3})
+        # §17.2282 — generate_dag's REAL success shape: ``task_count`` (planner tasks), no ``node_count``. The old
+        # mock returned ``{"node_count": 3}``, a shape production never returns, and hid a null count.
+        self._wire(monkeypatch, research={"ok": True},
+                   dag={"job_id": self._UUID, "status": "executing", "task_count": 12}, persisted=20)
         resp = client.post(f"/jobs/{self._UUID}/advance", json={"execute": False})
         assert resp.status_code == 200
         assert '"phase": "research"' in resp.text
         assert '"phase": "planning"' in resp.text
-        assert "advance_complete" in resp.text and '"node_count": 3' in resp.text
+        assert "advance_complete" in resp.text and '"node_count": 20' in resp.text
         assert "pipeline_complete" not in resp.text  # no execution
 
     def test_execute_streams_the_run(self, client, monkeypatch):
         async def _exec(job_id, model_overrides=None):
             yield "event: pipeline_complete\ndata: {}\n\n"
-        self._wire(monkeypatch, research={"ok": True}, dag={"node_count": 1},
-                   execute_gen=_exec)
+        self._wire(monkeypatch, research={"ok": True}, dag={"status": "executing", "task_count": 1},
+                   execute_gen=_exec, persisted=1)
         resp = client.post(f"/jobs/{self._UUID}/advance", json={"execute": True})
         assert resp.status_code == 200
         assert "pipeline_complete" in resp.text

@@ -487,6 +487,12 @@ async def advance_job_endpoint(
         yield _sse_event("advance_phase", {"job_id": job_id, "phase": "planning"})
         async with async_session() as db:
             dag = await _generate_dag(job_id, db, model_overrides=overrides)
+            if not (isinstance(dag, dict) and "error" in dag):
+                # §17.2282 — the steps the plan PERSISTED. A fresh plan's result carries ``task_count`` (the
+                # planner's tasks, before the ASK steps are added), never ``node_count``, so this read null live
+                # (2026-12-08: 20 steps planned, ``node_count: null``).
+                node_count = (await db.execute(
+                    text("SELECT count(*) FROM dag_nodes WHERE job_id = :j"), {"j": job_id})).scalar()
         if isinstance(dag, dict) and "error" in dag:
             yield _sse_event("error", {
                 "job_id": job_id, "phase": "planning",
@@ -503,7 +509,7 @@ async def advance_job_endpoint(
         else:
             yield _sse_event("advance_complete", {
                 "job_id": job_id, "status": "planned",
-                "node_count": dag.get("node_count") if isinstance(dag, dict) else None,
+                "node_count": node_count,
             })
 
     return StreamingResponse(
