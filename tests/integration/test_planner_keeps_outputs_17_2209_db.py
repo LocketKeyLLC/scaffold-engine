@@ -40,6 +40,9 @@ _DAG = {
 async def _plan(db, insert_job, monkeypatch, *, done_when: bool, temperature: float = 0.3):
     monkeypatch.setattr(settings, "dag_outputs_done_when_enabled", done_when)
     monkeypatch.setattr(settings, "dag_generation_temperature", temperature)
+    # §17.2279 — the coverage critic (on in the live .env the integration lane reads) makes a second model call;
+    # this test's canned reply is the planner JSON, so the critic note would land in the job_events reason.
+    monkeypatch.setattr(settings, "plan_coverage_critic_enabled", False)
     job_id = await insert_job(status="planning", refined_brief={"title": "T", "description": "d", "goals": ["g"]})
     gen = AsyncMock(return_value=_FakeResp(json.dumps(_DAG)))
     with patch("app.modules.dag_generator.model_router.generate", new=gen):
