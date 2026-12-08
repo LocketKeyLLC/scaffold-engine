@@ -404,6 +404,14 @@ def _cut_words(text: Optional[str], limit: int) -> str:
 def kb_retrieval_queries(
     query: str, *, extra: Optional[str] = None, goal: Optional[str] = None,
 ) -> tuple[str, Optional[str]]:
+    """``(search, rerank)`` — see ``kb_retrieval_plan``."""
+    search, rerank, _pasted, _focused = kb_retrieval_plan(query, extra=extra, goal=goal)
+    return search, rerank
+
+
+def kb_retrieval_plan(
+    query: str, *, extra: Optional[str] = None, goal: Optional[str] = None,
+) -> tuple[str, Optional[str], bool, bool]:
     """§17.2269/2270 — what the local KB is SEARCHED with and what its hits are
     RERANKED against, for one operator turn. Returns ``(search, rerank)``;
     ``rerank`` is None when it equals ``search`` (the pre-§17.2270 behaviour).
@@ -425,6 +433,9 @@ def kb_retrieval_queries(
 
     Each half has its own kill switch (``assist_kb_paste_focus``,
     ``assist_kb_rerank_on_question``); both off reproduces the old query.
+
+    §17.2281 — also returns ``(…, pasted, focused)`` so the caller can log what
+    happened: before, a turn that took the paste path left no trace at all.
     """
     from app.modules.assist_evidence import is_pasted_output, split_paste, symptom_lines
     q = (query or "").strip()
@@ -432,7 +443,8 @@ def kb_retrieval_queries(
     goal150 = _cut_words(goal, 150)
     base = q
     focused = False
-    if settings.assist_kb_paste_focus and q and is_pasted_output(q):
+    pasted = bool(q) and is_pasted_output(q)
+    if settings.assist_kb_paste_focus and pasted:
         parts = ([goal150] if goal150 else []) + symptom_lines(q, limit=3)
         if not parts:
             # Neither a goal nor a failure: the typed commands are what the paste is about.
@@ -448,11 +460,11 @@ def kb_retrieval_queries(
             base, focused = "\n".join(parts), True
     search = f"{base}\n{extra_}" if extra_ else base
     if not settings.assist_kb_rerank_on_question:
-        return search, None
+        return search, None, pasted, focused
     rerank = base
     if not focused and goal150 and goal150.lower() not in base.lower():
         rerank = f"{base}\n{goal150}"
-    return search, (None if rerank == search else rerank)
+    return search, (None if rerank == search else rerank), pasted, focused
 
 
 async def _confirm_query(
@@ -486,10 +498,16 @@ async def _confirm_query(
     sources: list[dict] = []
     # §17.2269/2270 — a paste is searched by its focus, and the hits are
     # reranked against the question, not the question + the whole hint.
-    kb_query, kb_rerank = kb_retrieval_queries(query, extra=kb_query_extra, goal=kb_goal)
+    kb_query, kb_rerank, pasted, focused = kb_retrieval_plan(query, extra=kb_query_extra, goal=kb_goal)
     web_q = (web_query or "").strip() or query
     _record_search()  # §17.2203
     if include_kb:
+        # §17.2281 — flags and sizes only, never the text: a paste can carry a secret.
+        logger.info(
+            "assist_kb_query node_key=%s pasted=%s focused=%s rerank_differs=%s ask_chars=%d search_chars=%d "
+            "rerank_chars=%d", node_key, pasted, focused, kb_rerank is not None, len(query or ""), len(kb_query),
+            len(kb_rerank or kb_query),
+        )
         milvus = await _milvus_search(kb_query, node_key=node_key, domain=domain,
                                       max_candidates=settings.assist_rerank_max_candidates,
                                       rerank_query=kb_rerank)
