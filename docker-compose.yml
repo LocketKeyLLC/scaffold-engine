@@ -1091,6 +1091,42 @@ services:
       retries: 3
       start_period: 30s
 
+  # §17.2280 — the alert push receiver: a self-hosted ntfy. Opt-in (COMPOSE_PROFILES=…,alerts), so a host that
+  # doesn't want it never starts it. The engine posts with ALERT_WEBHOOK_URL=http://scaffold-ntfy/<topic> and
+  # ALERT_WEBHOOK_FORMAT=ntfy; a phone subscribes to NTFY_BASE_URL/<topic> in the ntfy app. The port is published on
+  # the LAN (the phone must reach it), unlike the 127.0.0.1-only services above: the topic name is the only
+  # access control, so make it long and random. Messages are cached 72 h, so a phone away from home gets the
+  # backlog when it reconnects.
+  scaffold-ntfy:
+    image: binwiederhier/ntfy:v2.38.1@sha256:038da2be5e668fee6d36a62884eea48975e1b71c29a56964e5298c1b9165a573
+    container_name: scaffold-ntfy
+    profiles: ["alerts"]
+    command: ["serve"]
+    logging: *default-logging
+    mem_limit: 128m
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      - NTFY_BASE_URL=${NTFY_BASE_URL:-http://localhost:8095}
+      - NTFY_LISTEN_HTTP=:80
+      - NTFY_CACHE_FILE=/var/cache/ntfy/cache.db
+      - NTFY_CACHE_DURATION=72h
+      - NTFY_ENABLE_SIGNUP=false
+      - NTFY_ENABLE_LOGIN=false
+    volumes:
+      - ntfy-cache:/var/cache/ntfy
+    ports:
+      - "${NTFY_BIND:-0.0.0.0}:${NTFY_PORT:-8095}:80"
+    restart: always
+    networks:
+      - ai-network
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O- http://127.0.0.1:80/v1/health | grep -q '\"healthy\":true'"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
 networks:
   ai-network:
     external: true
@@ -1120,6 +1156,7 @@ volumes:
   redis-data:
   searxng-cache:
   phoenix-data:
+  ntfy-cache:
   milvus-data-v2:
     external: true
     name: milvus-data-v2
