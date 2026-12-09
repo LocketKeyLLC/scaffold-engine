@@ -567,6 +567,24 @@ async def run_turn(
     yield _ev(ASSIST_TURN_DONE, {"handled": handled["v"]})
 
 
+async def _claim_first_step(session_id: str, db) -> str | None:
+    """§17.2284 — claim the session's next step when it has none yet, so a
+    first message is decided against a step. A session that already points
+    at a step is left alone (None). Fail-soft: None keeps the old routing."""
+    if await _current_node_key(db, session_id):
+        return None
+    from app.modules import assist_agent
+    try:
+        step = await assist_agent.get_next_step(session_id=session_id, db=db)
+    except Exception as exc:
+        logger.warning("turn_loop_first_claim_failed sid=%s err=%r", session_id, exc)
+        return None
+    nk = (step or {}).get("node_key") if isinstance(step, dict) else None
+    if nk:
+        logger.info("turn_loop_first_message_claimed sid=%s nk=%s", session_id, nk)
+    return nk
+
+
 async def _current_node_key(db, session_id: str) -> str | None:
     """§17.1166 — the session's pointer, so a turn the engine itself appends
     is filed against the step it belongs to. Fail-soft: None keeps the old
@@ -1047,6 +1065,16 @@ async def _run_turn_inner(
             yield e
         handled["v"] = "status"
         return
+
+    # 3a. §17.2284 — a session's FIRST message arrives before any step is
+    # claimed (the session row starts with no pointer), and the decision
+    # needs a step: with none it returned its `no_current_step` fallback
+    # before any routing rule ran, so a pasted error fell through to the
+    # tracker and the plain walkthrough, and nothing read the paste (live
+    # 2026-12-08, session fde3ad18). Claim the step the walkthrough would
+    # claim anyway, first, so the paste is decided against it.
+    if not node_key:
+        node_key = await _claim_first_step(session_id, db) or node_key
 
     # 3. The unified decision (§17.771 + §17.855 overrides run inside).
     yield _ev(ASSIST_TURN_STATUS, {"text": "Deciding how to act on that…"})
