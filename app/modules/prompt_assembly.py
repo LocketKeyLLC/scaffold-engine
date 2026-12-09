@@ -742,7 +742,14 @@ def build_base_prompt(node: dict, brief: dict, environment: dict | None = None, 
     # printed on the router's label." Not disobedience — the constraint had no
     # path to the prompt. Same shape as §17.1237's missing description.
     prof = str((environment or {}).get("profile") or "").strip()
-    if prof:
+    # §17.2285 — a ledger INHERITED from the owner's other work (§17.1607: a job with none of its own reads the
+    # owner's newest) describes THAT work's machines and shell, not this job's. Rendered as this job's standing
+    # constraints, it made a laptop-only Docker job's fix say the operator's last command "ran in the engine shell on
+    # your Proxmox host (root@pve)" when the paste showed a bare `$` (live 2026-12-09, job 1e6e72e4). The values
+    # still reach the prompt (§17.1607's reason: the operator's machines and logins are theirs), under a heading
+    # that says where they come from and what they cannot be used for.
+    inherited = bool((environment or {}).get("inherited_from"))
+    if prof and not inherited:
         tail += ("\n\nTHE OPERATOR'S ENVIRONMENT — standing constraints, not suggestions. A step "
                  "that contradicts any of this is wrong however well it is written:\n" + prof)
     desc = str(node.get("description") or "").strip()
@@ -765,7 +772,14 @@ def build_base_prompt(node: dict, brief: dict, environment: dict | None = None, 
                                                      if not str(f).startswith("Operator decision (")])][:10]
     except Exception:                      # a prompt must never fail to assemble
         measured = []
-    if measured:
+    if inherited and (prof or measured):
+        tail += ("\n\nFROM THE OPERATOR'S OTHER WORK — this job has no environment of its own yet, so this is "
+                 "what the engine recorded in the operator's newest other session. It describes THOSE machines "
+                 "and that shell, not necessarily this job's: use a value only where this step really runs on "
+                 "one of those machines, and never take it as where this step's commands run or where the "
+                 "operator's last command ran (read that from their paste and this job's own text):\n"
+                 + "\n".join(f"- {x}" for x in ([prof] if prof else []) + measured))
+    elif measured:
         tail += ("\n\nWHAT THE ENGINE HAS MEASURED about the machines this step touches — use these addresses, "
                  "names and test methods rather than guessing:\n" + "\n".join(f"- {f}" for f in measured))
     if decisions:

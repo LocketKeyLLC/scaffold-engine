@@ -204,14 +204,16 @@ def suggest_for(name: str, env: dict, text: str = "") -> list[dict]:
                 _add(out, str(label), src, "map")
     profile = str(env.get("profile") or "")
     m = re.search(r"\b([a-z_][a-z0-9_-]*)@([a-z0-9][a-z0-9.-]*)", profile, re.I)
+    # §17.2285 — an inherited profile (§17.1607) is the shell of the operator's OTHER work, not this job's.
+    shell = "the shell of your other work" if env.get("inherited_from") else "the shell you work in"
     if m:
         # §17.1275 — when the step names whose account it is, the shell's user
         # is not an alternative: `root` on the Proxmox host is the wrong answer
         # for an account on the VM, and offering it beside the right one is noise.
         if kind == "user" and not step_users and not about_guest:     # §17.1288 — nor for a guest's account
-            _add(out, m.group(1), "the shell you work in", "map")
+            _add(out, m.group(1), shell, "map")
         elif kind == "hostname":
-            _add(out, m.group(2), "the shell you work in", "map")
+            _add(out, m.group(2), shell, "map")
     facts = env.get("facts") or []
     for f in facts if isinstance(facts, list) else []:
         text = f if isinstance(f, str) else str((f or {}).get("text") or f)
