@@ -259,10 +259,25 @@ jobs:
         # CVE-2025-3000 is torch 2.6.0 only, and the torch every lane resolves (2.14.x) has no advisory; with no
         # suppression all three files report "No known vulnerabilities found". The ignores and their expiry are
         # gone: an advisory against a pinned dep fails this step until it is fixed or a new, dated ignore is added.
+        # §17.2287 (2026-12-11) — orjson 3.13.0, pulled in only by pymilvus (the engine never imports it), has four
+        # advisories with NO fixed release yet (latest on PyPI is 3.13.0): PYSEC-2026-4403 (loads key collision),
+        # -4404 and -4406 (dumps heap overflows), -4405 (loads use-after-free). Accepted by the operator with an
+        # expiry. The ignore stops applying on ORJSON_IGNORE_UNTIL, so the step fails again until someone re-checks
+        # OSV; when Dependabot bumps orjson to a fixed version, delete the ignore with it.
+        env:
+          ORJSON_IGNORE_UNTIL: "2026-12-25"
         run: |
+          ign=()
+          if [[ "$(date -u +%F)" < "$ORJSON_IGNORE_UNTIL" ]]; then
+            ign=(--ignore-vuln PYSEC-2026-4403 --ignore-vuln PYSEC-2026-4404
+                 --ignore-vuln PYSEC-2026-4405 --ignore-vuln PYSEC-2026-4406)
+            echo "orjson advisories ignored until $ORJSON_IGNORE_UNTIL (§17.2287)"
+          else
+            echo "::warning::the orjson ignore expired on $ORJSON_IGNORE_UNTIL: re-check OSV (§17.2287)"
+          fi
           for f in requirements.txt requirements-ci.txt requirements-dev.txt; do
             printf '\n== pip-audit -r %s ==\n' "$f"
-            pip-audit --strict -r "$f"
+            pip-audit --strict "${ign[@]}" -r "$f"
           done
 
   # ──────────────────────────────────────────────────────────
