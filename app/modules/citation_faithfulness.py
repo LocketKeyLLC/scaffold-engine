@@ -149,6 +149,42 @@ _JUDGE_TOOL = Tool(
 )
 
 
+# §17.2288 — a claim made of nothing but unit conversions ("8 GiB = 8589934592, 16 GiB = 17179869184") is
+# arithmetic, not something a source states, and the judge (asked "does this SOURCE state the claim?") marked it
+# unsupported: live 2026-12-08, research c4432f87, the same exact table cited to two sources cost the summary two
+# citations. Such a claim is checked here instead: every conversion exact → supported, any one wrong →
+# unsupported, both marked ``computed``. A claim that says anything besides its conversions still goes to the judge.
+_UNIT_BYTES = {
+    "kib": 2**10, "mib": 2**20, "gib": 2**30, "tib": 2**40,
+    "kb": (10**3, 2**10), "mb": (10**6, 2**20), "gb": (10**9, 2**30), "tb": (10**12, 2**40),
+}
+_UNIT = r"(KiB|MiB|GiB|TiB|KB|MB|GB|TB)"
+_CONVERSION_RE = re.compile(
+    r"(?i)\b(\d+(?:\.\d+)?)\s*" + _UNIT + r"\b\s*(?:=|is|equals|→|->)\s*(\d[\d,_]*)\s*(?:bytes?\b|B\b)?"
+    r"|\b(\d[\d,_]{3,})\s*(?:bytes?\b|B\b)?\s*(?:=|is|equals|→|->)\s*(\d+(?:\.\d+)?)\s*" + _UNIT + r"\b")
+_CONVERSION_FILLER = frozenset(
+    "a an and are as at byte bytes common conversion conversions e eg example examples for handy in is note of or "
+    "quick reference size sizes table the to useful value values".split())
+
+
+def _conversion_exact(size: str, unit: str, count: str) -> bool:
+    n = int(count.replace(",", "").replace("_", ""))
+    base = _UNIT_BYTES[unit.lower()]
+    return any(float(size) * b == n for b in (base if isinstance(base, tuple) else (base,)))
+
+
+def conversion_verdict(claim: str) -> bool | None:
+    """Pure: True/False when ``claim`` is only unit conversions (all exact / any wrong); None otherwise."""
+    found = list(_CONVERSION_RE.finditer(claim or ""))
+    if not found:
+        return None
+    rest = _CONVERSION_RE.sub(" ", claim)
+    if any(w not in _CONVERSION_FILLER for w in re.findall(r"[a-z]+", rest.lower())) or re.search(r"\d", rest):
+        return None
+    return all(_conversion_exact(m.group(1), m.group(2), m.group(3)) if m.group(1)
+               else _conversion_exact(m.group(5), m.group(6), m.group(4)) for m in found)
+
+
 def _source_text(source) -> str:
     """Normalize a source (str or ``{"text"/"content": ...}`` dict) to text."""
     if isinstance(source, str):
@@ -285,19 +321,26 @@ async def score_citation_faithfulness(
         return None
 
     # Judge only the in-range instances; dangling ones are unsupported a priori.
-    verdicts: dict[int, bool] = {}
-    if in_range:
-        first = await _judge_batch(in_range)
+    # §17.2288 — a pure unit-conversion claim is ruled on by its arithmetic, never sent to the judge.
+    computed: dict[int, bool] = {}
+    for pos, inst in enumerate(in_range, start=1):
+        cv = conversion_verdict(inst["claim"])
+        if cv is not None:
+            computed[pos] = cv
+    judge_pos = [p for p in range(1, len(in_range) + 1) if p not in computed]
+    verdicts: dict[int, bool] = dict(computed)
+    if judge_pos:
+        first = await _judge_batch([in_range[p - 1] for p in judge_pos])
         if first is None:
             return None
-        verdicts.update({i: v for i, v in first.items() if 1 <= i <= len(in_range)})
+        verdicts.update({judge_pos[i - 1]: v for i, v in first.items() if 1 <= i <= len(judge_pos)})
         # §17.833 (plan 8.3 / audit M8) — partial-verdict retry. The judge
         # sometimes answers a subset (long batch, token budget); pre-§17.833
         # the retry fired only on a FULLY empty result and every omitted
         # instance silently counted as unsupported. Re-judge just the omitted
         # instances once, mapping their 1-based positions back to the
         # original batch positions.
-        missing_pos = [i for i in range(1, len(in_range) + 1) if i not in verdicts]
+        missing_pos = [p for p in judge_pos if p not in verdicts]
         if missing_pos:
             logger.info(
                 "citation_faithfulness_partial: judged=%d/%d — re-judging %d omitted",
@@ -324,7 +367,8 @@ async def score_citation_faithfulness(
         if verdicts[i]:
             supported += 1
         else:
-            unsupported.append({"claim": inst["claim"][:200], "source_id": inst["source_id"]})
+            unsupported.append({"claim": inst["claim"][:200], "source_id": inst["source_id"],
+                                **({"computed": True} if i in computed else {})})
     for inst in dangling:
         unsupported.append({"claim": inst["claim"][:200], "source_id": inst["source_id"],
                             "dangling": True})
@@ -342,5 +386,6 @@ async def score_citation_faithfulness(
         "cited": len(in_range),
         "dangling": len(dangling),
         "unverified": unverified,
+        "computed": len(computed),   # §17.2288 — ruled on by arithmetic, not by the judge
         "unsupported_citations": unsupported[:10],
     }
