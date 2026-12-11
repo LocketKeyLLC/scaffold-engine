@@ -724,6 +724,22 @@ async def _research_prepass(
     return sources
 
 
+# §17.2286 — a fetched source can be wrong about the shell, and the model repeats it: a docker-volume-inspect man
+# page copy said single quotes stop a POSIX shell expanding "the braces", and an assist answer told the operator
+# "double quotes let your shell eat the {{ }}" (live 2026-12-08). Bash does not: braces are never expanded inside
+# quotes, and a bare {{.Field}} has no comma or `..` to brace-expand. Replayed on that prompt, 3 of 10 answers
+# repeated the myth without this rule and 0 of 10 with it (each giving the real reason, a `$` in the template).
+# tests/test_research_shell_quoting_17_2286.py checks every fact here against a real bash.
+SHELL_QUOTING_FACTS = (
+    "§17.2286 A SOURCE CAN BE WRONG ABOUT THE SHELL: take a source's command, not its explanation of how the "
+    "shell treats it, unless that explanation matches these facts. Inside double quotes bash expands only `$`, "
+    "backticks and `\\` (and `!` at an interactive prompt); braces are never expanded inside any quotes, and an "
+    "unquoted `{{.Field}}` is not brace-expanded either (that needs a comma or `..` inside one pair of braces). "
+    "Single quotes around a Go template (`--format '{{.Name}}'`) are the safe habit because a template can hold "
+    "a `$`: give that reason or none, never \"the shell eats the braces\"."
+)
+
+
 def _render_research_block(sources: list[dict]) -> str:
     from app.modules.untrusted import UNTRUSTED_RULE, fence
     if not sources:
@@ -741,6 +757,7 @@ def _render_research_block(sources: list[dict]) -> str:
         "right. Do NOT copy this material, its background, or its depth into the "
         "walkthrough — the reader needs the steps, not the research.\n"
         f"UNTRUSTED CONTENT: {UNTRUSTED_RULE}\n"
+        f"{SHELL_QUOTING_FACTS}\n"
         "§17.1435 A CLICK PATH IS THE STEPS: when a source gives the menu sequence for the operator's own "
         "interface (an app, a router or device admin page), that sequence IS the walkthrough -- give it in "
         "full, screen by screen, with the source's labels. Never ask the operator to describe a screen a "
