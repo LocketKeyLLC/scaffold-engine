@@ -334,24 +334,54 @@ async def same_place_steps(db: AsyncSession, job_id: str, node: dict) -> list[di
     return out[:3]
 
 
+# §17.2289 — the words a step and a fact share only count when they say WHAT they are about. Two shared 5-letter
+# stems used to be enough, and stems like "check", "cannot", "print", "answer", "install" occur in most plans: live
+# 2026-12-09, a laptop-only Docker job got 23 home-lab facts across 9 of its 17 steps ("container 105 cannot resolve
+# names" for "how exact should the size numbers be", on cannot+print). These are the stems found in at least half of
+# all jobs (1360 steps, 32 jobs, measured 2026-12-11); they never count. Hyphenated words split ("control-panel" →
+# control, panel), so a hyphenated name still matches the step that spells it as two words.
+_GENERIC_STEMS = frozenset((
+    "actua again alrea answe appro asked befor being block canno chang check choic choos chose concr confi "
+    "conta conte contr corre could decid decis defau delet deliv docum engin every exact exist expec expla "
+    "fetch first inclu insid insta inter measu names netwo never nothi offer opera optio other place plain "
+    "prese print publi reach recor repor reque requi resul retur runni servi shoul shows singl speci split "
+    "start state statu still sugge summa suppl syste terms their throu trade verif which words write "
+).split())
+_SKIP_STEMS = frozenset({"their", "which", "there", "shoul", "would", "opera", "engin", "learn"})
+
+
+def _machines(text_: str) -> set[str]:
+    """§17.2289 — the machines a text names: VM/CT ids and IPv4 addresses (the §17.939 subject keys)."""
+    from app.modules.assist_environment import _SUBJ_CT_RE, _SUBJ_IP_RE, _SUBJ_VM_RE
+    t = str(text_ or "")
+    return ({f"vm:{m}" for m in _SUBJ_VM_RE.findall(t)} | {f"ct:{m}" for m in _SUBJ_CT_RE.findall(t)}
+            | {f"ip:{m}" for m in _SUBJ_IP_RE.findall(t)})
+
+
 def relevant_facts(node: dict, facts: Optional[list]) -> list[str]:
-    """The session facts that share this step's place or two of its distinctive words."""
+    """The session facts that share this step's place or machine, or two of its distinctive words.
+
+    §17.2289 — a shared VM/CT id or address ranks with a shared place; generic stems never count. Measured on the
+    home-lab job 55f68b7f (194 steps, 40 facts): delivered facts 6.1 → 4.7 per step, judged useful 47% → 72% (samples
+    of 60); on the laptop Docker job 1e6e72e4 (17 steps) against those facts, 23 → 1."""
     part = (operators_part(node) or _text(node)).lower()
     here = surfaces(node)
-    _skip = {"their", "which", "there", "shoul", "would", "opera", "engin", "learn"}
 
     def stems(t: str) -> set[str]:
-        return {w[:5] for w in re.findall(r"[a-z][a-z0-9-]{4,}", t)} - _skip
-    mine = stems(part + " " + str((node or {}).get("title") or "").lower())
+        return {w[:5] for w in re.findall(r"[a-z][a-z0-9]{4,}", t)} - _SKIP_STEMS - _GENERIC_STEMS
+    step_text = part + " " + str((node or {}).get("title") or "").lower()
+    mine = stems(step_text)
+    machines = _machines((operators_part(node) or _text(node)) + " " + str((node or {}).get("title") or ""))
     scored = []
     for i, f in enumerate(facts or []):
         t = str(f if isinstance(f, str) else (f or {}).get("text") or "")
         low = t.lower()
         shared = len(mine & stems(low))
-        if any(s in low for s in here) or shared >= 2:
+        placed = any(s in low for s in here) or bool(machines & _machines(t))
+        if placed or shared >= 2:
             # §17.1478 — the most to do with this step first; ties keep the ledger's newest-last order reversed,
             # so a long step's newest measurements are not the ones cut by the cap
-            scored.append((-(shared + (5 if any(s in low for s in here) else 0)), -i, t[:300]))
+            scored.append((-(shared + (5 if placed else 0)), -i, t[:300]))
     return [t for _a, _b, t in sorted(scored)][:8]
 
 
