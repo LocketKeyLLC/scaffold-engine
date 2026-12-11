@@ -20,6 +20,7 @@ import json
 import logging
 import re
 import shlex
+from collections import Counter
 from datetime import datetime, timezone
 from typing import Optional
 
@@ -358,8 +359,35 @@ def _machines(text_: str) -> set[str]:
             | {f"ip:{m}" for m in _SUBJ_IP_RE.findall(t)})
 
 
+# §17.2290 — one shared word is enough when it NAMES the step's subject: it is in the step's title, it is written as a
+# name (a capital after another word, as in "Install Caddy"; a digit, as in vmbr0; a guest's hostname, as in
+# "LXC 103 (radarr)"), and it is in at most a tenth of the ledger's facts ("Proxmox" is in 11 of 40, so it says
+# nothing). Measured 2026-12-11 on the home-lab ledger (40 facts): the home-lab job gains 46 pairs, 32 judged useful;
+# the other 31 jobs gain 93, 58 of 60 sampled useful; the laptop Docker job gains none. Without the title rule the
+# home-lab job gained 173 pairs, 32% useful ("palworld-server" made "server" a name).
+_HOSTNAME_RE = re.compile(r"\b(?:VM|CT|LXC|container)\s+\d{2,5}\s+\(([A-Za-z0-9][A-Za-z0-9-]{3,})\)", re.I)
+_WORD_RE = re.compile(r"[A-Za-z][A-Za-z0-9]{4,}")
+
+
+def _word_set(text_: str) -> set[str]:
+    return set(re.findall(r"[a-z][a-z0-9]{4,}", str(text_ or "").lower()))
+
+
+def _names(text_: str) -> set[str]:
+    """§17.2290 — the words a text writes as a name, lower-cased; never a generic or skipped stem."""
+    t = str(text_ or "")
+    out = {h.lower() for h in _HOSTNAME_RE.findall(t)}
+    for m in _WORD_RE.finditer(t):
+        w = m.group()
+        before = t[max(0, m.start() - 2):m.start()]
+        if any(c.isdigit() for c in w) or (w[0].isupper() and not w.isupper()
+                                           and len(before) == 2 and before[1] == " " and (before[0].isalnum() or before[0] == ",")):
+            out.add(w.lower())
+    return {w for w in out if w[:5] not in _SKIP_STEMS | _GENERIC_STEMS}
+
+
 def relevant_facts(node: dict, facts: Optional[list]) -> list[str]:
-    """The session facts that share this step's place or machine, or two of its distinctive words.
+    """The session facts that share this step's place or machine, two of its distinctive words, or the name in its title.
 
     §17.2289 — a shared VM/CT id or address ranks with a shared place; generic stems never count. Measured on the
     home-lab job 55f68b7f (194 steps, 40 facts): delivered facts 6.1 → 4.7 per step, judged useful 47% → 72% (samples
@@ -371,14 +399,19 @@ def relevant_facts(node: dict, facts: Optional[list]) -> list[str]:
         return {w[:5] for w in re.findall(r"[a-z][a-z0-9]{4,}", t)} - _SKIP_STEMS - _GENERIC_STEMS
     step_text = part + " " + str((node or {}).get("title") or "").lower()
     mine = stems(step_text)
-    machines = _machines((operators_part(node) or _text(node)) + " " + str((node or {}).get("title") or ""))
+    original = (operators_part(node) or _text(node)) + " " + str((node or {}).get("title") or "")
+    machines = _machines(original)
+    texts = [str(f if isinstance(f, str) else (f or {}).get("text") or "") for f in (facts or [])]
+    in_facts = Counter(w for t in texts for w in _word_set(t))
+    title_words, step_names = _word_set(str((node or {}).get("title") or "")), _names(original)
+    cap = max(2, len(texts) // 10)
     scored = []
-    for i, f in enumerate(facts or []):
-        t = str(f if isinstance(f, str) else (f or {}).get("text") or "")
+    for i, t in enumerate(texts):
         low = t.lower()
         shared = len(mine & stems(low))
         placed = any(s in low for s in here) or bool(machines & _machines(t))
-        if placed or shared >= 2:
+        named = any(in_facts[w] <= cap and (w in step_names or w in _names(t)) for w in title_words & _word_set(t))
+        if placed or shared >= 2 or named:
             # §17.1478 — the most to do with this step first; ties keep the ledger's newest-last order reversed,
             # so a long step's newest measurements are not the ones cut by the cap
             scored.append((-(shared + (5 if placed else 0)), -i, t[:300]))
