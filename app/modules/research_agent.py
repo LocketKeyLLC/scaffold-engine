@@ -2025,6 +2025,15 @@ async def _generate_summary(
             summary_text, state, cite_sources,
             prompt=prompt, system=system, role=role, overrides=overrides,
         )
+        # §17.2293 — the delivered draft's citation score is kept with the session. It rode only the
+        # research_complete stream: the 2026-12-08 ZFS run (c4432f87) was scored, and afterwards nothing
+        # said whether 0.7 regeneration had been due — no score was stored, only a regen record when one ran.
+        _cf = state.citation_faithfulness
+        if isinstance(_cf, dict):
+            _telemetry(state)["citation"] = {
+                k: _cf.get(k) for k in
+                ("score", "supported", "total", "cited", "dangling", "unverified", "computed")
+            }
     # §17.833 — record the numbered list (sans bulky text) for the payload and
     # pass it through so the rendered Sources block matches the inline [n]s.
     if cite_mode:
@@ -2221,7 +2230,9 @@ async def _execute_iteration_loop(
     _fu_tel = _tel.get("gap_followup") if isinstance(_tel.get("gap_followup"), dict) else None
     _followups_used = len((_fu_tel or {}).get("rounds") or [])
     _followup_from: float | None = None
-    while state.iteration < state.max_iterations:
+    # §17.2292 — iterations a budget-end follow-up added past max_iterations.
+    _extra = 0
+    while state.iteration < state.max_iterations + _extra:
         state.iteration += 1
         _it_data = {
             "iteration": state.iteration,
@@ -2383,7 +2394,16 @@ async def _execute_iteration_loop(
         # §17.811 — state.progress is persisted into state_snapshot here.
         await _update_session_iteration(session_id, state, coverage)
 
-        if state.iteration >= state.max_iterations:
+        # §17.2292 — at the budget's end the loop used to stop before gap analysis, so the stored coverage
+        # was the figure from BEFORE the last iteration, and a run out of budget below the follow-up threshold
+        # got no follow-up (live 2026-12-08, c4432f87 ZFS ARC, medium: stopped 3/3 on a stale 65% with six
+        # gap queries unsearched). Measure once more when a follow-up round is left or one is to be judged.
+        _at_budget = state.iteration >= state.max_iterations + _extra
+        if _at_budget and not (
+            settings.research_gap_followup_below > 0
+            and (_followup_from is not None
+                 or _followups_used < settings.research_gap_followup_max)
+        ):
             break
 
         if ingested == 0 and len(entries) > 0:
@@ -2404,6 +2424,8 @@ async def _execute_iteration_loop(
         # §17.1059 — gap analysis is model JSON; a present-but-null field made
         # this `None >= 85` (a hard TypeError mid-iteration, found by pyright).
         coverage = _coverage_pct(gaps)
+        if gaps.get("reason") != "gap_analysis_failed":
+            _tel["coverage_pct"] = coverage   # §17.2293 — the end-of-run save stores the last real figure
         state.covered_facets.update(gaps.get("covered_facets", []))
         _it_tel["gap"] = {
             "coverage_pct": coverage,
@@ -2464,6 +2486,60 @@ async def _execute_iteration_loop(
                     "gap_facets": gaps.get("gap_facets", []),
                 })
                 break
+
+        if _at_budget:
+            # §17.2292 — out of budget: one follow-up round on what the analysis still names, while
+            # coverage is below the threshold; otherwise the budget's stop stands.
+            _below = settings.research_gap_followup_below
+            if (
+                gaps.get("reason") != "gap_analysis_failed"
+                and coverage < _below * 100
+                and _followups_used < settings.research_gap_followup_max
+            ):
+                _fu_facets = _gap_followup_facets(gaps, state.outline_facets, state.covered_facets)
+                _fu_source = "budget"
+                _fu_queries = [q for q in (gaps.get("gap_queries") or [])
+                               if isinstance(q, dict) and str(q.get("query") or "").strip()]
+                if not _fu_queries:
+                    _fu_queries = _gap_followup_queries(topic, _fu_facets, state.search_history)
+                if _fu_queries:
+                    _extra += 1
+                    _followups_used += 1
+                    _followup_from = coverage
+                    if _rp is not None:
+                        _rp.total += 1
+                    _tel.setdefault("gap_followup", {"rounds": []}).setdefault("rounds", []).append({
+                        "after_iteration": state.iteration,
+                        "coverage_pct": coverage,
+                        "source": _fu_source,
+                        "facets": _fu_facets[:_GAP_FOLLOWUP_MAX_QUERIES],
+                        "queries": [q["query"] for q in _fu_queries],
+                    })
+                    _it_tel["gap_followup"] = {"source": _fu_source, "queries": len(_fu_queries)}
+                    logger.info(
+                        "research_gap_followup: session=%s iter=%s coverage=%s "
+                        "source=%s queries=%d", session_id, state.iteration,
+                        coverage, _fu_source, len(_fu_queries),
+                    )
+                    yield _sse("gap_followup", {
+                        "iteration": state.iteration,
+                        "round": _followups_used,
+                        "coverage_pct": coverage,
+                        "source": _fu_source,
+                        "gap_facets": _fu_facets,
+                        "queries": [q["query"] for q in _fu_queries],
+                        "message": (
+                            f"The iteration budget ran out at {coverage:g}% coverage; "
+                            f"one more iteration follows up {len(_fu_queries)} gap(s)."
+                        ),
+                    })
+                    queries = _fu_queries
+                    continue
+            if (coverage < _below * 100 and gaps.get("reason") != "gap_analysis_failed"
+                    and (_tel.get("gap_followup") or {}).get("rounds")):
+                _tel["stop_reason"] = "gap_followup_exhausted"
+            _tel["stop_gap_facets"] = [str(f) for f in (gaps.get("gap_facets") or [])][:12]
+            break
 
         new_queries = gaps.get("gap_queries", [])
         if not new_queries:

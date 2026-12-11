@@ -77,6 +77,9 @@ export function feedText(event, d) {
     case "gap_analysis":
       return { text: `Gap analysis — coverage ${d.coverage_pct != null ? Math.round(d.coverage_pct) + "%" : "?"}; gaps: ${(d.gap_facets || []).join(", ") || "none"}` };
     case "gap_followup":
+      // §17.2292 — the iteration budget ran out below the threshold: one more iteration on the named gaps
+      if (d.source === "budget")
+        return { cls: "warn", text: `Budget ran out at ${d.coverage_pct != null ? Math.round(d.coverage_pct) + "%" : "?"} coverage — one more iteration on ${(d.queries || []).length} gap(s): ${(d.gap_facets || []).join(", ") || "?"}` };
       // §17.2260 — low coverage, no gap query: the uncovered facets are searched next
       return { cls: "warn", text: `Follow-up on uncovered facets — coverage ${d.coverage_pct != null ? Math.round(d.coverage_pct) + "%" : "?"}; ${(d.queries || []).length} queries: ${(d.gap_facets || []).join(", ") || "?"}` };
     case "convergence":

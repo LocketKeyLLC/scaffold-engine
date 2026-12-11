@@ -321,6 +321,11 @@ async def _update_session_iteration(
     coverage: float | None = None,
 ) -> None:
     snapshot = _build_snapshot(state)
+    if coverage is None:
+        # §17.2293 — the end-of-run save passes no coverage; the loop's LAST gap analysis is in the
+        # telemetry (the per-iteration save runs before that iteration's analysis, so the column
+        # otherwise keeps the figure from one iteration earlier).
+        coverage = (getattr(state, "telemetry", None) or {}).get("coverage_pct")
     async with _ra().async_session() as db:
         await db.execute(
             text("""

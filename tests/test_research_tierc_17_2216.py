@@ -272,7 +272,9 @@ async def test_every_stop_records_its_own_reason():
 
         async def _extract(*_a, **_k):
             return [{"title": "T", "content": "C", "source": "http://a", "facet": "f"}]
-        with patch.object(ra, "_search_queries", AsyncMock(return_value=(
+        # §17.2292 — pin the follow-up off: the live .env's 0.7 reaches this lane through wtest's --env-file
+        with patch.object(ra.settings, "research_gap_followup_below", 0.0), \
+             patch.object(ra, "_search_queries", AsyncMock(return_value=(
                 [{"url": "http://a", "title": "t", "content": "c", "facet": "f"}] if results else []))), \
              patch.object(ra, "_extract_entries", side_effect=_extract), \
              patch.object(ra, "_analyze_gaps", AsyncMock(return_value=gaps)), \
