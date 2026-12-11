@@ -177,14 +177,16 @@ async def test_off_by_default_and_above_threshold_keep_the_plain_stop():
 
 @pytest.mark.asyncio
 async def test_no_follow_up_when_no_iteration_remains():
-    """shallow = 2 iterations: the follow-up takes iteration 2, the last one;
-    the loop never reaches a gap step after it, so nothing runs past the
-    budget and the stop is the budget's."""
+    """shallow = 2 iterations: the follow-up takes iteration 2, the last one.
+    §17.2292 — the loop measures once more to judge it (30% > 10%: a gain), but
+    the one round is spent, so nothing is searched past the budget."""
     st = _state(depth="shallow")
     events, searched, _ = await _run_loop(
-        st, [{"coverage_pct": 10, "gap_queries": [], "gap_facets": ["DHT indexers"]}])
+        st, [{"coverage_pct": 10, "gap_queries": [], "gap_facets": ["DHT indexers"]},
+             {"coverage_pct": 30, "gap_queries": [{"query": "more", "facet": "f"}], "gap_facets": ["x"]}])
     assert st.iteration == st.max_iterations == len(searched)
-    assert st.telemetry["stop_reason"] == "max_iterations"
+    assert st.telemetry["gap_followup"]["rounds"][-1]["coverage_after"] == 30
+    assert st.telemetry["stop_reason"] == "gap_followup_exhausted"
 
 
 @pytest.mark.asyncio

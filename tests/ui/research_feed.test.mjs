@@ -57,3 +57,12 @@ test("mode telemetry renders by name: cache_hit_upstream / quality_gate_filtered
   assert.match(ref.text, /Source ref \(github\): main → abc123/);
   for (const r of [cache, gate, ref]) assert.ok(!/^[a-z_]+( —|$)/.test(r.text), "must not be the raw event name");
 });
+
+test("§17.2292 — a follow-up past the budget says the budget ran out; the plain one keeps its line", () => {
+  const b = feedText("gap_followup", { iteration: 3, round: 1, coverage_pct: 62, source: "budget",
+    gap_facets: ["zfs_arc_min default"], queries: ["zfs arc min default"] });
+  assert.equal(b.text, "Budget ran out at 62% coverage — one more iteration on 1 gap(s): zfs_arc_min default");
+  assert.equal(b.cls, "warn");
+  const f = feedText("gap_followup", { coverage_pct: 55, source: "facets", gap_facets: ["DHT indexers"], queries: ["q"] });
+  assert.match(f.text, /^Follow-up on uncovered facets — coverage 55%; 1 queries: DHT indexers/);
+});
