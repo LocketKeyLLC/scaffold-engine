@@ -63,7 +63,13 @@ _OPERATORS_RE = re.compile(
 # §17.1468 — a sentence ends at punctuation followed by a space or the end; the dots inside `192.168.1.44`,
 # `homelab-demo.duckdns.org` or `106.fw` do not end it. Live (ADD152): the operator's part was cut to
 # "… Port Forwarding & IP Reservations): reserve 192." in the card's record.
-_SENTENCE_RE = re.compile(r"(?:[^.!?\n]|[.!?](?=[^\s.!?]))+(?:[.!?]+(?=\s|$)|$)")
+# §17.2291 — the same sentences in linear time. A sentence's characters are judged one by one (each by itself and the
+# next character), so when a run cannot end as a sentence no later start inside it can either; the old pattern still
+# tried every one, quadratic in the run: 2 s on an 8 KB unpunctuated run followed by more text, 1–14 s per
+# `relevant_facts` call on job 0fb4ea7f's long steps, synchronously in prompt assembly. A match now starts only where a
+# run starts (the two look-arounds) and the run is atomic; on the 3166 stored step and turn texts the matches are
+# identical (old 85 s total, new 0.23 s).
+_SENTENCE_RE = re.compile(r"(?<![^.!?\n])(?!(?<=[.!?])[^\s.!?])(?>(?:[^.!?\n]|[.!?](?=[^\s.!?]))+)(?:[.!?]+(?=\s|$)|$)")
 _BACKTICK_RE = re.compile(r"`([^`\n]+)`")
 _DONE_WHEN_RE = re.compile(r"\bDone when\b", re.I)
 
