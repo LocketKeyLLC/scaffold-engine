@@ -1110,7 +1110,7 @@ async def _search_queries(
     all_results: list[dict] = []
     for facet, results in [*cache_groups, *miss_groups]:
         for r in results:
-            url = r.get("url", "")
+            url = _canonical_url(r.get("url", ""))
             if url and url not in state.url_history:
                 state.url_history.add(url)
                 all_results.append({
@@ -1122,6 +1122,36 @@ async def _search_queries(
 
     # §17.802 — depth-scaled cap: shallow stays lean, deeper runs get more breadth.
     return all_results[:settings.research_max_urls_for_depth(state.depth)]
+
+
+# §17.2294 — a page is the same page whatever tracking tag a link carried. Live 2026-12-11 (ed407e02):
+# one iteration fetched the Proxmox admin guide — one very large page — as `pve-admin-guide.html` AND as
+# `pve-admin-guide.html?ref=peterszasz.com`, and extracted it twice (hundreds of batches, ~20 minutes).
+# `ref`/`source` go only when the value is a domain: GitHub's `contents?ref=refs/heads/main` names a branch.
+_TRACKING_PARAMS = frozenset({
+    "fbclid", "gclid", "dclid", "gbraid", "wbraid", "msclkid", "yclid", "mc_cid", "mc_eid", "igshid",
+    "_hsenc", "_hsmi", "ref_src", "ref_url", "spm", "si",
+})
+_REFERRER_PARAMS = frozenset({"ref", "source"})
+_DOMAIN_VALUE_RE = re.compile(r"^[a-z0-9-]+(?:\.[a-z0-9-]+)+$", re.I)
+
+
+def _canonical_url(url: str) -> str:
+    """The URL with tracking parameters and the fragment removed and the host lower-cased; every other
+    parameter is kept in order. A URL that does not parse is returned unchanged."""
+    from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+    url = str(url or "").strip()
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return url
+    if not parts.scheme or not parts.netloc:
+        return url
+    kept = [(k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True)
+            if not (k.lower().startswith("utm_") or k.lower() in _TRACKING_PARAMS
+                    or (k.lower() in _REFERRER_PARAMS and _DOMAIN_VALUE_RE.match(v)))]
+    query = parts.query if len(kept) == len(parse_qsl(parts.query, keep_blank_values=True)) else urlencode(kept)
+    return urlunsplit((parts.scheme.lower(), parts.netloc.lower(), parts.path, query, ""))
 
 
 async def _extract_entries(
