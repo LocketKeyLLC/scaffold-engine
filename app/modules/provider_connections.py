@@ -76,11 +76,11 @@ PROVIDER_FIELDS: dict[str, dict[str, Any]] = {
 _UPSERT = text(
     "INSERT INTO provider_connections "
     "  (provider, api_key_enc, base_url, enabled, label, updated_at) "
-    "VALUES (:provider, :key, :url, :enabled, :label, now()) "
+    "VALUES (:provider, :key, :url, COALESCE(:enabled_set, TRUE), :label, now()) "
     "ON CONFLICT (provider) DO UPDATE SET "
     "  api_key_enc = COALESCE(EXCLUDED.api_key_enc, provider_connections.api_key_enc), "
     "  base_url    = COALESCE(EXCLUDED.base_url,    provider_connections.base_url), "
-    "  enabled     = EXCLUDED.enabled, "
+    "  enabled     = COALESCE(:enabled_set, provider_connections.enabled), "
     "  label       = COALESCE(EXCLUDED.label, provider_connections.label), "
     "  updated_at  = now()"
 )
@@ -137,6 +137,89 @@ def _env_value(field: str):
     return Settings.model_fields[field].default
 
 
+# ── §17.2559 — a credential is bound to the origin it was entered for ────────
+#
+# Editing a provider's base URL kept the stored key and sent it to the new URL (Bearer / x-api-key), and an env key
+# rode along the same way: an admin session could point OpenAI at a host it controls and press Test -- the one
+# endpoint that is promised never to return a key handed it over. Each key in effect is now bound to an origin
+# (scheme://host:port): a stored key to the URL it was applied with, an env key to the env/default URL. A request
+# whose endpoint origin differs is refused at send time (`key_for_send`), and `set_connection` clears a stored key
+# whose URL moves to another origin without a new key in the same request.
+_KEY_ORIGIN: dict[str, str] = {}
+
+#: §17.2561 — one bound for every model listing / liveness read (`validate_models` used 10 s; the listings had none
+#: and inherited the 1800 s generation timeout).
+LISTING_TIMEOUT_S = 10.0
+
+
+def origin(url: str | None) -> str:
+    """``scheme://host:port`` (lower-case, default port filled in); "" for no/unparseable URL."""
+    from urllib.parse import urlsplit
+    try:
+        u = urlsplit((url or "").strip())
+        if not u.scheme or not u.hostname:
+            return ""
+        port = u.port or {"https": 443, "http": 80}.get(u.scheme.lower(), 0)
+        return f"{u.scheme.lower()}://{u.hostname.lower()}:{port}"
+    except ValueError:
+        return ""
+
+
+def _is_local_host(host: str) -> bool:
+    import ipaddress
+    if host in ("localhost",) or host.endswith(".local") or "." not in host:
+        return True
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return ip.is_loopback or ip.is_private or ip.is_link_local
+
+
+def _check_url(provider: str, base_url: str) -> None:
+    """A credentialed provider's endpoint is https unless it is on this machine or the LAN (§17.2559)."""
+    from urllib.parse import urlsplit
+    u = urlsplit(base_url)
+    if u.scheme not in ("http", "https") or not u.hostname:
+        raise ValueError(f"base_url must be an http(s) URL, got {base_url!r}")
+    if PROVIDER_FIELDS[provider]["key_field"] and u.scheme == "http" and not _is_local_host(u.hostname.lower()):
+        raise ValueError(f"base_url for {provider} must use https for a public host -- the API key travels with "
+                         f"every request ({base_url!r})")
+
+
+def _current_url(provider: str) -> str:
+    from app.config import settings
+    spec = PROVIDER_FIELDS[provider]
+    return str(getattr(settings, spec["url_field"], "") or spec["default_url"])
+
+
+def _bound_origin(provider: str) -> str:
+    if provider in _KEY_ORIGIN:
+        return _KEY_ORIGIN[provider]
+    spec = PROVIDER_FIELDS[provider]
+    return origin(_env_value(spec["url_field"]) or spec["default_url"])     # an env key: the env/default URL
+
+
+def key_for_send(provider: str) -> str:
+    """The API key to send with a request to ``provider``'s CURRENT endpoint -- "" when none is set. Raises
+    ``ProviderUnavailableError`` when the endpoint's origin is not the one the key was entered for."""
+    from app.config import settings
+    spec = PROVIDER_FIELDS[provider]
+    raw = getattr(settings, spec["key_field"], None)
+    key = raw.get_secret_value() if hasattr(raw, "get_secret_value") else (raw or "")
+    if not key:
+        return ""
+    bound, now = _bound_origin(provider), origin(_current_url(provider))
+    if bound != now:
+        from app.providers.base import ProviderUnavailableError
+        logger.error("provider_key_origin_mismatch provider=%s bound=%s endpoint=%s -- key withheld",
+                     provider, bound, now)
+        raise ProviderUnavailableError(
+            f"the {provider} API key was entered for {bound or 'another endpoint'}, not {now}: it is not sent "
+            f"there. Re-enter the key together with the new base URL in Settings → Connections.")
+    return key
+
+
 def _apply_to_settings(provider: str, *, api_key: str | None, base_url: str | None) -> None:
     """Mirror one connection onto the live settings singleton.
 
@@ -149,13 +232,16 @@ def _apply_to_settings(provider: str, *, api_key: str | None, base_url: str | No
     spec = PROVIDER_FIELDS.get(provider)
     if not spec:
         return
+    changed = base_url is not None and base_url != getattr(settings, spec["url_field"], None)
     if api_key is not None and spec["key_field"]:
         setattr(settings, spec["key_field"], SecretStr(api_key))
+        _KEY_ORIGIN[provider] = origin(base_url if base_url is not None else _current_url(provider))   # §17.2559
     if base_url is not None and spec["url_field"]:
         setattr(settings, spec["url_field"], base_url)
     # The client bakes base_url in at construction, so retarget it now or every
-    # later call still goes to the old endpoint (§17.900).
-    if base_url is not None and spec["client"]:
+    # later call still goes to the old endpoint (§17.900). §17.2560 — only when the URL actually changed: a Save
+    # that resends the same URL rebuilt (and closed) the shared client under in-flight calls.
+    if changed and spec["client"]:
         try:
             from app.utils.http_clients import rebuild_client
             rebuild_client(spec["client"])
@@ -166,13 +252,15 @@ def _apply_to_settings(provider: str, *, api_key: str | None, base_url: str | No
 
 async def set_connection(
     provider: str, *, api_key: str | None = None, base_url: str | None = None,
-    enabled: bool = True, label: str | None = None, db,
+    enabled: bool | None = None, label: str | None = None, db,
 ) -> None:
     """Persist a provider connection and apply it in-process.
 
     ``api_key=None`` leaves any stored key untouched (so an operator can edit
     the URL without re-typing the secret); ``api_key=""`` explicitly CLEARS it,
-    reverting that provider to its env value.
+    reverting that provider to its env value. §17.2559 — except across origins: a URL moved to another origin
+    without a new key clears the stored key (a key is never sent somewhere it was not entered for).
+    §17.2560 — ``enabled=None`` keeps the stored switch (a Save never re-enables a provider the operator disabled).
     """
     if provider not in PROVIDER_FIELDS:
         raise ValueError(
@@ -181,7 +269,14 @@ async def set_connection(
     if api_key is not None and not spec["key_field"]:
         raise ValueError(f"provider {provider!r} takes no API key")
 
+    new_url = (base_url or "").strip() or None
+    if new_url:
+        _check_url(provider, new_url)
     enc: str | None = None
+    moved = bool(new_url and spec["key_field"] and origin(new_url) != origin(_current_url(provider)))
+    if moved and api_key is None:
+        api_key = ""                                   # §17.2559 — the stored key does not follow the URL
+        logger.warning("provider_key_cleared_on_origin_change provider=%s to=%s", provider, origin(new_url))
     clearing_key = api_key is not None and not api_key.strip()
     if api_key is not None and api_key.strip():
         enc = secrets.encrypt(api_key.strip())
@@ -189,33 +284,34 @@ async def set_connection(
     await db.execute(_UPSERT, {
         "provider": provider,
         "key": enc,                                    # NULL → COALESCE keeps the old one
-        "url": (base_url or "").strip() or None,
-        "enabled": bool(enabled),
+        "url": new_url,
+        "enabled_set": None if enabled is None else bool(enabled),
         "label": (label or "").strip() or None,
     })
     if clearing_key:
         await db.execute(_CLEAR_KEY, {"provider": provider})
     await db.commit()
     # §17.2163 — the switch is honoured at dispatch, not just stored.
-    from app.providers import set_provider_enabled
-    set_provider_enabled(provider, bool(enabled))
+    if enabled is not None:
+        from app.providers import set_provider_enabled
+        set_provider_enabled(provider, bool(enabled))
 
     if clearing_key:
         # Documented behavior: clearing reverts to the ENV value, not to blank.
         from app.config import settings
         setattr(settings, spec["key_field"], _env_value(spec["key_field"]))
-        _apply_to_settings(provider, api_key=None,
-                           base_url=(base_url or "").strip() or None)
+        _KEY_ORIGIN.pop(provider, None)                # §17.2559 — the env key is bound to the env URL
+        _apply_to_settings(provider, api_key=None, base_url=new_url)
     else:
         _apply_to_settings(
             provider,
             api_key=(api_key.strip() if api_key else None),
-            base_url=(base_url or "").strip() or None,
+            base_url=new_url,
         )
     logger.info(
         "provider_connection_set provider=%s key=%s url=%s enabled=%s",
         provider, "cleared" if clearing_key else ("set" if enc else "unchanged"),
-        (base_url or "").strip() or "unchanged", bool(enabled),
+        new_url or "unchanged", "unchanged" if enabled is None else bool(enabled),
     )
 
 
@@ -233,6 +329,7 @@ async def delete_connection(provider: str, db) -> None:
     # .env-supplied key (see _ENV_BASELINE).
     from app.config import settings
     spec = PROVIDER_FIELDS[provider]
+    _KEY_ORIGIN.pop(provider, None)                    # §17.2559 — back to the env key, bound to the env URL
     for field in (spec["key_field"], spec["url_field"]):
         if field:
             setattr(settings, field, _env_value(field))
@@ -428,7 +525,7 @@ async def list_provider_models(provider: str) -> list[str]:
     from app.config import settings
     if provider == "ollama":
         from app.utils.http_clients import get_ollama_client
-        r = await get_ollama_client().get("/api/tags")
+        r = await get_ollama_client().get("/api/tags", timeout=LISTING_TIMEOUT_S)     # §17.2561
         r.raise_for_status()
         return sorted(m.get("name", "") for m in (r.json() or {}).get("models", []) if m.get("name"))
 
@@ -436,7 +533,7 @@ async def list_provider_models(provider: str) -> list[str]:
         from app.providers.anthropic import AnthropicProvider
         from app.utils.http_clients import get_anthropic_client
         r = await get_anthropic_client().get(
-            "/models", headers=AnthropicProvider._auth_headers())
+            "/models", headers=AnthropicProvider._auth_headers(), timeout=LISTING_TIMEOUT_S)
         r.raise_for_status()
         return sorted(m.get("id", "") for m in (r.json() or {}).get("data", []) if m.get("id"))
 
@@ -445,7 +542,7 @@ async def list_provider_models(provider: str) -> list[str]:
             from app.providers.openai import OpenAIProvider as P
         else:
             from app.providers.huggingface import HuggingFaceProvider as P
-        r = await P._client().get("/models", headers=P._auth_headers())
+        r = await P._client().get("/models", headers=P._auth_headers(), timeout=LISTING_TIMEOUT_S)
         r.raise_for_status()
         return sorted(m.get("id", "") for m in (r.json() or {}).get("data", []) if m.get("id"))
 

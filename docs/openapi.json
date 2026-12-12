@@ -1277,9 +1277,16 @@
             "title": "Base Url"
           },
           "enabled": {
-            "default": true,
-            "title": "Enabled",
-            "type": "boolean"
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Turn the provider on or off. Omit to keep the current switch.",
+            "title": "Enabled"
           },
           "label": {
             "anyOf": [

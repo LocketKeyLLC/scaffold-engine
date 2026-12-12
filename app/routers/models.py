@@ -84,7 +84,8 @@ class ConnectionInput(BaseModel):
     )
     base_url: str | None = Field(
         default=None, description="Override the provider's endpoint. Omit to keep.")
-    enabled: bool = Field(default=True)
+    enabled: bool | None = Field(
+        default=None, description="Turn the provider on or off. Omit to keep the current switch.")
     label: str | None = Field(default=None, description="Optional display name.")
 
 

@@ -118,7 +118,8 @@ class AnthropicProvider(LLMProvider):
         than a silent 401 from upstream — same posture as OpenAIProvider.
         """
         from app.config import settings
-        key = settings.anthropic_api_key.get_secret_value()
+        from app.modules.provider_connections import key_for_send
+        key = key_for_send("anthropic")   # §17.2559 — refused for an endpoint it was not entered for
         if not key:
             raise ProviderUnavailableError(
                 "anthropic_api_key is empty. Set ANTHROPIC_API_KEY in your "

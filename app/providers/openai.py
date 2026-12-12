@@ -164,7 +164,8 @@ class OpenAIProvider(LLMProvider):
         """Build per-call Authorization header. Empty key surfaces as
         ProviderUnavailableError at call time rather than a silent 401."""
         from app.config import settings
-        key = settings.openai_api_key.get_secret_value()
+        from app.modules.provider_connections import key_for_send
+        key = key_for_send("openai")   # §17.2559 — refused for an endpoint it was not entered for
         if not key:
             raise ProviderUnavailableError(
                 "openai_api_key is empty. Set OPENAI_API_KEY in your "

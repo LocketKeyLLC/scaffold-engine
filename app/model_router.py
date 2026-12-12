@@ -1783,7 +1783,7 @@ async def list_models() -> list[str]:
     """Return list of available Ollama models."""
     try:
         client = _get_client()
-        resp = await client.get(f"{settings.ollama_base_url}/api/tags")
+        resp = await client.get(f"{settings.ollama_base_url}/api/tags", timeout=10.0)   # §17.2561
         return [m["name"] for m in resp.json().get("models", [])]
     except Exception as e:
         logger.error("Failed to list models: %s", describe_exc(e))
