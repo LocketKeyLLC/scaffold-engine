@@ -31,6 +31,7 @@ is holding up — which is the difference between a status line and a next step.
 """
 from __future__ import annotations
 
+import heapq
 import logging
 from typing import Any, Optional
 
@@ -77,17 +78,22 @@ def summarize(nodes: list[dict]) -> dict:
     ready = [k for k in pending
              if all(status.get(d) in DONE_STATUSES for d in (by_key[k].get("depends_on") or []))]
 
+    # §17.2558 — what has not finished, by allow-list: anything that is not done/skipped (running, a step held for
+    # approval, any status added later) is unfinished. `finished` was "nothing pending and nothing failed", so a job
+    # with a step still RUNNING read finished and the SPA showed its "Job complete" card.
+    in_progress = [k for k, s in status.items() if s not in DONE_STATUSES and s not in ("pending", "failed")]
+
     # How much each failure is holding up — a failure blocking eleven steps is a
-    # different sentence from one blocking none.
-    blockers = []
-    for k in failed[:MAX_BLOCKERS]:
-        blockers.append({
-            "node_key": k,
-            "title": (by_key[k].get("title") or "")[:120],
-            "reason": (by_key[k].get("last_verification_reason") or "")[:400],
-            "unblocks": len(_downstream(by_key, k) & set(pending)),
-        })
-    blockers.sort(key=lambda b: -b["unblocks"])
+    # different sentence from one blocking none. §17.2558 — computed for EVERY failure before the top
+    # MAX_BLOCKERS are kept (the first six of an unordered read used to be the only ones considered), ties by key.
+    _pending = set(pending)
+    every = [{
+        "node_key": k,
+        "title": (by_key[k].get("title") or "")[:120],
+        "reason": (by_key[k].get("last_verification_reason") or "")[:400],
+        "unblocks": len(_downstream(by_key, k) & _pending),
+    } for k in failed]
+    blockers = heapq.nsmallest(MAX_BLOCKERS, every, key=lambda b: (-b["unblocks"], b["node_key"]))
 
     # §17.1217 — WHAT IT IS ON NOW. The assist session's `current_node_key` is
     # session state: it freezes wherever the walkthrough stopped, and once the
@@ -105,7 +111,7 @@ def summarize(nodes: list[dict]) -> dict:
         nxt = {"node_key": b["node_key"], "title": b["title"], "blocked": True}
 
     return {
-        "finished": not pending and not failed,
+        "finished": all(s in DONE_STATUSES for s in status.values()),     # §17.2558 (an empty plan: nothing left)
         "known": True,
         "next": nxt,
         "total": len(nodes),
@@ -114,6 +120,7 @@ def summarize(nodes: list[dict]) -> dict:
         "pending": len(pending),
         "failed": len(failed),
         "ready": sorted(ready),
+        "in_progress": sorted(in_progress),
         "blockers": blockers,
     }
 
@@ -146,6 +153,11 @@ def headline(out: dict) -> str:
     if out.get("finished"):
         return "Every step is done or skipped."
     ready, failed, pending = out.get("ready") or [], out.get("failed") or 0, out.get("pending") or 0
+    running = out.get("in_progress") or []
+    if running and not ready:                                                   # §17.2558
+        n = len(running)
+        return (f"{n} step{'' if n == 1 else 's'} in progress ({', '.join(running[:3])}"
+                f"{'…' if n > 3 else ''})" + (f"; {failed} failed earlier." if failed else "."))
     if ready:
         n = len(ready)
         return (f"{n} step{'' if n == 1 else 's'} can run now"
