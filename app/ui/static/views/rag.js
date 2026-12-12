@@ -7,6 +7,18 @@ import * as api from "../api.js";
 import { el, mount } from "../util.js";
 import { emptyState, errorPanel, loading, toast } from "../components.js";
 
+// §17.2295 — dedup_log rows carry action_taken (rejected = a near-duplicate
+// that was not stored; versioned = stored as a newer version of an entry).
+const DEDUP_ACTION = {
+  rejected: ["Duplicate — not stored", "st-skipped"],
+  versioned: ["Stored as a new version", "st-completed"],
+};
+
+export function dedupBadge(action) {
+  const [text, cls] = DEDUP_ACTION[action] || [action || "unknown", "plain"];
+  return el("span", { class: `badge ${cls}`, text, title: action || "" });
+}
+
 export default function rag(container, params, opts = {}) {
   const embedded = !!(opts && opts.embedded);
   let disposed = false;
@@ -121,13 +133,13 @@ export default function rag(container, params, opts = {}) {
           { class: "table" },
           el("thead", {}, el("tr", {},
             el("th", { text: "When" }), el("th", { text: "Action" }),
-            el("th", { text: "Similarity" }), el("th", { text: "Snippet" }))),
+            el("th", { text: "Similarity" }), el("th", { text: "Matched entry" }))),
           el("tbody", {}, ...rows.map((d) =>
             el("tr", {},
               el("td", { class: "faint", text: (d.created_at || "").slice(0, 19) }),
-              el("td", {}, el("span", { class: "badge", text: d.action || d.decision || "?" })),
-              el("td", { text: d.similarity != null ? Number(d.similarity).toFixed(3) : "—" }),
-              el("td", { class: "faint", text: (d.text || d.snippet || "").slice(0, 90) }))
+              el("td", {}, dedupBadge(d.action_taken)),
+              el("td", { text: d.similarity_score != null ? Number(d.similarity_score).toFixed(3) : "—" }),
+              el("td", { class: "faint mono", text: d.existing_entry_id || "—" }))
           ))
         )
       );

@@ -512,7 +512,7 @@ export function renderApprovalDetail(container, jobId) {
             { class: "row row-wrap" },
             verdict,
             brief.complexity ? el("span", { class: "tag", text: `${brief.complexity} complexity` }) : null,
-            job.deliverable_kind ? el("span", { class: "tag", text: deliverableLabel(job.deliverable_kind) }) : null
+            job.deliverable_kind ? el("span", { class: "tag", text: deliverableLabel(job.deliverable_kind, job.status) }) : null
           ),
           advice, // §17.1007 — what this confidence means for what you do next
           // 1. What the engine understood + its assessment — prose first.

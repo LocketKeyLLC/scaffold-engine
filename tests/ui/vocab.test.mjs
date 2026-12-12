@@ -62,3 +62,10 @@ test("deliverable kinds read as words", () => {
   assert.equal(deliverableLabel("weird_kind"), "weird kind");
   assert.equal(deliverableLabel(""), "");
 });
+
+test("a walked-through plan is not labelled 'not executed' (§17.2298)", async () => {
+  const { deliverableLabel } = await import("../../app/ui/static/vocab.js");
+  assert.equal(deliverableLabel("plan_only", "completed"), "Plan (walked through)");
+  assert.equal(deliverableLabel("plan_only", "assisted_running"), "Plan (not executed)");
+  assert.equal(deliverableLabel("code", "completed"), "Code");
+});

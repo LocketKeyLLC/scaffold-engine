@@ -9,7 +9,7 @@ globalThis.document = { createElement: noopEl, createTextNode: noopEl, createDoc
   addEventListener() {}, removeEventListener() {}, body: noopEl(), documentElement: noopEl() };
 globalThis.window = { location: { hash: "" }, addEventListener() {}, removeEventListener() {}, dispatchEvent() {}, matchMedia: () => ({ matches: false, addEventListener() {} }) };
 
-const { FILTERS, FILTER_ALIASES, resolveFilter, matchesFilter, rowModel } = await import("../../app/ui/static/views/home.js");
+const { FILTERS, FILTER_ALIASES, resolveFilter, matchesFilter, rowModel, defaultFilter } = await import("../../app/ui/static/views/home.js");
 
 test("old #/jobs/:filter addresses resolve to the four chips", () => {
   const keys = FILTERS.map(([k]) => k);
@@ -21,10 +21,12 @@ test("old #/jobs/:filter addresses resolve to the four chips", () => {
   assert.equal(resolveFilter("garbage"), "active");
 });
 
-test("Active is everything that is not history; Needs you is the operator's queue", () => {
+test("Running is the engine working; Needs you is the operator's queue (§17.2296)", () => {
   const j = (status) => ({ id: "x", status });
   assert.equal(matchesFilter(j("assisted_running"), "active"), true);
-  assert.equal(matchesFilter(j("awaiting_confirmation"), "active"), true);
+  assert.equal(matchesFilter(j("awaiting_confirmation"), "active"), false);
+  assert.equal(matchesFilter(j("failed"), "active"), false);
+  assert.equal(matchesFilter(j("failed"), "needs_you"), true);
   assert.equal(matchesFilter(j("completed"), "active"), false);
   assert.equal(matchesFilter(j("awaiting_confirmation"), "needs_you"), true);
   assert.equal(matchesFilter(j("assisted_running"), "needs_you"), false);
@@ -46,4 +48,12 @@ test("the row model reads the summary fields the inventory requires and names on
   const done = rowModel({ id: "J2", status: "completed", completed_at: "2026-09-01T00:00:00Z", updated_at: "2026-09-02T00:00:00Z" });
   assert.equal(done.when, "2026-09-01T00:00:00Z", "a finished job is dated by when it finished");
   assert.equal(done.action.label, "Read output");
+});
+
+test("Home opens on Needs you only when nothing is running (§17.2296)", () => {
+  const j = (status) => ({ id: status, status });
+  assert.equal(defaultFilter([j("failed"), j("awaiting_decision")]), "needs_you");
+  assert.equal(defaultFilter([j("failed"), j("running")]), "active");
+  assert.equal(defaultFilter([j("completed")]), "active");
+  assert.equal(defaultFilter([]), "active");
 });

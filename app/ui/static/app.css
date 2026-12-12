@@ -1775,10 +1775,16 @@ a.stage:hover { text-decoration: none; background: var(--bg-elev-2); color: var(
   .follow-pane-title { display: none; }
   .follow-mode .job-hub-head .job-title { font-size: var(--fs-md); }
 }
+.job-back { white-space: nowrap; flex: none; }
 @media (max-width: 820px) {
   .stage-strip { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; padding-bottom: 8px; }
   .stage-strip::-webkit-scrollbar { display: none; }
   .stage { flex: none; }
+  /* §17.2299 — all five stages fit a 360 px phone: at full padding Output
+     scrolled off the right edge behind a hidden scrollbar. */
+  .stage-strip { gap: 2px; }
+  .stage { padding: 5px 7px; gap: 4px; font-size: var(--fs-xs); }
+  .stage-sep { width: 6px; }
   .plan-lede { display: none; }
   .plan-warning { margin-top: 12px; }
 }
@@ -1905,3 +1911,8 @@ a.stage:hover { text-decoration: none; background: var(--bg-elev-2); color: var(
 
 /* §17.1463 — a revealed login */
 .secret-shown { user-select: all; padding: 1px 6px; border: 1px solid var(--border-strong); border-radius: var(--radius-sm); }
+
+/* §17.2297 — there is no global .hidden; each element that toggles it needs a
+   rule. The logins card's empty <code> rendered as a blank pill beside every
+   login, and the Run tab now hides its idle run button and empty event log. */
+.secret-shown.hidden, .log-panel.hidden, .btn.hidden { display: none; }

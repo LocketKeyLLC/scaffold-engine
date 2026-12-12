@@ -114,6 +114,10 @@ export function mdToHtml(src) {
     );
     return `\n\n\x00MD${blocks.length - 1}\x00\n\n`;
   });
+  // §17.2298 — HTML comments are markers for the engine (runbook-template
+  // tags), never prose; escaped, they printed as literal "<!-- … -->" lines.
+  // Fences are already stashed, so a comment inside a code block survives.
+  text = text.replace(/<!--[\s\S]*?-->\n?/g, "");
   text = esc(text);
   // §17.2185 — every span that must not be rewritten by the emphasis/heading
   // passes is STASHED first: inline code, markdown links, then bare URLs. The
@@ -123,7 +127,10 @@ export function mdToHtml(src) {
   // passes, a URL is never touched by them, and the emphasis wraps the stash.
   const emph = (s) => s
     .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
-    .replace(/(^|[^*])\*([^*\n]+)\*/g, "$1<em>$2</em>");
+    .replace(/(^|[^*])\*([^*\n]+)\*/g, "$1<em>$2</em>")
+    // §17.2298 — `_text_` emphasis, only at word edges so snake_case names
+    // and paths (deliverable_kind, /opt/a_b_c) are left alone.
+    .replace(/(^|[\s(>])_([^_\s][^_\n]*?)_(?=$|[\s).,;:!?<])/gm, "$1<em>$2</em>");
   text = text
     // inline code — stashed like fences so a URL or emphasis inside `...` is
     // never rewritten by the passes below (§17.890).
@@ -154,6 +161,8 @@ export function mdToHtml(src) {
     return `\x00MD${blocks.length - 1}\x00${rest}`;
   });
   text = emph(text
+    // §17.2298 — a thematic break ("---" alone on a line) printed as text.
+    .replace(/^(?:-{3,}|\*{3,})\s*$/gm, "<hr>")
     .replace(/^###### (.*)$/gm, "<h6>$1</h6>")
     .replace(/^##### (.*)$/gm, "<h5>$1</h5>")
     .replace(/^#### (.*)$/gm, "<h4>$1</h4>")
@@ -183,7 +192,7 @@ export function mdToHtml(src) {
       const solo = p.match(/^\s*\x00MD(\d+)\x00\s*$/);
       const isBlock = solo
         ? (blocks[Number(solo[1])] || "").startsWith("<pre")
-        : /^\s*<(h\d|ul|ol|pre|blockquote)/.test(p);
+        : /^\s*<(h\d|ul|ol|pre|blockquote|hr)/.test(p);
       return isBlock ? p : `<p>${p.replace(/\n/g, "<br>")}</p>`;
     })
     .join("\n");

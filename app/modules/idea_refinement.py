@@ -9,6 +9,7 @@ Step 10 of 23-step build plan.
 
 from __future__ import annotations
 
+import html
 import json
 import logging
 
@@ -409,7 +410,9 @@ async def refine_idea(
         logger.warning("targets_engine_check_failed job=%s err=%r", job_id, exc)
 
     # 4. Update job with refined brief, transition to planning
-    title = _truncate_title(brief.get("title") or idea_text)
+    # §17.2300 — the model sometimes HTML-escapes its title ("flag &gt;10 GB");
+    # every surface escapes on render, so a stored entity prints literally.
+    title = _truncate_title(html.unescape(brief.get("title") or idea_text))
     # §17.1107 (ledger S-3) — guarded: a job cancelled mid-refine stays cancelled.
     await transition(
         db, job_id, to=target_status,
