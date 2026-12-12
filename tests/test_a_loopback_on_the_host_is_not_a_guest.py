@@ -129,8 +129,8 @@ def test_the_framer_runs_it_beside_its_sibling():
 
     from app.modules import supervised_runs as sr
     src = inspect.getsource(sr.frame_run)
-    assert "_st.values_from_another_guest(cmds, files, services)" in src
-    assert "_st.loopback_on_the_host(cmds, files, services)" in src
+    assert '("values_from_another_guest", _st.values_from_another_guest)' in src      # §17.2357
+    assert '("loopback_on_the_host", _st.loopback_on_the_host)' in src and "), cmds, files, services)" in src
 
 
 def test_the_refusal_asks_the_drafter_again():

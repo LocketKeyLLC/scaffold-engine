@@ -849,7 +849,7 @@ _AUTH_HEADERS: dict[str, tuple[str, ...]] = {
 }
 
 
-_GUEST_PAYLOAD_RE = re.compile(r"<<'REMOTE'\n.*?\nREMOTE\n", re.S)
+from app.modules.remote_cmd import REMOTE_HEREDOC_RE as _GUEST_PAYLOAD_RE  # noqa: E402  # §17.2356 — one copy, suffixed delimiters too
 
 
 def _host_part(body: str) -> str:

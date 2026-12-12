@@ -29,6 +29,14 @@ from app.modules.mcp_registry import McpServerSpec
 SPEC = McpServerSpec(name="lab-runner", transport="streamable_http", endpoint="http://runner.lab.test:8765/mcp/")
 
 
+@pytest.fixture(autouse=True)
+def _every_token_is_a_read(monkeypatch):
+    """These tests are about SESSIONS; their `run_readonly` commands are tokens ("a", "slow") that §17.2354's
+    read gate in `call_tool` would refuse before a session is opened. The gate has its own tests."""
+    from app.modules import assist_state_check
+    monkeypatch.setattr(assist_state_check, "read_only_command", lambda cmd, runner_side=False: True)
+
+
 class _Result:
     def __init__(self, text: str) -> None:
         class _Block:
