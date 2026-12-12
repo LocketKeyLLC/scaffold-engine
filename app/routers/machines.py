@@ -318,7 +318,7 @@ async def run_on_machine(body: RunInput, db: AsyncSession = Depends(get_db)) -> 
         logger.warning("machine_run_failed cmd=%r err=%r", cmd[:80], exc)
         return {"command": cmd, "ran": False, "why": "the call to the runner did not come back",
                 "output": f"(runner error: {exc})"}
-    why = _lr.not_evidence(out, bool(res.is_error))
+    why = _lr.not_evidence(out, bool(res.is_error), command=cmd)
     return {"command": cmd, "ran": not why, "why": why, "output": out}
 
 

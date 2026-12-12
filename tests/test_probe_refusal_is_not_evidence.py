@@ -42,7 +42,7 @@ NOT_EVIDENCE = [
 
 @pytest.mark.parametrize("text_out,why", NOT_EVIDENCE)
 def test_the_shapes_that_are_not_output_are_recognised(text_out, why):
-    assert lr.not_evidence(text_out) == why
+    assert lr.not_evidence(text_out, command="pct exec 120 -- ss -tlnp") == why
 
 
 @pytest.mark.parametrize("text_out", ["status: running", "", "  ", "exit 1", "no such container"])
@@ -50,7 +50,7 @@ def test_real_output_is_evidence_including_nothing_at_all(text_out):
     """A command that printed nothing IS an answer (`grep` found no rows), and
     a non-zero exit is an answer too (§17.1201). Only the runner's own excuses
     are excluded."""
-    assert lr.not_evidence(text_out) == ""
+    assert lr.not_evidence(text_out, command="pct exec 120 -- ss -tlnp") == ""
 
 
 async def _probe(out: str, *, is_error: bool = False):
@@ -207,3 +207,32 @@ def test_the_loop_stops_re_sending_what_the_runner_refused():
     assert "if not _todo:" in src
     assert "run_probes(_spec, _todo" in src, "the next batch must be the filtered list"
     assert "blocked=_blocked" in src, "the reasons must reach resolve_state_check"
+
+
+@pytest.mark.asyncio
+async def test_a_guest_that_did_not_answer_writes_no_section_beside_one_that_did():
+    """§17.2518 — run_probes judged its output WITHOUT the command, so §17.2057's
+    guest check never ran: `No QEMU guest agent configured` became the section
+    the state-check judge ruled 'contradicted' on. Mixed batch: the agent-less VM
+    leaves no marker, the guest that answered keeps its section."""
+    spec = MagicMock(); spec.name = "pve-runner"
+    answers = {"qm guest exec 110 -- systemctl is-active caddy": "No QEMU guest agent configured",
+               "pct exec 111 -- systemctl is-active caddy": "active"}
+
+    async def fake_call(spec_, tool, args):
+        r = MagicMock(); r.text = answers[args["command"]]; r.is_error = False; r.structured = None
+        return r
+
+    with patch("app.modules.mcp_client.call_tool", new=fake_call):
+        pasted, executed = await lr.run_probes(spec, [
+            {"id": "S:T1", "command": "qm guest exec 110 -- systemctl is-active caddy"},
+            {"id": "S:T2", "command": "pct exec 111 -- systemctl is-active caddy"}])
+    assert "== S:T1 ==" not in pasted and "== S:T2 ==\nactive" in pasted
+    assert executed[0]["ran"] is False and executed[0]["why"].startswith("the guest did not answer")
+    assert executed[1]["ran"] is True
+
+
+def test_not_evidence_requires_the_command():
+    """No default: a new caller cannot drift back to skipping the guest check."""
+    with pytest.raises(TypeError):
+        lr.not_evidence("No QEMU guest agent configured")    # type: ignore[call-arg]

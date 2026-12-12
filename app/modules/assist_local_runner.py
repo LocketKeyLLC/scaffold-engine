@@ -76,9 +76,13 @@ _NOT_EVIDENCE = (
 )
 
 
-def not_evidence(text_out: str, is_error: bool = False, command: str = "") -> str:
-    """Why this probe says nothing about the system, or ``''`` when it ran. With ``command``, an in-guest read that
-    never reached the guest (§17.2057, `guest_did_not_answer`) says nothing about the guest either."""
+def not_evidence(text_out: str, is_error: bool = False, *, command: str) -> str:
+    """Why this probe says nothing about the system, or ``''`` when it ran. An in-guest read that never reached
+    the guest (§17.2057, `guest_did_not_answer`) says nothing about the guest either.
+
+    §17.2518 — ``command`` is REQUIRED (keyword, no default): seven callers omitted it, so their in-guest reads
+    skipped the guest check and `No QEMU guest agent configured` became a state-check answer. A caller with no
+    command passes ``command=""`` explicitly."""
     head = (text_out or "").lstrip()
     for prefix, why in _NOT_EVIDENCE:
         if head.startswith(prefix):
@@ -120,7 +124,7 @@ async def run_probes(spec, probes: list[dict], *, on_progress=None) -> tuple[str
             try:
                 res = await call_tool(spec, "run_readonly", {"command": cmd, "timeout_s": 20})
                 out = unwrap_guest_exec(cmd, _plain_output(res))
-                why = not_evidence(out, bool(res.is_error))
+                why = not_evidence(out, bool(res.is_error), command=cmd)
             except Exception as exc:
                 out, why = f"(runner error: {exc})", "the call to the runner did not come back"
             # §17.2115 — what a probe printed reaches the state-check judge (a

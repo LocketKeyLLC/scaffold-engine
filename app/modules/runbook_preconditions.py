@@ -1247,7 +1247,7 @@ async def _read(spec, command: str) -> str:
         from app.modules.mcp_client import call_tool
         res = await call_tool(spec, "run_readonly", {"command": command, "timeout_s": 15})
         out = _plain_output(res)
-        return "" if not_evidence(out, bool(res.is_error)) else out
+        return "" if not_evidence(out, bool(res.is_error), command=command) else out
     except Exception as exc:
         logger.warning("precondition_read_failed cmd=%r err=%r", command, exc)
         return ""

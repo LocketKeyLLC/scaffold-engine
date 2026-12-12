@@ -205,7 +205,8 @@ async def execute_mcp_node(
     # step after them spliced those strings in as data.
     from app.modules import assist_local_runner as _lr
     output = _lr._plain_output(result) or "(MCP tool returned no content)"
-    why = _lr.not_evidence(output, getattr(result, "is_error", False) is True)
+    why = _lr.not_evidence(output, getattr(result, "is_error", False) is True,
+                           command=str((rendered or {}).get("command") or ""))   # §17.2518
     if not why and tool_name == "run_readonly" and only_shell_errors(output):
         why = "the machine answered only with shell errors, not a result"
     if why and tool_name == "run_readonly" and why.startswith("the runner is not allowed to read this"):
