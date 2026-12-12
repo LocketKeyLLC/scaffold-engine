@@ -141,12 +141,6 @@ _DIGITAL_SIZING_OWNER_SQL = (
     "JOIN jobs j ON j.id = s.job_id WHERE d.id = :rid"
 )
 
-# Source of truth for confirmed_by when the auth context is the
-# anonymous API key. Hoisted so the integration tests can assert
-# against it directly rather than re-deriving the string.
-CONFIRMED_BY_API_KEY = "api_key"
-
-
 def _to_read(spec_row) -> SpecRead:
     return SpecRead(
         id=spec_row.id,
@@ -164,16 +158,18 @@ def _to_read(spec_row) -> SpecRead:
 async def post_confirm(
     spec_id: uuid.UUID,
     db: AsyncSession = Depends(get_db),
+    principal: Principal = Depends(get_principal),
 ) -> SpecRead:
     """Mark a spec as operator-confirmed.
 
     Idempotent — re-confirming an already-confirmed spec just
-    refreshes ``confirmed_at`` and rewrites ``confirmed_by``. The
-    audit of who-confirmed-when over time is deferred to the future
-    audit surface; the column carries only the most recent confirmer.
+    refreshes ``confirmed_at`` and rewrites ``confirmed_by``.
+    §17.2608 — ``confirmed_by`` is the caller's identity (it was the
+    literal ``api_key`` for everyone), and each confirm / unconfirm is
+    appended to ``spec_confirmations`` (who, when, which spec hash).
     """
     try:
-        row = await confirm_spec(db, spec_id, confirmed_by=CONFIRMED_BY_API_KEY)
+        row = await confirm_spec(db, spec_id, confirmed_by=principal.identity)
     except SpecNotFoundError:
         raise HTTPException(status_code=404, detail=f"spec {spec_id} not found")
     return _to_read(row)
@@ -183,6 +179,7 @@ async def post_confirm(
 async def post_unconfirm(
     spec_id: uuid.UUID,
     db: AsyncSession = Depends(get_db),
+    principal: Principal = Depends(get_principal),
 ) -> SpecRead:
     """Clear a spec's confirmation columns. Use when a confirmed spec
     needs to be revoked (e.g. a downstream stage flagged a problem and
@@ -191,7 +188,7 @@ async def post_unconfirm(
     Idempotent — calling on an already-unconfirmed spec is a no-op.
     """
     try:
-        row = await unconfirm_spec(db, spec_id)
+        row = await unconfirm_spec(db, spec_id, unconfirmed_by=principal.identity)   # §17.2608
     except SpecNotFoundError:
         raise HTTPException(status_code=404, detail=f"spec {spec_id} not found")
     return _to_read(row)

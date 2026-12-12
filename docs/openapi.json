@@ -15339,7 +15339,7 @@
     },
     "/specs/{spec_id}/confirm": {
       "post": {
-        "description": "Mark a spec as operator-confirmed.\n\nIdempotent — re-confirming an already-confirmed spec just\nrefreshes ``confirmed_at`` and rewrites ``confirmed_by``. The\naudit of who-confirmed-when over time is deferred to the future\naudit surface; the column carries only the most recent confirmer.",
+        "description": "Mark a spec as operator-confirmed.\n\nIdempotent — re-confirming an already-confirmed spec just\nrefreshes ``confirmed_at`` and rewrites ``confirmed_by``.\n§17.2608 — ``confirmed_by`` is the caller's identity (it was the\nliteral ``api_key`` for everyone), and each confirm / unconfirm is\nappended to ``spec_confirmations`` (who, when, which spec hash).",
         "operationId": "post_confirm_specs__spec_id__confirm_post",
         "parameters": [
           {
