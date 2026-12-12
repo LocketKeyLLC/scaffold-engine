@@ -3445,22 +3445,51 @@ def _unescape_in_single_quotes(cmd: str) -> str:
     repair, and it is only ever applied where the quoting says the backslash
     cannot have been meant.
     """
-    out: list[str] = []
-    i, in_single = 0, False
-    while i < len(cmd):
-        c = cmd[i]
-        if c == "'":
-            in_single = not in_single
-            out.append(c)
-            i += 1
+    # §17.2370 — only inside the single-quoted word that IS an interpreter's `-c` program, found by a POSIX quote
+    # scanner that tracks double quotes and backslashes too. The old tracker flipped on every `'`, so an apostrophe
+    # inside "…" inverted it and `\"` in OTHER arguments was stripped, while the note said "nothing else was changed".
+    out, last = [], 0
+    spans = _single_quoted_spans(cmd)
+    for start, end in spans:
+        # the shell segment this word belongs to: from the last `|`/`;`/`&`/newline outside every quoted word
+        seg_from = max((k for k in range(start - 1) if cmd[k] in "|;&\n"
+                        and not any(s - 1 <= k <= e for s, e in spans)), default=-1) + 1
+        head = cmd[seg_from:start - 1]
+        if not (_INTERP_C_BEFORE_RE.search(head) or _PROGRAM_WRITER_RE.match(head)):
             continue
-        if in_single and c == "\\" and i + 1 < len(cmd) and cmd[i + 1] == '"':
-            out.append('"')                 # drop the backslash, keep the quote
+        out += [cmd[last:start], cmd[start:end].replace('\\"', '"')]
+        last = end
+    return "".join(out) + cmd[last:]
+
+
+#: §17.2370 — `python3 -c` / `python -I -c` / `perl -e`… right before a quoted program
+_INTERP_C_BEFORE_RE = re.compile(r"\b(?:python[0-9.]*|perl|ruby|node)(?:\s+-[A-Za-z]+)*\s+-[ce]\s*$")
+#: §17.2370 — or the lines of a program a `printf`/`echo` writes (the §17.1270 live shape: `printf '%s\n' '…' | tee x.py`)
+_PROGRAM_WRITER_RE = re.compile(r"^\s*(?:printf|echo)\b")
+
+
+def _single_quoted_spans(cmd: str) -> list[tuple[int, int]]:
+    """§17.2370 — ``[(start, end)]`` of the CONTENT of every single-quoted shell word, by POSIX rules: a `'` inside
+    "…" is a character, a backslash outside single quotes escapes the next character, nothing escapes inside '…'."""
+    spans: list[tuple[int, int]] = []
+    i, n, in_dq = 0, len(cmd), False
+    while i < n:
+        c = cmd[i]
+        if c == "\\" and i + 1 < n:
             i += 2
             continue
-        out.append(c)
+        if in_dq:
+            in_dq = c != '"'
+        elif c == '"':
+            in_dq = True
+        elif c == "'":
+            j = cmd.find("'", i + 1)
+            if j < 0:
+                break                                  # unterminated: judge nothing
+            spans.append((i + 1, j))
+            i = j
         i += 1
-    return "".join(out)
+    return spans
 
 
 def repair_shell_quoted_payloads(commands: list[str]) -> tuple[list[str], list[dict]]:
