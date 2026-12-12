@@ -45,8 +45,9 @@ async def runner_status(
     host automatically, twice per turn, without confirmation. No surface said
     so and none offered a way to stop it.
 
-    Cheap and read-only: the registry row and the settings flags, no outbound
-    connection (that is `POST /setup/runner/probe`'s job, which costs seconds).
+    Read-only: the registry row and the settings flags, plus §17.2313 `reach`
+    — whether the runner ANSWERS, one cached probe (`runner_reach`, re-asked
+    after `runner_reach_max_age_seconds`, waited on at most 6 s).
 
     §17.2129 — a non-admin key learns only WHETHER a runner is wired (the
     assist view needs that); the runner's name, endpoint and write-allow list
@@ -71,7 +72,14 @@ async def runner_status(
         except Exception as exc:
             logger.warning("runner_write_policy_failed err=%r", exc)
     admin = principal.is_admin
+    # §17.2313 — "connected" says a runner is SET UP; `reach` says whether it answered, which is what the
+    # console shows. The detail names the machine's address, so it stays admin-only like the endpoint.
+    from app.modules import runner_reach as _reach
+    reach = await _reach.reach_for(db) if spec is not None else _reach.summary(None, registered=False, paused=False)
+    if not admin:
+        reach = {**reach, "detail": ""}
     return {
+        "reach": reach,
         "connected": spec is not None and settings.mcp_tool_enabled,
         "name": getattr(spec, "name", None) if admin else None,
         "writes": ({"enabled": True, "allow": writes["allow"], "sudo": writes["sudo"]}

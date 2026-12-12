@@ -70,7 +70,7 @@ test("the pulse row counts, words health, and drops a tile it could not read (§
   assert.deepEqual(bare.map((t) => [t.key, t.value]), [["running", "1"], ["needs_you", "2"], ["finished", "1"]]);
   const full = pulseModel({ jobs, now,
     health: { status: "healthy", checks: { postgresql: { status: "up" }, redis: { status: "down" } }, warnings: [] },
-    machines: { connected: true, paused: false, runner: { name: "pve-runner" } },
+    machines: { connected: true, paused: false, runner: { name: "pve-runner" }, reach: { state: "ok" } },
     llm: { total_calls: 1000, by_model: [{ failures: 30 }, { failures: 0 }] } });
   const by = Object.fromEntries(full.map((t) => [t.key, t]));
   assert.equal(by.engine.value, "Degraded");
@@ -84,4 +84,22 @@ test("the pulse row counts, words health, and drops a tile it could not read (§
   assert.equal(fine.find((t) => t.key === "engine").value, "Healthy");
   assert.equal(pulseModel({ jobs, now, machines: { paused: true, runner: { name: "r" } } }).find((t) => t.key === "runner").value, "Paused");
   assert.equal(pulseModel({ jobs, now, machines: { runner: null } }).find((t) => t.key === "runner").value, "Not set up");
+});
+
+test("the runner tile says what the runner ANSWERED, not that one is saved (§17.2313)", () => {
+  const now = Date.parse("2026-12-12T12:00:00Z");
+  const tile = (reach) => pulseModel({ jobs: [], now,
+    machines: { connected: true, paused: false, runner: { name: "pve-runner" }, reach } }).find((t) => t.key === "runner");
+  // live 2026-12-12: a saved row with a rejected token read "Connected" for a week
+  const bad = tile({ state: "token_rejected" });
+  assert.equal(bad.value, "Refused");
+  assert.equal(bad.accent, "err");
+  assert.match(bad.sub, /token/);
+  assert.equal(tile({ state: "unreachable" }).value, "Unreachable");
+  assert.equal(tile({ state: "error" }).value, "Not answering");
+  assert.equal(tile(undefined).value, "Checking…");
+  assert.notEqual(tile(undefined).accent, "ok");
+  const good = tile({ state: "ok" });
+  assert.equal(good.value, "Connected");
+  assert.equal(good.accent, "ok");
 });

@@ -91,10 +91,18 @@ export function pulseModel({ jobs = [], health = null, machines = null, llm = nu
       accent: ok ? (warns ? "warn" : "ok") : "err", href: "#/settings/status" });
   }
   if (machines) {
+    // §17.2313 — "Connected" is what the runner ANSWERED (machines.reach), not that one is saved: the tile read
+    // Connected for a week while the runner refused every request with a 401.
     const name = machines.runner && machines.runner.name;
-    const value = !name ? "Not set up" : machines.paused ? "Paused" : machines.connected ? "Connected" : "Unreachable";
-    tiles.push({ key: "runner", label: "Runner", value, sub: name || "commands run by hand",
-      accent: value === "Connected" ? "ok" : value === "Not set up" ? "" : "warn", href: "#/settings/machines" });
+    const reach = machines.reach || {};
+    const value = !name ? "Not set up" : machines.paused ? "Paused"
+      : reach.state === "ok" ? "Connected" : reach.state === "token_rejected" ? "Refused"
+      : reach.state === "unreachable" ? "Unreachable" : reach.state === "error" ? "Not answering" : "Checking…";
+    const sub = !name ? "commands run by hand"
+      : reach.state === "token_rejected" ? "wrong token — fix in Machines" : name;
+    tiles.push({ key: "runner", label: "Runner", value, sub,
+      accent: value === "Connected" ? "ok" : value === "Not set up" || value === "Checking…" ? "" : value === "Paused" ? "warn" : "err",
+      href: "#/settings/machines" });
   }
   if (llm && llm.total_calls != null) {
     const calls = llm.total_calls || 0;

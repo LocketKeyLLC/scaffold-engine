@@ -313,6 +313,8 @@ a:hover { text-decoration: underline; }
 .cap-title { margin: 0; font-size: var(--fs-md); }
 .cap-summary { margin: 8px 0 4px; }
 .cap-line { margin: 0 0 6px; }
+.cap-line.reach-warn, .side-fact.reach-warn { color: var(--warn); }
+.cap-actions.hidden, .cap-line.hidden { display: none; }
 .cap-actions { margin-top: 8px; gap: 8px; }
 
 /* ── View header ──────────────────────────────────────────────────── */

@@ -128,6 +128,17 @@ async def keep_checking(timestamp: int) -> dict:
     return {"ran": "keep_checking", "ts": timestamp}
 
 
+# §17.2313 — the twin of scheduler.py's x26_runner_reach job.
+@app.periodic(cron=cron_from_seconds(settings.runner_reach_interval_seconds))
+@app.task(name="scaffold.runner_reach", queue="maintenance", retry=1, lock="runner_reach")
+async def runner_reach(timestamp: int) -> dict:
+    if not settings.runner_reach_alerts_enabled:
+        return {"skipped": "runner_reach_alerts_enabled=false", "ts": timestamp}
+    from app.modules import runner_reach as _runner_reach
+    await _runner_reach.tick()
+    return {"ran": "runner_reach", "ts": timestamp}
+
+
 async def _succeeded_within(task_name: str, seconds: int) -> float | None:
     """Seconds since this task last SUCCEEDED, when that is inside ``seconds``
     — read from procrastinate's own events table, so it survives worker

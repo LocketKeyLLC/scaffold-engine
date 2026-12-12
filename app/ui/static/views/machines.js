@@ -21,6 +21,35 @@ const CLASS_TEXT = {
   unregistered: "no machine connected yet",
 };
 
+// §17.2313 — when the engine last asked, in words.
+export function ago(iso, now = Date.now()) {
+  const t = Date.parse(iso || "");
+  if (!Number.isFinite(t)) return "";
+  const s = Math.max(0, Math.round((now - t) / 1000));
+  return s < 60 ? "just now" : s < 3600 ? `${Math.round(s / 60)} min ago` : `${Math.round(s / 3600)} h ago`;
+}
+
+// §17.2313 — the machine's status line, from what it ANSWERED (d.reach). It used to read "connected as …"
+// whenever a row was saved — for a week while the runner refused every request with a 401.
+export function reachLine(d, now = Date.now()) {
+  const r = (d && d.runner) || {};
+  const reach = (d && d.reach) || {};
+  const at = `${r.name} at ${r.endpoint}`;
+  // §17.1205 — a paused machine is still there; "no machine connected yet" would send the operator to re-connect it.
+  if (d && d.paused) return { text: `paused — ${at} is still there, the engine is not using it`, warn: false };
+  if (!d || !d.runner) return { text: "no machine connected yet", warn: false };
+  const when = ago(reach.checked_at, now);
+  const asked = when ? ` (asked ${when})` : "";
+  switch (reach.state) {
+    case "ok": return { text: `connected — ${at} answered${asked}`, warn: false };
+    case "token_rejected":
+      return { text: `${at} refused the engine's token${asked}: nothing can run there until the token matches. Paste the runner's token below.`, warn: true };
+    case "unreachable": return { text: `${at} is not answering${asked}: ${reach.detail || ""}`.replace(/: $/, ""), warn: true };
+    case "error": return { text: `${at} did not answer properly${asked}: ${reach.detail || ""}`.replace(/: $/, ""), warn: true };
+    default: return { text: `${at} — checking whether it answers…`, warn: false };
+  }
+}
+
 export default function machines(container, params, opts = {}) {
   let disposed = false;
   const body = el("div", {});
@@ -71,24 +100,35 @@ export default function machines(container, params, opts = {}) {
     const r = d.runner || {};
     const host = el("input", { class: "input", type: "text", placeholder: "192.168.1.156 or a hostname", value: r.host || "" });
     const port = el("input", { class: "input input-sm", type: "number", value: String(r.port || 8790) });
-    const status = el("p", { class: "sub cap-line",
-      // §17.1205 — a paused machine is still connected. Reporting it as "no
-      // machine connected yet" would send the operator to re-connect it.
-      text: d.paused ? `paused — ${r.name} at ${r.endpoint} is still there, the engine is not using it`
-        : d.connected ? `connected as ${r.name} at ${r.endpoint}` : "no machine connected yet" });
+    // §17.2313 — the line says what the machine ANSWERED (d.reach), not that a row is saved.
+    const rs = reachLine(d);
+    const status = el("p", { class: `sub cap-line${rs.warn ? " reach-warn" : ""}`, text: rs.text });
     const result = el("p", { class: "sub cap-line", text: "" });
+    // §17.2313 — the token box. The API always took a token; the form never sent one, so an engine holding
+    // the wrong token could only be repaired by re-installing the helper with the engine's copy.
+    const rejected = d.reach && d.reach.state === "token_rejected";
+    const token = el("input", { class: "input", type: "password", autocomplete: "off",
+      placeholder: "the runner's token", maxlength: "256" });
+    const tokenRow = el("div", { class: `row row-wrap cap-actions${rejected ? "" : " hidden"}` },
+      el("label", { class: "sub", text: "Token" }), token);
+    const tokenHelp = el("p", { class: `sub cap-line${rejected ? "" : " hidden"}`,
+      text: "On that machine, sudo grep SCAFFOLD_RUNNER_TOKEN /etc/scaffold-runner.env prints it — paste the part after the =." });
 
     // §17.1205 — a PAUSED machine is connected, so the button must not offer to
     // "Connect" it: this is the re-point action either way, and inviting a
     // connect implies the address was never saved.
     const known = d.connected || d.paused;
-    const save = el("button", { class: "btn btn-primary", text: known ? "Re-point and test" : "Connect and test" });
+    const save = el("button", { class: "btn btn-primary",
+      text: rejected ? "Save token and test" : known ? "Re-point and test" : "Connect and test" });
     save.addEventListener("click", async () => {
       const h = host.value.trim();
       if (!h) { toast("Enter the machine's address first.", "err"); return; }
       save.disabled = true; const was = save.textContent; save.textContent = "Testing…";
       try {
-        const res = await api.post("/setup/machines/connect", { host: h, port: Number(port.value) || 8790 });
+        const body = { host: h, port: Number(port.value) || 8790 };
+        const t = token.value.trim().replace(/^SCAFFOLD_RUNNER_TOKEN=/, "");
+        if (t) body.token = t;
+        const res = await api.post("/setup/machines/connect", body);
         say(result, res.probe);
         toast(res.probe && res.probe.ok ? "Connected." : "Saved — but it did not answer yet.", res.probe && res.probe.ok ? "ok" : "err");
         await load();
@@ -103,6 +143,12 @@ export default function machines(container, params, opts = {}) {
       test.disabled = true; const was = test.textContent; test.textContent = "Asking…";
       try { say(result, await api.post("/setup/machines/probe", {})); } catch (e) { say(result, { detail: (e && e.message) || "probe failed" }); }
       test.disabled = false; test.textContent = was;
+      await load();                        // §17.2313 — the status line reads the answer the probe just stored
+    });
+    const changeToken = el("button", { class: `btn btn-ghost${rejected || !known ? " hidden" : ""}`, text: "Change token" });
+    changeToken.addEventListener("click", () => {
+      tokenRow.classList.remove("hidden"); tokenHelp.classList.remove("hidden"); changeToken.classList.add("hidden");
+      save.textContent = "Save token and test"; token.focus();
     });
 
     return el("div", { class: "card card-pad" },
@@ -111,8 +157,9 @@ export default function machines(container, params, opts = {}) {
       el("div", { class: "row row-wrap cap-actions" },
         el("label", { class: "sub", text: "Address" }), host,
         el("label", { class: "sub", text: "Port" }), port),
+      tokenRow, tokenHelp,
       status, result,
-      el("div", { class: "row row-wrap cap-actions" }, save, known ? test : null));
+      el("div", { class: "row row-wrap cap-actions" }, save, known ? test : null, changeToken));
   }
 
   // ── 1b. §17.1205 — stop, start, and ask it something ───────────────
