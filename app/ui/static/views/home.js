@@ -14,9 +14,12 @@ import { bucketOf, nextStep } from "../vocab.js";
 const ONBOARD_KEY = "scaffold_onboarded";
 const ACCOUNT_PROMPT_KEY = "scaffold_account_prompt_dismissed";
 
-// Filter chips. "Active" is the default: everything that is not history.
+// Filter chips. §17.2296 — "Running" (key `active`, kept for old links) is the
+// engine working; a job parked on the operator or failed is "Needs you" only, so
+// a two-month-old failure no longer reads as active. With no filter in the
+// address, Home opens on Needs you when nothing is running.
 export const FILTERS = [
-  ["active", "Active"],
+  ["active", "Running"],
   ["needs_you", "Needs you"],
   ["done", "Done"],
   ["all", "All"],
@@ -34,7 +37,7 @@ export function resolveFilter(raw) {
 export function matchesFilter(job, filter) {
   const b = bucketOf(job.status);
   if (filter === "all") return true;
-  if (filter === "active") return b !== "done";
+  if (filter === "active") return b === "in_progress";
   return b === filter;
 }
 
@@ -57,8 +60,16 @@ export function rowModel(job, { work = null, progress = null } = {}) {
   };
 }
 
+/** Pure: the chip Home opens on when the address names none. */
+export function defaultFilter(jobs) {
+  const running = jobs.some((j) => matchesFilter(j, "active"));
+  const waiting = jobs.some((j) => matchesFilter(j, "needs_you"));
+  return !running && waiting ? "needs_you" : "active";
+}
+
 export default function home(container, params) {
   let filter = resolveFilter(params && params.filter);
+  let filterChosen = Boolean(params && params.filter);
   let query = "";
   let jobs = [];
   let workById = new Map();
@@ -98,6 +109,7 @@ export default function home(container, params) {
         "aria-pressed": f === filter ? "true" : "false",
         onClick: () => {
           filter = f;
+          filterChosen = true;
           history.replaceState(null, "", f === "active" ? "#/" : `#/jobs/${f}`);
           chips();
           renderList();
@@ -184,7 +196,7 @@ export default function home(container, params) {
     const visible = jobs.filter((j) => matchesFilter(j, filter) && (!query || (j.title || "").toLowerCase().includes(query)));
     if (!visible.length) {
       mount(listEl, el("div", { class: "card empty-state small" },
-        el("p", { text: query ? "No jobs match that search." : filter === "needs_you" ? "Nothing needs you right now." : filter === "done" ? "Nothing finished yet." : "No active jobs." }),
+        el("p", { text: query ? "No jobs match that search." : filter === "needs_you" ? "Nothing needs you right now." : filter === "done" ? "Nothing finished yet." : "Nothing is running right now." }),
         !query && filter !== "all" && jobs.length ? el("button", { class: "btn btn-sm btn-ghost", text: "Show all jobs", onClick: () => { filter = "all"; chips(); renderList(); } }) : null,
         !jobs.length ? el("a", { class: "btn btn-primary", href: "#/new", text: "＋ New idea" }) : null));
       return;
@@ -228,6 +240,7 @@ export default function home(container, params) {
       ]);
       if (disposed) return;
       jobs = pages;
+      if (!filterChosen) { filter = defaultFilter(jobs); filterChosen = true; }
       workById = new Map((work.jobs || []).map((j) => [j.id, j]));
       health = h; account = acct;
       await fillProgress();

@@ -54,9 +54,12 @@ export const DELIVERABLE_LABEL = {
   mixed: "Mixed deliverable",
 };
 
-export function deliverableLabel(kind) {
+export function deliverableLabel(kind, status) {
   const k = String(kind || "").trim();
   if (!k) return "";
+  // §17.2298 — a plan the operator has walked to the end WAS carried out; the
+  // "(not executed)" tag on a Done job read as a contradiction.
+  if (k === "plan_only" && status === "completed") return "Plan (walked through)";
   return DELIVERABLE_LABEL[k] || k.replace(/_/g, " ");
 }
 

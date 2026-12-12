@@ -143,11 +143,14 @@ export function toast(msg, kind = "", opts = {}) {
 /** §17.1134 (ledger D-6) — render a job's `next_actions` as chips: navigation
  *  to the hub tab where the verb lives, or the id-in-path call the registry
  *  spells out (destructive ones confirm first). Noise ("wait") is filtered. */
-export function nextActionChips(actions, { jobId, limit = 3, onDone, kinds = null } = {}) {
+export function nextActionChips(actions, { jobId, limit = 3, onDone, kinds = null, omit = null } = {}) {
   // `kinds`: restrict to ["call"] where a row already has its own navigation
   // button (Home) — a "Next step" chip beside "Continue →" is the same door twice.
+  // `omit`: action names the surface already offers (the Run tab's flow guide
+  // carries "Read the output", so its "View output" chip was the same door).
   const list = filterRenderable(actions)
     .filter((a) => !kinds || kinds.includes(actionTarget(a, jobId).kind))
+    .filter((a) => !omit || !omit.includes(a.action))
     .slice(0, limit);
   if (!list.length) return null;
   return el("div", { class: "row row-wrap next-actions" }, ...list.map((a) => {

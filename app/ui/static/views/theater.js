@@ -183,6 +183,10 @@ export function renderTheater(container, jobId, ctx = {}) {
   }
   loadLogins();
 
+  // §17.2297 — the event stream panel stays hidden until it has a line: a
+  // finished job with no replayable frames showed half a screen of empty box.
+  const logPanel = el("div", { class: "card theater-panel log-panel hidden" },
+    el("div", { class: "panel-head", text: "Event stream" }), logEl);
   const grid = el(
     "div",
     { class: "theater-grid" },
@@ -193,7 +197,7 @@ export function renderTheater(container, jobId, ctx = {}) {
       summaryEl,
       loginsEl,
       el("div", { class: "card theater-panel stage-panel" }, el("div", { class: "panel-head" }, stageTitle), stageBody),
-      el("div", { class: "card theater-panel log-panel" }, el("div", { class: "panel-head", text: "Event stream" }), logEl)
+      logPanel
     )
   );
   // §17.850 — flow guide on the Run surface too (carry-through sweep).
@@ -214,7 +218,7 @@ export function renderTheater(container, jobId, ctx = {}) {
     // §17.1214 — the job hub renders this badge at the top of the page, so
     // showing it again three inches below said "Waiting for your decision"
     // twice. The next-actions are NOT duplicated, so they stay.
-    mount(statusPill, nextActionChips(actions, { jobId, limit: 3 }));
+    mount(statusPill, nextActionChips(actions, { jobId, limit: 3, omit: ["view_output"] }));
   }
 
   // §17.1007 — call the operator back when a run ends while they are looking
@@ -234,6 +238,7 @@ export function renderTheater(container, jobId, ctx = {}) {
   function log(ev, text, cls) {
     const line = el("div", { class: `log-line ${cls || ""}` }, el("span", { class: "log-ico", text: eventIcon(ev) }), el("span", { class: "log-txt", text }));
     logEl.append(line);
+    logPanel.classList.remove("hidden");
     logEl.scrollTop = logEl.scrollHeight;
   }
 
@@ -289,8 +294,9 @@ export function renderTheater(container, jobId, ctx = {}) {
     if (!all.length) return;
 
     stageTitle.classList.add("dim");
+    // §17.2297 — a finished job is not "nothing running — press ▶ to begin".
     stageTitle.textContent = failed.length || pending.length
-      ? "Where this job stands" : idleStageText();
+      ? "Where this job stands" : "All steps finished";
 
     // The one sentence that answers "am I waiting on the engine, or is it
     // waiting on me" — which is the whole of the limbo.
@@ -517,8 +523,12 @@ export function renderTheater(container, jobId, ctx = {}) {
       }
       // Adjust the run button for cancelled jobs
       if (data.job_status === "cancelled") runBtn.textContent = "▶ Resume";
+      // §17.2297 — with nothing pending, running or failed there is nothing
+      // for the run button to do; "▶ Re-run pending" over 0 pending steps was
+      // the loudest control on a finished job. Failed steps keep it.
       const counts = data.counts || {};
-      if (!counts.pending && !counts.running) {
+      runBtn.classList.toggle("hidden", !running && !counts.pending && !counts.running && !counts.failed);
+      if (!counts.pending && !counts.running && counts.failed) {
         runBtn.textContent = "▶ Re-run pending";
       }
     } catch (e) {

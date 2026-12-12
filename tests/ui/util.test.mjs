@@ -305,3 +305,23 @@ test("a bold markdown-link label keeps its emphasis (§17.2185)", () => {
   const out = mdToHtml("See [**the docs**](https://x.example/d).");
   assert.ok(out.includes('<a href="https://x.example/d" rel="noopener" target="_blank"><strong>the docs</strong></a>'), out);
 });
+
+// ── §17.2298 — the Output page printed raw markdown ─────────────────────
+test("mdToHtml drops HTML comments outside code but keeps them inside fences", () => {
+  const out = mdToHtml("Done.\n\n<!-- runbook-template: reach_vm -->\n\n## Next\n\n```html\n<!-- keep -->\n```");
+  assert.ok(!out.includes("runbook-template"), out);
+  assert.ok(out.includes("&lt;!-- keep --&gt;"), out);
+});
+
+test("mdToHtml renders _underscore_ emphasis at word edges only", () => {
+  assert.ok(mdToHtml("_Note: 12 of 300 tasks were skipped._").includes("<em>Note: 12 of 300 tasks were skipped.</em>"));
+  const snake = mdToHtml("set deliverable_kind and /opt/a_b_c here");
+  assert.ok(!snake.includes("<em>"), snake);
+});
+
+test("mdToHtml turns a lone --- into a rule, not a list or text", () => {
+  const out = mdToHtml("Above\n\n---\n\nBelow\n\n- item");
+  assert.ok(out.includes("<hr>"), out);
+  assert.ok(!out.includes("<p><hr>"), out);
+  assert.ok(out.includes("<li>item</li>"), out);
+});

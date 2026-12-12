@@ -154,7 +154,7 @@ function renderDetails(container, jobId, job) {
     el("div", { class: "card card-pad" },
       el("h3", { class: "brief-heading", text: "This job" }),
       el("div", { class: "brief-record" },
-        fact("deliverable", deliverableLabel(job.deliverable_kind)),
+        fact("deliverable", deliverableLabel(job.deliverable_kind, job.status)),
         fact("domain", job.domain),
         fact("steps", job.node_count),
         // §17.1008 — the decomposition breadcrumb.
@@ -390,7 +390,7 @@ export default function jobHub(container, params) {
 
   const titleEl = el("h1", { class: "job-title", text: "Job" });
   const pillSlot = el("span", {});
-  const backLink = el("a", { class: "btn btn-sm btn-ghost", href: "#/", text: "← Home", "aria-label": "Back to Home" });
+  const backLink = el("a", { class: "btn btn-sm btn-ghost job-back", href: "#/", text: "← Home", "aria-label": "Back to Home" });
   const moreMenu = el("details", { class: "job-more" },
     el("summary", { class: "btn btn-sm btn-ghost", text: "⋯", "aria-label": "More: details, traces, costs", title: "Details, traces, costs, classic view" }),
     el("div", { class: "job-more-body" },

@@ -349,3 +349,21 @@ def test_refine_system_has_accessible_preserve_guidance():
     # and it must RECORD the preserve intent so it persists into planning
     assert "inputs_available" in p and "constraints" in p
     assert "preserve" in p
+
+
+@pytest.mark.smoke
+def test_stored_title_decodes_html_entities_the_model_emitted():
+    """§17.2300 — the model wrote "flag &gt;10 GB" as its title; every surface
+    escapes on render, so the stored entity printed literally on Home."""
+    db = _make_db()
+    args = {"title": "Docker volume sizes, flag &gt;10 GB &amp; sort", "description": "d",
+            "goals": ["g"], "constraints": [], "domain": "eng", "complexity": "low"}
+    resp = _make_llm_response(args=args)
+    with patch("app.modules.idea_refinement.model_router") as mock_mr, \
+         patch("app.modules.idea_refinement.transition", new=AsyncMock()) as mock_tr:
+        mock_mr.tool_call = AsyncMock(return_value=resp)
+        from app.modules.idea_refinement import refine_idea
+        _run(refine_idea("Build a tool", db))
+    titles = [c.kwargs["set_columns"]["title"] for c in mock_tr.call_args_list
+              if "title" in (c.kwargs.get("set_columns") or {})]
+    assert titles == ["Docker volume sizes, flag >10 GB & sort"]

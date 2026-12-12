@@ -30,9 +30,18 @@ export function renderOutput(container, jobId) {
     try {
       const [job, logs] = await Promise.all([
         jobStore.get(jobId),
-        api.get(`/logs/${jobId}`, { query: { include_compiled: true, include_output: true } }),
+        api.get(`/logs/${jobId}`, { query: { include_compiled: true, include_output: true, limit: 500 } }),
       ]);
       if (disposed) return;
+      // §17.2298 — /logs pages its nodes (default 100, max 500); a 300-step
+      // job listed 100 under "What each step produced". Read every page.
+      const nodes = [...(logs.nodes || [])];
+      while (nodes.length < (logs.node_count || 0)) {
+        const more = await api.get(`/logs/${jobId}`, { query: { include_output: true, limit: 500, offset: nodes.length } });
+        if (disposed) return;
+        if (!(more.nodes || []).length) break;
+        nodes.push(...more.nodes);
+      }
       // The compiled plan opens with the engine's own "PLAN — NOT EXECUTED …
       // run /assist <id>" blockquote (shared with the CLI and OWUI, where the
       // command is right). In the console the card below carries the same
@@ -67,7 +76,7 @@ export function renderOutput(container, jobId) {
             el("a", { class: "btn btn-sm btn-primary", href: `#/job/${jobId}/run`, text: "Continue the walkthrough →" }))
         : null;
 
-      const nodeBlocks = (logs.nodes || []).map((n) =>
+      const nodeBlocks = nodes.map((n) =>
         el(
           "details",
           { class: "node-details" },
@@ -91,7 +100,7 @@ export function renderOutput(container, jobId) {
           { class: "row row-wrap output-head" },
           statusBadge(job.status),
           el("h2", { class: "output-title", text: job.title || "(untitled)" }),
-          kind ? el("span", { class: "tag", text: deliverableLabel(kind) }) : null,
+          kind ? el("span", { class: "tag", text: deliverableLabel(kind, job.status) }) : null,
           el("span", { class: "spacer" }),
           copyBtn,
           dlBtn
