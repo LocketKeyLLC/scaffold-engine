@@ -59,3 +59,17 @@ def test_an_attribute_it_has_one_the_test_set_and_open_classes_are_not():
     anyname = _TEST.replace("    async def get(self, url, **kw):",
                             "    def __getattr__(self, n):\n        return None\n\n    async def get(self, url, **kw):")
     assert fake_attrs_missing({"tests/test_x.py": anyname}) == []
+
+
+def test_an_attribute_the_fixture_set_on_its_fake_is_had_17_2398():
+    """§17.2398 — a fixture that configures its fake before handing it (`client.closed = False`, `setattr(client,
+    "mode", …)`) gives the test those attributes; one it never set is still refused."""
+    configured = _TEST.replace("    client = FakeAsyncClient()\n    return client\n",
+                               "    client = FakeAsyncClient()\n    client.closed = False\n"
+                               "    setattr(client, 'mode', 'paper')\n    return client\n").replace(
+        "    assert fake_client.requests == []\n",
+        "    assert fake_client.requests == []\n    assert fake_client.closed is False and fake_client.mode == 'paper'\n")
+    got = fake_attrs_missing({"tests/test_x.py": configured})
+    assert [g.split(" -- ")[0] for g in got] == [
+        "`tests/test_x.py:31` reads `fake_client._responses`, and `fake_client` is a `FakeAsyncClient` (its own "
+        "class, line 13), which has no `_responses`"], got

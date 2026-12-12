@@ -601,7 +601,8 @@ def test_the_bootstrap_runs_as_the_same_user_as_the_install():
 def test_apt_work_gets_the_repair_prelude_once_and_other_work_does_not():
     out = rt.repair_apt_state_first("apt-get update\napt-get install -y lib32gcc-s1")
     lines = out.split("\n")
-    assert lines[1] == "dpkg --configure -a >/dev/null 2>&1 || true" and "dpkg --purge --force-remove-reinstreq" in lines[2] and lines[3] == "apt-get update"
+    assert lines[1] == "dpkg --configure -a >/dev/null 2>&1 || true" and lines[2] == "apt-get -y -f install >/dev/null 2>&1 || true"
+    assert "dpkg --purge --force-remove-reinstreq" in lines[3] and lines[4] == "apt-get update"   # §17.2355
     assert rt.repair_apt_state_first(out) == out, "once"
     assert rt.repair_apt_state_first("systemctl restart caddy") == "systemctl restart caddy"
     import json as _json
