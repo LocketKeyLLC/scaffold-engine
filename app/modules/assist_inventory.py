@@ -375,6 +375,37 @@ _GATE_RES_RE = re.compile(
 _PORT_MENTION_RE = re.compile(r"\b(?:port|ports|external port|internal port|tcp|udp)\b[:\s`]*(\d{2,5})\b|\b(\d{2,5})\s*/\s*(?:tcp|udp)\b", re.IGNORECASE)
 
 
+# §17.2480 — a management port counts only when a forward instruction in the
+# SAME clause points at it and no negation precedes it in that clause. The map's
+# own RULE tells the model to write "Do NOT forward port 22 or port 8006 to the
+# internet"; counting every mention near forwarding text regenerated that
+# compliant answer and footered it "forwards management port 22".
+_CLAUSE_SPLIT_RE = re.compile(r"(?<=[.!?;])\s+|\n")
+_FWD_CUE_RE = re.compile(_FWD_CTX_RE.pattern + r"|\bforward\w*|→|->|\badd\b[^.\n]{0,30}\bport\b",
+                         re.IGNORECASE)
+_NEGATION_RE = re.compile(
+    r"\b(?:never|not|no|don'?t|do\s+not|avoid|without|except|instead\s+of|rather\s+than)\b",
+    re.IGNORECASE)
+
+
+def _forwarded_mgmt_ports(window: str) -> list[str]:
+    out: list[str] = []
+    for clause in _CLAUSE_SPLIT_RE.split(window or ""):
+        if not clause.strip():
+            continue
+        table_row = clause.lstrip().startswith("|")
+        if not (table_row or _FWD_CUE_RE.search(clause)):
+            continue
+        for m in _PORT_MENTION_RE.finditer(clause):
+            port = m.group(1) or m.group(2) or ""
+            if port not in _MGMT_PORTS:
+                continue
+            if _NEGATION_RE.search(clause[:m.start()]):
+                continue
+            out.append(port)
+    return out
+
+
 def ingress_issues(answer: str, topology: dict | None, *, focus: str = "") -> list[dict[str, Any]]:
     """Forwarding instructions in ``answer`` that contradict the map's entry
     point. Empty when the map has no entry point or the answer does not talk
@@ -416,11 +447,9 @@ def ingress_issues(answer: str, topology: dict | None, *, focus: str = "") -> li
         about_entry = focus_on_entry or bool((entry_ip and entry_ip in window) or (domain and domain.lower() in low)
                                              or any(n in low for n in entry_names)
                                              or re.search(r"\b(?:80|443)\b", " ".join(p for t in _PORT_MENTION_RE.findall(window) for p in t if p)))
-        # (a) a management port in a forwarding context — wrong regardless
-        for t in _PORT_MENTION_RE.findall(window):
-            port = next((p for p in t if p), "")
-            if port in _MGMT_PORTS:
-                add("mgmt_port", port=port)
+        # (a) a management port that is the OBJECT of a forward instruction
+        for port in _forwarded_mgmt_ports(window):
+            add("mgmt_port", port=port)
         # (b) another machine named where the entry point is the subject
         for t in _GATE_RES_RE.findall(window):
             rid = next((x for x in t if x), "")

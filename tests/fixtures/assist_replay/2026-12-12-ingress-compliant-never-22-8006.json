@@ -1,0 +1,9 @@
+{
+ "id": "2026-12-12-ingress-compliant-never-22-8006",
+ "surface": "research",
+ "draft": "In the router app, add a port forward: external port 443 → 192.168.1.26 (CT 120, caddy-proxy), TCP, and the same for external port 80. Do NOT forward port 22 or port 8006 to the internet — those are management ports and stay on the LAN.",
+ "expect": {
+  "ingress_target": []
+ },
+ "note": "§17.2480 — the answer obeys the map's own RULE ('never forward 22 or 8006'); naming the ports in a negated clause is not a forward"
+}
