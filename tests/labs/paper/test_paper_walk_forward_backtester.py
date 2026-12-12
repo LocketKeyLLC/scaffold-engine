@@ -380,7 +380,7 @@ async def test_run_backtest_respects_max_proposals_per_batch():
     async with async_session() as db:
         for t in tickers:
             await _insert_ingested_item(db, source="sec_edgar", published_ts=days[0] + timedelta(hours=22),
-                                        payload={"ticker": t})
+                                        payload={"form": "4", "ticker": t, "transaction": {"is_purchase": True, "transaction_code": "P"}})
         result = await run_backtest(DAY0 - timedelta(days=1), DAY0 + timedelta(days=6), db=db, bar_loader=load)
     assert result["trade_count"] == MAX_PROPOSALS_PER_BATCH
 
