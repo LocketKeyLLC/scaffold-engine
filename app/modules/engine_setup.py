@@ -21,6 +21,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Optional
 
@@ -1055,8 +1056,11 @@ def install_line(ctx: dict, *, prefixes: Optional[list[str]] = None,
     One place, so the connection page, the walkthrough and a repair hint cannot
     disagree about what to paste.
     """
-    allow = " ".join(f'"{p}"' for p in (prefixes or []) if p)
-    reads = " ".join(f'"{p}"' for p in (sudo_allow or []) if p)
+    # §17.2439 — every splice is quoted for the operator's ROOT shell. Prefixes come from LLM-drafted runbook commands
+    # (`prefix_for`); wrapped in bare double quotes, `tee /etc/$(id)/` ran `id` on paste.
+    allow = " ".join(shell_arg(p) for p in (prefixes or []) if p)
+    reads = " ".join(shell_arg(p) for p in (sudo_allow or []) if p)
+    import shlex as _shlex
     # §17.1204 — the port this runner is REGISTERED on, not the default. The
     # diagnosis above the repair line quotes the registered port ("nothing is
     # listening on port 9001 there"); a line that then says `--port 8790`
@@ -1066,13 +1070,26 @@ def install_line(ctx: dict, *, prefixes: Optional[list[str]] = None,
     port = ctx.get("port") or ctx.get("runner_port") or RUNNER_PORT
     return (fetch_runner(ctx.get('script_url'))                                # §17.1721 — and refused unless it is ours
             + f" && python3 /tmp/local_runner_mcp.py --install"
-            f" --port {port} --token {ctx.get('token') or '<the token the engine registered>'}"
+            f" --port {_shlex.quote(str(port))}"
+            f" --token {_shlex.quote(str(ctx['token'])) if ctx.get('token') else '<the token the engine registered>'}"
             + (f" --write-allow {allow}" if allow else "")
             # §17.1198 — reads that need root are a SEPARATE grant: the write
             # list covers what changes the machine, this covers what the engine
             # cannot even look at without privilege.
             + (f" --sudo-allow {reads}" if reads else "")
-            + (f" --secrets-file {secrets_file}" if secrets_file else ""))
+            + (f" --secrets-file {_shlex.quote(secrets_file)}" if secrets_file else ""))
+
+
+#: characters that are inert inside double quotes in bash (no $ ` " \ ! and no newline)
+_PLAIN_ARG_RE = re.compile(r"[A-Za-z0-9 _./:,=+@%^-]+")
+
+
+def shell_arg(value: str) -> str:
+    """§17.2439 — one argument for the operator's shell, never expanded: the readable `"qm set"` when every character
+    is inert inside double quotes, else `shlex.quote` (single quotes, `'` escaped)."""
+    import shlex as _shlex
+    v = str(value)
+    return f'"{v}"' if _PLAIN_ARG_RE.fullmatch(v) else _shlex.quote(v)
 
 
 #: Where the recipe puts the runner's values file. The helper reports its own
