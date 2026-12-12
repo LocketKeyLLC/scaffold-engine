@@ -17,7 +17,7 @@
 import * as api from "../api.js";
 import { jobStore } from "../store.js";
 import { el, mount, shortId, timeAgo, mdToHtml, setCurrentJob, copy } from "../util.js";
-import { statusBadge, loading, errorPanel, toast } from "../components.js";
+import { statusBadge, loading, errorPanel, toast, askText } from "../components.js";
 import { flowState } from "./flow_guide.js";
 import { briefPanel } from "./brief_panel.js";
 import { renderTheater } from "./theater.js";
@@ -142,6 +142,25 @@ function renderIdea(container, jobId, job) {
     el("p", { class: "dim", text: "Change the brief the engine plans and guides from under ⋯ › Details." })
   );
   return null;
+}
+
+// §17.2312 — "Try again with changes": a new job from this one, with what was already answered carried over.
+export function tryAgainToast(res) {
+  const n = (res && res.carried_answers) || 0, d = (res && res.carried_decisions) || 0;
+  const carried = [n ? `${n} answer${n === 1 ? "" : "s"}` : "", d ? `${d} decision${d === 1 ? "" : "s"}` : ""].filter(Boolean);
+  return "Started a new attempt" + (carried.length ? ` — carried ${carried.join(" and ")} over, so they won't be asked again.` : ".");
+}
+
+async function tryAgain(jobId) {
+  const changes = await askText("What should be different this time? Leave it empty to try again as it was. "
+    + "Everything you already answered and decided carries over.",
+    { title: "Try again with changes", placeholder: "e.g. use port 8443, skip the dashboard", confirmText: "Start new attempt", allowEmpty: true });
+  if (changes === null) return;
+  try {
+    const res = await api.post(`/jobs/${jobId}/try_again`, { changes });
+    toast(tryAgainToast(res), "ok");
+    location.hash = `#/job/${res.job_id}`;
+  } catch (e) { toast(`Could not start it: ${e.detail || e.message}`, "err"); }
 }
 
 // ── Details (⋯): the living brief + the job's facts ──────────────────
@@ -398,7 +417,9 @@ export default function jobHub(container, params) {
       el("a", { class: "btn btn-sm btn-ghost", href: jobHref(jobId, "traces"), text: "Model traces" }),
       el("a", { class: "btn btn-sm btn-ghost", href: jobHref(jobId, "costs"), text: "Costs" }),
       el("a", { class: "btn btn-sm btn-ghost", href: `#/compare/${jobId}`, text: "Compare" }),
-      el("a", { class: "btn btn-sm btn-ghost", href: jobHref(jobId, "full"), text: "Classic walkthrough view" })));
+      el("a", { class: "btn btn-sm btn-ghost", href: jobHref(jobId, "full"), text: "Classic walkthrough view" }),
+      // §17.2312 — a new attempt that carries every answer and decision this one was given
+      el("button", { class: "btn btn-sm btn-ghost", text: "Try again with changes…", onClick: () => { moreMenu.open = false; tryAgain(jobId); } })));
   const onDocClick = (e) => { if (moreMenu.open && !moreMenu.contains(e.target)) moreMenu.open = false; };
   document.addEventListener("click", onDocClick);
 

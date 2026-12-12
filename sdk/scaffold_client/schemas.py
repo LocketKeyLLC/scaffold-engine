@@ -460,6 +460,20 @@ class KeepCheckingState(BaseModel):
     last_result: dict | None = None
 
 
+class TryAgainInput(BaseModel):
+    """§17.2312 — body for POST /jobs/{job_id}/try_again: what to change from that attempt (may be empty)."""
+    changes: str = Field(default="", max_length=4000)
+
+
+class TryAgainResult(BaseModel):
+    """§17.2312 — the new job, started from the old one with its answers and decisions carried over."""
+    job_id: str
+    status: str
+    previous_attempt: str
+    carried_answers: int = 0
+    carried_decisions: int = 0
+
+
 class DecideInput(BaseModel):
     """§17.1184 — body for POST /jobs/{job_id}/decide. Either the operator's
     ``choice`` (an option label or their own words) or ``delegate=True``

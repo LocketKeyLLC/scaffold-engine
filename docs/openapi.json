@@ -5314,6 +5314,53 @@
         "title": "TopologySelectionRead",
         "type": "object"
       },
+      "TryAgainInput": {
+        "description": "§17.2312 — body for POST /jobs/{job_id}/try_again: what to change from that attempt (may be empty).",
+        "properties": {
+          "changes": {
+            "default": "",
+            "maxLength": 4000,
+            "title": "Changes",
+            "type": "string"
+          }
+        },
+        "title": "TryAgainInput",
+        "type": "object"
+      },
+      "TryAgainResult": {
+        "description": "§17.2312 — the new job, started from the old one with its answers and decisions carried over.",
+        "properties": {
+          "carried_answers": {
+            "default": 0,
+            "title": "Carried Answers",
+            "type": "integer"
+          },
+          "carried_decisions": {
+            "default": 0,
+            "title": "Carried Decisions",
+            "type": "integer"
+          },
+          "job_id": {
+            "title": "Job Id",
+            "type": "string"
+          },
+          "previous_attempt": {
+            "title": "Previous Attempt",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "job_id",
+          "status",
+          "previous_attempt"
+        ],
+        "title": "TryAgainResult",
+        "type": "object"
+      },
       "ValidationError": {
         "properties": {
           "ctx": {
@@ -11081,6 +11128,68 @@
           }
         ],
         "summary": "Set Job Synthesis Override",
+        "tags": [
+          "Management"
+        ]
+      }
+    },
+    "/jobs/{job_id}/try_again": {
+      "post": {
+        "description": "§17.2312 — start a NEW job from this one: its original idea, what to change (`changes`), and every answer\nand run-time decision the operator already gave, so refinement does not ask them again. The new job records\n`metadata.previous_attempt`; the old job is left as it is.",
+        "operationId": "try_again_endpoint_jobs__job_id__try_again_post",
+        "parameters": [
+          {
+            "description": "UUID (8-4-4-4-12 hex)",
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "description": "UUID (8-4-4-4-12 hex)",
+              "format": "uuid",
+              "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+              "title": "Job Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TryAgainInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TryAgainResult"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Try Again Endpoint",
         "tags": [
           "Management"
         ]

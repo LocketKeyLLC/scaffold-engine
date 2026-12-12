@@ -46,6 +46,8 @@ from app.schemas import (
     DecideInput,
     KeepCheckingInput,
     KeepCheckingState,
+    TryAgainInput,
+    TryAgainResult,
     DecideResult,
     BriefUpdateInput,
     BriefUpdateResponse,
@@ -390,6 +392,20 @@ async def run_keep_checking(job_id: UuidPath, db: AsyncSession = Depends(get_db)
     await assert_visible(db, principal, str(job_id), detail=f"Job {job_id} not found")
     await keep_checking.run_checks(db, str(job_id))
     return await _keep_checking_state(db, str(job_id))
+
+
+@router.post("/jobs/{job_id}/try_again", response_model=TryAgainResult, tags=["Management"])
+async def try_again_endpoint(job_id: UuidPath, body: TryAgainInput, db: AsyncSession = Depends(get_db),
+                             principal: Principal = Depends(get_principal)):
+    """§17.2312 — start a NEW job from this one: its original idea, what to change (`changes`), and every answer
+    and run-time decision the operator already gave, so refinement does not ask them again. The new job records
+    `metadata.previous_attempt`; the old job is left as it is."""
+    from app.modules import try_again
+    await assert_visible(db, principal, str(job_id), detail=f"Job {job_id} not found")
+    out = await try_again.start(db, str(job_id), body.changes, owner=principal.identity)
+    if out.get("error") == "not_found":
+        raise HTTPException(status_code=404, detail=f"Job {job_id} not found")
+    return TryAgainResult(**out)
 
 
 @router.post("/jobs/{job_id}/decide", response_model=DecideResult, tags=["Management"])
