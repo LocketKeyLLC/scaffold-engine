@@ -112,6 +112,22 @@ def test_a_directory_the_step_names_is_allowed():
     assert not dv.allowed_path("/opt/other/index.html", HOST, node)
 
 
+def test_a_named_file_permits_that_file_only_and_never_a_unit_directory():
+    """§17.2435 — naming one unit (or one file) used to permit its whole directory."""
+    node = {"title": "LXC 111: add the worker", "description": "edit /etc/systemd/system/panel-worker.service and "
+            "/opt/panel-tools/config.json, and create files under /opt/panel-assets/"}
+    assert dv.allowed_path("/etc/systemd/system/panel-worker.service", HOST, node)
+    assert not dv.allowed_path("/etc/systemd/system/ssh.service", HOST, node)
+    assert not dv.allowed_path("/etc/systemd/system/multi-user.target.wants/evil.service", HOST, node)
+    assert dv.allowed_path("/opt/panel-tools/config.json", HOST, node)
+    assert not dv.allowed_path("/opt/panel-tools/run.sh", HOST, node)
+    assert dv.allowed_path("/opt/panel-assets/logo.svg", HOST, node)                 # a named directory still widens
+    assert not dv.allowed_path("/opt/control-panel-backend/./x/../../../etc/x", HOST, node)
+    unit_dir = {"title": "t", "description": "put units in /etc/systemd/system/"}
+    assert not dv.allowed_path("/etc/systemd/system/ssh.service", HOST, unit_dir)
+    assert dv.allowed_path(f"/etc/systemd/system/{HOST.unit}", HOST, unit_dir)       # its own unit, always
+
+
 # ── the delivery is the engine's shape, and the engine's own parsers and gates accept it ──
 
 def _staged(path: str) -> str:

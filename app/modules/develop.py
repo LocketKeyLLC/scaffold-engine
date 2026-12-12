@@ -257,16 +257,25 @@ def allowed_path(path: str, host: Host, node: Optional[dict]) -> bool:
     """A file the model may write: under the service's directory, under a directory the step
     itself names, or the service's own unit file. Absolute, no `..`."""
     p = str(path or "")
-    if not p.startswith("/") or "/../" in p or p.endswith("/") or "\x00" in p:
+    if not p.startswith("/") or "/../" in p or p.endswith("/") or "\x00" in p or os.path.normpath(p) != p:
         return False
     if p.startswith(host.workdir + "/") or p == f"/etc/systemd/system/{host.unit}":
         return True
     if any(p.startswith(d.rstrip("/") + "/") for d in host.extra_dirs):  # §17.1544 — a sibling app dir
         return True
     for named in _PATH_IN_TEXT_RE.findall(_text(node)):
-        base = named.rstrip("/.")
-        base = base if "." not in base.rsplit("/", 1)[-1] else base.rsplit("/", 1)[0]
-        if base.count("/") >= 2 and (p == named or p.startswith(base + "/")):
+        if p == named.rstrip("/."):
+            return True
+        # §17.2435 — a named FILE permits that file only. Before, naming
+        # /etc/systemd/system/panel-worker.service let the version write /etc/systemd/system/ssh.service and
+        # .../multi-user.target.wants/evil.service (the file's whole directory). A directory is widened only when
+        # the text names a directory (a trailing '/' or no extension), and never under /etc/systemd/system: a unit
+        # is written only as the service's own unit or a unit the text names exactly.
+        base = named.rstrip(".")
+        is_dir = named.endswith("/") or "." not in base.rstrip("/").rsplit("/", 1)[-1]
+        base = base.rstrip("/")
+        if (is_dir and base.count("/") >= 2 and not base.startswith("/etc/systemd/system")
+                and p.startswith(base + "/")):
             return True
     return False
 
