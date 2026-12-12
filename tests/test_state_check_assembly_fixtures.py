@@ -111,7 +111,7 @@ async def test_plan_probes_batches_by_ten_dedupes_and_carries_claim_fields(monke
     assert [len(c) for c in calls] == [10, 10, 3]                    # 23 targets, pins excluded, batches of 10
     assert progress == [(1, 3, 0), (2, 3, 10), (3, 3, 20)]
     assert len(probes) == 23 and refused == []
-    assert probes[0] == {"id": "S:T1", "command": "cat /etc/s:t1", "expect": "ok S:T1", "claim": "claim 1", "kind": "step", "node_key": "T1"}
+    assert probes[0] == {"id": "S:T1", "command": "cat /etc/s:t1", "expect": "ok S:T1", "claim": "claim 1", "claim_full": "claim 1", "kind": "step", "node_key": "T1"}
     assert [p["id"] for p in probes] == [f"S:T{i}" for i in range(1, 24)]  # order preserved across batches
 
 
@@ -215,7 +215,7 @@ async def test_judge_prepass_batches_and_verdict_fields(monkeypatch):
     assert by["S:T1"]["verdict"] == "confirmed" and "expected 'status: running'" in by["S:T1"]["reason"]  # pre-pass, no model
     assert "S:T1" not in sum(seen_batches, [])
     assert by["S:T2"] == {"id": "S:T2", "verdict": "contradicted", "reason": "status: stopped", "repair": "Start VM 106 with qm start 106",
-                          "caused_by": "", "kind": "step", "node_key": "T2", "claim": "VM 106 running", "title": "Start VM 106"}
+                          "caused_by": "", "kind": "step", "node_key": "T2", "claim": "VM 106 running", "claim_full": "VM 106 running", "title": "Start VM 106"}
     assert by["F:1"]["repair"] == "" and by["F:1"]["needs_decision"] is True and by["F:1"]["caused_by"] == "S:T2"  # destructive repair stripped
     assert by["F:2"]["verdict"] == "unknown" and by["F:2"]["reason"] == "bytes not lines"
     assert by["F:3"]["verdict"] == "unknown" and by["F:3"]["reason"] == "the judge returned no verdict for this check"  # bad verdict ignored
