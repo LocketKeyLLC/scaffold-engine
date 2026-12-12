@@ -19,33 +19,49 @@ async def _short_wait_for(aw, timeout):
     return await _real_wait_for(aw, min(timeout, 0.2))
 
 
-async def test_concurrent_and_repeated_polls_probe_once():
-    calls = []
+async def test_concurrent_and_repeated_polls_probe_once_per_dependency():
+    calls = {"a": 0, "b": 0}
 
-    async def build(app, state):
-        calls.append(1)
-        await asyncio.sleep(0.05)
-        return {"status": "healthy", "n": len(calls)}
+    def probe(name):
+        async def _p():
+            calls[name] += 1
+            await asyncio.sleep(0.05)
+            return {"status": "up", "n": calls[name]}
+        return _p
 
-    with patch.object(health, "build_health_response", build), \
-         patch.object(health.settings, "health_cache_ttl_s", 5.0):
-        outs = await asyncio.gather(*[health.cached_health_response(None, None) for _ in range(8)])
-        again = await health.cached_health_response(None, None)
-    assert len(calls) == 1 and all(o["n"] == 1 for o in outs) and again["n"] == 1
+    with patch.object(health.settings, "health_cache_ttl_s", 5.0):
+        outs = await asyncio.gather(*[health.probe_cached(n, probe(n)) for n in ("a", "b") * 4])
+        again = await health.probe_cached("a", probe("a"))
+    assert calls == {"a": 1, "b": 1}                     # one probe per dependency, each under its own name
+    assert all(o["n"] == 1 for o in outs) and again["n"] == 1
 
 
 async def test_ttl_zero_probes_every_call():
     calls = []
 
-    async def build(app, state):
+    async def probe():
         calls.append(1)
-        return {"status": "healthy"}
+        return {"status": "up"}
 
-    with patch.object(health, "build_health_response", build), \
-         patch.object(health.settings, "health_cache_ttl_s", 0):
+    with patch.object(health.settings, "health_cache_ttl_s", 0):
         for _ in range(3):
-            await health.cached_health_response(None, None)
+            await health.probe_cached("a", probe)
     assert len(calls) == 3
+
+
+async def test_the_engines_own_blocks_are_never_served_from_the_cache():
+    """The cache holds only the live probes: two /health calls inside the TTL still read the engine's state
+    fresh (live CI, 2026-12-12: a whole-response cache served the first call's OOM blocks to the second)."""
+    from app import main as m
+    seen = []
+
+    async def fake_build(app, state):
+        seen.append(1)
+        return {"n": len(seen)}
+
+    with patch.object(m, "build_health_response", fake_build), \
+         patch.object(health.settings, "health_cache_ttl_s", 60.0):
+        assert (await m.health())["n"] == 1 and (await m.health())["n"] == 2
 
 
 async def test_a_hung_milvus_parks_at_most_one_thread():

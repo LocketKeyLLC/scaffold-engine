@@ -349,32 +349,35 @@ def milvus_probe_busy() -> bool:
     return fut is not None and not fut.done()
 
 
-# §17.2603 — the composite /health result, shared for ``health_cache_ttl_s`` and computed once (single flight)
-# however many callers poll at the same moment. /health is unauthenticated, so without this every poll fanned
-# out to Postgres, Ollama and Milvus.
-_health_cache: dict = {"at": 0.0, "result": None, "inflight": None}
+# §17.2603 — the LIVE dependency probes (Postgres, Ollama, Milvus) are shared for ``health_cache_ttl_s`` and each
+# computed once (single flight) however many callers poll at the same moment. /health is unauthenticated, so
+# without this every poll fanned out to all three. Only those probes are cached, each under its own name: the
+# rest of the response (the engine's own rollups — OOM blocks, calibration, warnings) is assembled fresh on every
+# call, so a cached answer can never stand in for state the engine changed in between. (A whole-response cache
+# did exactly that: two calls 0 s apart with different OOM rows returned the first call's blocks.)
+_probe_cache: dict[str, dict] = {}
 
 
 def clear_health_cache() -> None:
-    _health_cache.update(at=0.0, result=None, inflight=None)
+    _probe_cache.clear()
 
 
-async def cached_health_response(app, migration_state) -> dict:
-    """§17.2603 — ``build_health_response`` behind a short TTL cache with single flight."""
+async def probe_cached(name: str, probe) -> dict:
+    """§17.2603 — ``await probe()`` behind a per-name TTL cache with single flight."""
     ttl = float(settings.health_cache_ttl_s)
-    now = time.monotonic()
-    if ttl > 0 and _health_cache["result"] is not None and now - _health_cache["at"] < ttl:
-        return _health_cache["result"]
-    task = _health_cache["inflight"]
+    slot = _probe_cache.setdefault(name, {"at": 0.0, "result": None, "inflight": None})
+    if ttl > 0 and slot["result"] is not None and time.monotonic() - slot["at"] < ttl:
+        return slot["result"]
+    task = slot["inflight"]
     if task is None or task.done() or task.get_loop() is not asyncio.get_running_loop():
-        task = asyncio.ensure_future(build_health_response(app, migration_state))
-        _health_cache["inflight"] = task
+        task = asyncio.ensure_future(probe())
+        slot["inflight"] = task
 
-        def _store(t, _task=task):
-            if _health_cache["inflight"] is _task:
-                _health_cache["inflight"] = None
+        def _store(t, _task=task, _slot=slot):
+            if _slot["inflight"] is _task:
+                _slot["inflight"] = None
             if not t.cancelled() and t.exception() is None:
-                _health_cache.update(at=time.monotonic(), result=t.result())
+                _slot.update(at=time.monotonic(), result=t.result())
         task.add_done_callback(_store)
     return await asyncio.shield(task)
 
@@ -727,7 +730,8 @@ async def build_health_response(app, migration_state) -> dict:
 
     (pg, ollama, milvus, redis_pair, ngspice, verilator, symbiyosys, calibration,
      oom_alerts, host_oom_alerts, searxng, provider_rejections) = await asyncio.gather(
-        _check_pg(), _check_ollama(), _check_milvus(), _check_redis(),
+        probe_cached("postgresql", _check_pg), probe_cached("ollama", _check_ollama),     # §17.2603
+        probe_cached("milvus", _check_milvus), _check_redis(),
         _check_ngspice(), _check_verilator(), _check_symbiyosys(),
         _check_calibration(), _check_oom_alerts(), _check_host_oom_alerts(),
         # §17.985 — was `await _check_searxng()` AFTER this gather, so its

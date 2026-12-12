@@ -99,7 +99,6 @@ from app.health import (
     _check_reranker_state,
     _model_role_warnings,
     build_health_response,
-    cached_health_response,
 )
 
 
@@ -1092,8 +1091,8 @@ async def web_root_redirect():
 
 @app.get("/health", dependencies=[], response_model=HealthCheckResponse)
 async def health():
-    # §17.2603 — cached + single-flight: an unauthenticated poll no longer fans out live probes every call
-    return await cached_health_response(app, _MIGRATION_STATE)
+    # §17.2603 — the live dependency probes inside are cached + single-flight (health.probe_cached)
+    return await build_health_response(app, _MIGRATION_STATE)
 
 
 # §17.174 — /jobs/cleanup moved to routers/jobs.py.
