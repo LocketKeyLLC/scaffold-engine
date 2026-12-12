@@ -2429,6 +2429,16 @@ class Settings(BaseSettings):
     alert_webhook_format: Literal["json", "ntfy"] = "json"
     alert_webhook_timeout_seconds: float = Field(default=5.0, ge=0.5, le=60.0)
     alert_cooldown_seconds: int = Field(default=3600, ge=0, le=86400)
+    # §17.2308 — push "a job needs you" through the alert sinks (ntfy on this install). The sweep
+    # (app/observability/needs_you.py) alerts once a job has waited `needs_you_grace_seconds` (so a step
+    # auto_run approves within seconds never pings), then reminds every `needs_you_remind_hours` while it
+    # still waits (0 = no reminders). `alert_click_base_url` (e.g. http://192.168.1.10:8000) makes the
+    # phone notification open the job page.
+    needs_you_push_enabled: bool = Field(default=True)
+    needs_you_interval_seconds: int = Field(default=60, ge=15, le=3600)
+    needs_you_grace_seconds: int = Field(default=90, ge=0, le=3600)
+    needs_you_remind_hours: int = Field(default=24, ge=0, le=720)
+    alert_click_base_url: str = Field(default="")
 
     alert_eval_enabled: bool = True
     alert_eval_interval_seconds: int = Field(default=300, ge=30, le=3600)

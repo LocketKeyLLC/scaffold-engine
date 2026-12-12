@@ -92,7 +92,7 @@ def _register_observability_jobs() -> None:
     # periodics in app/queue.py), the in-memory APScheduler copies stay off:
     # two schedulers ticking the same coroutine would double every eval.
     if settings.queue_enabled:
-        logger.info('event="observability_jobs_delegated_to_queue" jobs=threshold_eval,calibration_watchdog,model_role_learning')
+        logger.info('event="observability_jobs_delegated_to_queue" jobs=threshold_eval,calibration_watchdog,model_role_learning,needs_you')
         return
 
     if settings.alert_eval_enabled:
@@ -110,6 +110,21 @@ def _register_observability_jobs() -> None:
             settings.alert_eval_interval_seconds,
             settings.alert_eval_window_minutes,
         )
+
+    # §17.2308 — "a job needs you" pushes (same in-memory pattern; app/queue.py carries the twin periodic)
+    if settings.needs_you_push_enabled:
+        from app.observability import needs_you as _needs_you
+        _scheduler.add_job(
+            _needs_you.tick,
+            trigger=IntervalTrigger(seconds=settings.needs_you_interval_seconds),
+            id="x26_needs_you",
+            jobstore="memory",
+            replace_existing=True,
+            misfire_grace_time=settings.scheduler_misfire_grace_time,
+        )
+        logger.info('event="needs_you_registered" interval_s=%d grace_s=%d remind_h=%d',
+                    settings.needs_you_interval_seconds, settings.needs_you_grace_seconds,
+                    settings.needs_you_remind_hours)
 
     if settings.calibration_watchdog_enabled:
         from app.observability import calibration_watchdog as _watchdog

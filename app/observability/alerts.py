@@ -151,15 +151,20 @@ def _webhook_request(record: dict[str, Any], alert_id: str | None) -> dict[str, 
         # ntfy reads the body as the message and the title/priority/tags from headers. Header values must be
         # latin-1, so a non-latin-1 character in the kind is replaced, not allowed to fail the post.
         sev = record.get("severity") or "warning"
-        return {
-            "content": str(record.get("message") or "").encode("utf-8"),
-            "headers": {
-                "Title": f"scaffold-engine: {record['kind']}".encode("latin-1", "replace").decode("latin-1"),
-                "Priority": _NTFY_PRIORITY.get(sev, "3"),
-                "Tags": ",".join(t for t in (_NTFY_TAGS.get(sev), str(record["kind"]).split(".")[0]) if t)
-                .encode("latin-1", "replace").decode("latin-1"),
-            },
+        payload = record.get("payload") or {}
+        # §17.2308 — an alert written for a person (a job that needs them) carries its own title, and a
+        # page to open when an absolute base is configured; ops alerts keep the kind as the title.
+        title = str(payload.get("title") or f"scaffold-engine: {record['kind']}")
+        headers = {
+            "Title": title.encode("latin-1", "replace").decode("latin-1"),
+            "Priority": _NTFY_PRIORITY.get(sev, "3"),
+            "Tags": ",".join(t for t in (_NTFY_TAGS.get(sev), str(record["kind"]).split(".")[0]) if t)
+            .encode("latin-1", "replace").decode("latin-1"),
         }
+        base = (settings.alert_click_base_url or "").rstrip("/")
+        if base and payload.get("href"):
+            headers["Click"] = (base + str(payload["href"])).encode("latin-1", "replace").decode("latin-1")
+        return {"content": str(record.get("message") or "").encode("utf-8"), "headers": headers}
     body = {
         "text": f"[{record['severity']}] {record['kind']}: {record['message']}",
         "title": f"scaffold-engine alert: {record['kind']}",
