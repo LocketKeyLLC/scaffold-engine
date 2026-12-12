@@ -586,23 +586,87 @@ def _heredoc_write_parts(body: str):
             lines[term_idx], lines[term_idx + 1:])
 
 
+# §17.2475 — the heredoc WRITE openers the chunker knows how to turn into an
+# append, recognised structurally (an allow-list). Anything else is left whole
+# with a "too large to split safely" note: the old rewrite turned the first bare
+# `>` into `>>`, which for `sudo tee FILE > /dev/null <<'EOF'` appended to
+# /dev/null while tee (no -a) truncated FILE on every chunk — only the last
+# chunk survived, silently.
+_HD = r"<<-?\s*(?:'[A-Za-z_]\w*'|\"[A-Za-z_]\w*\"|[A-Za-z_]\w*)"
+_PATH = r"[^\s<>|;&'\"`-][^\s<>|;&'\"`]*"
+_PRE = r"(?P<pre>[^<>|;&]*?)"
+_NULL = r"(?:\s*>\s*/dev/null)?"
+_TEE_OPTS = r"(?P<opts>(?:\s+-[-\w]+)*)"
+_WRITE_OPENERS = (
+    # cat > PATH <<EOF   /   cat >> PATH <<EOF
+    # (also `bash -c "cat > PATH" <<EOF`, the live §17.963 shape)
+    ("cat", re.compile(_PRE + r"\bcat\s*(?P<op>>>?)\s*(?P<path>" + _PATH + r")[\"']?\s*"
+                       + _HD + r"\s*$")),
+    # cat <<EOF > PATH
+    ("cat", re.compile(_PRE + r"\bcat\s*" + _HD + r"\s*(?P<op>>>?)\s*(?P<path>" + _PATH + r")\s*$")),
+    # [sudo] tee [-a] PATH [> /dev/null] <<EOF
+    ("tee", re.compile(_PRE + r"\btee" + _TEE_OPTS + r"\s+(?P<path>" + _PATH + r")"
+                       + _NULL + r"\s*" + _HD + r"\s*$")),
+    # cat <<EOF | [sudo] tee [-a] PATH [> /dev/null]
+    ("tee", re.compile(_PRE + r"\bcat\s*" + _HD + r"\s*\|\s*(?P<tsudo>sudo\s+)?tee"
+                       + _TEE_OPTS + r"\s+(?P<path>" + _PATH + r")" + _NULL + r"\s*$")),
+)
+
+
+def _parse_write_opener(open_line: str):
+    """(kind, match) for a recognised heredoc write opener, else None."""
+    for kind, rx in _WRITE_OPENERS:
+        m = rx.fullmatch((open_line or "").strip())
+        if m:
+            return kind, m
+    return None
+
+
 def _append_form(open_line: str) -> str | None:
-    """`cat > FILE` → `cat >> FILE`, so chunks 2..N extend the file."""
-    out, n = re.subn(r"(?<![>\d])>(?![>])", ">>", open_line, count=1)
-    return out if n else None
+    """The opener rewritten so chunks 2..N EXTEND the file, or None when the
+    opener is not a recognised write form (the caller then leaves it whole).
+
+    * `cat > PATH` → `cat >> PATH` (the redirect that names PATH, nothing else);
+    * `tee PATH`   → `tee -a PATH` (tee truncates unless -a; a `> /dev/null`
+      redirect is left alone — it is tee's stdout, not the file).
+    """
+    parsed = _parse_write_opener(open_line)
+    if not parsed:
+        return None
+    kind, m = parsed
+    line = open_line
+    if kind == "cat":
+        if m.group("op") == ">>":
+            return line
+        lead = len(line) - len(line.lstrip())
+        i = lead + m.start("op")
+        return line[:i] + ">>" + line[i + 1:]
+    opts = (m.group("opts") or "").split()
+    if any(o in ("-a", "--append") or (o.startswith("-") and not o.startswith("--")
+                                        and "a" in o[1:]) for o in opts):
+        return line
+    lead = len(line) - len(line.lstrip())
+    i = lead + m.end("opts") if m.group("opts") else lead + m.start("opts")
+    return line[:i] + " -a" + line[i:]
 
 
 def _verify_command_for(open_line: str) -> str | None:
-    """Turn the write into a byte-count check the operator can compare."""
-    head = open_line.split("<<", 1)[0].rstrip()
-    if not head:
+    """A byte-count check for the file the opener writes (`wc -c PATH`), run
+    in the same context (same `bash -c "` / `pct exec … --` prefix, same sudo)."""
+    parsed = _parse_write_opener(open_line)
+    if not parsed:
         return None
-    head, n = re.subn(r"\bcat\s+>>?\s*", "wc -c ", head, count=1)
-    if not n:
-        return None
-    if head.count('"') % 2:          # the heredoc lived inside the quotes
+    _kind, m = parsed
+    pre = m.group("pre") or ""
+    gd = m.groupdict()
+    if gd.get("tsudo") and "sudo" not in pre.split():
+        pre = pre + gd["tsudo"]
+    head = pre + "wc -c " + m.group("path")
+    if pre.count('"') % 2:          # the heredoc lived inside the quotes
         head += '"'
-    return head
+    elif pre.count("'") % 2:
+        head += "'"
+    return head.strip()
 
 
 _DEDUPE_MIN_BYTES = 400
@@ -666,6 +730,10 @@ def split_large_paste_blocks(text_out: str) -> tuple[str, list[str]]:
         prefix, open_line, body_lines, term, suffix = parts
         appender = _append_form(open_line)
         if not appender:
+            notes.append(
+                f"this block is {len(m.group(0))} characters and too large to "
+                "split safely — paste it in pieces only if you know how to "
+                "append them, and check the file size afterwards")
             return m.group(0)
 
         overhead = len(open_line) + len(term) + 2
@@ -680,7 +748,9 @@ def split_large_paste_blocks(text_out: str) -> tuple[str, list[str]]:
         if len(chunks) < 2:
             return m.group(0)
 
-        total = sum(len(ln.encode("utf-8")) + 1 for ln in body_lines)
+        tabs = bool(re.search(r"<<-", open_line))   # <<- strips leading tabs
+        total = sum(len((ln.lstrip("\t") if tabs else ln).encode("utf-8")) + 1
+                    for ln in body_lines)
         out: list[str] = []
         for k, chunk in enumerate(chunks, 1):
             head = prefix if k == 1 else []
@@ -704,8 +774,8 @@ def split_large_paste_blocks(text_out: str) -> tuple[str, list[str]]:
             out.append(f"```{lang}\n" + "\n".join(suffix) + "\n```")
         notes.append(
             f"split a {len(m.group(0))}-character block into {len(chunks)} "
-            "pastes with a byte-count check, because a block this size arrives "
-            "truncated in most terminals")
+            "pastes" + (" with a byte-count check" if verify else "")
+            + ", because a block this size arrives truncated in most terminals")
         return "\n\n".join(out)
 
     return re.sub(r"```([a-z]*)\n(.*?)```", _fix, text_out, flags=re.S), notes
