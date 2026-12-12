@@ -19,6 +19,7 @@ from pypdf import PdfReader
 
 from app.config import settings
 from app.modules.gt_extractor import TOPIC_KEYWORDS
+from app.utils.api_path import UnsafePathError, safe_segments
 from app.utils.http_clients import get_generic_http_client
 # §17.829 — re-export for backward compatibility (see the note at the guard's
 # original location, ~:440); the guard itself lives in net_guard now.
@@ -340,6 +341,15 @@ def _parse_github_ref(s: str) -> tuple[str, str, str | None]:
     owner, repo = owner.strip(), repo.strip()
     if not owner or not repo:
         raise ValueError(f"Malformed GitHub ref: {s!r} (empty owner or repo)")
+    # §17.2634 — the shared segment validator: no '.'/'..' (literal or
+    # percent-encoded) reaches the token-authenticated GitHub client.
+    try:
+        safe_segments(owner, max_segments=1)
+        safe_segments(repo, max_segments=1)
+        if ref_hint is not None:
+            safe_segments(ref_hint)
+    except UnsafePathError as e:
+        raise ValueError(f"Malformed GitHub ref: {s!r} ({e})") from e
     return owner, repo, ref_hint
 
 
@@ -378,6 +388,12 @@ def _parse_hf_ref(s: str) -> tuple[str, str]:
         raise ValueError(f"Malformed HF ref: {s!r} (empty id)")
     if not _HF_ID_RE.match(id_):
         raise ValueError(f"Malformed HF ref: {s!r} (id {id_!r} fails {_HF_ID_RE.pattern})")
+    # §17.2634 — the shared segment validator: no '.'/'..' segment reaches
+    # the token-authenticated HF client.
+    try:
+        safe_segments(id_)
+    except UnsafePathError as e:
+        raise ValueError(f"Malformed HF ref: {s!r} ({e})") from e
     return kind, id_
 
 
