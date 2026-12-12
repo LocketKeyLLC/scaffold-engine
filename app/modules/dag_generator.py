@@ -3176,8 +3176,11 @@ async def regenerate_subgraph(
         return {"regenerated": 0, "errors": ["schema_mismatch"]}
 
     affected_set = set(affected_keys)
+    before_tpl = {r["node_key"]: r.get("prompt_template") for r in rows}
     regenerated = 0
     skipped: list[str] = []
+    held: list[str] = []
+    from app.modules.node_editor import _audit
     for raw in raw_updates:
         if not isinstance(raw, dict):
             continue
@@ -3188,14 +3191,23 @@ async def regenerate_subgraph(
         if nk not in affected_set:
             skipped.append(nk)
             continue
-        await db.execute(
+        # §17.2572 — a step a live executor holds (running) or the operator settled (skipped) is not rewritten under
+        # them, and every rewrite leaves its pre-image in dag_node_edits (it was the one prompt edit with no ledger).
+        moved = (await db.execute(
             text("""
                 UPDATE dag_nodes
                    SET prompt_template = :tpl, updated_at = NOW()
                  WHERE job_id = :jid AND node_key = :nk
+                   AND status NOT IN ('running', 'skipped')
+                RETURNING node_key
             """),
             {"tpl": new_template, "jid": job_id, "nk": nk},
-        )
+        )).first()
+        if not moved:
+            held.append(nk)
+            continue
+        await _audit(db, job_id, nk, "regen", {"prompt_template": before_tpl.get(nk)},
+                     {"prompt_template": new_template, "root": root_node_key}, "assist_replan")
         regenerated += 1
 
     if regenerated:
@@ -3204,6 +3216,8 @@ async def regenerate_subgraph(
     errors: list[str] = []
     if skipped:
         errors.append(f"ignored_unaffected_nodes: {','.join(sorted(set(skipped)))}")
+    if held:
+        errors.append(f"left_running_or_skipped: {','.join(sorted(set(held)))}")
     logger.info(
         "regen_subgraph_complete: job=%s root=%s affected=%d regenerated=%d skipped=%d",
         job_id, root_node_key, len(affected_keys), regenerated, len(skipped),
