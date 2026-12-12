@@ -14085,6 +14085,9 @@ async def settle_interrupted(job_id: str, node_key: str, exc: BaseException) -> 
               f"check the machine, then reset the node to offer the block again")
     try:
         async with async_session() as db:
+            # §17.2374 — never wait forever on a row lock the CALLER may still hold (its uncommitted `done` UPDATE):
+            # a lock not granted in 5 s is logged and left to the orphan reaper, not a hung request
+            await db.execute(text("SET LOCAL lock_timeout = '5s'"))
             res = await db.execute(
                 text("UPDATE dag_nodes SET status = 'failed', last_verification_reason = :why, updated_at = NOW() "
                      "WHERE job_id = :jid AND node_key = :nk AND status = 'running'"),
