@@ -11892,7 +11892,7 @@ def rewrite_deploy_byparr(node: Optional[dict], commands: list[str], verify: lis
     is a Byparr deploy; otherwise untouched."""
     title = str((node or {}).get("title") or "")
     text = " ".join(str((node or {}).get(k) or "") for k in ("title", "description", "prompt_template"))
-    if not (_BYPARR_RE.search(title) or _BYPARR_RE.search(text)):
+    if not (_BYPARR_RE.search(title) or _BYPARR_RE.search(text)) or is_teardown_title(title):   # §17.2367
         return list(commands or []), list(verify or []), []
     from app.modules.machine_truth import place_guest as _pg
     if _pg(node) and str(_pg(node)) != str(_BYPARR_VMID):          # §17.1589 — placed elsewhere: not this deploy
@@ -12001,7 +12001,7 @@ def rewrite_deploy_flaresolverr(node: Optional[dict], commands: list[str], verif
     rather than duplicated. Verify reads :8191 through the read-only channel (no python3/`$()`)."""
     title = str((node or {}).get("title") or "")
     text = " ".join(str((node or {}).get(k) or "") for k in ("title", "description", "prompt_template"))
-    if not (_FLARESOLVERR_RE.search(title) or _FLARESOLVERR_RE.search(text)):
+    if not (_FLARESOLVERR_RE.search(title) or _FLARESOLVERR_RE.search(text)) or is_teardown_title(title):   # §17.2367
         return list(commands or []), list(verify or []), []
     # §17.1589 — a step PLACED on another guest ("… fix its handler on container 111 … FlareSolverr") is that
     # guest's work, not this deploy: live, c2792d4b T7 "Fix remaining endpoint backends" was hijacked into a
@@ -12956,6 +12956,34 @@ def rewrite_verify_router_adverts_dropped(node: Optional[dict], commands: list[s
     return [run], [check], note
 
 
+#: §17.2367 — a title that UNDOES something: its lead verb (after an optional `T12:`-style key)
+_TEARDOWN_TITLE_RE = re.compile(
+    r"^\W*(?:[A-Za-z]*\d+[a-z]?\s*[:.-]\s*)?(?:remove|uninstall|delete|disable|stop|revert|roll\s*back|undo|"
+    r"tear\s*down|purge|deactivate|unload|unwire)\b", re.I)
+
+
+def is_teardown_title(title: str) -> bool:
+    """§17.2367 — does the step's title ask to UNDO a thing? One guard for every install-style capability: live
+    class (review 2026-12-12, runs2-3), "Remove the rafilter unit" matched the RA filter's install detector
+    (`rafilter` + `unit`) and was rewritten into write + enable + restart of the very unit it asked to remove."""
+    return bool(_TEARDOWN_TITLE_RE.search(str(title or "")))
+
+
+def _rafilter_uninstall() -> tuple[list[str], list[str], list[dict]]:
+    """§17.2367 — the RA filter's uninstall twin: stop and disable the oneshot, delete the bridge table, remove both
+    files, reload systemd; the check reads that neither file is left (read-only, one verdict word)."""
+    run = (f"systemctl disable --now {_RAFILTER_UNIT} 2>/dev/null; "
+           f"nft delete table {_RAFILTER_TABLE} 2>/dev/null; "
+           f"rm -f {_RAFILTER_FILE} /etc/systemd/system/{_RAFILTER_UNIT} && systemctl daemon-reload && "
+           f"echo 'RESULT: the bridge RA filter is removed ({_RAFILTER_UNIT} disabled, table and files deleted)'")
+    check = (f"systemctl is-enabled {_RAFILTER_UNIT} 2>&1; "
+             f"[ -e {_RAFILTER_FILE} ] || [ -e /etc/systemd/system/{_RAFILTER_UNIT} ] && echo STATE-WRONG || echo STATE-OK")
+    return [run], [check], [{"expect": {check: "STATE-OK"}, "why": (
+        f"drafted the RA filter's REMOVAL from the engine's own shape (§17.2367): the title asks to undo it, so on "
+        f"the Proxmox host it disables {_RAFILTER_UNIT}, deletes the `{_RAFILTER_TABLE}` table and both files — "
+        f"the install's exact inverse. The check reads that neither file is left.")}]
+
+
 def rewrite_drop_router_adverts_on_the_bridge(node: Optional[dict], commands: list[str], verify: list[str],
                                               services: Optional[list] = None,
                                               inventory: Optional[dict] = None) -> tuple[list[str], list[str], list[dict]]:
@@ -12979,6 +13007,9 @@ def rewrite_drop_router_adverts_on_the_bridge(node: Optional[dict], commands: li
     piece = bool(_RA_NAMED_RE.search(text) and _RA_PIECE_RE.search(text))
     if not (whole or piece):
         return list(commands or []), list(verify or []), []
+    if is_teardown_title(title):
+        # §17.2367 — "Remove/Disable the rafilter unit" is the filter's UNINSTALL, never its install
+        return _rafilter_uninstall()
     run = (f"test -x /usr/sbin/nft || {{ echo 'FAILED: /usr/sbin/nft is not installed on this host'; exit 1; }}; "
            f"mkdir -p /etc/scaffold && printf '{_RAFILTER_NFT}' > {_RAFILTER_FILE} && "
            f"printf '{_RAFILTER_UNIT_TEXT}' > /etc/systemd/system/{_RAFILTER_UNIT} && "
