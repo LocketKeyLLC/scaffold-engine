@@ -173,7 +173,11 @@ def read_only(cmd: str) -> tuple[bool, str]:
 def split_segments(cmd: str) -> list[str]:
     """§17.1151 — split on `||`, `&&`, `;`, `|` OUTSIDE quotes. The naive split
     broke `grep -E 'net0|hostpci'` into an unbalanced quote → "unparsable"
-    (live, three refusals in a row on the operator's step)."""
+    (live, three refusals in a row on the operator's step).
+
+    §17.2314 — and on EVERY other list operator the shell honours: a lone `&` (background, then the next command)
+    and an unquoted newline. `cat /etc/hosts & rm -rf /x` and `cat x<LF>touch y` were judged as ONE `cat` here and
+    then run by /bin/sh as two commands. `>&2`, `2>&1`, `&>/dev/null` and `|&` are redirections, not operators."""
     out: list[str] = []
     buf: list[str] = []
     q: str | None = None
@@ -192,7 +196,7 @@ def split_segments(cmd: str) -> list[str]:
             buf.append(ch); buf.append(cmd[i + 1]); i += 2; continue
         elif cmd.startswith(("||", "&&"), i):
             out.append("".join(buf)); buf = []; i += 2; continue
-        elif ch in (";", "|"):
+        elif ch in (";", "|", "\n") or (ch == "&" and cmd[i - 1:i] not in (">", "<") and cmd[i + 1:i + 2] != ">"):
             out.append("".join(buf)); buf = []
         else:
             buf.append(ch)
