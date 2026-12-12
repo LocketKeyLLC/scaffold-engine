@@ -92,7 +92,7 @@ def _register_observability_jobs() -> None:
     # periodics in app/queue.py), the in-memory APScheduler copies stay off:
     # two schedulers ticking the same coroutine would double every eval.
     if settings.queue_enabled:
-        logger.info('event="observability_jobs_delegated_to_queue" jobs=threshold_eval,calibration_watchdog,model_role_learning,needs_you,keep_checking')
+        logger.info('event="observability_jobs_delegated_to_queue" jobs=threshold_eval,calibration_watchdog,model_role_learning,needs_you,keep_checking,runner_reach')
         return
 
     if settings.alert_eval_enabled:
@@ -138,6 +138,20 @@ def _register_observability_jobs() -> None:
             misfire_grace_time=settings.scheduler_misfire_grace_time,
         )
         logger.info('event="keep_checking_registered" interval_s=%d', settings.keep_checking_interval_seconds)
+
+    # §17.2313 — does the engine still reach its runner? An alert when it stops (app/queue.py carries the twin)
+    if settings.runner_reach_alerts_enabled:
+        from app.modules import runner_reach as _runner_reach
+        _scheduler.add_job(
+            _runner_reach.tick,
+            trigger=IntervalTrigger(seconds=settings.runner_reach_interval_seconds),
+            id="x26_runner_reach",
+            jobstore="memory",
+            replace_existing=True,
+            misfire_grace_time=settings.scheduler_misfire_grace_time,
+        )
+        logger.info('event="runner_reach_registered" interval_s=%d grace_s=%d',
+                    settings.runner_reach_interval_seconds, settings.runner_reach_grace_seconds)
 
     if settings.calibration_watchdog_enabled:
         from app.observability import calibration_watchdog as _watchdog

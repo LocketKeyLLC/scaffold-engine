@@ -161,7 +161,14 @@ def note_failure(spec: Any, tool_name: str, args: dict, exc: BaseException,
                  token: Optional[int]) -> None:
     """A call that never came back. §17.1201 — that is not a command result and
     must not read as one, so it is recorded as a command that did not run."""
+    # §17.2313 — a refusal DID come back: the runner answered and said no. Say what it said.
+    status = getattr(exc, "status", None)
+    if isinstance(status, int):
+        from app.modules.mcp_client import refusal_words
+        why = refusal_words(status, getattr(exc, "reason", "") or "")
+    else:
+        why = f"the call to the runner did not come back ({type(exc).__name__})"
     record(runner=getattr(spec, "name", "?") or "?", tool=tool_name,
            command=_command_of(tool_name, args), output="",
-           ran=False, why=f"the call to the runner did not come back ({type(exc).__name__})",
+           ran=False, why=why,
            ms=finished(token) if token is not None else None)

@@ -303,6 +303,11 @@ async def probe_local_runner(db) -> dict:
                 "detail": "no runner is registered on the engine side (ask me for the local runner again and answer yes)."}
     diag = await diagnose_runner_path(spec)
     diag.setdefault("checks", {})
+    try:                                   # §17.2313 — the page's "Connected" reads this same answer
+        from app.modules import runner_reach as _reach
+        _reach.record(spec, diag.get("class"), diag.get("detail") or "")
+    except Exception as exc:
+        logger.warning("runner_reach_record_failed err=%r", exc)
     try:                                   # §17.1185 — a probe is the moment to re-read the write policy
         from app.modules import assist_supervised as _sw
         _sw.clear_policy_cache(spec.name)

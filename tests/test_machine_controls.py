@@ -217,8 +217,11 @@ def test_the_paused_state_is_not_reported_as_not_connected():
     machine that is merely paused."""
     from pathlib import Path
     src = (Path(__file__).resolve().parents[1] / "app/ui/static/views/machines.js").read_text()
-    blk = src[src.index("const status = el(\"p\""):src.index("const result = el(\"p\"")]
+    # §17.2313 — the line is built by reachLine (from what the runner answered); the paused rule lives there
+    blk = src[src.index("export function reachLine("):src.index("export default function machines(")]
     assert "d.paused" in blk and "still there" in blk, blk
+    assert "reachLine(d)" in src[src.index("const status = el(\"p\"") - 200:src.index("const status = el(\"p\"")], \
+        "the status element must use reachLine"
 
 
 def test_a_paused_machine_is_not_offered_a_connect_button():

@@ -57,6 +57,86 @@ class McpToolError(McpError):
     """The tool ran but the server reported an error result (isError=True)."""
 
 
+class McpRefused(McpError):
+    """§17.2313 — the server answered the HTTP request with a refusal (4xx/5xx,
+    not the session 404) and ``status`` / ``reason`` are what it said.
+
+    The SDK turns every such answer into one JSON-RPC stand-in, "Server returned
+    an error response", and drops the status and the body. Live 2026-12-12: the
+    host runner had answered ``401 {"error":"bad token"}`` to every request for
+    a week -- its token was overwritten on 12-05 -- and the clock check, the
+    Systems page and the redeploy all said only "could not be read"."""
+
+    def __init__(self, message: str, *, status: int, reason: str = "") -> None:
+        super().__init__(message)
+        self.status = status
+        self.reason = reason
+
+    @property
+    def token_rejected(self) -> bool:
+        return self.status in (401, 403)
+
+
+#: name -> (status, reason, monotonic) of the last HTTP refusal that server gave;
+#: a 2xx answer clears it. Read only to explain a failure that just happened.
+_refusals: dict[str, tuple[int, str, float]] = {}
+_REFUSAL_FRESH_S = 120.0
+
+
+def refusal_words(status: int, reason: str = "") -> str:
+    """Pure: what a refusal means, in the operator's words."""
+    said = f"HTTP {status}" + (f": {reason}" if reason else "")
+    if status in (401, 403):
+        return (f"the runner refused the engine's token ({said}) -- the token the engine holds is not the one "
+                f"the runner was started with")
+    return f"the server refused the request ({said})"
+
+
+def _reason_of(body: bytes) -> str:
+    """The server's own words: a JSON ``error``/``detail``/``message`` field, else the body's first line."""
+    txt = (body or b"").decode("utf-8", "replace").strip()
+    try:
+        d = json.loads(txt)
+        if isinstance(d, dict):
+            v = d.get("error") or d.get("detail") or d.get("message")
+            if isinstance(v, dict):
+                v = v.get("message")
+            if isinstance(v, str) and v.strip():
+                return v.strip()[:160]
+    except ValueError:
+        pass
+    return (txt.splitlines() or [""])[0][:160]
+
+
+def _refusal_hook(name: str):
+    async def _note(response: Any) -> None:
+        try:
+            code = response.status_code
+            if code < 400:
+                _refusals.pop(name, None)
+            elif code != 404:             # a 404 is the SDK's own session/method signal, reported by it
+                await response.aread()
+                _refusals[name] = (code, _reason_of(response.content), time.monotonic())
+        except Exception:                 # noqa: BLE001 — never break the transport to explain it
+            pass
+    return _note
+
+
+def explain(spec: Any, exc: BaseException, where: str) -> McpError:
+    """The error to raise for ``exc``: an ``McpRefused`` in the server's own
+    words when it just refused the engine over HTTP, else the plain wrap."""
+    if isinstance(exc, McpRefused):
+        return exc
+    name = getattr(spec, "name", None)
+    hit = _refusals.get(name) if name else None
+    if hit and time.monotonic() - hit[2] <= _REFUSAL_FRESH_S:
+        return McpRefused(f"mcp server {name!r}{where}: {refusal_words(hit[0], hit[1])}",
+                          status=hit[0], reason=hit[1])
+    if isinstance(exc, McpError):
+        return exc
+    return McpError(f"mcp server {name!r}{where}: {_describe_exc(exc)}")
+
+
 @dataclass
 class McpToolResult:
     text: str
@@ -135,7 +215,8 @@ async def _open_session(spec: McpServerSpec) -> AsyncIterator[Any]:
     # timeout: the answer arrives on the SSE stream, so that stream has to be
     # allowed to stay quiet for as long as the command may run.
     _timeout = httpx2.Timeout(connect=10.0, read=timeout + 30.0, write=30.0, pool=10.0)
-    async with httpx2.AsyncClient(headers=spec.headers or None, timeout=_timeout) as http_client:
+    async with httpx2.AsyncClient(headers=spec.headers or None, timeout=_timeout,
+                                  event_hooks={"response": [_refusal_hook(spec.name)]}) as http_client:
         async with streamable_http_client(spec.endpoint, http_client=http_client) as streams:
             read, write = streams[0], streams[1]
             async with ClientSession(read, write, read_timeout_seconds=timeout) as session:
@@ -434,9 +515,10 @@ async def list_tools(spec: McpServerSpec, *, use_cache: bool = True) -> list[dic
     except asyncio.TimeoutError as exc:
         raise McpError(f"mcp server {spec.name!r}: list_tools timed out") from exc
     except Exception as exc:
-        raise McpError(
-            f"mcp server {spec.name!r}: list_tools failed: {_describe_exc(exc)}"
-        ) from exc
+        err = explain(spec, exc, ": list_tools failed")
+        if not isinstance(err, McpRefused):
+            err = McpError(f"mcp server {spec.name!r}: list_tools failed: {_describe_exc(exc)}")
+        raise err from exc
 
     _tool_cache[spec.name] = (now + settings.mcp_session_ttl, tools)
     return tools
@@ -525,13 +607,15 @@ async def call_tool(
             f"mcp server {spec.name!r} tool {tool_name!r}: timed out"
         ) from exc
     except McpError as exc:
-        _note_failure(_act, spec, tool_name, args, exc)
-        raise
+        err = explain(spec, exc, f" tool {tool_name!r}")
+        _note_failure(_act, spec, tool_name, args, err)
+        if err is exc:
+            raise
+        raise err from exc
     except Exception as exc:
-        _note_failure(_act, spec, tool_name, args, exc)
-        raise McpError(
-            f"mcp server {spec.name!r} tool {tool_name!r}: {_describe_exc(exc)}"
-        ) from exc
+        err = explain(spec, exc, f" tool {tool_name!r}")
+        _note_failure(_act, spec, tool_name, args, err)
+        raise err from exc
     if _act is not None:
         try:
             _act[0].note_result(spec, tool_name, args, out, _act[1])

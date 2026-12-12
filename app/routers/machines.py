@@ -67,8 +67,9 @@ async def list_machines(db: AsyncSession = Depends(get_db)) -> dict:
     runner, what the engine last learned about it, the values it holds by name,
     and the command prefixes this operator's plan needs.
 
-    Read-only and cheap — it does NOT call out to the machine. `POST
-    /setup/machines/probe` is the button that does, because that costs seconds.
+    Read-only. §17.2313 — it calls out once to ask whether the machine answers (`reach`, the Test button's
+    probe, cached `runner_reach_max_age_seconds`, waited on at most `runner_reach.WAIT_S`); everything else is
+    cache-only. `POST /setup/machines/probe` is the full check, with the write policy.
     """
     from app.config import settings
     from app.modules import assist_local_runner as _lr
@@ -140,7 +141,12 @@ async def list_machines(db: AsyncSession = Depends(get_db)) -> dict:
     _secrets_file = ((setup or {}).get("secrets_file")
                      or (_es.RUNNER_SECRETS_PATH if (secrets or (setup or {}).get("secrets")) else None))
     endpoint = str(getattr(spec, "endpoint", "") or "")
+    # §17.2313 — whether it ANSWERS, asked (cached `runner_reach_max_age_seconds`). `connected` below only says a
+    # runner is set up; for a week it read "Connected" while the runner refused every request with a 401.
+    from app.modules import runner_reach as _reach
+    reach = await _reach.reach_for(db)
     return {
+        "reach": reach,
         "connected": spec is not None and not paused,
         "paused": paused,
         "runner": {
@@ -237,6 +243,8 @@ async def connect_machine(body: ConnectInput, db: AsyncSession = Depends(get_db)
         mcp_client.clear_tool_cache(spec.name)
         from app.modules import assist_supervised as _sw
         _sw.clear_policy_cache(spec.name)
+        from app.modules import runner_reach as _reach
+        _reach.forget()
     except Exception as exc:
         logger.warning("machines_cache_clear_failed err=%r", exc)
     logger.warning("machine_connected name=%s endpoint=%s", spec.name, spec.endpoint)

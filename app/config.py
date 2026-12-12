@@ -2456,6 +2456,15 @@ class Settings(BaseSettings):
     needs_you_grace_seconds: int = Field(default=90, ge=0, le=3600)
     needs_you_remind_hours: int = Field(default=24, ge=0, le=720)
     alert_click_base_url: str = Field(default="")
+    # §17.2313 — does the engine actually reach its runner (app/modules/runner_reach.py)? Every surface that
+    # says "Connected" reads one cached probe, re-asked when older than `runner_reach_max_age_seconds`; a sweep
+    # every `runner_reach_interval_seconds` pushes one alert when the runner starts refusing the engine (a
+    # rejected token at once, an unreachable host after `runner_reach_grace_seconds` — the host reboots on a
+    # schedule) and one when it answers again.
+    runner_reach_alerts_enabled: bool = Field(default=True)
+    runner_reach_interval_seconds: int = Field(default=300, ge=60, le=86400)
+    runner_reach_grace_seconds: int = Field(default=900, ge=0, le=86400)
+    runner_reach_max_age_seconds: int = Field(default=120, ge=10, le=3600)
 
     alert_eval_enabled: bool = True
     alert_eval_interval_seconds: int = Field(default=300, ge=30, le=3600)

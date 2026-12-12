@@ -216,6 +216,17 @@ const ASSIST_ONBOARD_KEY = "scaffold_assist_onboarded";
 // local runner is wired. Filled by `GET /setup/runner` on load; until it
 // answers we state the conservative default (no runner), never the reverse.
 let runnerState = { connected: false };
+// §17.2313 — the side block's title says what the runner ANSWERED (state.reach), not that one is saved.
+export function runnerHeading(state = runnerState) {
+  const r = (state && state.reach) || {};
+  if (r.state === "ok") return { title: "⚡ Local runner — connected", problem: "" };
+  if (r.state === "token_rejected") return { title: "⚡ Local runner — token rejected",
+    problem: "It refuses the engine's token, so nothing runs there until the token matches — fix it in Settings → Machines." };
+  if (r.state === "unreachable" || r.state === "error") return { title: "⚡ Local runner — not answering",
+    problem: "The engine cannot reach it right now, so you will be asked to paste check results instead." };
+  return { title: "⚡ Local runner — set up", problem: "" };
+}
+
 export function writesOn(state = runnerState) {
   return !!(state && state.connected && state.writes && state.writes.enabled);
 }
@@ -1968,7 +1979,8 @@ export function renderChat(container, sessionId, opts = {}) {
       // engine knows about their setup, with the way to switch it off.
       runnerState.connected
         ? el("div", { class: "card card-pad side-block runner-on" },
-            el("div", { class: "side-title", text: "⚡ Local runner — connected" }),
+            el("div", { class: "side-title", text: runnerHeading().title }),
+            runnerHeading().problem ? el("div", { class: "side-fact reach-warn", text: runnerHeading().problem }) : null,
             el("div", { class: "side-fact", text:
               `The engine runs READ-ONLY checks on ${runnerState.endpoint || "your machine"} itself`
               + (runnerState.name ? ` through “${runnerState.name}”` : "")
