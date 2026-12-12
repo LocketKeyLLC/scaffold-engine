@@ -325,3 +325,11 @@ test("mdToHtml turns a lone --- into a rule, not a list or text", () => {
   assert.ok(!out.includes("<p><hr>"), out);
   assert.ok(out.includes("<li>item</li>"), out);
 });
+
+test("text on the line right after a heading is its own paragraph (§17.2304)", () => {
+  const out = mdToHtml("## Risk\nRuns as root inside VM 110.");
+  assert.ok(out.includes("<h2>Risk</h2>"), out);
+  assert.ok(out.includes("<p>Runs as root inside VM 110.</p>"), out);
+  const list = mdToHtml("## Inputs\n- one\n- two");
+  assert.ok(list.includes("<li>one</li>") && !list.includes("<p><ul>"), list);
+});

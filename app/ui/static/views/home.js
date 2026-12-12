@@ -60,6 +60,53 @@ export function rowModel(job, { work = null, progress = null } = {}) {
   };
 }
 
+const WEEK_MS = 7 * 24 * 3600 * 1000;
+const DOWN_WORDS = new Set(["down", "error", "failed", "unreachable", "degraded", "unhealthy"]);
+
+/** §17.2302 — Pure: the pulse row above the job list. Each tile answers one
+ *  question an operator opens Home for (is anything running, does anything
+ *  need me, did the week get work done, is the engine / runner healthy, are the
+ *  models answering) and goes where the detail lives. A source that could not
+ *  be read (non-admin key, older server) drops its tile instead of showing 0. */
+export function pulseModel({ jobs = [], health = null, machines = null, llm = null, now = Date.now() } = {}) {
+  const count = (f) => jobs.filter((j) => matchesFilter(j, f)).length;
+  const finished = jobs.filter((j) => j.status === "completed" && j.completed_at
+    && now - Date.parse(j.completed_at) < WEEK_MS).length;
+  const running = count("active");
+  const waiting = count("needs_you");
+  const tiles = [
+    { key: "running", label: "Running", value: String(running), sub: running ? "the engine is working" : "nothing in flight",
+      accent: running ? "run" : "", filter: "active" },
+    { key: "needs_you", label: "Needs you", value: String(waiting), sub: waiting ? "waiting on an answer or a retry" : "nothing waiting",
+      accent: waiting ? "warn" : "", filter: "needs_you" },
+    { key: "finished", label: "Finished · 7 days", value: String(finished), sub: "completed jobs", accent: finished ? "ok" : "", filter: "done" },
+  ];
+  if (health) {
+    const warns = (health.warnings || []).length;
+    // checks report many healthy words (up, ok, pushed …) — only a failure word is "down"
+    const down = Object.entries(health.checks || {}).filter(([, c]) => c && DOWN_WORDS.has(String(c.status || "").toLowerCase())).map(([k]) => k);
+    const ok = health.status === "healthy" && !down.length;
+    tiles.push({ key: "engine", label: "Engine", value: ok ? "Healthy" : "Degraded",
+      sub: down.length ? `${down.join(", ")} down` : warns ? `${warns} setup item${warns === 1 ? "" : "s"}` : "all services up",
+      accent: ok ? (warns ? "warn" : "ok") : "err", href: "#/settings/status" });
+  }
+  if (machines) {
+    const name = machines.runner && machines.runner.name;
+    const value = !name ? "Not set up" : machines.paused ? "Paused" : machines.connected ? "Connected" : "Unreachable";
+    tiles.push({ key: "runner", label: "Runner", value, sub: name || "commands run by hand",
+      accent: value === "Connected" ? "ok" : value === "Not set up" ? "" : "warn", href: "#/settings/machines" });
+  }
+  if (llm && llm.total_calls != null) {
+    const calls = llm.total_calls || 0;
+    const failed = (llm.by_model || []).reduce((n, m) => n + (m.failures || 0), 0);
+    const pct = calls ? (100 * failed) / calls : 0;
+    tiles.push({ key: "models", label: "Model calls · 7 days", value: calls.toLocaleString("en-US"),
+      sub: failed ? `${failed.toLocaleString("en-US")} failed (${pct < 1 ? pct.toFixed(1) : Math.round(pct)}%)` : "none failed",
+      accent: pct >= 5 ? "err" : pct >= 1 ? "warn" : "", href: "#/settings/costs" });
+  }
+  return tiles;
+}
+
 /** Pure: the chip Home opens on when the address names none. */
 export function defaultFilter(jobs) {
   const running = jobs.some((j) => matchesFilter(j, "active"));
@@ -76,6 +123,8 @@ export default function home(container, params) {
   let progressById = new Map();
   let health = null;
   let account = null;
+  let machines = null;
+  let llm = null;
   let disposed = false;
   let timer = null;
   let tickN = 0;
@@ -89,6 +138,7 @@ export default function home(container, params) {
   const listEl = el("div", { class: "home-list" }, loading("Loading your jobs…"));
   const chipsEl = el("div", { class: "row row-wrap home-chips" });
   const noticeEl = el("div", { class: "home-notices" });
+  const pulseEl = el("div", { class: "home-pulse" });
 
   mount(
     container,
@@ -96,6 +146,7 @@ export default function home(container, params) {
       el("div", {}, el("h1", { text: "Home" })),
       el("div", { class: "header-actions" }, el("a", { class: "btn btn-primary", href: "#/new", text: "＋ New idea" }))),
     noticeEl,
+    pulseEl,
     el("div", { class: "row row-wrap home-toolbar" }, chipsEl, el("span", { class: "spacer" }), search),
     listEl
   );
@@ -112,6 +163,7 @@ export default function home(container, params) {
           filterChosen = true;
           history.replaceState(null, "", f === "active" ? "#/" : `#/jobs/${f}`);
           chips();
+          renderPulse();
           renderList();
         },
       })));
@@ -188,6 +240,25 @@ export default function home(container, params) {
     return card;
   }
 
+  function renderPulse() {
+    if (!jobs.length) { mount(pulseEl); return; }
+    mount(pulseEl, ...pulseModel({ jobs, health, machines, llm }).map((t) => {
+      const go = () => {
+        if (t.filter) {
+          filter = t.filter; filterChosen = true;
+          history.replaceState(null, "", t.filter === "active" ? "#/" : `#/jobs/${t.filter}`);
+          chips(); renderPulse(); renderList();
+        } else location.hash = t.href;
+      };
+      const tile = el("div", { class: `card stat clickable pulse-tile pulse-${t.key}` + (t.filter === filter ? " selected" : "") },
+        el("div", { class: "stat-label", text: t.label }),
+        el("div", { class: "stat-val pulse-val" + (t.accent ? ` accent-${t.accent}` : ""), text: t.value }),
+        el("div", { class: "pulse-sub faint", text: t.sub }));
+      makeClickable(tile, go, { label: `${t.label}: ${t.value}` });
+      return tile;
+    }));
+  }
+
   function renderList() {
     if (!jobs.length && !storage.get(ONBOARD_KEY)) {
       mount(listEl, welcomeCard());
@@ -233,12 +304,16 @@ export default function home(container, params) {
         offset += page.length;
         if (page.length < 100 || offset >= Math.min(res.total ?? offset, 500)) break;
       }
-      const [work, h, acct] = await Promise.all([
+      const [work, h, acct, mach, usage] = await Promise.all([
         api.get("/work").catch(() => ({ jobs: [] })),
         refreshEnrichment ? api.health().catch(() => null) : Promise.resolve(health),
         refreshEnrichment ? api.accountStatus() : Promise.resolve(account),
+        // §17.2302 — the pulse row; either may be admin-only → no tile.
+        refreshEnrichment ? api.get("/setup/machines").catch(() => null) : Promise.resolve(machines),
+        refreshEnrichment ? api.get("/observability/llm", { query: { window_minutes: 10080 } }).catch(() => null) : Promise.resolve(llm),
       ]);
       if (disposed) return;
+      machines = mach; llm = usage;
       jobs = pages;
       if (!filterChosen) { filter = defaultFilter(jobs); filterChosen = true; }
       workById = new Map((work.jobs || []).map((j) => [j.id, j]));
@@ -247,6 +322,7 @@ export default function home(container, params) {
       if (disposed) return;
       mount(noticeEl, accountPrompt(), setupNotice());
       chips();
+      renderPulse();
       renderList();
     } catch (e) {
       if (!disposed) mount(listEl, errorPanel(e, () => load()));

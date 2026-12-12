@@ -189,6 +189,11 @@ export function mdToHtml(src) {
   text = text
     .split(/\n{2,}/)
     .map((p) => {
+      // §17.2304 — a heading with its text on the very next line ("## Risk\nRuns as
+      // root…") is ONE block; it used to count as a heading block, so the text after
+      // it was never wrapped and lost paragraph styling. Split the heading off.
+      const lead = p.match(/^(\s*<h\d>.*<\/h\d>)\n([\s\S]+)$/);
+      if (lead && !/^\s*<(h\d|ul|ol|pre|blockquote|hr)/.test(lead[2])) return `${lead[1]}\n<p>${lead[2].replace(/\n/g, "<br>")}</p>`;
       const solo = p.match(/^\s*\x00MD(\d+)\x00\s*$/);
       const isBlock = solo
         ? (blocks[Number(solo[1])] || "").startsWith("<pre")

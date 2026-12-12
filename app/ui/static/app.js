@@ -278,6 +278,20 @@ function renderJobLink(host) {
   }, el("span", { class: "rail-icon", text: "◎" }), el("span", { class: "rail-label", text: "Current" })));
 }
 
+// A magnifier drawn, not typed: "⌕" renders as a speck in most UI fonts.
+function searchGlyph() {
+  const NS = "http://www.w3.org/2000/svg";
+  const g = document.createElementNS(NS, "svg");
+  g.setAttribute("viewBox", "0 0 16 16"); g.setAttribute("aria-hidden", "true");
+  g.setAttribute("fill", "none"); g.setAttribute("stroke", "currentColor"); g.setAttribute("stroke-width", "1.8");
+  const c = document.createElementNS(NS, "circle");
+  c.setAttribute("cx", "6.8"); c.setAttribute("cy", "6.8"); c.setAttribute("r", "4.6");
+  const l = document.createElementNS(NS, "path");
+  l.setAttribute("d", "M10.4 10.4 14 14"); l.setAttribute("stroke-linecap", "round");
+  g.append(c, l);
+  return g;
+}
+
 function buildChrome() {
   outlet = el("main", { class: "content", id: "outlet" });
 
@@ -298,16 +312,26 @@ function buildChrome() {
 
   // Theme: one button, cycles auto → dark → light (the operator asked to keep
   // the switch). Everything else in the old footer is Settings › Preferences.
-  const themeBtn = el("button", { class: "rail-btn", title: `Theme: ${THEME_NAMES[currentTheme()]}`, "aria-label": "Theme", text: THEME_LABELS[currentTheme()] });
+  // §17.2301 — every rail-foot control carries a word under its glyph, like
+  // the places above it: three bare symbols (◐ ● ⟨) read as decoration.
+  const footLabel = (t) => el("span", { class: "rail-btn-label", text: t });
+  const themeIcon = el("span", { class: "rail-btn-icon", text: THEME_LABELS[currentTheme()] });
+  const themeBtn = el("button", { class: "rail-btn", title: `Theme: ${THEME_NAMES[currentTheme()]}`, "aria-label": "Theme" }, themeIcon, footLabel("Theme"));
   themeBtn.addEventListener("click", () => {
     const next = cycleTheme();
-    themeBtn.textContent = THEME_LABELS[next];
+    themeIcon.textContent = THEME_LABELS[next];
     themeBtn.title = `Theme: ${THEME_NAMES[next]}`;
   });
+  // The command palette existed (⌘K) with nothing on screen pointing at it.
+  const searchBtn = el("button", {
+    class: "rail-btn", title: "Search pages and jobs (Ctrl+K / ⌘K)", "aria-label": "Search",
+    onClick: () => window.dispatchEvent(new CustomEvent("scaffold:palette")),
+  }, el("span", { class: "rail-btn-icon" }, searchGlyph()), footLabel("Search"));
 
   // The menu: who you are, engine health, the build, sign out.
   const menu = el("details", { class: "rail-menu" },
-    el("summary", { class: "rail-btn", title: "Account, engine status, sign out", "aria-label": "Account and status" }, healthDot),
+    el("summary", { class: "rail-btn", title: "Account, engine status, sign out", "aria-label": "Account and status" },
+      el("span", { class: "rail-btn-icon" }, healthDot), footLabel("Engine")),
     el("div", { class: "rail-menu-body" },
       p ? el("div", { class: "identity", title: `key_id: ${p.key_id ?? "master"}` },
             el("span", { class: "identity-name", text: p.identity }),
@@ -323,15 +347,14 @@ function buildChrome() {
     class: "rail-btn rail-collapse",
     title: "Hide the rail (⌃\\ toggles)",
     "aria-label": "Hide the rail",
-    text: "⟨",
     onClick: () => setSidebarCollapsed(true),
-  });
+  }, el("span", { class: "rail-btn-icon", text: "⟨" }), footLabel("Hide"));
 
   const rail = el("aside", { class: "rail" },
     el("a", { class: "rail-brand", href: "#/", title: "Scaffold Engine", "aria-label": "Scaffold Engine — Home" },
       el("img", { class: "brand-logo", src: "/ui/static/logo.svg", alt: "" })),
     navEl,
-    el("div", { class: "rail-foot" }, themeBtn, menu, collapseBtn));
+    el("div", { class: "rail-foot" }, searchBtn, themeBtn, menu, collapseBtn));
 
   // §17.1055 — the one control that survives a collapsed rail.
   const railBtn = el("button", {

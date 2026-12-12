@@ -6,7 +6,7 @@ import { storage } from "./storage.js";
 // Visible build stamp. Bump per UI change round — it exists so "is my tab
 // running the latest UI?" is answerable at a glance instead of by diffing
 // pixels (the §17.840/§17.842 stale-module debugging sink).
-export const UI_BUILD = "r41";   // §17.2295–2300 — UI defects: dedup table, Run on a finished job, Output markdown, Running filter, phone strip
+export const UI_BUILD = "r42";   // §17.2301–2305 — Home pulse row, plan list view, Output contents, corpus summary, labelled rail
 
 export const THEME_KEY = "scaffold_theme";
 export const DENSITY_KEY = "scaffold_density";

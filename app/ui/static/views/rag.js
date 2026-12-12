@@ -19,6 +19,26 @@ export function dedupBadge(action) {
   return el("span", { class: `badge ${cls}`, text, title: action || "" });
 }
 
+// §17.2305 — Pure: what the corpus holds, for the Search tab before any
+// query. Tags are merged case-insensitively (zfs/ZFS/OpenZFS-style splits) and
+// the format tags that describe HOW an entry was stored, not what it is
+// about, are left out of the topics.
+const FORMAT_TAGS = new Set(["prose", "code", "github-repo", "version", "api"]);   // normalized form
+export function corpusSummary(stats, { topics = 14 } = {}) {
+  if (!stats || stats.total_entries == null) return null;
+  const domains = Object.entries(stats.domains || {}).sort((a, b) => b[1] - a[1]);
+  const merged = new Map();
+  for (const [tag, n] of Object.entries(stats.tags || {})) {
+    const k = String(tag).toLowerCase().replace(/[\s_]+/g, "-");
+    if (FORMAT_TAGS.has(k)) continue;
+    const cur = merged.get(k) || { tag: k, n: 0 };
+    cur.n += n;
+    merged.set(k, cur);
+  }
+  const top = [...merged.values()].sort((a, b) => b.n - a.n).slice(0, topics).map((t) => [t.tag, t.n]);
+  return { total: stats.total_entries, domains, topics: top };
+}
+
 export default function rag(container, params, opts = {}) {
   const embedded = !!(opts && opts.embedded);
   let disposed = false;
@@ -36,6 +56,27 @@ export default function rag(container, params, opts = {}) {
   const history = el("input", { type: "checkbox" });
   const searchBtn = el("button", { class: "btn btn-primary", text: "Search" });
   const resultsBox = el("div", { class: "rag-results" });
+
+  // §17.2305 — before a search, the results area says what there is to find.
+  async function loadCorpus() {
+    try {
+      const sum = corpusSummary(await api.get("/gt/stats"));
+      if (!sum || disposed || resultsBox.childElementCount) return;
+      const fmt = (n) => Number(n).toLocaleString("en-US");
+      mount(resultsBox, el("div", { class: "card card-pad corpus-card" },
+        el("div", { class: "row row-wrap corpus-head" },
+          el("span", { class: "corpus-total", text: fmt(sum.total) }),
+          el("span", { class: "dim", text: "entries the engine has read" })),
+        el("div", { class: "corpus-label faint", text: "By domain — pick one to search only there" }),
+        el("div", { class: "row row-wrap corpus-chips" }, ...sum.domains.map(([d, n]) =>
+          el("button", { class: "btn btn-sm home-chip", text: `${d} · ${fmt(n)}`, onClick: () => { domain.value = d; query.focus(); } }))),
+        el("div", { class: "corpus-label faint", text: "Most-covered topics — pick one to search it" }),
+        el("div", { class: "row row-wrap corpus-chips" }, ...sum.topics.map(([t, n]) =>
+          el("button", { class: "btn btn-sm btn-ghost corpus-topic", text: t, title: `${fmt(n)} entries`, onClick: () => { query.value = t; search(); } })))));
+    } catch (e) {
+      console.debug("knowledge: /gt/stats unavailable — no corpus summary", e);
+    }
+  }
 
   async function search() {
     const q = query.value.trim();
@@ -182,6 +223,7 @@ export default function rag(container, params, opts = {}) {
     dedupBox
   );
   loadDedup(dedupBox);
+  loadCorpus();
   query.focus();
 
   return () => {
