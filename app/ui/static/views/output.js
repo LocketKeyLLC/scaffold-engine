@@ -150,8 +150,9 @@ export function renderOutput(container, jobId) {
         el(
           "div",
           { class: "row row-wrap output-head" },
-          statusBadge(job.status),
-          el("h2", { class: "output-title", text: job.title || "(untitled)" }),
+          // §17.2306 — the job page header right above already shows the title and
+          // the status badge; repeating both here read as a second page header.
+          el("h2", { class: "output-section-h output-doc-h", text: "The deliverable" }),
           kind ? el("span", { class: "tag", text: deliverableLabel(kind, job.status) }) : null,
           el("span", { class: "spacer" }),
           copyBtn,
