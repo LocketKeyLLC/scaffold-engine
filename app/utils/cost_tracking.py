@@ -265,7 +265,7 @@ async def compute_cost_usd(
     return (pt * in_rate + ct * out_rate) / 1_000_000.0
 
 
-async def record_llm_call(resp) -> None:
+async def record_llm_call(resp, *, accrue: bool = True) -> None:
     """Insert one ``llm_call_logs`` row for a completed LLM call.
 
     ``resp`` is a ``ModelResponse``-shaped object (carries provider,
@@ -311,11 +311,13 @@ async def record_llm_call(resp) -> None:
     # §17.1109 (ledger L-1) — accrue latency to the active assist turn's stage. §17.2197 — the kind comes from
     # the one resolver both recorders share. Fail-soft like everything else here.
     kind = resolve_call_kind()
-    try:
-        from app.utils import turn_timing
-        turn_timing.note_llm_call(latency_ms)
-    except Exception:
-        pass
+    # §17.2564 — model_router accrues inline and hands the row to its writer with accrue=False.
+    if accrue:
+        try:
+            from app.utils import turn_timing
+            turn_timing.note_llm_call(latency_ms)
+        except Exception:
+            pass
 
     try:
         async with async_session() as db:

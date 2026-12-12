@@ -773,6 +773,11 @@ async def lifespan(app: FastAPI):
         await shutdown_scheduler()
     except Exception as exc:
         logger.warning('event="scheduler_shutdown_failed" error=%s', exc)
+    try:                                           # §17.2564 — the queued llm_call_logs / llm_traces rows
+        from app.model_router import drain_telemetry
+        await drain_telemetry(timeout=10.0)
+    except Exception as exc:
+        logger.warning('event="llm_telemetry_drain_failed" error=%s', exc)
     await close_client()
     from app.utils.http_clients import close_clients
     await close_clients()

@@ -78,6 +78,7 @@ async def test_model_router_masks_the_request_and_the_trace_row():
                  patch.object(mr.settings, "trace_capture_enabled", True):
                 r1 = await mr.chat(history, role="model_general")
                 await mr.generate(PASTE, role="model_general", system=f"key {SK}")
+                await mr.drain_telemetry()                      # §17.2564 — the rows are written by the writer
         finally:
             current_job_id.reset(tok)
         assert r1.text == f"echo {SK}"                         # the caller's reply is not rewritten
