@@ -119,7 +119,7 @@ def test_runner_sudo_never_widens_the_read_only_gate():
     mod = _load_runner_script()
     src = (ROOT / "scripts" / "local_runner_mcp.py").read_text(encoding="utf-8")
     body = src[src.index("async def run_readonly"):src.index("    return mcp")]
-    assert body.index("read_only(command)") < body.index("apply_sudo_policy(command, allow)")
+    assert body.index("read_only(command)") < body.index("apply_sudo_policy(command, allow, timeout_s=timeout_s)")
     assert mod.read_only("sudo systemctl restart nginx")[0] is False
     assert "--sudo-allow" in src and 'nargs="*"' in src
 

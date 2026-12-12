@@ -1771,10 +1771,67 @@ def verify_approval(command: str, approval: dict, token: str, *, now: int | None
     return True, ""
 
 
+#: §17.2322 — under ANY the READ channel no longer runs every read as root. A read is elevated only when every command
+#: in it (substitutions, loops and pipelines included) is a Proxmox / storage / hardware reader that needs root to
+#: answer at all, or a text filter whose only file operands are under /etc/pve/. Everything else — `cat`, `grep -r`,
+#: `find`, `xxd` over the host's files — runs as the unprivileged service account, so a judge gap is not a root write
+#: and a read cannot reach a root-only file (the runner's own credentials included).
+_ROOT_READ_HEADS = frozenset({
+    "qm", "pct", "pvesh", "pvesm", "pveum", "pvecm", "pvenode", "pveam", "pve-firewall", "pveversion", "ha-manager",
+    "zfs", "zpool", "lvs", "vgs", "pvs", "lvdisplay", "vgdisplay", "pvdisplay", "smartctl", "dmidecode", "ipmitool",
+    "iptables", "ip6tables", "nft", "journalctl", "dmesg", "ras-mc-ctl", "blkid", "lsof", "ss", "nvidia-smi",
+})
+_ROOT_FILTERS = frozenset({"awk", "gawk", "mawk", "grep", "egrep", "fgrep", "head", "tail", "sort", "uniq", "wc",
+                           "cut", "tr", "sed", "jq", "column", "cat", "ls", "stat", "echo", "printf", "test", "[",
+                           "true", "false", ":", "seq", "basename", "dirname"})
+_ROOT_READ_PATHS = ("/etc/pve/",)
+#: the filters whose first operand is a PROGRAM or a pattern, not a file (`awk '/running/{print $1}'`)
+_PROGRAM_FIRST = frozenset({"awk", "gawk", "mawk", "grep", "egrep", "fgrep", "sed", "jq"})
+
+
+def root_read(cmd: str, _depth: int = 0) -> bool:
+    """§17.2322 — may this READ run as root under ANY? Fail closed: anything it cannot read runs unprivileged."""
+    if _depth > 3:
+        return False
+    outer, inners = extract_substitutions(cmd or "")
+    if "$(" in outer or "`" in outer or not all(root_read(i, _depth + 1) for i in inners):
+        return False
+    for seg in split_segments(outer):
+        try:
+            argv = shlex.split(seg.strip())
+        except ValueError:
+            return False
+        while argv and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", argv[0]):
+            argv = argv[1:]
+        if argv and argv[0].rsplit("/", 1)[-1] in _SHELL_PREFIXES:
+            argv = argv[1:]
+        if not argv:
+            continue
+        head = argv[0].rsplit("/", 1)[-1]
+        if head in _SHELL_HEADERS or head in _SHELL_CLOSERS:
+            continue
+        wrapped = privilege_wrapper_remainder(argv)
+        if wrapped is not None:
+            if not wrapped or not root_read(wrapped, _depth + 1):
+                return False
+            continue
+        if head in _ROOT_READ_HEADS:
+            continue
+        if head not in _ROOT_FILTERS:
+            return False
+        operands = [a for a in _without_redirects(argv[1:]) if not a.startswith("-")]
+        if head in _PROGRAM_FIRST:
+            operands = operands[1:]
+        if not all(not a.startswith("/") or (a.startswith(_ROOT_READ_PATHS) and ".." not in a.split("/"))
+                   for a in operands):
+            return False
+    return True
+
+
 _COMPOUND_RE = re.compile(r"^\s*(?:for|while|until|if|case|function|\{|\()\b|^\s*[({]|[;|&\n]|\$\(|`")
 
 
-def apply_sudo_policy(cmd: str, allow: list[str]) -> tuple[str, str]:
+def apply_sudo_policy(cmd: str, allow: list[str], timeout_s: int | None = None) -> tuple[str, str]:
     """``(command to run, note)``. A leading ``sudo`` becomes ``sudo -n`` when
     the rest matches an allowed prefix (whole-token match), and is dropped
     otherwise. Only the FIRST segment is considered; a ``sudo`` later in a
@@ -1787,12 +1844,17 @@ def apply_sudo_policy(cmd: str, allow: list[str]) -> tuple[str, str]:
     if ANY in [p.strip() for p in (allow or []) if p and p.strip()]:
         m_any = _SUDO_RE.match(cmd)
         rest = cmd[m_any.end():].strip() if m_any else cmd
+        # §17.2322 — root only for a read that needs it (`root_read`); the rest runs as the service account
+        if not root_read(rest):
+            return rest, ""
+        # §17.2323 — SIGKILL to `sudo` is not relayed: a root child is bounded by its own `timeout`
+        sudo = f"sudo -n timeout -k 5 {int(timeout_s)}" if timeout_s else "sudo -n"
         # §17.1806 — a compound command (a loop, `if`, a group, a list, a pipeline, a substitution) is not a program
         # `sudo` can run: `sudo -n for id in …; do …; done` is a shell syntax error ("do" unexpected), and in
         # `sudo -n a | b` only `a` ran as root. Live (job 0fb4ea7f RB1): both verify loops over `qm list` died this way.
         if _COMPOUND_RE.search(rest):
-            return f"sudo -n sh -c {shlex.quote(rest)}", ""
-        return f"sudo -n {rest}", ""
+            return f"{sudo} sh -c {shlex.quote(rest)}", ""
+        return f"{sudo} {rest}", ""
     m = _SUDO_RE.match(cmd)
     if not m:
         return cmd, ""
@@ -2056,7 +2118,7 @@ def build_server(token: str | None, sudo_allow: list[str] | None = None,
             log.warning("REFUSED (%s): %s", why, command)
             return f"(refused by the local runner: {why})"
         timeout_s = clamp_timeout(timeout_s, READ_TIMEOUT_MAX_S)      # §17.2323
-        command, note = apply_sudo_policy(command, allow)
+        command, note = apply_sudo_policy(command, allow, timeout_s=timeout_s)
         log.info("RUN: %s", command)
         rc, out, truncated, timed_out = await run_capped(command, timeout_s=timeout_s, env=child_env())
         if timed_out:
