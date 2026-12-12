@@ -19,7 +19,7 @@ import logging
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
-from typing import Any, Protocol, Sequence
+from typing import Any, Collection, Optional, Protocol, Sequence
 
 import httpx
 from sqlalchemy import text
@@ -224,11 +224,15 @@ async def ingest_finra_file(
     release_date: date,
     version: int,
     http_get: HttpGet,
+    symbols: Optional[Collection[str]] = None,
 ) -> dict[str, int]:
     """Download and ingest one FINRA file.
 
     Returns `{"ingested_items": int, "signals": int}`. Each record is
     inserted only once (idempotent); malformed rows are skipped silently.
+
+    §17.2706 — ``symbols``: store only these (the lab's allow-list, as the weekly ATS totals already are). The daily
+    file lists every symbol (~12.4k a day, 124k rows in 10 days live), all context nothing trades on.
     """
     if source not in SUPPORTED_SOURCES:
         raise ValueError(f"Unsupported FINRA file type: {source!r}")
@@ -242,12 +246,13 @@ async def ingest_finra_file(
         return {"ingested_items": 0, "signals": 0}
 
     rows = list(csv.reader(io.StringIO(content), delimiter="|"))
+    wanted = {str(sym).strip().upper() for sym in symbols} if symbols is not None else None
     records = []
     for row in rows:
         if not row or all(not cell.strip() for cell in row):
             continue
         record = _parse_row(row, source, release_date, version)
-        if record is not None:
+        if record is not None and (wanted is None or record.symbol.upper() in wanted):
             records.append(record)
     return await _store_records(records)
 
@@ -324,8 +329,9 @@ async def ingest_finra_files(
     source: str,
     release_dates: Sequence[date],
     http_get: HttpGet,
+    symbols: Optional[Collection[str]] = None,
 ) -> dict[str, int]:
-    """Ingest multiple FINRA files and aggregate the counts."""
+    """Ingest multiple FINRA files and aggregate the counts (only ``symbols`` when given)."""
     total = {"ingested_items": 0, "signals": 0}
     for release_date in release_dates:
         counts = await ingest_finra_file(
@@ -333,6 +339,7 @@ async def ingest_finra_files(
             release_date=release_date,
             version=1,
             http_get=http_get,
+            symbols=symbols,
         )
         total["ingested_items"] += counts["ingested_items"]
         total["signals"] += counts["signals"]

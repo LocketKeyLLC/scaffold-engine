@@ -38,7 +38,7 @@ from typing import Any, Awaitable, Callable, Optional
 from app.modules.paper_alpaca_paper_client import AlpacaPaperClient
 from app.modules.paper_risk_control_module import screen_proposals
 from app.modules.paper_run_evidence import why_not_run
-from app.modules.paper_signal_generator import ACCEPT_SCORE, generate_signals, signal_score
+from app.modules.paper_signal_generator import ACCEPT_SCORE, TRADABLE_ITEM_SOURCES, generate_signals, signal_score
 from app.modules.paper_spy_benchmark_tracker import (
     _buy_and_hold_return,
     _max_drawdown,
@@ -286,7 +286,9 @@ async def run_backtest(
         return _not_run(missing, bars=0, trade_count=0, equity_curve=[INITIAL_EQUITY], spy_closes=[])
 
     # The lab's signals published in the range -- read, never written (the backtest leaves the audit trail alone)
-    signals = await generate_signals(end_date, db=db, since=start_date, persist=False)
+    # §17.2706 -- tradable sources only: a 2-year window held ~6M FINRA context rows the model would drop
+    signals = await generate_signals(end_date, db=db, since=start_date, persist=False,
+                                     sources=TRADABLE_ITEM_SOURCES)
     model = _default_model_trainer([])
     due: dict[date, list[dict[str, Any]]] = {}
     for signal in signals:

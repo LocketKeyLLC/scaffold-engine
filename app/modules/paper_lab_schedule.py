@@ -189,7 +189,8 @@ async def run_daily_ingestion(*, now: Optional[datetime] = None) -> dict[str, An
         report["congress"] = await _guarded("congress", _congress)
 
         report["finra"] = await _guarded("finra", lambda: ingest_finra_files(
-            source="short_interest", release_dates=[_previous_weekday(now.date())], http_get=client.get))
+            source="short_interest", release_dates=[_previous_weekday(now.date())], http_get=client.get,
+            symbols=ALLOW_LIST))   # §17.2706 -- the allow-list, as the weekly ATS totals
 
     async def _news() -> dict[str, int]:
         got = await ingest_news_batch(news_tickers(now.date()), max_results=NEWS_RESULTS_PER_TICKER)
