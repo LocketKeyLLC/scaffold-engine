@@ -11712,35 +11712,66 @@ _FS_IP = "192.168.1.26"
 _FS_TEMPLATE = "local:vztmpl/debian-12-standard_12.12-1_amd64.tar.zst"
 #: the host prologue: create (if absent) + start + wait-running + let the network settle. One host
 #: command, well inside the 180 s budget (create is quick, boot is the only wait).
-_FS_CREATE = (
-    "sh -c '"
-    f"if pct status {_FS_VMID} >/dev/null 2>&1; then echo \"CT {_FS_VMID} already exists: $(pct status {_FS_VMID})\"; "
-    # §17.1530 — a container that already exists is RIGHT-SIZED and recovered: FlareSolverr bundles
-    # Chromium and 1 GB OOM-wedged the guest (pct exec timed out on everything), so raise it to 2 GB
-    # and force a clean stop+start — that applies the new memory AND clears a hung guest. stop is
-    # forceful after its timeout, which `pct reboot` is not when the guest cannot shut itself down.
-    f"pct set {_FS_VMID} --memory 2048 --swap 1024; "
-    f"pct stop {_FS_VMID} >/dev/null 2>&1 || true; "
-    f"n=0; while [ $n -lt 12 ]; do pct status {_FS_VMID} | grep -q stopped && break; n=$((n+1)); sleep 3; done; "
-    f"pct start {_FS_VMID}; "
-    f"else pct create {_FS_VMID} {_FS_TEMPLATE} "
-    # §17.1530 — 2 GB/1 GB swap from the start: 1 GB could not hold FlareSolverr's Chromium.
-    "--hostname flaresolverr --cores 2 --memory 2048 --swap 1024 "
-    "--rootfs local-lvm:8 "
-    f"--net0 name=eth0,bridge=vmbr0,firewall=1,gw=192.168.1.1,ip={_FS_IP}/24,type=veth "
-    # §17.1519 — a nameserver, or the container inherits the host's Tailscale resolver
-    # (100.100.100.100) and cannot resolve public names, so apt/docker pulls hang. The working
-    # media CTs use the gateway; 1.1.1.1 is the fallback.
-    "--nameserver \"192.168.1.1 1.1.1.1\" "
-    "--features nesting=1,keyctl=1 --unprivileged 1 --onboot 1 --start 1 && echo \"created CT " + _FS_VMID + "\"; fi; "
-    f"pct status {_FS_VMID} | grep -q running || pct start {_FS_VMID}; "
-    f"n=0; while [ $n -lt 24 ]; do pct status {_FS_VMID} | grep -q running && break; n=$((n+1)); sleep 5; done; "
-    # §17.1517 — NO `pct exec` inside this host script: a nested guest-exec here made the host-tool
-    # gate read everything after it (the final `pct status`) as running in the guest and refuse the
-    # frame. A plain sleep lets the guest's network settle; the install command does its own waiting.
-    "sleep 10; "
-    f"echo \"CT {_FS_VMID} $(pct status {_FS_VMID})\"'"
-)
+#: §17.2366 — the host's gateway, read off its default route where the command runs (not the 2026-10-12 literal)
+_HOST_GW_READ = "gw=\"$(ip -4 route show default | sed -n \"1s/.* via \\([0-9.]*\\).*/\\1/p\")\""
+
+
+def _lxc_create_or_recover(vmid: str, hostname: str, ip: str) -> str:
+    """§17.1516/§17.1530/§17.1535 — create the engine's own service LXC, or recover the one it made.
+
+    §17.2366 — an id that already exists is touched only when it IS the engine's container: `pct config N` must
+    say `hostname: <hostname>`. Live risk (review 2026-12-12, runs2-10): 107/108 were the free ids measured on
+    2026-10-12, and the "already exists" branch resized, stopped and started -- and the next phases installed
+    Docker into -- whatever guest now held that id. The gateway is the host's own default route, read when it
+    runs. Built with remote_cmd (§17.2354): ids are digits, the hostname a plain name."""
+    from app.modules.remote_cmd import guest_prefix, safe_name, sh_c
+    guest_prefix(vmid)                                   # digits, or raise
+    if not safe_name(hostname) or not re.fullmatch(r"(?:\d{1,3}\.){3}\d{1,3}", ip):
+        raise ValueError(f"{hostname!r} / {ip!r}")
+    v = vmid
+    return sh_c(
+        f"{_HOST_GW_READ}; "
+        f"[ -n \"$gw\" ] || {{ echo \"FAILED: the host has no default route to take a gateway from\"; exit 1; }}; "
+        f"if pct status {v} >/dev/null 2>&1; then "
+        f"pct config {v} | grep -qx \"hostname: {hostname}\" || {{ echo \"FAILED: CT {v} exists and is not "
+        f"{hostname} ($(pct config {v} | sed -n \"s/^hostname: //p\")) -- nothing was changed; pick a free id\"; exit 1; }}; "
+        f"echo \"CT {v} already exists: $(pct status {v})\"; "
+        # §17.1530 — the engine's own container is RIGHT-SIZED and recovered: 1 GB OOM-wedged Chromium
+        f"pct set {v} --memory 2048 --swap 1024; "
+        f"pct stop {v} >/dev/null 2>&1 || true; "
+        f"n=0; while [ $n -lt 12 ]; do pct status {v} | grep -q stopped && break; n=$((n+1)); sleep 3; done; "
+        f"pct start {v}; "
+        f"else pct create {v} {_FS_TEMPLATE} "
+        f"--hostname {hostname} --cores 2 --memory 2048 --swap 1024 "
+        "--rootfs local-lvm:8 "
+        f"--net0 name=eth0,bridge=vmbr0,firewall=1,gw=$gw,ip={ip}/24,type=veth "
+        # §17.1519 — a nameserver, or the container inherits the host's Tailscale resolver
+        "--nameserver \"$gw 1.1.1.1\" "
+        f"--features nesting=1,keyctl=1 --unprivileged 1 --onboot 1 --start 1 && echo \"created CT {v}\"; fi; "
+        f"pct status {v} | grep -q running || pct start {v}; "
+        f"n=0; while [ $n -lt 24 ]; do pct status {v} | grep -q running && break; n=$((n+1)); sleep 5; done; "
+        # §17.1517 — NO `pct exec` inside this host script (the host-tool gate)
+        "sleep 10; "
+        f"echo \"CT {v} $(pct status {v})\"")
+
+
+def _detached_unit_phase(vmid: str, unit: str, log: str, last: bool) -> str:
+    """§17.1518/§17.1522 — wait on the detached install unit inside the engine's LXC (and, ``last``, report it)."""
+    from app.modules.remote_cmd import in_guest_sh
+    wait = ("n=0; while [ $n -lt 30 ]; do "
+            f"st=$(systemctl is-active {unit} 2>/dev/null); "
+            "case $st in active|activating|reloading|deactivating) n=$((n+1)); sleep 5;; *) break;; esac; done; ")
+    if not last:
+        return in_guest_sh(vmid, False, wait + f"echo wait-state:$(systemctl is-active {unit} 2>/dev/null)", "bash")
+    return in_guest_sh(vmid, False, wait + (
+        f"tail -n 30 {log} 2>/dev/null; "
+        f"final=$(systemctl is-active {unit} 2>/dev/null); "
+        f"ec=$(systemctl show {unit} -p ExecMainStatus --value 2>/dev/null); "
+        "if [ \"$final\" = failed ] || { [ -n \"$ec\" ] && [ \"$ec\" != 0 ]; }; "
+        f"then echo FAILED-{unit}-exit=$ec; exit 1; fi; echo {unit}-finished-ok-exit=$ec"), "bash")
+
+
+_FS_CREATE = _lxc_create_or_recover(_FS_VMID, "flaresolverr", _FS_IP)
 #: §17.1518 — the in-guest install script (apt + get.docker.com + the ~GB image pull). It is pushed
 #: into the guest as a FILE and run as a DETACHED systemd unit, because a raw `pct exec … <install>`
 #: runs synchronously and a long install is cut by the executor's 180 s command budget (live, the
@@ -11778,23 +11809,9 @@ _FS_START = (
 #: not `$SECONDS`: the runner demands a value for every `$NAME`-shaped variable it does not itself set,
 #: and `$SECONDS` (a bash built-in) is refused "neither the engine sent nor the secrets file holds";
 #: a locally-assigned `n` is not demanded (the create's own loop proved it).
-_FS_WAIT = (
-    f"pct exec {_FS_VMID} -- bash -c 'n=0; while [ $n -lt 30 ]; do "
-    "st=$(systemctl is-active scaffold-fs 2>/dev/null); "
-    "case $st in active|activating|reloading|deactivating) n=$((n+1)); sleep 5;; *) break;; esac; done; "
-    "echo wait-state:$(systemctl is-active scaffold-fs 2>/dev/null)'"
-)
+_FS_WAIT = _detached_unit_phase(_FS_VMID, "scaffold-fs", "/root/.fs.log", last=False)
 #: last: finish waiting, print the tail of the log, and fail the step if the unit failed.
-_FS_LAST = (
-    f"pct exec {_FS_VMID} -- bash -c 'n=0; while [ $n -lt 30 ]; do "
-    "st=$(systemctl is-active scaffold-fs 2>/dev/null); "
-    "case $st in active|activating|reloading|deactivating) n=$((n+1)); sleep 5;; *) break;; esac; done; "
-    "tail -n 30 /root/.fs.log 2>/dev/null; "
-    "final=$(systemctl is-active scaffold-fs 2>/dev/null); "
-    "ec=$(systemctl show scaffold-fs -p ExecMainStatus --value 2>/dev/null); "
-    "if [ \"$final\" = failed ] || { [ -n \"$ec\" ] && [ \"$ec\" != 0 ]; }; "
-    "then echo FAILED-scaffold-fs-exit=$ec; exit 1; fi; echo scaffold-fs-finished-ok-exit=$ec'"
-)
+_FS_LAST = _detached_unit_phase(_FS_VMID, "scaffold-fs", "/root/.fs.log", last=True)
 # §17.1542 — fire ONLY on a genuine FlareSolverr CONTAINER deploy, never on a step that merely names
 # it as a service to add/surface. Dropped the "add" lead verb and the "service"/"deploy"/"install"
 # tail keywords: "Add FlareSolverr and Byparr services" (a control-panel FEATURE step, developed on
@@ -11831,24 +11848,7 @@ def engine_deployed_services(names: list[str], measured: Optional[list] = None) 
             gid, ip = known[key]
             out.append(Service(guest=gid, unit="", name=key, state="running", address=ip, ports=("8191",)))   # both on :8191 (docker run -p 8191:8191)
     return out
-_BYPARR_CREATE = (
-    "sh -c '"
-    f"if pct status {_BYPARR_VMID} >/dev/null 2>&1; then echo \"CT {_BYPARR_VMID} already exists: $(pct status {_BYPARR_VMID})\"; "
-    f"pct set {_BYPARR_VMID} --memory 2048 --swap 1024; "
-    f"pct stop {_BYPARR_VMID} >/dev/null 2>&1 || true; "
-    f"n=0; while [ $n -lt 12 ]; do pct status {_BYPARR_VMID} | grep -q stopped && break; n=$((n+1)); sleep 3; done; "
-    f"pct start {_BYPARR_VMID}; "
-    f"else pct create {_BYPARR_VMID} {_FS_TEMPLATE} "
-    "--hostname byparr --cores 2 --memory 2048 --swap 1024 "
-    "--rootfs local-lvm:8 "
-    f"--net0 name=eth0,bridge=vmbr0,firewall=1,gw=192.168.1.1,ip={_BYPARR_IP}/24,type=veth "
-    "--nameserver \"192.168.1.1 1.1.1.1\" "
-    "--features nesting=1,keyctl=1 --unprivileged 1 --onboot 1 --start 1 && echo \"created CT " + _BYPARR_VMID + "\"; fi; "
-    f"pct status {_BYPARR_VMID} | grep -q running || pct start {_BYPARR_VMID}; "
-    f"n=0; while [ $n -lt 24 ]; do pct status {_BYPARR_VMID} | grep -q running && break; n=$((n+1)); sleep 5; done; "
-    "sleep 10; "
-    f"echo \"CT {_BYPARR_VMID} $(pct status {_BYPARR_VMID})\"'"
-)
+_BYPARR_CREATE = _lxc_create_or_recover(_BYPARR_VMID, "byparr", _BYPARR_IP)
 _BYPARR_INSTALL_BODY = (
     "export DEBIAN_FRONTEND=noninteractive\n"
     "apt-get update\n"
@@ -11874,22 +11874,8 @@ _BYPARR_START = (
     "-p StandardError=append:/root/.byparr.log bash /root/.byparr_install.sh\"\n"
     "echo started-scaffold-byparr'"
 )
-_BYPARR_WAIT = (
-    f"pct exec {_BYPARR_VMID} -- bash -c 'n=0; while [ $n -lt 30 ]; do "
-    "st=$(systemctl is-active scaffold-byparr 2>/dev/null); "
-    "case $st in active|activating|reloading|deactivating) n=$((n+1)); sleep 5;; *) break;; esac; done; "
-    "echo wait-state:$(systemctl is-active scaffold-byparr 2>/dev/null)'"
-)
-_BYPARR_LAST = (
-    f"pct exec {_BYPARR_VMID} -- bash -c 'n=0; while [ $n -lt 30 ]; do "
-    "st=$(systemctl is-active scaffold-byparr 2>/dev/null); "
-    "case $st in active|activating|reloading|deactivating) n=$((n+1)); sleep 5;; *) break;; esac; done; "
-    "tail -n 30 /root/.byparr.log 2>/dev/null; "
-    "final=$(systemctl is-active scaffold-byparr 2>/dev/null); "
-    "ec=$(systemctl show scaffold-byparr -p ExecMainStatus --value 2>/dev/null); "
-    "if [ \"$final\" = failed ] || { [ -n \"$ec\" ] && [ \"$ec\" != 0 ]; }; "
-    "then echo FAILED-scaffold-byparr-exit=$ec; exit 1; fi; echo scaffold-byparr-finished-ok-exit=$ec'"
-)
+_BYPARR_WAIT = _detached_unit_phase(_BYPARR_VMID, "scaffold-byparr", "/root/.byparr.log", last=False)
+_BYPARR_LAST = _detached_unit_phase(_BYPARR_VMID, "scaffold-byparr", "/root/.byparr.log", last=True)
 # §17.1542 — same tightening for Byparr: a genuine container deploy only, not "add … Byparr
 # services". Dropped "add"/"wire" lead verbs and the "service"/"deploy"/"install"/"proxy" tail.
 # "Deploy byparr-proxy as a new LXC" still matches (deploy verb + "new LXC" tail).

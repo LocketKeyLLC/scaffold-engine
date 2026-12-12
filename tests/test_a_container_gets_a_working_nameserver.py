@@ -66,7 +66,7 @@ def test_a_non_nameserver_step_is_left_to_the_model():
 def test_the_flaresolverr_create_now_sets_a_nameserver():
     # §17.1519 — a fresh create must not inherit the host's Tailscale resolver.
     create = rewrite_deploy_flaresolverr({"title": "Deploy FlareSolverr"}, ["x"], ["y"])[0][0]
-    assert '--nameserver "192.168.1.1 1.1.1.1"' in create
+    assert '--nameserver "$gw 1.1.1.1"' in create          # §17.2366 — the host's own gateway
     assert subprocess.run(["bash", "-n", "-c", create], capture_output=True, text=True).returncode == 0
 
 

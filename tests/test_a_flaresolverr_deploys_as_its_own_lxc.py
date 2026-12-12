@@ -29,7 +29,7 @@ def test_the_step_fires_and_emits_create_start_waits_last():
 def test_the_create_is_host_side_idempotent_and_nests_no_guest_exec():
     # §17.1517 — a nested `pct exec` in the create script tripped the host-tool gate.
     create = rewrite_deploy_flaresolverr(NODE, ["x"], ["y"])[0][0]
-    assert create.startswith("sh -c 'if pct status %s" % _FS_VMID)
+    assert create.startswith("sh -c 'gw=") and "; if pct status %s " % _FS_VMID in create   # §17.2366
     assert "already exists" in create and f"pct create {_FS_VMID} " in create and "--start 1" in create
     assert f"ip={_FS_IP}/24" in create and "bridge=vmbr0" in create and "nesting=1,keyctl=1" in create
     assert "pct exec" not in create, "the host create script must not nest a guest exec"
