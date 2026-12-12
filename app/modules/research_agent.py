@@ -327,6 +327,11 @@ def _extract_text_and_date(html: str) -> tuple[str, str]:
     return text_out or "", date
 
 
+def _ingest_lost(stats: dict) -> int:
+    """§17.2636 — entries ``ingest_entries`` dropped (no embedding, or the write raised)."""
+    return int(stats.get("embed_failed", 0) or 0) + int(stats.get("upsert_failed", 0) or 0)
+
+
 def _telemetry(state) -> dict:
     """§17.2218 — the state's telemetry record, created on first use (test
     stubs and pre-§17.2218 states carry none)."""
@@ -2112,6 +2117,7 @@ def _build_research_complete_payload(
         "versioned": state.total_versioned,
         "rejected": state.total_rejected,
         "skipped_hash": state.total_skipped_hash,
+        "ingest_failed": getattr(state, "total_ingest_failed", 0),   # §17.2636
         "total_urls_searched": len(state.url_history),
         "total_queries": len(state.search_history),
         # §17.831 (plan 8.1) — run-level fetch tally: a fetch outage (ok≈0)
@@ -2379,6 +2385,7 @@ async def _execute_iteration_loop(
                 })
 
         ingested = 0
+        lost = 0
         if entries:
             state.all_entries.extend(entries)
             # §17.811 — reflect ingest sub-progress in the persisted snapshot so
@@ -2399,12 +2406,17 @@ async def _execute_iteration_loop(
             state.total_rejected += stats["rejected"]
             state.total_skipped_hash += stats["skipped_hash"]
             state.total_ingested += ingested
+            lost = _ingest_lost(stats)
+            state.total_ingest_failed = getattr(state, "total_ingest_failed", 0) + lost
         _it_tel["ingested"] = ingested
+        if lost:
+            _it_tel["ingest_failed"] = lost
         _it_tel["ms"] = int((time.monotonic() - _it_t0) * 1000)
 
         yield _sse("ingestion_complete", {
             "iteration": state.iteration,
             "entries_ingested": ingested,
+            "entries_failed": lost,
             "total_ingested": state.total_ingested,
             "total_rejected": state.total_rejected,
         })
@@ -2436,6 +2448,16 @@ async def _execute_iteration_loop(
         ):
             break
 
+        if ingested == 0 and len(entries) > 0 and lost > 0:
+            # §17.2636 — nothing stored because the embedder or the vector store failed, not because every
+            # entry was already known: say so (the run used to end "All extracted entries were duplicates.")
+            _tel["stop_reason"] = "ingest_failed"
+            yield _sse("convergence", {
+                "reason": "ingest_failed",
+                "message": (f"{lost} of {len(entries)} extracted entries could not be stored "
+                            "(the embedder or the vector store failed); nothing was ingested."),
+            })
+            break
         if ingested == 0 and len(entries) > 0:
             _tel["stop_reason"] = "all_duplicates"
             yield _sse("convergence", {
@@ -2724,6 +2746,7 @@ async def _ingest_and_finalize_direct(
         state.total_skipped_hash += stats.get("skipped_hash", 0)
         ingested = stats.get("new", 0) + stats.get("versioned", 0)
         state.total_ingested = state.total_new + state.total_versioned
+        state.total_ingest_failed = getattr(state, "total_ingest_failed", 0) + _ingest_lost(stats)
 
     yield _sse("ingestion_complete", {
         "iteration": state.iteration,
@@ -2734,6 +2757,7 @@ async def _ingest_and_finalize_direct(
         "versioned": state.total_versioned,
         "rejected": state.total_rejected,
         "skipped_hash": state.total_skipped_hash,
+        "ingest_failed": getattr(state, "total_ingest_failed", 0),
     })
 
     yield _sse("iteration_complete", {

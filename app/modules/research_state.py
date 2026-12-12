@@ -98,6 +98,8 @@ class ResearchState:
     total_new: int = 0
     total_versioned: int = 0
     total_skipped_hash: int = 0
+    # §17.2636 — entries extracted but lost at ingest (no embedding / the write raised)
+    total_ingest_failed: int = 0
     outline_facets: list = field(default_factory=list)
     covered_facets: set = field(default_factory=set)
     gap_queries: list = field(default_factory=list)
@@ -306,6 +308,7 @@ def _build_snapshot(state: ResearchState) -> dict:
             "new": state.total_new,
             "versioned": state.total_versioned,
             "skipped_hash": state.total_skipped_hash,
+            "ingest_failed": getattr(state, "total_ingest_failed", 0),
         },
         # §17.811 — progress + ETA snapshot for the read/reconnect surface.
         "progress": state.progress,
@@ -484,6 +487,7 @@ def _rehydrate_state(row: dict) -> ResearchState:
     state.total_new = int(totals.get("new", 0))
     state.total_versioned = int(totals.get("versioned", 0))
     state.total_skipped_hash = int(totals.get("skipped_hash", 0))
+    state.total_ingest_failed = int(totals.get("ingest_failed", 0))
     # §17.2218 — a resumed run keeps the iterations it already recorded; its
     # stop reason (`paused`) is not this run's, so it starts unset again.
     tel = snap.get("telemetry")
