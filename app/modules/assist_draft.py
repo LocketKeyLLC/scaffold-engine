@@ -28,6 +28,7 @@ import hashlib
 import json
 import logging
 import re
+import shlex
 from typing import Optional
 
 logger = logging.getLogger("scaffold.assist_guide")
@@ -918,9 +919,143 @@ def repair_history_expansion(text_out: str) -> tuple[str, list[str]]:
     ]
 
 
+# §17.2474 — a block is rewritten for typing only when it is POSITIVELY a typed
+# console (noVNC / the Proxmox web console / a bare login prompt): that is the
+# one place with no copy-paste. The old gate was "not the root host", which is
+# True for every guest SSH shell and every banner-less block, so an indented
+# YAML heredoc under `📍 On: VM 106 shell (ubuntu@media)` came out flattened and
+# `bash -c "apt update && apt install -y curl"` was cut inside its quotes.
+_TYPED_CONSOLE_RE = re.compile(
+    r"\bconsole\b|novnc|xterm\.js|login prompt|no copy[- ]?(?:and[- ])?paste",
+    re.IGNORECASE,
+)
+
+
+def _block_is_typed_console(text_: str, block_start: int) -> bool:
+    """True only when the nearest preceding 📍 banner (or, with no banner, the
+    prose just above the block) names a typed console. Prose AFTER a banner
+    that moves into the console ("Now type these in the VM Console") counts,
+    mirroring ``_block_runs_on_root_host``."""
+    head = text_[:block_start]
+    banners = list(_LOCATION_BANNER_RE.finditer(head))
+    if banners:
+        last = banners[-1]
+        if _TYPED_CONSOLE_RE.search(last.group(1)):
+            return True
+        return bool(_TYPED_CONSOLE_RE.search(head[last.end():]))
+    return bool(_TYPED_CONSOLE_RE.search(head[-_GUEST_LOOKBEHIND:]))
+
+
+def _top_level_command_lines(block: str) -> set[int]:
+    """Indexes of the lines of a fenced block that the shell reads as a fresh
+    COMMAND: not a heredoc body (an outer-shell `<<EOF` / `<<-EOF`), not its
+    terminator, and not a line that begins inside an open quoted string
+    (`bash -c "…` continuing over several lines), nor after a `\\`
+    continuation."""
+    lines = (block or "").splitlines()
+    out: set[int] = set()
+    in_s = in_d = False
+    continued = False
+    i = 0
+    while i < len(lines):
+        ln = lines[i]
+        idx = i
+        i += 1
+        if not (in_s or in_d or continued):
+            out.add(idx)
+        delim = None
+        j = 0
+        while j < len(ln):
+            c = ln[j]
+            if c == "\\" and not in_s:
+                j += 2
+                continue
+            if c == "'" and not in_d:
+                in_s = not in_s
+            elif c == '"' and not in_s:
+                in_d = not in_d
+            elif not in_s and not in_d and ln.startswith("<<", j):
+                m = _HEREDOC_START_RE.match(ln, j)
+                if m:
+                    delim = m.group(2)
+                    j = m.end()
+                    continue
+            j += 1
+        continued = ln.rstrip().endswith("\\") and not ln.rstrip().endswith("\\\\")
+        if delim and not in_s and not in_d:
+            while i < len(lines):              # a true heredoc body: never a command
+                body = lines[i]
+                i += 1
+                if body.strip().rstrip("\"'`);") == delim:
+                    break
+    return out
+
+
+def _split_and_chain(line: str) -> list[str] | None:
+    """Split one command line on its TOP-LEVEL `&&` only.
+
+    `&&` inside single/double quotes, `$(…)`, `(…)` or backticks is never a
+    split point (`bash -c "apt update && apt install -y curl"` stays whole).
+    The line must also tokenise under ``shlex`` (posix, punctuation_chars); a
+    line it cannot parse — an unbalanced quote, say — is refused (None), as is
+    a line that opens a heredoc. Returns the parts, or None to leave it alone.
+    """
+    if "&&" not in line or "<<" in line:
+        return None
+    try:
+        lex = shlex.shlex(line, posix=True, punctuation_chars=True)
+        lex.whitespace_split = True
+        toks = list(lex)
+    except ValueError:
+        return None
+    if "&&" not in toks:
+        return None                    # every && sits inside quotes
+    parts: list[str] = []
+    in_s = in_d = in_bt = False
+    depth = 0
+    start = 0
+    j = 0
+    while j < len(line):
+        c = line[j]
+        if c == "\\" and not in_s:
+            j += 2
+            continue
+        if c == "'" and not in_d and not in_bt:
+            in_s = not in_s
+        elif c == '"' and not in_s:
+            in_d = not in_d
+        elif c == "`" and not in_s:
+            in_bt = not in_bt
+        elif not (in_s or in_d or in_bt):
+            if c == "(":
+                depth += 1
+            elif c == ")":
+                depth = max(0, depth - 1)
+            elif depth == 0 and line.startswith("&&", j):
+                parts.append(line[start:j])
+                start = j + 2
+                j += 2
+                continue
+        j += 1
+    if in_s or in_d or in_bt or depth:
+        return None
+    parts.append(line[start:])
+    parts = [p.strip() for p in parts]
+    if len(parts) < 2 or not all(parts):
+        return None
+    return parts
+
+
 def repair_console_commands(text_out: str) -> tuple[str, list[str]]:
-    """Split chained commands in CONSOLE blocks and report privileged guest
-    commands that are missing `sudo`. Returns ``(text, notes)``."""
+    """Split chained commands in TYPED-CONSOLE blocks and report privileged
+    guest commands that are missing `sudo`. Returns ``(text, notes)``.
+
+    §17.2474: only a block positively identified as a typed console is
+    rewritten; indentation is never stripped; heredoc bodies and quoted
+    continuation lines are never touched; `&&` is split only at the top level
+    (quote-aware). The missing-`sudo` report still covers any guest block but
+    reads command lines only — a heredoc body is file content, not a command.
+    """
     if not (text_out or "").strip():
         return text_out, []
     notes: list[str] = []
@@ -931,23 +1066,30 @@ def repair_console_commands(text_out: str) -> tuple[str, list[str]]:
         nonlocal split_count
         if _block_runs_on_root_host(text_out, m.start()):
             return m.group(0)          # host shell — pasteable, leave alone
+        typed = _block_is_typed_console(text_out, m.start())
+        lines = m.group(2).splitlines()
+        cmd_idx = _top_level_command_lines(m.group(2))
         out_lines: list[str] = []
-        for raw in m.group(2).splitlines():
-            line = raw.rstrip()
-            stripped = line.strip()
-            if stripped and not stripped.startswith("#"):
-                parts = [p.strip() for p in re.split(r"&&", stripped) if p.strip()]
-                if len(parts) > 1:
-                    split_count += len(parts) - 1
-                    out_lines.extend(parts)
-                else:
-                    out_lines.append(stripped)
+        commands: list[str] = []
+        for idx, raw in enumerate(lines):
+            stripped = raw.strip()
+            if idx not in cmd_idx or not stripped or stripped.startswith("#"):
+                out_lines.append(raw)
+                continue
+            parts = _split_and_chain(stripped)
+            if parts and typed:
+                indent = raw[:len(raw) - len(raw.lstrip())]
+                split_count += len(parts) - 1
+                out_lines.extend(indent + p for p in parts)
             else:
-                out_lines.append(line)
-        for ln in out_lines:
+                out_lines.append(raw)
+            commands.extend(parts or [stripped])
+        for ln in commands:
             if (_PRIVILEGED_GUEST_RE.match(ln) and not ln.lower().startswith("sudo ")
                     and ln not in missing_sudo):
                 missing_sudo.append(ln)
+        if not typed:
+            return m.group(0)
         return m.group(1) + "\n".join(out_lines) + "\n" + m.group(3)
 
     out = re.sub(r"(```[a-z]*\n)(.*?)\n?(```)", _fix, text_out, flags=re.S)
