@@ -35,7 +35,11 @@ _PROMPT_RE = re.compile(
     r"^\s*(?:\[?(?P<user>[A-Za-z_][\w.-]*)@(?P<host>[\w.-]+)[^$#>\n]*\]?\s*(?P<sym>[$#>])|PS\s+[A-Z]:\\[^>\n]*(?P<ps>>)|(?P<bare>\$))\s?(?P<cmd>.*)$")
 _BARE_PROMPT_RE = re.compile(r"^\s*(?:\[?[A-Za-z_][\w.-]*@[\w.-]+[^$#>\n]*\]?\s*[$#]|PS\s+[A-Z]:\\[^>\n]*>|\$)\s*$")
 _CONTINUATION_RE = re.compile(r"^\s*>\s?\S")
-_HEREDOC_RE = re.compile(r"<<-?\s*['\"]?(\w+)['\"]?")
+# A heredoc opener: `<<WORD`, `<<-WORD`, `<<'WORD'`, `<<"WORD"`, `<<\\WORD` — never a here-string
+# (`<<<`) and never arithmetic (`$((1<<3))`: the word must start with a letter or `_`).
+_HEREDOC_RE = re.compile(r"(?<!<)<<(?!<)(-?)\s*\\?(['\"]?)([A-Za-z_]\w*)\2")
+# bash's PS2 (`> `) on an echoed continuation line — one marker, the space optional
+_PS2_RE = re.compile(r"^>(?: |$)")
 _RC_RE = re.compile(r"^\s*rc=(\d+)\s*$")
 SENTINEL_RE = re.compile(r"^\s*==\s*S:(?P<step>[A-Za-z0-9_.-]+)/(?P<hash>[0-9a-f]{8})\s*==\s*$", re.M)
 # the copy button's own line — a COMMAND the operator ran, not output (§17.1167)
@@ -75,6 +79,7 @@ class Paste:
     sentinel_hash: Optional[str] = None
     sentinel_at_end: bool = False        # the sentinel is the LAST thing printed → the block ran to its end
     leading_output: str = ""             # printed lines before any prompt (a paste that starts mid-output)
+    heredoc_open: bool = False           # §17.2514 — the paste ENDS inside a heredoc whose terminator never came
 
     @property
     def hosts(self) -> list[str]:
@@ -103,6 +108,78 @@ class Paste:
             if e.group:
                 out.setdefault(e.group, []).append(e)
         return [out[k] for k in sorted(out)]
+
+
+class HeredocTracker:
+    """§17.2514 — the ONE heredoc tracker every paste reader shares.
+
+    A real terminal echoes a heredoc in one of two shapes:
+
+    * line by line (no bracketed paste, or typed): each body line and the
+      terminator carry bash's PS2 marker — ``> hello`` / ``> EOF``;
+    * bracketed paste of a whole block at one prompt: the body and the
+      terminator appear bare — ``hello`` / ``EOF``.
+
+    Before this, the parser compared ``line.strip() == terminator``, so the PS2
+    shape (``> EOF``) NEVER closed the heredoc: every later command and the
+    copy-button sentinel were swallowed as body, and any heredoc step was
+    judged 'incomplete' before the model saw it. ``closes`` strips ONE PS2
+    marker (and, for ``<<-``, leading tabs) before comparing; several openers
+    on one line (``cat <<A <<B``) are closed in order, as bash reads them.
+    """
+
+    def __init__(self) -> None:
+        self.pending: list[tuple[str, bool]] = []     # (terminator, dash) still to be closed, in order
+
+    @property
+    def open(self) -> bool:
+        return bool(self.pending)
+
+    @property
+    def terminator(self) -> Optional[str]:
+        return self.pending[0][0] if self.pending else None
+
+    def start(self, command: str) -> bool:
+        """Register every heredoc ``command`` opens; True when it opened one."""
+        found = [(m.group(3), m.group(1) == "-") for m in _HEREDOC_RE.finditer(command or "")]
+        self.pending.extend(found)
+        return bool(found)
+
+    def feed(self, line: str) -> bool:
+        """Consume one line while a heredoc is open; True when it was the
+        terminator of the innermost-pending heredoc."""
+        if not self.pending:
+            return False
+        term, dash = self.pending[0]
+        body = (line or "").rstrip("\r")
+        if _PS2_RE.match(body):
+            body = body[2:] if body.startswith("> ") else body[1:]
+        if dash:
+            body = body.lstrip("\t")
+        if body.strip() == term:
+            self.pending.pop(0)
+            return True
+        return False
+
+
+def heredoc_left_open(text: str) -> bool:
+    """§17.2514 — does the paste END inside an unterminated heredoc (no
+    terminator, and no shell prompt after it)? Read with the shared tracker,
+    so a heredoc that closed (PS2-prefixed or bare) is never 'hung'.
+
+    A text with no shell prompt at all (the operator pasted the echoed lines
+    without the prompt line) is read line by line with the same tracker: the
+    first line that opens a heredoc starts it."""
+    p = parse_paste(text)
+    if p.prompt_seen:
+        return p.heredoc_open
+    hd = HeredocTracker()
+    for ln in (text or "").splitlines():
+        if hd.open:
+            hd.feed(ln)
+        else:
+            hd.start(ln)
+    return hd.open
 
 
 def _norm(cmd: str) -> str:
@@ -140,18 +217,22 @@ def parse_paste(text: str, issued: Optional[str] = None) -> Paste:
     for why a multi-line paste cannot be split without it."""
     p = Paste()
     cur: Optional[Entry] = None
-    terminator: Optional[str] = None
-    heredoc_body: list[str] = []
+    hd = HeredocTracker()
     lines = (text or "").splitlines()
     last_nonblank = ""
+    free_lines: list[str] = []                           # lines NOT consumed as a heredoc body / terminator
     for raw in lines:
         line = raw.rstrip("\r")
         if line.strip():
             last_nonblank = line
-        if terminator is not None:                       # inside a heredoc body → belongs to the opener, not output
-            if line.strip() == terminator:
-                terminator = None
+        if hd.open:                                      # inside a heredoc body → belongs to the opener, not output
+            if not hd.feed(line) and _BARE_PROMPT_RE.match(line):
+                # a fresh prompt while the body is open: the operator broke out (Ctrl-C) — the shell is back
+                hd.pending.clear()
+                p.prompt_seen = True
+                cur = None
             continue
+        free_lines.append(line)
         sm = SENTINEL_RE.match(line)
         if sm:
             p.sentinel_step, p.sentinel_hash = sm.group("step"), sm.group("hash")
@@ -171,9 +252,7 @@ def parse_paste(text: str, issued: Optional[str] = None) -> Paste:
                 continue
             p.prompt_seen = True
             cur = Entry(command=cmd, host=m.group("host"), user=m.group("user"))
-            hm = _HEREDOC_RE.search(cmd)
-            if hm:
-                terminator = hm.group(1)
+            if hd.start(cmd):
                 cur.heredoc = True
             p.entries.append(cur)
             continue
@@ -190,9 +269,13 @@ def parse_paste(text: str, issued: Optional[str] = None) -> Paste:
         else:
             p.leading_output = (p.leading_output + "\n" + line).strip("\n") if p.leading_output else line
     p.trailing_prompt = bool(_BARE_PROMPT_RE.match(last_nonblank)) if last_nonblank else False
-    # a hung continuation prompt: the last non-blank line is a lone `>` (the shell wants more input)
-    p.continuation = bool(re.match(r"^\s*>\s*$", last_nonblank)) or (
-        sum(1 for ln in lines[-3:] if re.match(r"^\s*>\s*$", ln)) >= 1 and not p.trailing_prompt)
+    p.heredoc_open = hd.open
+    # a hung continuation prompt: the paste ends inside an open heredoc, or (outside any heredoc body) the
+    # last non-blank line is a lone `>` — the shell wants more input. A blank `> ` body line of a heredoc
+    # that CLOSED is not a hang (§17.2514).
+    free_nonblank = [ln for ln in free_lines if ln.strip()]
+    p.continuation = hd.open or bool(free_nonblank and re.match(r"^\s*>\s*$", free_nonblank[-1])) or (
+        sum(1 for ln in free_lines[-3:] if re.match(r"^\s*>\s*$", ln)) >= 1 and not p.trailing_prompt)
     if p.sentinel_step:
         tail = [ln for ln in lines if ln.strip() and not _BARE_PROMPT_RE.match(ln)]
         p.sentinel_at_end = bool(tail) and bool(SENTINEL_RE.match(tail[-1]))
@@ -263,8 +346,15 @@ def _promote_pasted_block(p: Paste, issued: Optional[str]) -> None:
             if hit < 0:
                 break
             want = hit + 1
-            promoted.append(Entry(command=n, host=e.host, user=e.user))
+            q = Entry(command=n, host=e.host, user=e.user)
+            promoted.append(q)
             i += 1
+            hd = HeredocTracker()
+            if hd.start(n):               # §17.2514 — its body + terminator follow as data, not commands/output
+                q.heredoc = True
+                while i < len(lines) and hd.open:
+                    hd.feed(lines[i])
+                    i += 1
         if not promoted:
             out.append(e)
             continue
@@ -356,17 +446,24 @@ def render_pairs(p: Paste, *, max_chars: int = 6000, max_output_lines: int = 40)
 
 def issued_commands(block: str) -> list[str]:
     """The commands an issued block asks for: one per non-empty, non-comment
-    line, minus the sentinel echo; a `\\`-continued line is one command."""
+    line, minus the sentinel echo; a `\\`-continued line is one command; a
+    heredoc's body and terminator belong to its opener (§17.2514)."""
     out: list[str] = []
     buf = ""
+    hd = HeredocTracker()
     for ln in strip_sentinel_lines(block or "").splitlines():
+        if hd.open:                       # §17.2514 — a heredoc body (and its terminator) is the opener's data
+            hd.feed(ln)
+            continue
         s = ln.strip()
         if not s or s.startswith("#"):
             continue
         if s.endswith("\\"):
             buf += s[:-1] + " "
             continue
-        out.append(_norm(buf + s))
+        cmd = _norm(buf + s)
+        out.append(cmd)
+        hd.start(cmd)
         buf = ""
     if buf.strip():
         out.append(_norm(buf))
