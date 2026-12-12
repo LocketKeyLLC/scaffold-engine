@@ -1178,6 +1178,22 @@ class Settings(BaseSettings):
     # legitimate JSON body the orchestrator currently accepts; over that
     # is almost certainly a malformed or oversized payload.
     max_request_body_bytes: int = Field(default=2 * 1024 * 1024, ge=1024, le=100 * 1024 * 1024)
+    # §17.2602 — Postgres per-session limits for the engine's own connections (asyncpg `server_settings`, applied
+    # at connect; 0 = no limit, Postgres's default). Live before this: all three were 0, so a runaway query or a
+    # handler that left a transaction open across a stream held its connection, its snapshot and its locks
+    # forever, and a migration's ALTER TABLE queued behind it while every later query on that table queued
+    # behind the ALTER. The defaults sit well above the longest legitimate work measured in the code: execution
+    # uses short-lived sessions; the longest request-scoped hold is the synchronous /ideate refine (100-547 s);
+    # no statement the engine runs is meant to take minutes. lock_timeout stays off for the app (row locks
+    # taken FOR UPDATE wait for each other by design); migrations get their own (below).
+    db_statement_timeout_ms: int = Field(default=300_000, ge=0, le=86_400_000)
+    db_idle_in_transaction_timeout_ms: int = Field(default=1_800_000, ge=0, le=86_400_000)
+    db_lock_timeout_ms: int = Field(default=0, ge=0, le=3_600_000)
+    # §17.2602 — a migration waiting this long for a lock gives up (loudly; startup migrations are fail-soft)
+    # instead of queueing every later query on the table behind its ALTER. Statement time is unbounded for them.
+    db_migration_lock_timeout_ms: int = Field(default=60_000, ge=0, le=3_600_000)
+    # §17.2602 — how long a request waits for a pooled connection before failing (SQLAlchemy's default, explicit)
+    db_pool_timeout_s: int = Field(default=30, ge=1, le=600)
     # §17.93 — SSRF guard knob. Default False rejects any /research url:
     # or /research openapi: target whose hostname resolves to a private,
     # loopback, link-local, reserved, or multicast IP. Flip to True ONLY
