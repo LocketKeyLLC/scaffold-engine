@@ -37,6 +37,8 @@ import re
 from dataclasses import dataclass, field
 from typing import Optional
 
+from app.modules.remote_cmd import Raw, glob, safe_name, safe_path
+
 logger = logging.getLogger("scaffold")
 
 #: `ExecStart={ path=/opt/Radarr/Radarr ; argv[]=/opt/Radarr/Radarr -nobrowser -data=/var/lib/radarr ; … }`
@@ -237,6 +239,25 @@ def _is_template(path: str) -> bool:
     return base.startswith("default") or base.endswith((".example", ".sample", ".dist", ".template"))
 
 
+def _globs(cands: list[str]) -> list:
+    """§17.2354 — each candidate as shell text: a plain path quoted, a glob kept only when its literal head is a
+    plain path (``remote_cmd.glob``); anything else dropped."""
+    out: list = []
+    for c in cands:
+        if "*" not in c:
+            if safe_path(c):
+                out.append(c)
+            continue
+        head, _, tail = c.partition("*")
+        base, _, last = head.rpartition("/")
+        if safe_path(base):
+            try:
+                out.append(glob(base, "/" + last + "*" + tail))
+            except ValueError:
+                continue
+    return out
+
+
 def config_candidates(name: str, user: str, data_dir: str, home: str = "", workdir: str = "") -> list[str]:
     """Paths worth a `stat`, most specific first. No invention: each is either the
     service's own data dir, or its home, or a name the unit itself gave."""
@@ -312,12 +333,24 @@ def in_guest(gid: str, vm: bool = False) -> str:
     `drwxr-xr-x steam` -- none of which the drafter was told, because the engine's
     service read never reached a VM. `qm guest exec` answers JSON, which `_probe`
     already unwraps (§17.1304)."""
-    return f"qm guest exec {gid} --" if vm else f"pct exec {gid} --"
+    from app.modules.remote_cmd import guest_prefix
+    return guest_prefix(gid, vm)
+
+
+def _in_guest_sh(gid: str, vm: bool, *parts) -> str:
+    """§17.2354 — a read run by `sh` INSIDE guest ``gid``: every part one quoted word unless it is engine-written
+    ``Raw`` syntax (``remote_cmd.script``), then the whole script one quoted `sh -c` word. Nothing a guest reported
+    is ever pasted into the text: live (review 2026-12-12) a unit's `WorkingDirectory=/opt/x'&id&'` closed the
+    payload's quote and the Proxmox host's shell ran `id`."""
+    from app.modules.remote_cmd import in_guest_sh, script
+    return in_guest_sh(gid, vm, script(*parts))
 
 
 def exec_hint(svc) -> str:
     """How the drafter should address this service's guest, in its own words."""
-    return f"{in_guest(getattr(svc, 'guest', 'N'), bool(getattr(svc, 'vm', False)))} sh -c '…'"
+    gid = str(getattr(svc, "guest", "") or "")
+    prefix = in_guest(gid, bool(getattr(svc, "vm", False))) if gid.isdigit() else "pct exec N --"
+    return prefix + " sh -c '…'"
 
 
 async def _probe(spec, command: str) -> tuple[Optional[bool], str]:
@@ -447,7 +480,7 @@ async def guests_of_the_named_services(spec, names: list[str], cts: Optional[dic
     for gid in running[:limit]:
         if len(found) == len(wanted):
             break
-        _cmd = f"{in_guest(gid, gid in _vm_ids)} sh -c 'ss -tlnp'"
+        _cmd = _in_guest_sh(gid, gid in _vm_ids, "ss", "-tlnp")
         ok, ss_text = await _probe(spec, _cmd)
         if not ok:
             if reading is not None:
@@ -509,7 +542,7 @@ async def read_services(spec, gid: str, units: Optional[list[str]] = None,
     read at all; ``[]`` only when they were read and none of them is a service."""
     if spec is None or not gid:
         return None
-    _cmd = f"{in_guest(gid, vm)} sh -c 'ss -tlnp'"
+    _cmd = _in_guest_sh(gid, vm, "ss", "-tlnp")
     ok, ss_text = await _probe(spec, _cmd)
     if not ok:
         # §17.1363 — an empty list here used to be indistinguishable from "this
@@ -554,11 +587,11 @@ async def read_services(spec, gid: str, units: Optional[list[str]] = None,
     # found"). The pid in `ss -tlnp` names the owning unit: `ps -o unit= -p PID`.
     _pids = pids_in(ss_text)
     # §17.2173 — every listening pid, with the unit that owns it: a service's ports are its OWN pids' ports
-    _all_pids = sorted({pid for _proc, pid in listening_processes(ss_text)}, key=int)
+    _all_pids = sorted({pid for _proc, pid in listening_processes(ss_text) if pid.isdigit()}, key=int)
     _unit_pids: dict[str, set] = {}
     _unit_of: dict[str, str] = {}
     if _all_pids:
-        _okp, _units = await _probe(spec, f"{in_guest(gid, vm)} sh -c 'ps -o pid=,unit= -p {','.join(_all_pids)}'")
+        _okp, _units = await _probe(spec, _in_guest_sh(gid, vm, "ps", "-o", "pid=,unit=", "-p", ",".join(_all_pids)))
         for ln in (str(_units or "").split("\n") if _okp else []):
             bits = ln.split()
             if len(bits) == 2 and bits[0].isdigit() and bits[1].endswith(".service"):
@@ -570,8 +603,8 @@ async def read_services(spec, gid: str, units: Optional[list[str]] = None,
     for p_name, _pid in _pairs:
         _cands = [p_name, p_name.lower()]
         _u = _unit_of.get(_pid, "")
-        if not _u and _pids.get(p_name) == _pid:
-            _okp, _unit = await _probe(spec, f"{in_guest(gid, vm)} sh -c 'ps -o unit= -p {_pid}'")
+        if not _u and _pids.get(p_name) == _pid and _pid.isdigit():
+            _okp, _unit = await _probe(spec, _in_guest_sh(gid, vm, "ps", "-o", "unit=", "-p", _pid))
             _u = str(_unit or "").strip().split("\n")[0].strip() if _okp else ""
         if _u.endswith(".service") and _u not in ("-", ""):
             _unit_pids.setdefault(_u, set()).add(_pid)
@@ -588,8 +621,13 @@ async def read_services(spec, gid: str, units: Optional[list[str]] = None,
     for cands in wanted[:MAX_SERVICES]:
         base, sh = "", {}
         for cand in cands:
-            ok, show = await _probe(spec, f"{in_guest(gid, vm)} sh -c 'systemctl show -p Id -p User -p Group "
-                                          f"-p ExecStart -p FragmentPath -p ActiveState -p LoadState -p WorkingDirectory {cand}'")
+            # §17.2354 — a candidate is a process or unit name the GUEST reported (`ss`, `ps`): a plain name or none
+            if not safe_name(cand):
+                continue
+            ok, show = await _probe(spec, _in_guest_sh(gid, vm, "systemctl", "show", "-p", "Id", "-p", "User",
+                                                       "-p", "Group", "-p", "ExecStart", "-p", "FragmentPath",
+                                                       "-p", "ActiveState", "-p", "LoadState",
+                                                       "-p", "WorkingDirectory", cand))
             if not ok or not show.strip():
                 continue
             # §17.1356 — systemctl answers for a unit it has never heard of:
@@ -605,8 +643,9 @@ async def read_services(spec, gid: str, units: Optional[list[str]] = None,
             break
         if not base:
             continue
-        unit = sh.get("Id") or f"{base}.service"
-        user = sh.get("User") or ""
+        unit = safe_name(sh.get("Id")) or f"{base}.service"
+        # §17.2354 — every value below is the GUEST's word: a user, a path that fails the allow-list is not read
+        user = safe_name(sh.get("User"))
         s = ServiceTruth(guest=str(gid), vm=vm, unit=unit, name=re.sub(r"\.service$", "", unit),
                          state=sh.get("ActiveState") or "", user=user, group=sh.get("Group") or "",
                          argv=sh.get("argv") or "", fragment=sh.get("FragmentPath") or "")
@@ -614,22 +653,23 @@ async def read_services(spec, gid: str, units: Optional[list[str]] = None,
         s.reads["systemctl show"] = unit
         if _addr:
             s.reads["hostname -I"] = _addr
-        s.data_dir = data_dir_of(s.argv)
+        s.data_dir = safe_path(data_dir_of(s.argv))
         # systemd writes `WorkingDirectory=-/opt/x` or `!/opt/x` for its modifiers; `~` is the user's home
         _wd = str(sh.get("WorkingDirectory") or "").lstrip("-!+")
-        s.workdir = _wd if _wd.startswith("/") else ""
+        s.workdir = safe_path(_wd)
         # §17.2173 — by the unit's own pids first; then by the process name; then by the binary the unit runs
         # (`/usr/bin/node /opt/control-panel/server.js` is `node`, not the last path segment `server.js`)
         _exe = (s.argv.split()[0].rsplit("/", 1)[-1] if s.argv.split() else "")
         s.ports = (ports_of_pids(ss_text, _unit_pids.get(unit)) or ports_of(ss_text, s.name)
                    or ports_of(ss_text, _exe))
         if user:
-            ok2, id_text = await _probe(spec, f"{in_guest(gid, vm)} sh -c 'id {user}'")
+            ok2, id_text = await _probe(spec, _in_guest_sh(gid, vm, "id", user))
             if ok2:
                 _u, s.uid, _g, s.gid = parse_id(id_text)
         cands = config_candidates(s.name, user, s.data_dir, workdir=s.workdir)
-        ok3, found = await _probe(spec, f"{in_guest(gid, vm)} sh -c 'ls -1d {' '.join(cands)} 2>/dev/null'")
-        paths = [ln.strip() for ln in (found or "").split("\n") if ln.strip().startswith("/")] if ok3 else []
+        ok3, found = await _probe(spec, _in_guest_sh(gid, vm, "ls", "-1d", *_globs(cands), Raw("2>/dev/null")))
+        # §17.2354 — a file name `ls` printed is the guest's word too: only plain paths are read further
+        paths = [ln.strip() for ln in (found or "").split("\n") if safe_path(ln.strip())] if ok3 else []
         # §17.1403 — a saved-config directory holds the ENGINE's files too (Engine.ini,
         # Input.ini, forty more): keep only the ones named for this service.
         _w = _norm(s.name)[:6]
@@ -644,8 +684,8 @@ async def read_services(spec, gid: str, units: Optional[list[str]] = None,
         # `[section]` headers and `key=` lines. All files are kept; the richest leads.
         if len(paths) > 1:
             ok5, counts = await _probe(
-                spec, f"{in_guest(gid, vm)} sh -c 'grep -c -E \"^\\[|^[A-Za-z][A-Za-z0-9_.-]*=\" "
-                      + " ".join(paths[:8]) + " 2>/dev/null'")
+                spec, _in_guest_sh(gid, vm, "grep", "-c", "-E", Raw('"^\\[|^[A-Za-z][A-Za-z0-9_.-]*="'), *paths[:8],
+                                   Raw("2>/dev/null")))
             if ok5:
                 score = {}
                 for ln in (counts or "").split("\n"):
@@ -657,8 +697,7 @@ async def read_services(spec, gid: str, units: Optional[list[str]] = None,
                     s.reads["config settings"] = ", ".join(f"{q.rsplit('/', 1)[-1]}={score.get(q, 0)}"
                                                            for q in paths[:4])
         if paths:
-            ok4, st_text = await _probe(spec, f"{in_guest(gid, vm)} sh -c 'stat -c \"%U:%G %a %n\" "
-                                              + " ".join(paths[:8]) + "'")
+            ok4, st_text = await _probe(spec, _in_guest_sh(gid, vm, "stat", "-c", Raw('"%U:%G %a %n"'), *paths[:8]))
             if ok4:
                 # §17.1403 — a `Default*` file is the template the server copies FROM, not the file
                 # it reads; it never leads, however many keys it has (Palworld's live file is 1 byte).
@@ -672,7 +711,7 @@ async def read_services(spec, gid: str, units: Optional[list[str]] = None,
                 # `OptionSettings=(…)` that was not there and reported success.
                 _tpls = [q for q in s.configs if _is_template(q)]
                 if s.configs and not _is_template(s.configs[0]) and _tpls:
-                    ok6, size = await _probe(spec, f"{in_guest(gid, vm)} sh -c 'wc -c < {s.configs[0]}'")
+                    ok6, size = await _probe(spec, _in_guest_sh(gid, vm, "wc", "-c", Raw("<"), s.configs[0]))
                     if ok6 and str(size or "").strip().isdigit() and int(str(size).strip()) <= 1:
                         s.empty_beside = _tpls[0]
                         s.empty_bytes = int(str(size).strip())
