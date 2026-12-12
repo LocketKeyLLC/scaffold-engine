@@ -60,9 +60,9 @@ async def test_a_held_step_with_a_known_down_runner_reaches_no_network(registere
     sw._policy_error["pve-runner"] = "ConnectError"
     sw.mark_down(_Spec())
     lt, pa, (p1, p2) = _no_network()
-    with p1, p2:
+    with p1, p2, patch.object(sr, "resume_when_runner_answers", MagicMock()):
         out = await ea._hand_back_for_approval(_db(), "j", NODE, "Shell")
-    assert out and out["status"] == "needs_approval"
+    assert out and out["status"] == ea.RUNNER_UNREACHABLE        # §17.2556 — the job waits on the runner
     assert lt.await_count == 0 and pa.await_count == 0
 
 

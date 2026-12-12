@@ -26,11 +26,16 @@ def _db():
 @pytest.mark.asyncio
 async def test_an_unreachable_runner_holds_the_step():
     db, calls = _db()
+    resume = MagicMock()
     with patch.object(sr, "channel", AsyncMock(return_value=None)), \
-         patch.object(sr, "runner_registered", AsyncMock(return_value=("registered", "pve-runner"))):
+         patch.object(sr, "runner_registered", AsyncMock(return_value=("registered", "pve-runner"))), \
+         patch.object(sr, "resume_when_runner_answers", resume):
         out = await ea._hand_back_for_approval(db, "j", NODE, "Shell")
-    assert out and out["status"] == "needs_approval" and out["node_key"] == "M1"
+    # §17.2556 — held AND the job blocked on its runner, with the watcher that starts it again
+    assert out and out["status"] == ea.RUNNER_UNREACHABLE and out["node_key"] == "M1"
     assert any("SET status = 'pending'" in c for c in calls)              # back to pending, not done
+    assert any("runner_wait_since" in c for c in calls)
+    resume.assert_called_once_with("j")
 
 
 @pytest.mark.asyncio

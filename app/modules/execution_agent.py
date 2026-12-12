@@ -5108,6 +5108,14 @@ async def _hand_back_for_approval(db: AsyncSession, job_id: str, node: dict, too
                 logger.info("hands_on_step_without_runner job=%s node=%s runner=%s", job_id, node_key, _state)
                 return {"status": "needs_approval", "node_key": node_key, "title": node.get("title"), "tool": tool}
             logger.warning("supervised_run_held_runner_unreachable job=%s node=%s why=%s", job_id, node_key, _why)
+            # §17.2556 — held, and the RUN waits too. Handing the step back `needs_approval` with the job still
+            # running gave it no terminal: the serial loop re-peeked, claimed the same step and handed it back again
+            # with no sleep until the host returned (a hot spin), and the parallel terminal turned the hold into an
+            # `error` and failed the job. The job is blocked on its runner the way the start gate blocks it.
+            await db.execute(
+                text("UPDATE dag_nodes SET status = 'pending', started_at = NULL, updated_at = NOW() "
+                     "WHERE id = :id AND status = 'running'"), {"id": str(node.get("id"))})
+            return await _block_job_on_runner(db, job_id, node, tool, _why)
         # §17.1200 — a decision is consumed by the attempt it authorised. It is
         # recorded to stop ONE pending node being asked twice in a single pass;
         # it must not silence the ask for a node that has since run and been
@@ -5131,6 +5139,35 @@ async def _hand_back_for_approval(db: AsyncSession, job_id: str, node: dict, too
     await db.commit()
     logger.info("supervised_run_needs_approval job=%s node=%s", job_id, node_key)
     return {"status": "needs_approval", "node_key": node_key, "title": node.get("title"), "tool": tool}
+
+
+RUNNER_UNREACHABLE = "runner_unreachable"
+
+
+async def _block_job_on_runner(db: AsyncSession, job_id: str, node: dict, tool: str, why: str) -> dict:
+    """§17.2556 — a hands-on step reached while its registered runner does not answer: block the job on the runner
+    (re-enterable, §17.1211), stamp the wait so a restart keeps it (§17.2020), commit, and start the watcher that
+    runs the job again once the runner answers (§17.2019) -- the same path the start gate takes. Returns the
+    ``runner_unreachable`` result every executor loop treats as a terminal ``warning``."""
+    from app.modules import job_state as _js
+    from app.modules import supervised_runs as _sr
+    prior = await _js.transition(db, job_id, to="blocked", expected_from=("running", "executing"),
+                                 reason="hands_on_step:runner_unreachable", refusal_expected_when=("blocked",))
+    if prior is not None:
+        await _sr.mark_waiting_for_runner(db, job_id)
+    await db.commit()
+    if prior is not None:
+        _sr.resume_when_runner_answers(job_id)
+    node_key = node.get("node_key")
+    return {
+        "status": RUNNER_UNREACHABLE, "reason": RUNNER_UNREACHABLE, "job_id": job_id,
+        "node_key": node_key, "title": node.get("title"), "tool": tool,
+        "message": (f"{why or 'The runner'} could not be reached, so step {node_key} -- which changes a machine -- "
+                    f"cannot be carried out. Nothing was faked: the step is waiting and the job is blocked; the "
+                    f"engine starts it again by itself once the machine answers (it checks every "
+                    f"{_sr.RESUME_POLL_SECONDS:g} s for {_sr.RESUME_WINDOW_SECONDS / 60:g} minutes), and Run "
+                    f"starts it sooner."),
+    }
 
 
 async def _hand_back_for_operator(db: AsyncSession, job_id: str, node: dict, tool: str) -> dict | None:
@@ -5312,6 +5349,7 @@ async def _run_parallel_frontier(
     inflight: set[asyncio.Task] = set()
     claimed_by: dict[asyncio.Task, str] = {}   # §17.1919 — the step each worker holds
     held: set[str] = set()     # §17.1186 — hands-on nodes handed back for approval this run
+    runner_wait: dict | None = None   # §17.2556 — a worker blocked the job on its unreachable runner
     node_results: list[dict] = []
     # §17.811 — progress + ETA (parallel path). Emitted ONLY from the drain loop
     # body below, never from `_worker` — the loop owns all SSE ordering, and one
@@ -5343,7 +5381,7 @@ async def _run_parallel_frontier(
         while True:
             # 1. Refill the frontier up to the cap.
             free = cap - len(inflight)
-            if free > 0:
+            if free > 0 and runner_wait is None:
                 claimed = await _claim_frontier(job_id, free, held)
                 for n in claimed:
                     yield _sse("node_start", {
@@ -5363,6 +5401,9 @@ async def _run_parallel_frontier(
             #    (caught by the §17.568 live diamond probe). For the not-all-done
             #    (blocked) case the job is still 'running', so execute_next_node
             #    runs its terminal/partial-compile + blocked-cause logic.
+            if not inflight and runner_wait is not None:
+                yield _sse("warning", runner_wait)                            # §17.2556
+                return
             if not inflight:
                 # §17.1184 — nothing running and nothing claimable: is that
                 # because the next step is the operator's to decide?
@@ -5405,6 +5446,9 @@ async def _run_parallel_frontier(
                 status = fin.get("status", "unknown")
                 fin["nodes_completed"] = len(node_results)
                 fin["duration_ms"] = elapsed_ms
+                if status == RUNNER_UNREACHABLE:                              # §17.2556 — waits, not failed
+                    yield _sse("warning", fin)
+                    return
                 yield _sse(status if status in ("blocked", "error") else "error", fin)
                 return
 
@@ -5422,6 +5466,12 @@ async def _run_parallel_frontier(
             # 4. Emit + auto-retry. A retried node resets to 'pending' and is
             #    re-claimed on the next refill (no pop/continue needed).
             status = res.get("status", "unknown")
+            if status == RUNNER_UNREACHABLE:
+                # §17.2556 — the job is blocked on its runner: claim nothing more, let the inflight workers finish,
+                # then end the run with the warning (the drained branch above).
+                held.add(str(res.get("node_key") or ""))
+                runner_wait = res
+                continue
             if status == "needs_approval":
                 # §17.1186 — the worker handed the step back (pending); hold it
                 # out of the refill so the drained loop can ask the operator.
@@ -5819,6 +5869,7 @@ async def execute_all_nodes(
         _prog_done: list[str] = []
 
         # ---- Main execute loop (serial) ----
+        _last_held = ""          # §17.2556 — the step the last iteration handed back
         while True:
             # ---- Session 4 (short peek only; execute_next_node owns its own sessions) ----
             node = await _peek_next_node(job_id)
@@ -5973,8 +6024,32 @@ async def execute_all_nodes(
             # this executor (its 'running' write was rejected). Don't append it
             # to node_results or emit a frame; re-loop to claim whatever is next
             # (or fall through to the terminal blocked/complete path).
+            # §17.2556 — the step's runner does not answer: the job is blocked on it and the watcher restarts it.
+            if status == RUNNER_UNREACHABLE:
+                yield _sse("warning", result)
+                return
+
             if status in ("stale", "needs_approval"):
+                # §17.2556 (defensive) — a hand-back the pause above did not park comes straight back to this loop,
+                # which would claim the same step again with no sleep. The second consecutive hold of one step
+                # blocks the job instead of spinning.
+                _held_key = str(result.get("node_key") or "")
+                if status == "needs_approval" and _held_key and _held_key == _last_held:
+                    logger.error("serial_loop_hold_repeated job=%s node=%s", job_id, _held_key)
+                    from app.modules import job_state as _js_h
+                    async with async_session() as _hdb:
+                        await _js_h.transition(_hdb, job_id, to="blocked", expected_from=("running", "executing"),
+                                               reason=f"hands_on_step:held_twice:{_held_key}")
+                        await _hdb.commit()
+                    yield _sse("warning", {
+                        "job_id": job_id, "node_key": _held_key, "reason": "held_twice",
+                        "message": (f"Step {_held_key} was handed back twice without being asked about, so the "
+                                    f"run stopped instead of claiming it again. The job is blocked; Run starts "
+                                    f"it again.")})
+                    return
+                _last_held = _held_key if status == "needs_approval" else ""
                 continue
+            _last_held = ""
 
             # -- node executed --
             node_results.append(result)
