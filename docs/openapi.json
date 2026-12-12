@@ -3312,6 +3312,69 @@
         "title": "JobTracesResponse",
         "type": "object"
       },
+      "KeepCheckingInput": {
+        "description": "§17.2311 — body for POST /jobs/{job_id}/keep_checking: how often to re-run the job's own checks\n(hours; 0 stops).",
+        "properties": {
+          "every_hours": {
+            "maximum": 168.0,
+            "minimum": 0.0,
+            "title": "Every Hours",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "every_hours"
+        ],
+        "title": "KeepCheckingInput",
+        "type": "object"
+      },
+      "KeepCheckingState": {
+        "description": "§17.2311 — a job's keep-checking schedule, its checks and the last result.",
+        "properties": {
+          "checks": {
+            "default": 0,
+            "title": "Checks",
+            "type": "integer"
+          },
+          "every_hours": {
+            "default": 0,
+            "title": "Every Hours",
+            "type": "integer"
+          },
+          "job_id": {
+            "title": "Job Id",
+            "type": "string"
+          },
+          "last_result": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Result"
+          },
+          "last_run": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Run"
+          }
+        },
+        "required": [
+          "job_id"
+        ],
+        "title": "KeepCheckingState",
+        "type": "object"
+      },
       "LlmTraceItem": {
         "description": "§17.787 — one ``llm_traces`` row: the full request/response content of a\nsingle LLM call, surfaced for debugging or replaying a run.\n\nCompanion to ``JobCostsBreakdownItem`` (metrics): where that carries\ntokens/cost, this carries the actual bytes we sent and got back. Content\nfields (``system_prompt``/``request_content``/``response_content``/\n``error``) are truncated at *write* time to ``settings.trace_capture_max_\nchars``; an over-length value ends in ``…[+N chars]`` so a reader knows the\ntrace is partial. They're ``None`` when the field was empty at call time.\n``tool_calls`` is the decoded JSON array the model emitted (or ``None``).\nRows exist only for calls made while ``trace_capture_enabled`` was on.",
         "properties": {
@@ -10464,6 +10527,170 @@
           }
         ],
         "summary": "Decide Endpoint",
+        "tags": [
+          "Management"
+        ]
+      }
+    },
+    "/jobs/{job_id}/keep_checking": {
+      "get": {
+        "description": "§17.2311 — this job's re-check schedule, how many of its recorded checks can be re-run, and the last result.",
+        "operationId": "get_keep_checking_jobs__job_id__keep_checking_get",
+        "parameters": [
+          {
+            "description": "UUID (8-4-4-4-12 hex)",
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "description": "UUID (8-4-4-4-12 hex)",
+              "format": "uuid",
+              "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+              "title": "Job Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KeepCheckingState"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Get Keep Checking",
+        "tags": [
+          "Management"
+        ]
+      },
+      "post": {
+        "description": "§17.2311 — re-run this finished job's own checks every `every_hours` (6, 24 or 168; 0 stops), read-only,\nwith a push when one no longer holds.",
+        "operationId": "set_keep_checking_jobs__job_id__keep_checking_post",
+        "parameters": [
+          {
+            "description": "UUID (8-4-4-4-12 hex)",
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "description": "UUID (8-4-4-4-12 hex)",
+              "format": "uuid",
+              "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+              "title": "Job Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/KeepCheckingInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KeepCheckingState"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Set Keep Checking",
+        "tags": [
+          "Management"
+        ]
+      }
+    },
+    "/jobs/{job_id}/keep_checking/run": {
+      "post": {
+        "description": "§17.2311 — run this job's recorded checks now (read-only) and record the result.",
+        "operationId": "run_keep_checking_jobs__job_id__keep_checking_run_post",
+        "parameters": [
+          {
+            "description": "UUID (8-4-4-4-12 hex)",
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "description": "UUID (8-4-4-4-12 hex)",
+              "format": "uuid",
+              "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+              "title": "Job Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KeepCheckingState"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Run Keep Checking",
         "tags": [
           "Management"
         ]

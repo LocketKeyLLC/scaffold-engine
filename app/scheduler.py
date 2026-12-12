@@ -92,7 +92,7 @@ def _register_observability_jobs() -> None:
     # periodics in app/queue.py), the in-memory APScheduler copies stay off:
     # two schedulers ticking the same coroutine would double every eval.
     if settings.queue_enabled:
-        logger.info('event="observability_jobs_delegated_to_queue" jobs=threshold_eval,calibration_watchdog,model_role_learning,needs_you')
+        logger.info('event="observability_jobs_delegated_to_queue" jobs=threshold_eval,calibration_watchdog,model_role_learning,needs_you,keep_checking')
         return
 
     if settings.alert_eval_enabled:
@@ -125,6 +125,19 @@ def _register_observability_jobs() -> None:
         logger.info('event="needs_you_registered" interval_s=%d grace_s=%d remind_h=%d',
                     settings.needs_you_interval_seconds, settings.needs_you_grace_seconds,
                     settings.needs_you_remind_hours)
+
+    # §17.2311 — finished jobs' own checks re-run on their schedule (app/queue.py carries the twin periodic)
+    if settings.keep_checking_enabled:
+        from app.modules import keep_checking as _keep_checking
+        _scheduler.add_job(
+            _keep_checking.tick,
+            trigger=IntervalTrigger(seconds=settings.keep_checking_interval_seconds),
+            id="x26_keep_checking",
+            jobstore="memory",
+            replace_existing=True,
+            misfire_grace_time=settings.scheduler_misfire_grace_time,
+        )
+        logger.info('event="keep_checking_registered" interval_s=%d', settings.keep_checking_interval_seconds)
 
     if settings.calibration_watchdog_enabled:
         from app.observability import calibration_watchdog as _watchdog

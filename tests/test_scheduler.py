@@ -47,12 +47,12 @@ class TestSchedulerLifecycle:
             mock_sched_cls.return_value = mock_scheduler
             await sched_mod.init_scheduler()
 
-            # 2 user schedules rehydrated from DB + 3 X.26 observability
+            # 2 user schedules rehydrated from DB + 4 X.26 observability
             # interval jobs (threshold eval, calibration watchdog, §17.2308
-            # needs-you push) registered by _register_observability_jobs. The
+            # needs-you push, §17.2311 keep checking) registered by _register_observability_jobs. The
             # user schedules are added to the default jobstore; the X.26 jobs
             # use jobstore="memory".
-            assert mock_scheduler.add_job.call_count == 5
+            assert mock_scheduler.add_job.call_count == 6
             user_schedule_calls = [
                 c for c in mock_scheduler.add_job.call_args_list
                 if c.kwargs.get("jobstore") != "memory"
@@ -63,7 +63,7 @@ class TestSchedulerLifecycle:
                 if c.kwargs.get("jobstore") == "memory"
             ]
             x26_ids = {c.kwargs.get("id") for c in x26_calls}
-            assert x26_ids == {"x26_threshold_eval", "x26_calibration_watchdog", "x26_needs_you"}
+            assert x26_ids == {"x26_threshold_eval", "x26_calibration_watchdog", "x26_needs_you", "x26_keep_checking"}
             mock_scheduler.start.assert_called_once()
 
         await sched_mod.shutdown_scheduler()

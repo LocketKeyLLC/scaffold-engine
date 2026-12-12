@@ -117,6 +117,17 @@ async def needs_you(timestamp: int) -> dict:
     return {"ran": "needs_you", "ts": timestamp}
 
 
+# §17.2311 — the twin of scheduler.py's x26_keep_checking job.
+@app.periodic(cron=cron_from_seconds(settings.keep_checking_interval_seconds))
+@app.task(name="scaffold.keep_checking", queue="maintenance", retry=1, lock="keep_checking")
+async def keep_checking(timestamp: int) -> dict:
+    if not settings.keep_checking_enabled:
+        return {"skipped": "keep_checking_enabled=false", "ts": timestamp}
+    from app.modules import keep_checking as _keep_checking
+    await _keep_checking.tick()
+    return {"ran": "keep_checking", "ts": timestamp}
+
+
 async def _succeeded_within(task_name: str, seconds: int) -> float | None:
     """Seconds since this task last SUCCEEDED, when that is inside ``seconds``
     — read from procrastinate's own events table, so it survives worker

@@ -445,6 +445,21 @@ class AutoRunResult(BaseModel):
     auto_approved: int = 0
 
 
+class KeepCheckingInput(BaseModel):
+    """§17.2311 — body for POST /jobs/{job_id}/keep_checking: how often to re-run the job's own checks
+    (hours; 0 stops)."""
+    every_hours: int = Field(ge=0, le=168)
+
+
+class KeepCheckingState(BaseModel):
+    """§17.2311 — a job's keep-checking schedule, its checks and the last result."""
+    job_id: str
+    every_hours: int = 0
+    checks: int = 0
+    last_run: str | None = None
+    last_result: dict | None = None
+
+
 class DecideInput(BaseModel):
     """§17.1184 — body for POST /jobs/{job_id}/decide. Either the operator's
     ``choice`` (an option label or their own words) or ``delegate=True``

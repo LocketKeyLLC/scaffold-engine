@@ -4,7 +4,7 @@
 // GET /jobs/{id}.
 import * as api from "../api.js";
 import { jobStore } from "../store.js";
-import { el, mount, mdToHtml, copy } from "../util.js";
+import { el, mount, mdToHtml, copy, timeAgo } from "../util.js";
 import { statusBadge, loading, errorPanel, toast, emptyState } from "../components.js";
 import { deliverableLabel } from "../vocab.js";
 
@@ -36,6 +36,59 @@ export function outlineOf(markdown) {
 
 // §17.2304 — the step list under a long job: searchable, first STEP_PAGE shown.
 export const STEP_PAGE = 50;
+
+// §17.2311 — "Keep checking this": a finished job's own checks re-run on a schedule (push when one fails).
+export const CHECK_EVERY = [[0, "Don't re-check"], [6, "Re-check every 6 hours"], [24, "Re-check daily"], [168, "Re-check weekly"]];
+
+/** Pure: the last result in one line. */
+export function checkSummary(st) {
+  if (!st) return "";
+  if (!st.checks) return "This job recorded no checks the engine can re-run.";
+  const r = st.last_result;
+  if (!r) return `${st.checks} check${st.checks === 1 ? "" : "s"} from this job can be re-run.`;
+  if (r.note && !r.held && !(r.failed || []).length) return `Not checked: ${r.note}.`;
+  const parts = [`${r.held} held`];
+  if ((r.failed || []).length) parts.push(`${r.failed.length} failed (${r.failed.map((f) => f.node_key).join(", ")})`);
+  if (r.unread) parts.push(`${r.unread} not read`);
+  return parts.join(" · ");
+}
+
+function keepCheckingCard(jobId) {
+  const sel = el("select", { class: "input input-sm", "aria-label": "Keep checking this" },
+    ...CHECK_EVERY.map(([h, label]) => el("option", { value: String(h), text: label })));
+  const line = el("span", { class: "faint keep-line" });
+  const when = el("span", { class: "faint keep-when" });
+  const fails = el("ul", { class: "keep-fails" });
+  const runBtn = el("button", { class: "btn btn-sm", text: "Run checks now" });
+  function show(st) {
+    sel.value = String(st.every_hours || 0);
+    line.textContent = checkSummary(st);
+    when.textContent = st.last_run ? `Last checked ${timeAgo(st.last_run)}` : "";
+    runBtn.disabled = !st.checks;
+    mount(fails, ...((st.last_result && st.last_result.failed) || []).map((f) =>
+      el("li", {}, el("span", { class: "mono", text: f.node_key }), el("span", { text: ` ${f.title} — ${f.reason}` }))));
+  }
+  sel.addEventListener("change", async () => {
+    try { show(await api.post(`/jobs/${jobId}/keep_checking`, { every_hours: Number(sel.value) })); toast("Saved.", "ok"); }
+    catch (e) { toast(`Could not change it: ${e.detail?.error || e.message}`, "err"); }
+  });
+  runBtn.addEventListener("click", async () => {
+    runBtn.disabled = true; runBtn.textContent = "Checking…";
+    try { show(await api.post(`/jobs/${jobId}/keep_checking/run`, {})); }
+    catch (e) { toast(`Could not run the checks: ${e.detail || e.message}`, "err"); }
+    finally { runBtn.textContent = "Run checks now"; }
+  });
+  const card = el("div", { class: "card card-pad keep-card" },
+    el("div", { class: "row row-wrap keep-head" }, el("strong", { text: "Keep checking this" }), sel, runBtn,
+      el("span", { class: "spacer" }), when),
+    el("p", { class: "faint keep-help", text: "Re-runs the checks this job's steps recorded, read-only, and sends a push if one no longer holds." }),
+    line, fails);
+  api.get(`/jobs/${jobId}/keep_checking`).then(show).catch((e) => {
+    console.debug("keep_checking: unavailable (older server)", e);
+    card.classList.add("hidden");
+  });
+  return card;
+}
 
 // ── Detail ───────────────────────────────────────────────────────────
 // §17.859 — embedded as the job hub's Output tab (picker + standalone route
@@ -159,6 +212,7 @@ export function renderOutput(container, jobId) {
           dlBtn
         ),
         onward,
+        job.status === "completed" ? keepCheckingCard(jobId) : null,
         compiledBlock,
         nodes.length
           ? el("div", { class: "row row-wrap output-steps-head" },
