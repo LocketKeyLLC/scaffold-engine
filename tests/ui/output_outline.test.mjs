@@ -21,3 +21,13 @@ test("the outline skips fenced code and has one entry per rendered h1–h3", () 
   const rendered = (mdToHtml(md).match(/<h[123]>/g) || []).length;
   assert.equal(rendered, outline.length);
 });
+
+test("the keep-checking line says what held, what failed and what was not read (§17.2311)", async () => {
+  const { checkSummary } = await import("../../app/ui/static/views/output.js");
+  assert.equal(checkSummary({ checks: 0 }), "This job recorded no checks the engine can re-run.");
+  assert.equal(checkSummary({ checks: 3 }), "3 checks from this job can be re-run.");
+  assert.equal(checkSummary({ checks: 5, last_result: { held: 3, failed: [{ node_key: "T4" }], unread: 1 } }),
+    "3 held · 1 failed (T4) · 1 not read");
+  assert.equal(checkSummary({ checks: 5, last_result: { held: 0, failed: [], unread: 5, note: "no runner is connected" } }),
+    "Not checked: no runner is connected.");
+});

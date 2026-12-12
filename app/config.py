@@ -2405,6 +2405,10 @@ class Settings(BaseSettings):
     # runs writes the runner's allow-list already permits. A job's own
     # `metadata.auto_run` (POST /jobs/{id}/auto_run) overrides this.
     auto_run_safe_steps: str = Field(default="off", pattern="^(off|reads|allowlisted)$")
+    # §17.2311 — "keep checking this": a finished job's recorded checks re-run on its own schedule
+    # (metadata.keep_checking.every_hours), swept every `keep_checking_interval_seconds`.
+    keep_checking_enabled: bool = Field(default=True)
+    keep_checking_interval_seconds: int = Field(default=900, ge=60, le=86400)
 
     # Manual prompt-edit cap (POST /prompts/{job_id}/{node_key}). Both
     # the orchestrator-side update_prompt() and the OWUI prompt_inspector

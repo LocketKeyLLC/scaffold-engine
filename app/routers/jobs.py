@@ -44,6 +44,8 @@ from app.schemas import (
     AutoRunInput,
     AutoRunResult,
     DecideInput,
+    KeepCheckingInput,
+    KeepCheckingState,
     DecideResult,
     BriefUpdateInput,
     BriefUpdateResponse,
@@ -337,6 +339,57 @@ async def set_auto_run(job_id: UuidPath, body: AutoRunInput, db: AsyncSession = 
         from app.modules import auto_run
         await auto_run.after_park(str(job_id), row["asked"])
     return await _auto_run_state(db, str(job_id))
+
+
+async def _keep_checking_state(db: AsyncSession, job_id: str) -> KeepCheckingState:
+    from app.modules import keep_checking
+    row = (await db.execute(text("SELECT status, metadata->'keep_checking' AS kc FROM jobs WHERE id = :jid"),
+                            {"jid": job_id})).mappings().first()
+    if not row:
+        raise HTTPException(status_code=404, detail=f"Job {job_id} not found")
+    kc = row["kc"] if isinstance(row["kc"], dict) else {}
+    nodes = [dict(r) for r in (await db.execute(text(
+        "SELECT node_key, title, status, execution_order, output_text FROM dag_nodes WHERE job_id = :j"),
+        {"j": job_id})).mappings()]
+    return KeepCheckingState(job_id=job_id, every_hours=int(kc.get("every_hours") or 0),
+                             checks=len(keep_checking.plan_checks(nodes)), last_run=kc.get("last_run"),
+                             last_result=kc.get("last_result"))
+
+
+@router.get("/jobs/{job_id}/keep_checking", response_model=KeepCheckingState, tags=["Management"])
+async def get_keep_checking(job_id: UuidPath, db: AsyncSession = Depends(get_db),
+                            principal: Principal = Depends(get_principal)):
+    """§17.2311 — this job's re-check schedule, how many of its recorded checks can be re-run, and the last result."""
+    await assert_visible(db, principal, str(job_id), detail=f"Job {job_id} not found")
+    return await _keep_checking_state(db, str(job_id))
+
+
+@router.post("/jobs/{job_id}/keep_checking", response_model=KeepCheckingState, tags=["Management"])
+async def set_keep_checking(job_id: UuidPath, body: KeepCheckingInput, db: AsyncSession = Depends(get_db),
+                            principal: Principal = Depends(get_principal)):
+    """§17.2311 — re-run this finished job's own checks every `every_hours` (6, 24 or 168; 0 stops), read-only,
+    with a push when one no longer holds."""
+    from app.modules import keep_checking
+    await assert_visible(db, principal, str(job_id), detail=f"Job {job_id} not found")
+    if body.every_hours and body.every_hours not in keep_checking.EVERY_HOURS:
+        raise HTTPException(status_code=422, detail={"error": "every_hours must be 0, 6, 24 or 168"})
+    await db.execute(text(
+        "UPDATE jobs SET metadata = jsonb_set(COALESCE(metadata, '{}'::jsonb), '{keep_checking}', "
+        "COALESCE(metadata->'keep_checking', '{}'::jsonb) || jsonb_build_object('every_hours', CAST(:h AS int))) "
+        "WHERE id = :jid"), {"jid": str(job_id), "h": body.every_hours})
+    await db.commit()
+    logger.info('event="keep_checking_set" job=%s every_hours=%d', job_id, body.every_hours)
+    return await _keep_checking_state(db, str(job_id))
+
+
+@router.post("/jobs/{job_id}/keep_checking/run", response_model=KeepCheckingState, tags=["Management"])
+async def run_keep_checking(job_id: UuidPath, db: AsyncSession = Depends(get_db),
+                            principal: Principal = Depends(get_principal)):
+    """§17.2311 — run this job's recorded checks now (read-only) and record the result."""
+    from app.modules import keep_checking
+    await assert_visible(db, principal, str(job_id), detail=f"Job {job_id} not found")
+    await keep_checking.run_checks(db, str(job_id))
+    return await _keep_checking_state(db, str(job_id))
 
 
 @router.post("/jobs/{job_id}/decide", response_model=DecideResult, tags=["Management"])

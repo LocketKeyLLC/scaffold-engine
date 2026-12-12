@@ -2033,3 +2033,12 @@ a.stage:hover { text-decoration: none; background: var(--bg-elev-2); color: var(
 .sys-jobs { font-size: var(--fs-xs); }
 .sys-jobs a { color: var(--text-dim); }
 .sys-other-logins { margin-top: 14px; }
+/* §17.2311 — Keep checking this (Output tab of a finished job). */
+.keep-card { display: flex; flex-direction: column; gap: 6px; }
+.keep-card.hidden { display: none; }
+.keep-head { gap: 10px; align-items: center; }
+.keep-head .input { width: auto; margin: 0; }
+.keep-help { font-size: var(--fs-xs); margin: 0; }
+.keep-line { font-size: var(--fs-sm); }
+.keep-fails { margin: 0; padding-left: 18px; font-size: var(--fs-sm); color: var(--err); }
+.keep-fails:empty { display: none; }
