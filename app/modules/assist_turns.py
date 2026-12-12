@@ -239,7 +239,7 @@ async def ingest_turn(
             await db.rollback()
         except Exception:
             pass
-        logger.debug("ingest_turn_failed session_id=%s err=%r", session_id, e)
+        logger.warning("ingest_turn_failed session_id=%s err=%r", session_id, e)   # §17.2527 — a lost turn is loud
         return False
 
 
