@@ -34,6 +34,7 @@ from app.authz import (
     get_principal,
     owner_filter,
     require_admin,
+    require_runner_operator,
 )
 from app.database import get_db
 from app.modules.cleanup import reap_stale_jobs
@@ -323,8 +324,13 @@ async def set_auto_run(job_id: UuidPath, body: AutoRunInput, db: AsyncSession = 
     """§17.2307 — set this job's auto-run level. `off` asks before every hands-on step; `reads` runs steps whose
     every command only reads; `allowlisted` also runs writes the runner's allow-list permits. A question, a
     refusal, a corrected command, a needed value or a step that failed before is ALWAYS asked. `default` clears
-    the job's level. When the job is parked on a step the new level allows, it is approved now."""
+    the job's level. When the job is parked on a step the new level allows, it is approved now.
+
+    §17.2594 — 403 for a non-admin key on any level but `off`/`default`: a level lets the engine run steps on its
+    shared runner (the operator's machine) for this job, the same act as the Run button."""
     await assert_visible(db, principal, str(job_id), detail=f"Job {job_id} not found")
+    if body.level not in ("off", "default"):
+        require_runner_operator(principal)
     if body.level == "default":
         await db.execute(text("UPDATE jobs SET metadata = COALESCE(metadata, '{}'::jsonb) - 'auto_run' WHERE id = :jid"),
                          {"jid": str(job_id)})
@@ -370,9 +376,12 @@ async def get_keep_checking(job_id: UuidPath, db: AsyncSession = Depends(get_db)
 async def set_keep_checking(job_id: UuidPath, body: KeepCheckingInput, db: AsyncSession = Depends(get_db),
                             principal: Principal = Depends(get_principal)):
     """§17.2311 — re-run this finished job's own checks every `every_hours` (6, 24 or 168; 0 stops), read-only,
-    with a push when one no longer holds."""
+    with a push when one no longer holds. §17.2594 — a schedule (every_hours > 0) is admin-only: the checks run on
+    the engine's shared runner."""
     from app.modules import keep_checking
     await assert_visible(db, principal, str(job_id), detail=f"Job {job_id} not found")
+    if body.every_hours:
+        require_runner_operator(principal)
     if body.every_hours and body.every_hours not in keep_checking.EVERY_HOURS:
         raise HTTPException(status_code=422, detail={"error": "every_hours must be 0, 6, 24 or 168"})
     await db.execute(text(
@@ -387,9 +396,11 @@ async def set_keep_checking(job_id: UuidPath, body: KeepCheckingInput, db: Async
 @router.post("/jobs/{job_id}/keep_checking/run", response_model=KeepCheckingState, tags=["Management"])
 async def run_keep_checking(job_id: UuidPath, db: AsyncSession = Depends(get_db),
                             principal: Principal = Depends(get_principal)):
-    """§17.2311 — run this job's recorded checks now (read-only) and record the result."""
+    """§17.2311 — run this job's recorded checks now (read-only) and record the result.
+    §17.2594 — admin-only: the checks run on the engine's shared runner."""
     from app.modules import keep_checking
     await assert_visible(db, principal, str(job_id), detail=f"Job {job_id} not found")
+    require_runner_operator(principal)
     await keep_checking.run_checks(db, str(job_id))
     return await _keep_checking_state(db, str(job_id))
 
@@ -427,7 +438,9 @@ async def decide_endpoint(
 
     Status codes: 200 on success; 404 unknown job; 409 when the job is not
     waiting on that node (``current_status`` / ``waiting_on`` in detail);
-    422 when neither a choice nor delegate=true was given.
+    422 when neither a choice nor delegate=true was given; 428 when ``run``
+    on a parked hands-on step omits ``frame_id`` (§17.2595); 403 when a
+    non-admin key answers ``run`` there (§17.2594 — the shared runner).
     """
     try:
         parsed_id = UUID(job_id)
@@ -442,15 +455,22 @@ async def decide_endpoint(
             "error": f"this question was withdrawn ({_gone['why']}): the step changed after it was asked -- "
                      "read the job again", "node_key": body.node_key, "withdrawn": _gone})
     # §17.1681 — an approval binds to the frame the operator read, not to whatever is parked when it arrives
+    _current = await decision_pause.parked_frame_id(db, str(parsed_id))
     if body.frame_id:
-        _current = await decision_pause.parked_frame_id(db, str(parsed_id))
         if decision_pause.frame_is_stale(body.frame_id, _current):
             raise HTTPException(status_code=409, detail={
                 "error": "the step's frame changed since it was read -- read it again before approving",
                 "node_key": body.node_key, "frame_id": _current, "you_approved": body.frame_id})
+    elif _current and decision_pause.is_run_approval(body.choice, body.delegate) \
+            and await decision_pause.parked_kind(db, str(parsed_id)) == "run":
+        # §17.2595 — a `run` answer MUST name the frame it approves: one without (an older client) would run
+        # whatever is parked when it arrives, which may be a redraft the operator never read (§17.1681)
+        raise HTTPException(status_code=428, detail={
+            "error": "frame_id is required to run a parked step: send the frame_id of the frame you read",
+            "node_key": body.node_key, "frame_id": _current})
     outcome = await decision_pause.resolve_decision(
         db, str(parsed_id), body.node_key, choice=body.choice, note=body.note or "", delegate=body.delegate,
-        inputs=body.inputs, verdict=body.verdict,
+        inputs=body.inputs, verdict=body.verdict, principal=principal,   # §17.2594 — the runner chokepoint
     )
     if outcome["outcome"] == "not_found":
         raise HTTPException(status_code=404, detail=f"Job {job_id} not found")

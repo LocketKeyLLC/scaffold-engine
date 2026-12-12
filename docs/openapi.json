@@ -10102,7 +10102,7 @@
         ]
       },
       "post": {
-        "description": "§17.2307 — set this job's auto-run level. `off` asks before every hands-on step; `reads` runs steps whose\nevery command only reads; `allowlisted` also runs writes the runner's allow-list permits. A question, a\nrefusal, a corrected command, a needed value or a step that failed before is ALWAYS asked. `default` clears\nthe job's level. When the job is parked on a step the new level allows, it is approved now.",
+        "description": "§17.2307 — set this job's auto-run level. `off` asks before every hands-on step; `reads` runs steps whose\nevery command only reads; `allowlisted` also runs writes the runner's allow-list permits. A question, a\nrefusal, a corrected command, a needed value or a step that failed before is ALWAYS asked. `default` clears\nthe job's level. When the job is parked on a step the new level allows, it is approved now.\n\n§17.2594 — 403 for a non-admin key on any level but `off`/`default`: a level lets the engine run steps on its\nshared runner (the operator's machine) for this job, the same act as the Run button.",
         "operationId": "set_auto_run_jobs__job_id__auto_run_post",
         "parameters": [
           {
@@ -10519,7 +10519,7 @@
     },
     "/jobs/{job_id}/decide": {
       "post": {
-        "description": "§17.1184 — answer the question an autonomous run stopped to ask.\n\nThe run parked the job in ``awaiting_decision`` at a decision node (the\nquestion is on ``GET /jobs/{id}`` → ``metadata.awaiting_decision``). With\n``choice`` the answer becomes the node's output — downstream steps read it\nas upstream context — and the node is done; with ``delegate=true`` the\nnode is marked as the engine's to decide and the next run executes it.\nEither way the job returns to ``executing`` and the detached run is\nrestarted (idempotent per job; ``/execute/all`` attaches to it).\n\nStatus codes: 200 on success; 404 unknown job; 409 when the job is not\nwaiting on that node (``current_status`` / ``waiting_on`` in detail);\n422 when neither a choice nor delegate=true was given.",
+        "description": "§17.1184 — answer the question an autonomous run stopped to ask.\n\nThe run parked the job in ``awaiting_decision`` at a decision node (the\nquestion is on ``GET /jobs/{id}`` → ``metadata.awaiting_decision``). With\n``choice`` the answer becomes the node's output — downstream steps read it\nas upstream context — and the node is done; with ``delegate=true`` the\nnode is marked as the engine's to decide and the next run executes it.\nEither way the job returns to ``executing`` and the detached run is\nrestarted (idempotent per job; ``/execute/all`` attaches to it).\n\nStatus codes: 200 on success; 404 unknown job; 409 when the job is not\nwaiting on that node (``current_status`` / ``waiting_on`` in detail);\n422 when neither a choice nor delegate=true was given; 428 when ``run``\non a parked hands-on step omits ``frame_id`` (§17.2595); 403 when a\nnon-admin key answers ``run`` there (§17.2594 — the shared runner).",
         "operationId": "decide_endpoint_jobs__job_id__decide_post",
         "parameters": [
           {
@@ -10631,7 +10631,7 @@
         ]
       },
       "post": {
-        "description": "§17.2311 — re-run this finished job's own checks every `every_hours` (6, 24 or 168; 0 stops), read-only,\nwith a push when one no longer holds.",
+        "description": "§17.2311 — re-run this finished job's own checks every `every_hours` (6, 24 or 168; 0 stops), read-only,\nwith a push when one no longer holds. §17.2594 — a schedule (every_hours > 0) is admin-only: the checks run on\nthe engine's shared runner.",
         "operationId": "set_keep_checking_jobs__job_id__keep_checking_post",
         "parameters": [
           {
@@ -10693,7 +10693,7 @@
     },
     "/jobs/{job_id}/keep_checking/run": {
       "post": {
-        "description": "§17.2311 — run this job's recorded checks now (read-only) and record the result.",
+        "description": "§17.2311 — run this job's recorded checks now (read-only) and record the result.\n§17.2594 — admin-only: the checks run on the engine's shared runner.",
         "operationId": "run_keep_checking_jobs__job_id__keep_checking_run_post",
         "parameters": [
           {
