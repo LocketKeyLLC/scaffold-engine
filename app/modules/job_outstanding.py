@@ -36,6 +36,7 @@ import logging
 from typing import Any, Optional
 
 from sqlalchemy import text
+from app.utils.savepoint import savepoint
 
 logger = logging.getLogger("scaffold")
 
@@ -55,9 +56,10 @@ async def outstanding(db, job_id: str) -> dict:
     Never raises: a surface that cannot read this must still render.
     """
     try:
-        rows = (await db.execute(text(
-            "SELECT node_key, title, status, depends_on, last_verification_reason "
-            "  FROM dag_nodes WHERE job_id = :j"), {"j": str(job_id)})).mappings().all()
+        async with savepoint(db):   # §17.2578 — a failure here leaves the session usable
+            rows = (await db.execute(text(
+                "SELECT node_key, title, status, depends_on, last_verification_reason "
+                "  FROM dag_nodes WHERE job_id = :j"), {"j": str(job_id)})).mappings().all()
     except Exception as exc:
         logger.warning("outstanding_read_failed job=%s err=%r", job_id, exc)
         return {"finished": False, "known": False, "counts": {}, "blockers": [],

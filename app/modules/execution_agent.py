@@ -39,6 +39,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.database import async_session
 from app.utils.exc_text import describe_exc  # §17.2084
 from app.modules.job_state import JOB_STATUSES, NODE_STATUSES, TERMINAL_JOB_STATUSES, sql_status_list, touch, transition
+from app.utils.savepoint import savepoint   # §17.2578
 from app import model_router
 from app.config import settings, get_model
 from app.utils.progress import EmitThrottle, ProgressTracker
@@ -1092,10 +1093,11 @@ async def _fetch_upstream_labels(db, job_id: str, keys: list[str]) -> dict[str, 
     if not keys:
         return {}
     try:
-        rows = await db.execute(
-            text("SELECT node_key, title, status FROM dag_nodes WHERE job_id = :jid AND node_key = ANY(:keys)"),
-            {"jid": job_id, "keys": list(keys)})
-        return {r.node_key: f"{r.title} — {r.status}" for r in rows.fetchall()}
+        async with savepoint(db):   # §17.2578 — a failure here leaves the session usable
+            rows = await db.execute(
+                text("SELECT node_key, title, status FROM dag_nodes WHERE job_id = :jid AND node_key = ANY(:keys)"),
+                {"jid": job_id, "keys": list(keys)})
+            return {r.node_key: f"{r.title} — {r.status}" for r in rows.fetchall()}
     except Exception as exc:                 # a label must never sink the step it labels
         logger.warning("upstream_labels_failed job=%s err=%r", job_id, exc)
         return {}
@@ -1106,11 +1108,12 @@ async def _settled_keys(db, job_id: str, node_key: str) -> list[str]:
     `depends_on` misses the steps inserted while the job ran (live: RK1/PK1/IB1, the three fixes) and the report
     never saw them."""
     try:
-        rows = await db.execute(
-            text("SELECT node_key FROM dag_nodes WHERE job_id = :jid AND node_key <> :nk "
-                 "AND status IN ('done', 'skipped', 'failed') ORDER BY execution_order"),
-            {"jid": job_id, "nk": node_key})
-        return [r.node_key for r in rows.fetchall()]
+        async with savepoint(db):   # §17.2578 — a failure here leaves the session usable
+            rows = await db.execute(
+                text("SELECT node_key FROM dag_nodes WHERE job_id = :jid AND node_key <> :nk "
+                     "AND status IN ('done', 'skipped', 'failed') ORDER BY execution_order"),
+                {"jid": job_id, "nk": node_key})
+            return [r.node_key for r in rows.fetchall()]
     except Exception as exc:
         logger.warning("settled_keys_failed job=%s err=%r", job_id, exc)
         return []
@@ -1127,11 +1130,12 @@ async def _fetch_upstream_finished(db, job_id: str, depends_on: list[str]) -> di
     if not depends_on:
         return {}
     try:
-        rows = await db.execute(
-            text("SELECT node_key, completed_at FROM dag_nodes WHERE job_id = :jid AND node_key = ANY(:keys) "
-                 "AND status IN ('done', 'skipped')"),
-            {"jid": job_id, "keys": depends_on})
-        return {r.node_key: r.completed_at for r in rows.fetchall() if r.completed_at is not None}
+        async with savepoint(db):   # §17.2578 — a failure here leaves the session usable
+            rows = await db.execute(
+                text("SELECT node_key, completed_at FROM dag_nodes WHERE job_id = :jid AND node_key = ANY(:keys) "
+                     "AND status IN ('done', 'skipped')"),
+                {"jid": job_id, "keys": depends_on})
+            return {r.node_key: r.completed_at for r in rows.fetchall() if r.completed_at is not None}
     except Exception as exc:                 # an annotation must never sink the step it annotates
         logger.warning("upstream_finished_lookup_failed job=%s err=%r", job_id, exc)
         return {}
@@ -3876,12 +3880,13 @@ async def _assist_session_live(db: AsyncSession, job_id: str) -> bool:
     branch keeps the job, which is the behaviour that existed before.
     """
     try:
-        row = (await db.execute(
-            text("SELECT 1 FROM assist_sessions WHERE job_id = :j "
-                 "AND COALESCE(status, '') NOT IN ('completed', 'handed_off', 'cancelled', 'failed') "
-                 "LIMIT 1"),
-            {"j": job_id})).first()
-        return row is not None
+        async with savepoint(db):   # §17.2578 — a failure here leaves the session usable
+            row = (await db.execute(
+                text("SELECT 1 FROM assist_sessions WHERE job_id = :j "
+                     "AND COALESCE(status, '') NOT IN ('completed', 'handed_off', 'cancelled', 'failed') "
+                     "LIMIT 1"),
+                {"j": job_id})).first()
+            return row is not None
     except Exception as exc:
         logger.warning("assist_session_liveness_unreadable job=%s err=%r", job_id, exc)
         return True
@@ -5131,6 +5136,10 @@ async def _hand_back_for_approval(db: AsyncSession, job_id: str, node: dict, too
         if entry is not None and not await _decision_is_stale(db, job_id, node_key, entry):
             return None
     except Exception as exc:
+        try:                                   # §17.2578 — the failed transaction is rolled back so the
+            await db.rollback()                # caller's session stays usable (a savepoint cannot span the
+        except Exception:                      # commits in the body)
+            pass
         logger.error("supervised_run_seam_failed job=%s node=%s err=%s", job_id, node_key, exc)
         return None
     await db.execute(
@@ -5176,12 +5185,13 @@ async def _hand_back_for_operator(db: AsyncSession, job_id: str, node: dict, too
     from app.modules import operator_steps as _ops
     node_key = node.get("node_key")
     try:
-        decided = _ops._as_dict_md((await db.execute(
-            text("SELECT metadata->'decisions' FROM jobs WHERE id = :jid"), {"jid": job_id})).scalar())
-        entry = decided.get(node_key) if isinstance(decided, dict) else None
-        half = isinstance(entry, dict) and entry.get("result") == _ops.ENGINE_HALF_DONE
-        if not (half or _ops.is_wholly_operators(dict(node) if hasattr(node, "keys") else {})):
-            return None
+        async with savepoint(db):   # §17.2578 — a failure here leaves the session usable
+            decided = _ops._as_dict_md((await db.execute(
+                text("SELECT metadata->'decisions' FROM jobs WHERE id = :jid"), {"jid": job_id})).scalar())
+            entry = decided.get(node_key) if isinstance(decided, dict) else None
+            half = isinstance(entry, dict) and entry.get("result") == _ops.ENGINE_HALF_DONE
+            if not (half or _ops.is_wholly_operators(dict(node) if hasattr(node, "keys") else {})):
+                return None
     except Exception as exc:
         logger.error("operator_step_seam_failed job=%s node=%s err=%s", job_id, node_key, exc)
         return None

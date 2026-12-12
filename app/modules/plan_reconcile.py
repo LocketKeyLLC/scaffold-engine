@@ -627,6 +627,10 @@ async def reconcile_after_note(*, db, session_id: str, job_id: str, note_text: s
                        entry["guidance_resets"])
         return changes
     except Exception as exc:
+        try:                                   # §17.2578 — the failed transaction is rolled back so the
+            await db.rollback()                # caller's session stays usable (a savepoint cannot span the
+        except Exception:                      # commits in the body)
+            pass
         logger.warning("plan_reconcile_note_failed session_id=%s err=%r", session_id, exc)
         return None
 
@@ -740,6 +744,10 @@ async def reconcile_after_substitution(*, db, session_id: str, job_id: str,
                        entry["nodes"], entry["guidance_resets"])
         return changes
     except Exception as exc:
+        try:                                   # §17.2578 — the failed transaction is rolled back so the
+            await db.rollback()                # caller's session stays usable (a savepoint cannot span the
+        except Exception:                      # commits in the body)
+            pass
         logger.warning("plan_reconcile_substitution_failed session_id=%s err=%r", session_id, exc)
         return None
 
@@ -837,6 +845,10 @@ async def reconcile_after_address_change(*, db, session_id: str, job_id: str,
                        entry["guidance_resets"])
         return changes_out
     except Exception as exc:
+        try:                                   # §17.2578 — the failed transaction is rolled back so the
+            await db.rollback()                # caller's session stays usable (a savepoint cannot span the
+        except Exception:                      # commits in the body)
+            pass
         logger.warning("plan_reconcile_address_failed session_id=%s err=%r", session_id, exc)
         return None
 
@@ -1353,5 +1365,9 @@ async def reconcile_after_commit(*, db, session_id: str, job_id: str, node_key: 
             closing=closing, confirmed_facts=ledger_text(env))
         return changes
     except Exception as exc:
+        try:                                   # §17.2578 — the failed transaction is rolled back so the
+            await db.rollback()                # caller's session stays usable (a savepoint cannot span the
+        except Exception:                      # commits in the body)
+            pass
         logger.warning("plan_reconcile_failed session_id=%s node_key=%s err=%r", session_id, node_key, exc)
         return None

@@ -31,6 +31,7 @@ from typing import Any
 from sqlalchemy import text
 
 from app.utils import secrets
+from app.utils.savepoint import savepoint
 
 logger = logging.getLogger("scaffold.provider_connections")
 
@@ -395,7 +396,8 @@ async def load_connections_into_settings(db) -> int:
     capture_env_baseline()   # BEFORE anything is mirrored on top (see above)
     applied = 0
     try:
-        rows = (await db.execute(_SELECT_ALL)).mappings().all()
+        async with savepoint(db):   # §17.2578 — a failure here leaves the session usable
+            rows = (await db.execute(_SELECT_ALL)).mappings().all()
     except Exception as exc:
         logger.warning("provider_connections_load_skipped err=%r", exc)
         return 0
@@ -451,7 +453,8 @@ async def load_default_provider(db) -> str | None:
     """Replay the stored default onto settings at startup. Fail-soft."""
     from app.config import settings, valid_provider_names
     try:
-        row = (await db.execute(_FLAG_GET, {"k": _DEFAULT_FLAG})).scalar()
+        async with savepoint(db):   # §17.2578 — a failure here leaves the session usable
+            row = (await db.execute(_FLAG_GET, {"k": _DEFAULT_FLAG})).scalar()
     except Exception as exc:
         logger.warning("default_provider_load_skipped err=%r", exc)
         return None
