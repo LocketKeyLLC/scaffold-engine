@@ -327,6 +327,15 @@ def _extract_text_and_date(html: str) -> tuple[str, str]:
     return text_out or "", date
 
 
+#: §17.812 / §17.2645 — the honest summary of a run that collected nothing.
+NO_SOURCES_SUMMARY = (
+    "No sources were collected for this topic — the web search "
+    "returned no usable results (often a transient block/rate-limit "
+    "or an over-narrow query). Nothing was ingested. Try again, "
+    "broaden the topic, or check the search backend."
+)
+
+
 def _url_mode_text(html: str) -> str:
     """§17.2642 — URL mode's page text, through the same extraction as topic mode."""
     return _extract_text_and_date(html)[0]
@@ -1970,6 +1979,13 @@ async def _generate_summary(
     purpose; the audit reversed that call — "model dead" and "model slow"
     have different operator fixes.
     """
+    if not state.all_entries:
+        # §17.812 (audit C5) / §17.2645 — never ask the model to "summarize" ZERO entries: an unconstrained
+        # summary prompt over an empty corpus hallucinates (training-data recall presented as research findings —
+        # the documented "kubernetes → Svelte tutorial" bleed). The guard sat in run_research only, so a resumed
+        # session that collected nothing was summarized anyway; here it covers every caller.
+        logger.info("summary_skipped_no_entries: topic=%s", state.topic)
+        return NO_SOURCES_SUMMARY
     # §17.799 — cite-aware mode: generate over NUMBERED sources with a prompt that
     # asks for inline [n] markers, so the per-citation check below has citations to
     # score. Falls back to the normal un-attributed summary if there are no usable
@@ -3564,41 +3580,27 @@ async def run_research(
 
         # Item 8: summary failure must not fail the whole run.
         summary: str | None = None
-        if not state.all_entries:
-            # §17.812 (audit C5) — never ask the model to "summarize" ZERO
-            # entries: an unconstrained summary prompt over an empty corpus
-            # hallucinates (training-data recall presented as research findings —
-            # the documented "kubernetes → Svelte tutorial" bleed). Mirror the
-            # direct-mode guard (`if summarize and state.all_entries`) and give an
-            # honest no-sources message instead.
-            logger.info("topic_summary_skipped_no_entries: session=%s", session_id)
-            summary = (
-                "No sources were collected for this topic — the web search "
-                "returned no usable results (often a transient block/rate-limit "
-                "or an over-narrow query). Nothing was ingested. Try again, "
-                "broaden the topic, or check the search backend."
+        # §17.812 — the empty-corpus guard lives in `_generate_summary` itself (§17.2645), so every caller has it.
+        try:
+            summary_task = asyncio.create_task(
+                _generate_summary(state, overrides=model_overrides)
             )
-        else:
-            try:
-                summary_task = asyncio.create_task(
-                    _generate_summary(state, overrides=model_overrides)
-                )
-                async for hb in _await_with_heartbeat(
-                    summary_task, {"status": "summarizing"},
-                    session_id=session_id,
-                ):
-                    yield hb
-                summary = summary_task.result()
-            except Exception as summary_exc:
-                logger.warning(
-                    "summary_failed: session=%s error=%s",
-                    session_id, summary_exc, exc_info=True,
-                )
-                yield _sse("warning", {
-                    "stage": "summary",
-                    "message": f"Summary generation failed: {summary_exc}",
-                    "session_id": session_id,
-                })
+            async for hb in _await_with_heartbeat(
+                summary_task, {"status": "summarizing"},
+                session_id=session_id,
+            ):
+                yield hb
+            summary = summary_task.result()
+        except Exception as summary_exc:
+            logger.warning(
+                "summary_failed: session=%s error=%s",
+                session_id, summary_exc, exc_info=True,
+            )
+            yield _sse("warning", {
+                "stage": "summary",
+                "message": f"Summary generation failed: {summary_exc}",
+                "session_id": session_id,
+            })
 
         elapsed_ms = int((time.monotonic() - t0) * 1000)
         await _update_session_iteration(session_id, state)
