@@ -243,6 +243,30 @@ def test_only_known_paths_are_extracted():
     assert parse_file_contents(paste, ["/opt/a/App.jsx"]) == {}
 
 
+def test_a_size_line_after_a_dollar_prompt_is_not_the_file_body():
+    """§17.2476 — runner/transcript pastes use `$ cmd` lines. The size check
+    that just VERIFIED the file must not become its "content"."""
+    paste = ("$ wc -c /opt/a/App.jsx\n2287 /opt/a/App.jsx\n"
+             "$ systemctl is-active caddy\nactive\n$ ls /opt/a\nApp.jsx")
+    assert parse_file_contents(paste, ["/opt/a/App.jsx"]) == {}
+
+
+def test_a_dollar_prompt_read_back_stops_at_the_next_command():
+    paste = ("$ cat /etc/caddy/Caddyfile\n# a comment is content\n:80 {\n"
+             "  respond ok\n}\n$ systemctl reload caddy\n"
+             "[local-runner] ran 1 command\n")
+    got = parse_file_contents(paste, ["/etc/caddy/Caddyfile", "/opt/a/App.jsx"])
+    assert got == {"/etc/caddy/Caddyfile":
+                   "# a comment is content\n:80 {\n  respond ok\n}"}
+
+
+def test_a_line_merely_naming_the_path_opens_no_body():
+    paste = ("root@pve:~# ls -l /opt/a/App.jsx\n"
+             "-rw-r--r-- 1 root root 2287 Sep  6 19:20 /opt/a/App.jsx\n"
+             "Saved to /opt/a/App.jsx\nmore text\nand more")
+    assert parse_file_contents(paste, ["/opt/a/App.jsx"]) == {}
+
+
 # The comparison, and the loop it ends.
 
 

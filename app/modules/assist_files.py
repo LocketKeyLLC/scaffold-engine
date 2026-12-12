@@ -218,24 +218,61 @@ def content_fingerprint(text: str) -> str:
     return hashlib.sha256(normalize_content(text).encode("utf-8")).hexdigest()[:16]
 
 
+# §17.2476 — a line that is a COMMAND, not output: a `user@host:…$ ` / `# `
+# prompt, a bare `$ ` prompt (runner and transcript pastes), PowerShell, or a
+# `[local-runner]` marker. A body ends at the next one of these.
+_CMD_PROMPT_RE = re.compile(
+    r"^\s*(?:\[?[A-Za-z_][\w.-]*@[\w.-]+[^$#>\n]*\]?\s*[$#]|\$|PS\s+[A-Z]:\\[^>\n]*>)(?:\s|$)")
+_RUNNER_MARK_RE = re.compile(r"^\s*\[local-runner\]")
+_READ_VERB = r"(?:cat|less|more|head|tail)(?:\s+-n\s*\d+|\s+-\d+|\s+-[A-Za-z]+)*"
+
+
+def _is_command_line(line: str) -> bool:
+    return bool(_CMD_PROMPT_RE.match(line) or _RUNNER_MARK_RE.match(line))
+
+
+def _reads_path(line: str, path: str) -> bool:
+    """Is this line (with or without its prompt) a read command whose LAST
+    argument is exactly ``path`` — `cat PATH`, `sudo head -n 50 PATH`,
+    `pct exec 111 -- bash -c "cat PATH"`? A pipe/redirect after the path, or
+    a different command (`wc -c PATH`, `ls -l PATH`), is not a read-back."""
+    cmd = _CMD_PROMPT_RE.sub("", line, count=1)
+    return bool(re.search(
+        r"(?:^|[\s\"'(])(?:sudo\s+)?" + _READ_VERB + r"\s+[\"']?" + re.escape(path)
+        + r"[\"')]*\s*$", cmd))
+
+
 def parse_file_contents(operator_text: str, known_paths) -> dict[str, str]:
     """File bodies the operator pasted back, by path.
 
     Reads `cat <path>` echoes — the shape the engine itself asks for. Bounded to
     paths already in the ledger, so an unrelated `cat` cannot invent an entry.
+
+    §17.2476 — a body starts only after a line that IS a read command of that
+    exact path (`cat|less|more|head|tail … PATH`, prompt optional) and stops at
+    the next command line (a `user@host` / `$ ` prompt or a `[local-runner]`
+    marker). Before, ANY line ending in the path opened a body and only a
+    `user@host` prompt closed it, so `$ wc -c PATH` / `2287 PATH` / `$ systemctl
+    …` became the file's "content" and a verified-intact file was reported as
+    "does NOT match what you wrote — rewrite it". A body whose first line is
+    `wc`/`ls -l` size output is discarded. A bare `# ` is NOT a terminator:
+    config files are full of `# comment` lines.
     """
     out: dict[str, str] = {}
-    text = operator_text or ""
+    lines = (operator_text or "").splitlines()
     for path in sorted(known_paths or (), key=len, reverse=True):
-        for m in re.finditer(re.escape(path) + r'"?\s*\n', text):
-            tail = text[m.end():]
+        for i, line in enumerate(lines):
+            if not _reads_path(line, path):
+                continue
             body: list[str] = []
-            for line in tail.splitlines():
-                # The next shell prompt ends the file.
-                if re.match(r"^[a-zA-Z0-9_.-]+@[a-zA-Z0-9_.-]+:.*[#$]\s", line) \
-                        or re.match(r"^root@\S+:.*#", line):
+            for nxt in lines[i + 1:]:
+                if _is_command_line(nxt):
                     break
-                body.append(line)
+                body.append(nxt)
+            while body and not body[-1].strip():
+                body.pop()
+            if body and (_WC_LINE_RE.match(body[0]) or _LS_LINE_RE.match(body[0])):
+                continue
             if len(body) >= 2:
                 out[path] = "\n".join(body)
                 break
