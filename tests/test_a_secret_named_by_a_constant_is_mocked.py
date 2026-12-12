@@ -167,5 +167,5 @@ async def test_it():
 
 def test_the_gate_runs_in_engine_findings_and_the_redraw_ask_names_the_rule():
     from app.modules import execution_agent
-    assert "wrong_secret_mocks(files_of" in inspect.getsource(es.engine_findings)
+    assert "g.run(wrong_secret_mocks, dict(fs)" in inspect.getsource(es._static_findings)    # §17.2400
     assert "returning a test value under each secret's " in inspect.getsource(execution_agent)

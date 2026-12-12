@@ -30,6 +30,7 @@ import json
 import logging
 import re
 import sys
+import threading
 from functools import lru_cache
 from pathlib import Path
 
@@ -1827,8 +1828,12 @@ def sibling_definitions(rows: list[dict]) -> dict[str, dict]:
                     if (ci := _call_time_imports(n)):                       # §17.1875
                         a["call_imports"][n.name] = ci
                     if not n.name.startswith("_"):                       # §17.1834 — what its dicts carry
+                        from app.modules.assist_gates import run_gate
                         from app.modules.engine_contracts import return_note
-                        a.setdefault("returns", {})[n.name] = return_note(code, n.name) or _return_kind_note(n)  # §17.1837/1876
+                        # §17.2400 — a hint, through the registry's runner: a crash is counted and logged, and this
+                        # module's other functions (and every other module) are still read
+                        a.setdefault("returns", {})[n.name] = (run_gate("engine.return_note", return_note, code, n.name,
+                                                                        default="") or _return_kind_note(n))  # §17.1837/1876
                 elif isinstance(n, ast.ClassDef):
                     names.add(n.name)
                     defined.add(n.name)
@@ -1853,7 +1858,11 @@ def sibling_definitions(rows: list[dict]) -> dict[str, dict]:
     # the job functions it calls, by the secret's own name: shown next to its signature, so a test's `values_for`
     # stand-in returns each by that name. Live (5b4880c0 T5): the 13F ingester names its secret only through a
     # constant, `SEC_USER_AGENT_SECRET = "SEC_CONTACT_EMAIL"`; the test returned `{"SEC_USER_AGENT": …}`.
-    from app.modules.engine_contracts import secrets_read
+    from app.modules.assist_gates import run_gate
+    from app.modules.engine_contracts import secrets_read as _secrets_read
+
+    def secrets_read(codes: dict[str, str], mod: str, name: str) -> dict[str, str]:
+        return run_gate("engine.secrets_read", _secrets_read, codes, mod, name, default={})    # §17.2400
     for mod, a in out.items():
         sec: dict[str, list[str]] = {}
         for f in a["funcs"]:
@@ -3242,6 +3251,46 @@ def placeholder_refs(output: str) -> list[str]:
     return found
 
 
+def contained(root: Path, rel: str) -> Path | None:
+    """§17.2401 — `root/rel` when that stays inside `root`; None for an absolute path or one with an empty, `.` or
+    `..` segment. A draft names its files (`# app/../../../code/.cache/x.py`): written as named, it landed outside
+    the temporary tree, where the orchestrator's user can write, and outlived it."""
+    parts = rel.split("/")
+    if not rel or rel.startswith("/") or "\\" in rel or any(p in ("", ".", "..") for p in parts):
+        return None
+    dest = (root / rel).resolve()
+    return dest if dest.is_relative_to(root.resolve()) else None
+
+
+def _write_tree(root: Path, files: dict[str, str]) -> dict[str, str]:
+    """§17.2401 — each file written under `root` at its own path (contained, or refused and logged); a file already
+    there (a hard link into the cached engine tree) is unlinked first, never written through. The files written."""
+    out: dict[str, str] = {}
+    for p, c in files.items():
+        dest = contained(root, p)
+        if dest is None:
+            logger.warning("engine_tool_path_refused path=%r", p[:200])
+            continue
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        if dest.is_symlink() or dest.exists():
+            dest.unlink()
+        dest.write_text(c)
+        out[p] = c
+    return out
+
+
+async def _in_tmp(prefix: str):
+    import asyncio
+    import tempfile
+    return Path(await asyncio.to_thread(tempfile.mkdtemp, prefix=prefix))
+
+
+async def _rm_tmp(tmp: Path) -> None:
+    import asyncio
+    import shutil
+    await asyncio.to_thread(shutil.rmtree, tmp, True)
+
+
 #: §17.1936 — the repo's ruff rules (pyproject.toml [tool.ruff.lint]; a test holds them equal)
 LINT_SELECT = ("F", "E9", "W605", "B905")
 LINT_IGNORE = ("F401", "F841")
@@ -3253,39 +3302,40 @@ async def lint_findings(files: dict[str, str]) -> list[str]:
     "`app/modules/x.py:57` ruff F601: Dictionary key literal `"k"` repeated -- ...". Fail-soft: no ruff, no findings.
     Live (follow-up 5b4880c0, 2026-11-05): the delivered paper lab passed every gate and its 370 tests, and the
     commit hook refused it -- a dict literal repeating `"spy_benchmark_return"` (the second value silently wins) and
-    a `zip()` without `strict=`, in two modules carried from the earlier job that no gate had ever linted."""
+    a `zip()` without `strict=`, in two modules carried from the earlier job that no gate had ever linted.
+    §17.2401 — files are written contained in the temporary tree, off the event loop; §17.2402 — ruff runs through
+    `_run_tool`, killed and reaped on a timeout."""
     import asyncio
     import json as _json
     import shutil
-    import tempfile
     py = {p: c for p, c in files.items() if p.endswith(".py") and re.match(r"^(?:app|tests|alembic)/", p)}
     exe = shutil.which("ruff")
     if not py or not exe:
         return []
-    with tempfile.TemporaryDirectory() as tmp:
-        for p, c in py.items():
-            dest = Path(tmp) / p
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            dest.write_text(c)
-        (Path(tmp) / "ruff.toml").write_text(
+    tmp = await _in_tmp("engine-lint-")
+    try:
+        py = await asyncio.to_thread(_write_tree, tmp, py)
+        if not py:
+            return []
+        await asyncio.to_thread((tmp / "ruff.toml").write_text,
             'line-length = 100\ntarget-version = "py311"\n[lint]\n'
             f"select = {list(LINT_SELECT)!r}\nignore = {list(LINT_IGNORE)!r}\n[lint.per-file-ignores]\n"
             f'"tests/**" = {list(LINT_TESTS_IGNORE)!r}\n"**/__init__.py" = ["F401"]\n'.replace("'", '"'))
         args = [exe, "check", "--no-cache", "--output-format=json", *sorted(py)]
         try:
-            proc = await asyncio.create_subprocess_exec(*args, cwd=tmp, stdout=asyncio.subprocess.PIPE,
-                                                        stderr=asyncio.subprocess.PIPE)
-            out, err = await asyncio.wait_for(proc.communicate(), timeout=60)
-            if proc.returncode not in (0, 1):                      # 1: findings; anything else: ruff itself failed
-                raise RuntimeError(err.decode()[:300])
-            items = _json.loads(out.decode() or "[]")
+            rc, out, err = await _run_tool_split(args, str(tmp), 60)
+            if rc not in (0, 1):                                   # 1: findings; anything else: ruff itself failed
+                raise RuntimeError(err[:300])
+            items = _json.loads(out or "[]")
         except Exception as exc:
             logger.warning("engine_lint_failed err=%r", exc)
             return []
+    finally:
+        await _rm_tmp(tmp)
     found = []
     for it in items:
         rel = Path(str(it.get("filename") or "")).as_posix()
-        rel = rel.split(Path(tmp).as_posix().rstrip("/") + "/", 1)[-1]
+        rel = rel.split(tmp.as_posix().rstrip("/") + "/", 1)[-1]
         line = (it.get("location") or {}).get("row") or 0
         found.append(f"`{rel}:{line}` ruff {it.get('code')}: {it.get('message')} -- fix it: the repo's linter "
                      "(the commit hook) refuses the file as it is")
@@ -3302,16 +3352,83 @@ PYRIGHT_CONFIG = {"typeCheckingMode": "basic", "pythonVersion": "3.12", "reportM
                   "reportUndefinedVariable": True, "reportUnusedExpression": True}
 
 
-async def _run_tool(args: list[str], cwd: str, timeout: int) -> tuple[int, str]:
+async def _run_tool(args: list[str], cwd: str, timeout: float) -> tuple[int, str]:
+    """(exit code, stdout + stderr) of a tool (`_run_tool_split`)."""
+    rc, out, err = await _run_tool_split(args, cwd, timeout)
+    return rc, out + err
+
+
+async def _run_tool_split(args: list[str], cwd: str, timeout: float) -> tuple[int, str, str]:
+    """(exit code, stdout, stderr) of a tool. §17.2402 — a tool that
+    outlives its timeout, or whose caller is cancelled, is killed AND reaped (`wait`): it kept running over a
+    directory being deleted, and stayed a zombie in the long-lived orchestrator."""
     import asyncio
+    import contextlib
     proc = await asyncio.create_subprocess_exec(*args, cwd=cwd, stdout=asyncio.subprocess.PIPE,
                                                 stderr=asyncio.subprocess.PIPE)
     try:
         out, err = await asyncio.wait_for(proc.communicate(), timeout=timeout)
-    except TimeoutError:
-        proc.kill()
-        raise
-    return proc.returncode or 0, out.decode() + err.decode()
+    finally:
+        if proc.returncode is None:
+            with contextlib.suppress(ProcessLookupError):
+                proc.kill()
+            with contextlib.suppress(Exception):
+                await asyncio.shield(proc.wait())
+    return proc.returncode or 0, out.decode(), err.decode()
+
+
+_ENGINE_TREE: dict[str, Path] = {}
+_ENGINE_TREE_LOCK = threading.Lock()
+
+
+def _engine_tree_key(engine_app: Path) -> str:
+    """What the engine's app/ is now: every file's path, size and mtime (a stat walk, no read)."""
+    import hashlib
+    h = hashlib.sha1()
+    for p in sorted(engine_app.rglob("*")):
+        if "__pycache__" in p.parts or "static" in p.relative_to(engine_app).parts or p.suffix == ".pyc":
+            continue
+        if p.is_file():
+            st = p.stat()
+            h.update(f"{p.relative_to(engine_app)}|{st.st_size}|{st.st_mtime_ns}\n".encode())
+    return h.hexdigest()
+
+
+def _engine_tree(engine_app: Path) -> Path:
+    """§17.2403 — one copy of the engine's app/ per engine version (keyed by its files' stats), made once and kept:
+    `tool_audit_findings` copied the whole tree (~9 MB) into every call, on the event loop."""
+    import atexit
+    import shutil
+    import tempfile
+    key = _engine_tree_key(engine_app)
+    with _ENGINE_TREE_LOCK:
+        have = _ENGINE_TREE.get(key)
+        if have is not None and have.is_dir():
+            return have
+        for old in _ENGINE_TREE.values():
+            shutil.rmtree(old, ignore_errors=True)
+        _ENGINE_TREE.clear()
+        base = Path(tempfile.mkdtemp(prefix="engine-app-")) / "app"
+        shutil.copytree(engine_app, base, ignore=shutil.ignore_patterns("__pycache__", "static", "*.pyc"))
+        _ENGINE_TREE[key] = base.parent
+        atexit.register(shutil.rmtree, base.parent, True)
+        return base.parent
+
+
+def _link_or_copy(src: str, dst: str) -> None:
+    import os
+    import shutil
+    try:
+        os.link(src, dst)
+    except OSError:
+        shutil.copy2(src, dst)
+
+
+def _audit_tree(engine_app: Path, tmp: Path, py: dict[str, str]) -> dict[str, str]:
+    """The engine's app/ (hard links into the cached copy) with the job's files over it, contained in `tmp`."""
+    import shutil
+    shutil.copytree(_engine_tree(engine_app) / "app", tmp / "app", copy_function=_link_or_copy)
+    return _write_tree(tmp, py)
 
 
 async def tool_audit_findings(files: dict[str, str]) -> list[str]:
@@ -3319,31 +3436,31 @@ async def tool_audit_findings(files: dict[str, str]) -> list[str]:
     pyrightconfig) errors and vulture's 100 %-confidence dead code, one finding per line. Live (5b4880c0, the lab PR
     #1161, 2026-11-05): every engine gate and 398 tests passed, and CI went red twice -- `sum()` over Decimals typed
     `Decimal | float`, then a parameter nothing read. CI checks `app/` only, so only `app/` files are checked.
-    Fail-soft: a tool missing or failing is no finding."""
+    Fail-soft: a tool missing or failing is no finding. §17.2403 — the tree is built off the event loop, from one
+    cached copy of the engine's app/ (hard links); §17.2401 — the job's files contained in it."""
+    import asyncio
     import json as _json
     import shutil
-    import tempfile
     py = {p: c for p, c in files.items() if p.endswith(".py") and p.startswith("app/")}
     if not py:
         return []
     found: list[str] = []
     engine_app = Path(__file__).resolve().parents[1]                 # the engine's own app/, as CI's checkout has it
-    with tempfile.TemporaryDirectory() as tmp:
+    tmp = await _in_tmp("engine-audit-")
+    try:
         # CI checks the job's modules AS PART OF the engine: vulture counts a name used anywhere in app/ (alone, a
         # handler's `node_key` parameter read nowhere in the job's 28 modules is "dead"), and pyright resolves the
         # engine's own imports. So the engine's app/ goes in first and the job's files over it.
-        shutil.copytree(engine_app, Path(tmp) / "app", ignore=shutil.ignore_patterns("__pycache__", "static", "*.pyc"))
-        for p, c in py.items():
-            dest = Path(tmp) / p
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            dest.write_text(c)
+        py = await asyncio.to_thread(_audit_tree, engine_app, tmp, py)
+        if not py:
+            return []
         names = sorted(py)
         whitelist = engine_app.parent / "scripts" / "vulture_whitelist.py"
         pyright = shutil.which("pyright")
         if pyright:
-            (Path(tmp) / "pyrightconfig.json").write_text(_json.dumps({**PYRIGHT_CONFIG, "include": names}))
+            (tmp / "pyrightconfig.json").write_text(_json.dumps({**PYRIGHT_CONFIG, "include": names}))
             try:
-                rc, out = await _run_tool([pyright, "--outputjson", "--level", "error"], tmp, 180)
+                rc, out = await _run_tool([pyright, "--outputjson", "--level", "error"], str(tmp), 180)
                 if rc not in (0, 1):                               # 1: errors; anything else: pyright itself failed
                     raise RuntimeError(out[:300])
                 diags = _json.loads(out[out.index("{"):] if "{" in out else "{}").get("generalDiagnostics") or []
@@ -3353,7 +3470,7 @@ async def tool_audit_findings(files: dict[str, str]) -> list[str]:
             for d in diags:
                 if d.get("severity") != "error":
                     continue
-                rel = Path(str(d.get("file") or "")).as_posix().split(Path(tmp).as_posix().rstrip("/") + "/", 1)[-1]
+                rel = Path(str(d.get("file") or "")).as_posix().split(tmp.as_posix().rstrip("/") + "/", 1)[-1]
                 line = ((d.get("range") or {}).get("start") or {}).get("line", -1) + 1
                 msg = " ".join(str(d.get("message") or "").split())
                 found.append(f"`{rel}:{line}` pyright: {msg} -- fix it: CI's tool-audit gate (pyright, basic) refuses "
@@ -3362,7 +3479,7 @@ async def tool_audit_findings(files: dict[str, str]) -> list[str]:
         if vulture:
             try:
                 rc, out = await _run_tool([vulture, "app", *([str(whitelist)] if whitelist.exists() else []),
-                                           "--min-confidence", "100"], tmp, 120)
+                                           "--min-confidence", "100"], str(tmp), 120)
                 if rc not in (0, 3):                               # 3: dead code found
                     raise RuntimeError(out[:300])
             except Exception as exc:
@@ -3373,6 +3490,8 @@ async def tool_audit_findings(files: dict[str, str]) -> list[str]:
                 if m and m[1] in py:                               # only the job's files: the engine's are CI's
                     found.append(f"`{m[1]}:{m[2]}` vulture: {m[3]} -- remove it (or use it): CI's tool-audit gate "
                                  "(vulture, 100 % confidence) refuses dead code")
+    finally:
+        await _rm_tmp(tmp)
     return found
 
 
@@ -3475,14 +3594,94 @@ def importers_left_without(files: dict[str, str], current: dict) -> list[str]:
     return out
 
 
-async def engine_findings(db, job_id: str, node_key: str, output: str, inherited: list[dict] | None = None, *,
-                          _base: bool = False) -> list[str]:
-    """Every §17.1749–1760 refusal for one CodeGen output written for the engine. §17.1991 — less what the engine's
-    own copy of the file already has (`split_inherited`): those go to `inherited` when given, never refused."""
-    from sqlalchemy import text
+class _Gates:
+    """§17.2400 — each static gate of `engine_findings` runs on its own, through the gate registry's runner
+    (`assist_gates.run_gate`: logged with its traceback, counted, shown on /health): one gate's exception no longer
+    drops the other ~45. And a crashed gate never reads as clean -- it FAILS CLOSED: the draft is refused with a
+    finding that names the gate, so it cannot reach the sandbox (and `done`) unchecked. Live precedent §17.1873: a
+    RecursionError in one heuristic, `engine_source_gate_error ... every §17.1749+ check skipped`, two attempts sent
+    to the sandbox unchecked."""
 
+    def __init__(self, node_key: str):
+        self.node_key = node_key
+        self.crashed: list[str] = []
+
+    def _record(self, name: str) -> None:
+        from app.modules import assist_gates
+        err = (assist_gates.gate_health()["crashed"].get(f"engine.{name}") or {}).get("last_error") or "?"
+        logger.error("engine_gate_crashed gate=%s node=%s err=%s -- the draft is held (fails closed)",
+                     name, self.node_key, err)
+        msg = (f"the engine's own check `{name}` crashed on this draft ({err[:200]}) -- the draft cannot pass "
+               f"until every check has read it (the operator is told: it is a defect in the engine, §17.2400). If "
+               f"the draft can say the same more plainly where that check reads (a name rebound from itself, a "
+               f"deep chain of helpers), write it so")
+        if msg not in self.crashed:
+            self.crashed.append(msg)
+
+    def run(self, fn, *args, default=None, **kwargs):
+        from app.modules import assist_gates
+        name = getattr(fn, "__name__", "gate")
+        miss = object()
+        got = assist_gates.run_gate(f"engine.{name}", fn, *args, default=miss, **kwargs)
+        if got is miss:
+            self._record(name)
+            return [] if default is None else default
+        return got
+
+    async def run_async(self, name: str, fn, *args):
+        from app.modules import assist_gates
+        miss = object()
+        got = await assist_gates.run_gate_async(f"engine.{name}", fn, *args, default=miss)
+        if got is miss:
+            self._record(name)
+            return []
+        return got
+
+
+def _static_findings(g: _Gates, output: str, rows: list[dict], me: dict, node_key: str, tables: dict,
+                     prior: dict | None, cfg) -> tuple[list[str], list[str]]:
+    """§17.2400 — every pure gate of `engine_findings`, in its order, each through `g` (isolated, fails closed); run
+    off the event loop (`asyncio.to_thread`), since the battery is ~1 s of CPU on a large draft. Returns (the
+    findings before the linters, the findings after them)."""
     from app.modules import engine_schema
-    rows = await code_rows(db, job_id)                  # §17.1811
+    from app.modules.engine_contracts import (
+        append_only_tables,
+        async_def_for_a_context,
+        awaited_result_calls,
+        deletes_in_tests,
+        dropped_module_tests,
+        dropped_tests,
+        fake_attrs_missing,
+        fake_sessions,
+        helpers_taken_as_fixtures,
+        hollowed_tests,
+        import_bound_patches,
+        internal_fakes,
+        made_up_parent_ids,
+        missing_module_attrs,
+        narrow_rows,
+        null_inserts,
+        own_helper_calls,
+        raw_dict_binds,
+        redefined_test_names,
+        responses_without_a_request,
+        returned_compares,
+        runs_secrets_for_real,
+        stdlib_attrs,
+        swallowing_exits,
+        unawaited_session_calls,
+        uncommitted_parents,
+        undefined_names,
+        undefined_test_names,
+        unknown_patch_targets,
+        unknown_result_attributes,
+        unreturned_reads,
+        views_fail_without_secrets,
+        wrong_fakes,
+        wrong_result_uses,
+        wrong_secret_mocks,
+    )
+    from app.sandbox.engine_tests import files_of
     # §17.1872 — only a FINISHED step's output is a sibling's code: a failed step keeps its last draft in
     # `output_text`, and that draft is not what the sandbox runs (`current_sources` takes done rows). Live (5b4880c0
     # T5U2 a4, 2026-10-30): the audit writer was cited as "(step T5U1)" -- T5U1 had failed three times -- and a
@@ -3494,9 +3693,8 @@ async def engine_findings(db, job_id: str, node_key: str, output: str, inherited
     texts = [" ".join(str(r[k] or "") for k in ("title", "description", "prompt_template")
                       + (("output_text",) if r["node_key"] != node_key and r.get("status") in (None, "done") else ()))
              for r in rows if writes_code(r)]                                       # §17.1993
-    mods, names = job_own_code(texts)
-    found = unresolved_refs(output, mods, names)
-    me = next((dict(r) for r in rows if r["node_key"] == node_key), {"node_key": node_key})
+    mods, names = g.run(job_own_code, texts, default=(set(), set()))
+    found = g.run(unresolved_refs, output, mods, names)
     # §17.1816 — a module this output rewrites is checked against what the output now defines, not against the
     # earlier job's version of it. Live (5b4880c0 T2, rewriting `paper_order_executor` in place): its tests' calls to
     # its own new `execute_order(db=…, client=…)` were refused as "has no parameter `db` (it takes approval)" -- the
@@ -3505,121 +3703,133 @@ async def engine_findings(db, job_id: str, node_key: str, output: str, inherited
     _defs_rows = [r for r in _others if not (is_carried(r) and step_module(r) in mine)]
     if len(_defs_rows) != len(_others):
         _defs_rows.append({**me, "output_text": output})
-    _defs = sibling_definitions(_defs_rows)
+    _defs = g.run(sibling_definitions, _defs_rows, default={})
     # §17.2008 — and so is a module of THIS job the output edits in place: live (69fe61c4 NOKEY2, 2026-11-24) four
     # attempts' tests of the new `_load_spy`/`_spy_missing` were refused as "`paper_wire_engine_entry_module` (step
     # NOKEY) has no `_load_spy`" -- NOKEY's file, the one being replaced; only a carried row was set aside above.
-    _defs.update({m: d for m, d in sibling_definitions([{**me, "output_text": output}]).items() if m in mine})
-    _fks = engine_schema.foreign_keys_in_code(others)
-    found += sibling_refs(output, _defs, fks=_fks, rules=engine_schema.column_rules_in_code(others))   # §17.1866
-    found += imports_an_unwritten_sibling(output, _all_others, _defs)
-    found += replaces_an_engine_module(output, me)
-    found += writes_a_siblings_module(output, me, _all_others)
-    found += calls_itself_another_module(output, me, _all_others)                             # §17.1993
-    tables = dict(await engine_schema.live_tables(db))
-    jobs_own = engine_schema.tables_in_code(others)
+    _defs.update({m: d for m, d in g.run(sibling_definitions, [{**me, "output_text": output}], default={}).items()
+                  if m in mine})
+    _fks = g.run(engine_schema.foreign_keys_in_code, others, default={})
+    _rules = g.run(engine_schema.column_rules_in_code, others, default={})
+    found += g.run(sibling_refs, output, _defs, fks=_fks, rules=_rules)                              # §17.1866
+    found += g.run(imports_an_unwritten_sibling, output, _all_others, _defs)
+    found += g.run(replaces_an_engine_module, output, me)
+    found += g.run(writes_a_siblings_module, output, me, _all_others)
+    found += g.run(calls_itself_another_module, output, me, _all_others)                             # §17.1993
+    jobs_own = g.run(engine_schema.tables_in_code, others, default={})
     for k, v in jobs_own.items():
         have = tables.get(k)
         tables[k] = v if have is None or v is None else have | v
-    found += engine_schema.unknown_schema_refs(output, tables, set(jobs_own), _fks,
-                                               users=table_users(_others), using=output_uses(output))   # §17.1990
-    found += migration_refs(output, revisions_in_code(others))
-    found += placeholder_refs(output)
-    found += answers_read_where_asked(output)
-    found += misnamed_required_tests(output, " ".join(str(me.get(k) or "") for k in ("title", "prompt_template")))
-    found += static_file_findings(output, me)                                                 # §17.1985b
+    found += g.run(engine_schema.unknown_schema_refs, output, tables, set(jobs_own), _fks,
+                   users=g.run(table_users, _others, default={}), using=g.run(output_uses, output, default=set()))
+    found += g.run(migration_refs, output, g.run(revisions_in_code, others, default=set()))
+    found += g.run(placeholder_refs, output)
+    found += g.run(answers_read_where_asked, output)
+    found += g.run(misnamed_required_tests, output, " ".join(str(me.get(k) or "") for k in ("title", "prompt_template")))
+    found += g.run(static_file_findings, output, me)                                                 # §17.1985b
     # §17.1864 — a retry keeps every test its earlier attempts wrote
-    from app.modules.engine_contracts import dropped_module_tests, dropped_tests
-    if me.get("node_id"):                       # the row's own id (`code_rows`); a fake row without one: no history
-        from app.modules.execution_agent import prior_tests
-        _prior = await prior_tests(db, job_id, str(me["node_id"]))
-        found += dropped_tests(output, _prior)
+    if prior is not None:
+        found += g.run(dropped_tests, output, prior)
         # §17.1992 — and a step that edits a module in place keeps the tests that module's file already holds
-        _cfg = (await db.execute(text("SELECT tool_config FROM dag_nodes WHERE id = CAST(:n AS uuid)"),
-                                 {"n": str(me["node_id"])})).scalar()
-        found += dropped_module_tests(output, module_tests(rows, {**me, "tool_config": _cfg}),
-                                      {n for ns in _prior.values() for n in ns})
-    # §17.1836 — its tests do not stand in for a finished module that never leaves the engine
-    from app.modules.engine_contracts import internal_fakes
-    from app.sandbox.engine_tests import files_of
-    _cur = {m: c for m, (_p, c, _k) in current_sources(_others).items()}
+        _mt = g.run(module_tests, rows, {**me, "tool_config": cfg}, default={})
+        found += g.run(dropped_module_tests, output, _mt, {n for ns in prior.values() for n in ns})
+        # §17.2405 — and keeps every held test RUNNING: no skip / xfail mark, no skip call, its assertions kept
+        found += g.run(hollowed_tests, output, {n for ns in prior.values() for n in ns} | set(_mt.get("tests") or ()),
+                       files_of({"output_text": _mt["source"]}) if _mt.get("source") else None)
+    fs = files_of({**me, "output_text": output})              # §17.2400 extracted once, a fresh copy per gate
+    _cur = {m: c for m, (_p, c, _k) in g.run(current_sources, _others, default={}).items()}
     _own = _written_modules(output) | ({step_module(me)} - {""})
-    found += internal_fakes(files_of({**me, "output_text": output}), _cur, _own, fks=_fks)     # §17.1853 parents
+    # §17.1836 — its tests do not stand in for a finished module that never leaves the engine
+    found += g.run(internal_fakes, dict(fs), _cur, _own, fks=_fks)                                  # §17.1853 parents
     # §17.1856 — and a patch target names what the module has
-    from app.modules.engine_contracts import made_up_parent_ids, runs_secrets_for_real, unknown_patch_targets
-    found += unknown_patch_targets(files_of({**me, "output_text": output}), _cur, _own)
+    found += g.run(unknown_patch_targets, dict(fs), _cur, _own)
     # §17.1857 — a test mocks the secret a module reads; §17.1858 — and never writes a child row with a made-up id
-    found += runs_secrets_for_real(files_of({**me, "output_text": output}), _cur, _own)
+    found += g.run(runs_secrets_for_real, dict(fs), _cur, _own)
     # §17.2003 — a view that reaches a secret answers without it, through the engine's own modules too (a lab view
     # calls the lab's earlier modules, as the dashboard calls `get_spy_benchmark`)
-    from app.modules.engine_contracts import views_fail_without_secrets
-    found += views_fail_without_secrets(files_of({**me, "output_text": output}), {**engine_module_sources(), **_cur},
-                                        _own)
+    found += g.run(views_fail_without_secrets, dict(fs), {**engine_module_sources(), **_cur}, _own)
     # §17.1863 — and a `values_for` stand-in returns each secret by its own name
-    from app.modules.engine_contracts import wrong_secret_mocks
-    found += wrong_secret_mocks(files_of({**me, "output_text": output}), _cur, _own)
-    found += made_up_parent_ids(files_of({**me, "output_text": output}), _cur, _fks)
+    found += g.run(wrong_secret_mocks, dict(fs), _cur, _own)
+    found += g.run(made_up_parent_ids, dict(fs), _cur, _fks)
     # §17.1866 — a parent row inserted in the test's session is committed before a writer with its own session;
     # §17.1867 — a fake does what the module does with it
-    from app.modules.engine_contracts import uncommitted_parents, unknown_result_attributes, wrong_fakes
-    found += uncommitted_parents(files_of({**me, "output_text": output}), _cur, _fks)
-    found += wrong_fakes(files_of({**me, "output_text": output}), _cur, _own)
-    found += importers_left_without(files_of({**me, "output_text": output}), current_sources(_others))   # §17.1931
-    found += entry_leaves_out(files_of({**me, "output_text": output}), me)                           # §17.2000
-    found += await lint_findings(files_of({**me, "output_text": output}))                            # §17.1936
-    found += await tool_audit_findings(files_of({**me, "output_text": output}))                    # §17.1939
-    found += unknown_result_attributes(files_of({**me, "output_text": output}), _cur)        # §17.1870
+    found += g.run(uncommitted_parents, dict(fs), _cur, _fks)
+    found += g.run(wrong_fakes, dict(fs), _cur, _own)
+    found += g.run(importers_left_without, dict(fs), g.run(current_sources, _others, default={}))   # §17.1931
+    found += g.run(entry_leaves_out, dict(fs), me)                                                   # §17.2000
+    after: list[str] = []
+    after += g.run(unknown_result_attributes, dict(fs), _cur)                                        # §17.1870
     # §17.1876 — a result is used as what its annotation says it is; every name a test uses is bound
-    from app.modules.engine_contracts import undefined_test_names, wrong_result_uses
-    found += wrong_result_uses(files_of({**me, "output_text": output}), _cur)
-    found += undefined_test_names(files_of({**me, "output_text": output}), _cur)
+    after += g.run(wrong_result_uses, dict(fs), _cur)
+    after += g.run(undefined_test_names, dict(fs), _cur)
     # §17.1884 — a session call is awaited; a patch lands where the caller looks the name up
-    from app.modules.engine_contracts import awaited_result_calls, import_bound_patches, unawaited_session_calls
-    found += unawaited_session_calls(files_of({**me, "output_text": output}))
-    found += awaited_result_calls(files_of({**me, "output_text": output}))        # §17.1887
-    found += import_bound_patches(files_of({**me, "output_text": output}), _cur)
+    after += g.run(unawaited_session_calls, dict(fs))
+    after += g.run(awaited_result_calls, dict(fs))                                                   # §17.1887
+    after += g.run(import_bound_patches, dict(fs), _cur)
     # §17.1889 — an exit that swallows; a returned compare / literal read against the test's values; narrow rows
-    from app.modules.engine_contracts import narrow_rows, returned_compares, swallowing_exits
-    found += swallowing_exits(files_of({**me, "output_text": output}))
-    from app.modules.engine_contracts import helpers_taken_as_fixtures
-    found += helpers_taken_as_fixtures(files_of({**me, "output_text": output}))          # §17.1943
-    from app.modules.engine_contracts import fake_attrs_missing
-    found += fake_attrs_missing(files_of({**me, "output_text": output}))                 # §17.1946
-    from app.modules.engine_contracts import redefined_test_names
-    found += redefined_test_names(files_of({**me, "output_text": output}))               # §17.1951
-    found += returned_compares(files_of({**me, "output_text": output}), _cur)
-    found += narrow_rows(files_of({**me, "output_text": output}), _cur)
-    from app.modules.engine_contracts import fake_sessions, own_helper_calls
-    found += fake_sessions(files_of({**me, "output_text": output}), _cur)             # §17.1892
-    found += own_helper_calls(files_of({**me, "output_text": output}))                # §17.1894
-    from app.modules.engine_contracts import (
-        async_def_for_a_context,
-        missing_module_attrs,
-        null_inserts,
-        stdlib_attrs,
-        undefined_names,
-    )
-    found += missing_module_attrs(files_of({**me, "output_text": output}), _cur)        # §17.1901
-    found += async_def_for_a_context(files_of({**me, "output_text": output}), _cur)     # §17.1901
-    found += stdlib_attrs(files_of({**me, "output_text": output}))                    # §17.1897
-    found += undefined_names(files_of({**me, "output_text": output}))                 # §17.1918
-    found += null_inserts(files_of({**me, "output_text": output}), _fks,
-                          engine_schema.column_rules_in_code(others))                  # §17.1895
+    after += g.run(swallowing_exits, dict(fs))
+    after += g.run(helpers_taken_as_fixtures, dict(fs))                                              # §17.1943
+    after += g.run(fake_attrs_missing, dict(fs))                                                     # §17.1946
+    after += g.run(redefined_test_names, dict(fs))                                                   # §17.1951
+    after += g.run(returned_compares, dict(fs), _cur)
+    after += g.run(narrow_rows, dict(fs), _cur)
+    after += g.run(fake_sessions, dict(fs), _cur)                                                    # §17.1892
+    after += g.run(own_helper_calls, dict(fs))                                                       # §17.1894
+    after += g.run(missing_module_attrs, dict(fs), _cur)                                             # §17.1901
+    after += g.run(async_def_for_a_context, dict(fs), _cur)                                          # §17.1901
+    after += g.run(stdlib_attrs, dict(fs))                                                           # §17.1897
+    after += g.run(undefined_names, dict(fs))                                                        # §17.1918
+    after += g.run(null_inserts, dict(fs), _fks, _rules)                                             # §17.1895
     # §17.1872 — a fake `httpx.Response` the module calls `raise_for_status()` on carries its request
-    from app.modules.engine_contracts import responses_without_a_request
-    found += responses_without_a_request(files_of({**me, "output_text": output}), _cur)
+    after += g.run(responses_without_a_request, dict(fs), _cur)
     # §17.1850 — and it reads only keys a finished function returns
-    from app.modules.engine_contracts import unreturned_reads
-    found += unreturned_reads(files_of({**me, "output_text": output}), _cur)
+    after += g.run(unreturned_reads, dict(fs), _cur)
     # §17.1841 — nor delete from the job's own tables
-    from app.modules.engine_contracts import deletes_in_tests
-    from app.modules.engine_contracts import append_only_tables, raw_dict_binds
-    found += raw_dict_binds(files_of({**me, "output_text": output}))                 # §17.1843
-    found += deletes_in_tests(files_of({**me, "output_text": output}), append_only_tables(others) & set(jobs_own))
+    after += g.run(raw_dict_binds, dict(fs))                                                         # §17.1843
+    after += g.run(deletes_in_tests, dict(fs), set(g.run(append_only_tables, others, default=set())) & set(jobs_own))
+    return found, after
+
+
+async def engine_findings(db, job_id: str, node_key: str, output: str, inherited: list[dict] | None = None, *,
+                          _base: bool = False) -> list[str]:
+    """Every §17.1749–1760 refusal for one CodeGen output written for the engine. §17.1991 — less what the engine's
+    own copy of the file already has (`split_inherited`): those go to `inherited` when given, never refused.
+    §17.2400 — the database is read first; the pure gates then run off the event loop, each isolated, and a gate
+    that crashes refuses the draft by name (fails closed) instead of silently skipping every check."""
+    import asyncio
+
+    from sqlalchemy import text
+
+    from app.modules import engine_schema
+    from app.sandbox.engine_tests import files_of
+    rows = await code_rows(db, job_id)                  # §17.1811
+    me = next((dict(r) for r in rows if r["node_key"] == node_key), {"node_key": node_key})
+    tables = dict(await engine_schema.live_tables(db))                                     # §17.1990
+    prior, cfg = None, None
+    if me.get("node_id"):                       # the row's own id (`code_rows`); a fake row without one: no history
+        from app.modules.execution_agent import prior_tests
+        prior = await prior_tests(db, job_id, str(me["node_id"]))
+        cfg = (await db.execute(text("SELECT tool_config FROM dag_nodes WHERE id = CAST(:n AS uuid)"),
+                                {"n": str(me["node_id"])})).scalar()
+    g = _Gates(node_key)
+    found, after = await asyncio.to_thread(_static_findings, g, output, rows, me, node_key, tables, prior, cfg)
+    fs = files_of({**me, "output_text": output})
+
+    async def _lint() -> list[str]:
+        return await lint_findings(dict(fs))                                               # §17.1936
+
+    async def _audit() -> list[str]:
+        return await tool_audit_findings(dict(fs))                                         # §17.1939
+
+    found += await g.run_async("lint_findings", _lint)
+    found += await g.run_async("tool_audit_findings", _audit)
+    found += after
     found = without_repeated_names(found)                                             # §17.1939
+    found += g.crashed                                                                # §17.2400 fails closed
     if _base:
         return found
-    found, theirs = await split_inherited(db, job_id, node_key, output, found, _all_others, me)   # §17.1991
+    found, theirs = await split_inherited(db, job_id, node_key, output, found,
+                                          [dict(r) for r in rows if r["node_key"] != node_key], me)   # §17.1991
     if inherited is not None:
         inherited.extend(theirs)
     return found
@@ -3806,6 +4016,7 @@ async def line_owner(db, job_id: str, path: str, line: str, holder: str = "") ->
         return {"job": holder.split(":", 1)[0], "owner_step": holder.split(":", 1)[1], "changed_by": []}
     rows = (await db.execute(text(
         "SELECT job_id::text AS job, node_key, output_text FROM dag_nodes WHERE status = 'done' "
+        "AND (tool IS NULL OR lower(tool) = 'codegen') "                  # §17.2404 only steps that write code
         "AND job_id::text <> :j AND strpos(output_text, :h) > 0 ORDER BY completed_at DESC NULLS LAST LIMIT 50"),
         {"j": str(job_id), "h": f"# {path}"})).mappings().all()
     later: dict[str, list[str]] = {}
@@ -3830,13 +4041,17 @@ async def split_inherited(db, job_id: str, node_key: str, output: str, found: li
     argument(s) `db`, `operator_id`, `timestamp` -- 5b4880c0:T9's POST /execution route (#1161), kept as it was."""
     gone: set[int] = set()
     theirs: list[dict] = []
+    owners: dict[tuple[str, str, str], dict] = {}        # §17.2404 one owner lookup per line, not per finding
     for path, cand in inherited_candidates(found, output, rows, me).items():
         base_found = await engine_findings(db, job_id, node_key, _base_block(path, cand["code"]), _base=True)
         for i, n, line, msg in cand["items"]:
             if i in inherited_of(path, cand, base_found):
                 gone.add(i)
+                key = (path, line, cand["holder"])
+                if key not in owners:
+                    owners[key] = await line_owner(db, job_id, path, line, cand["holder"])
                 theirs.append({"path": path, "line_no": n, "line": line, "finding": msg, "step": node_key,
-                               **await line_owner(db, job_id, path, line, cand["holder"])})
+                               **owners[key]})
     if theirs:
         logger.warning("engine_inherited_findings job=%s node=%s %s", job_id, node_key,
                        [(t["path"], t["line_no"], t["job"], t["owner_step"]) for t in theirs])
