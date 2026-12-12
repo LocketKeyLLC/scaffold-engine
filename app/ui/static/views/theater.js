@@ -294,7 +294,7 @@ export function renderTheater(container, jobId, ctx = {}) {
     if (!all.length) return;
 
     stageTitle.classList.add("dim");
-    // §17.2297 — a finished job is not "nothing running — press ▶ to begin".
+    // §17.2297 — a finished job is not "nothing running", with a prompt to start it.
     stageTitle.textContent = failed.length || pending.length
       ? "Where this job stands" : "All steps finished";
 
