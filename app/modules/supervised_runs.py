@@ -3991,6 +3991,7 @@ def pipe_escapes_the_guest(commands: list[str]) -> list[dict]:
         guest = re.search(r"\b(\d{3,5})\b", segs[0])
         gid = guest.group(1) if guest else "the guest"
         out.append({"command": str(c), "why": (
+            # ast-grep-ignore: no-splice-into-sh-c (operator-facing prose, never run)
             f"this pipes out of {gid} and into `{after[0].split()[0]}` ON THE HOST. Everything after "
             f"`--` runs inside the guest; everything after the `|` does not — so the script fetched "
             f"in {gid} would be executed by the Proxmox host itself. Put the whole pipeline inside "
@@ -5531,6 +5532,7 @@ def secret_in_an_ssh_command_line(commands: list[str], files: Optional[list[dict
                    if single else
                    ": double-quoted, the value is spliced into ssh's arguments on this host and into the remote's "
                    "command line, where any process list shows it")
+                # ast-grep-ignore: no-splice-into-sh-c (operator-facing prose, never run)
                 + f". A secret goes to the remote on ssh's STDIN, which `sudo -S` reads: "
                   f"`ssh -o BatchMode=yes user@host \"sudo -S -p '' bash -c '<the commands, && between them>'\" "
                   f"<<< \"${names[0]}\"` -- one ssh, one sudo, the value in no command line.")})
