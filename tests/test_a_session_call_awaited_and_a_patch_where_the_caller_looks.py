@@ -88,6 +88,40 @@ async def test_it():
     assert unawaited_session_calls({"app/modules/x.py": test}) == []
 
 
+def test_an_entered_transaction_and_a_sync_client_are_not_unawaited_coroutines_17_2399():
+    """§17.2399 — `async with db.begin():` enters the transaction (the engine's own form); a `requests.Session` named
+    `session` has a plain `.get()` / `.close()`; a bare `db.begin()` is still named, as a transaction to enter."""
+    test = '''# tests/test_paper_twelve_modules.py
+import requests
+from sqlalchemy import text
+from app.database import async_session
+
+async def test_tx():
+    async with async_session() as db:
+        async with db.begin():
+            await db.execute(text("SELECT 1"))
+        db.get(object, 1)
+
+def test_http():
+    session = requests.Session()
+    session.get("https://api.test.invalid/x")
+    session.close()
+
+async def test_bare(db):
+    db.begin()
+    db.execute(text("SELECT 1"))
+'''
+    got = unawaited_session_calls({PATH: test})
+    assert got == [
+        "`tests/test_paper_twelve_modules.py:10` calls `db.get(…)` without `await`: the session is an `AsyncSession`, "
+        "and `get` returns a coroutine (`'coroutine' object has no attribute 'scalar_one'`) -- `await db.get(…)`",
+        "`tests/test_paper_twelve_modules.py:18` calls `db.begin()` and neither enters nor awaits it: on an "
+        "`AsyncSession` it starts nothing until it is entered -- enter it with `async with db.begin():` (or `await` it)",
+        "`tests/test_paper_twelve_modules.py:19` calls `db.execute(…)` without `await`: the session is an "
+        "`AsyncSession`, and `execute` returns a coroutine (`'coroutine' object has no attribute 'scalar_one'`) -- "
+        "`await db.execute(…)`"], got
+
+
 def test_a_patch_on_the_defining_module_is_refused_when_the_caller_bound_the_name_at_import():
     test = '''# tests/test_paper_twelve_modules.py
 from unittest.mock import AsyncMock, MagicMock, patch

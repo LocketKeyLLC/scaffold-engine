@@ -159,7 +159,7 @@ def test_the_candidate_scoring_is_read_from_the_file(monkeypatch):
     from app.modules import service_truth as st
     src = inspect.getsource(st.read_services)
     assert "if len(paths) > 1:" in src
-    assert 'grep -c -E' in src and '^\\\\[|^[A-Za-z][A-Za-z0-9_.-]*=' in src
+    assert '"grep", "-c", "-E"' in src and '^\\\\[|^[A-Za-z][A-Za-z0-9_.-]*=' in src
     assert "key=lambda q: -score.get(q, 0)" in src
     assert 's.reads["config settings"]' in src
 

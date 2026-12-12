@@ -33,6 +33,8 @@ from sqlalchemy import text
 logger = logging.getLogger("scaffold")
 
 LEVELS = ("off", "reads", "allowlisted")
+#: §17.2329 — the scheduled approvals, held: the loop keeps only weak references to a task
+_TASKS: set = set()
 POLICY = "policy"     # decisions[node].by for a step the engine approved on the operator's behalf
 
 
@@ -75,7 +77,14 @@ def qualifies(frame: Optional[dict], level: str, *, failed_before: bool = False)
     if any(catastrophic(c) for c in cmds):
         return False, "a command is on the never-run list"
     reads = all(read_only(c)[0] for c in cmds)
-    if level == "reads":
+    # §17.2327 — a runner that trusts ANY approved command has no allow-list to clear a write against: its whole
+    # safety premise is the human approval this level would remove. `allowlisted` falls back to the reads rule there.
+    allow = [str(p).strip() for p in (f.get("allow") or []) if str(p).strip()]
+    any_runner = level == "allowlisted" and (not allow or "ANY" in allow)
+    if level == "reads" or any_runner:
+        if any_runner and (f.get("files") or not reads):
+            return False, ("the runner trusts ANY approved command; allowlisted needs an explicit allow-list, so "
+                           "a write still asks")
         if f.get("files"):
             return False, "it writes files"
         if not reads:
@@ -135,11 +144,20 @@ async def after_park(job_id: str, payload: Optional[dict]) -> bool:
         logger.info("auto_run_asks job=%s node=%s level=%s why=%s", job_id, nk, level, why)
         return False
     logger.info("auto_run_scheduled job=%s node=%s level=%s why=%s", job_id, nk, level, why)
-    asyncio.get_running_loop().create_task(_approve(job_id, nk, payload.get("frame_id"), why))
+    task = asyncio.get_running_loop().create_task(_approve(job_id, nk, payload.get("frame_id"), why, payload))
+    _TASKS.add(task)
+    task.add_done_callback(_task_done)
     return True
 
 
-async def _approve(job_id: str, node_key: str, frame_id: Optional[str], why: str) -> None:
+def _task_done(task) -> None:
+    _TASKS.discard(task)
+    if not task.cancelled() and task.exception() is not None:
+        logger.error("auto_run_task_failed err=%r", task.exception())
+
+
+async def _approve(job_id: str, node_key: str, frame_id: Optional[str], why: str,
+                   payload: Optional[dict] = None) -> None:
     """Wait for the parking run to end, then approve exactly the parked frame and restart the run."""
     from app.database import async_session
     from app.modules import decision_pause, run_broker
@@ -159,6 +177,15 @@ async def _approve(job_id: str, node_key: str, frame_id: Optional[str], why: str
             # §17.2594 — the policy acts for the admin: its level is set admin-only (POST /jobs/{id}/auto_run)
             # or is the engine default the operator configured
             from app.authz import ADMIN_PRINCIPAL
+            # §17.2328 — the level is read AGAIN here: the operator may have switched the job to `off` (or lowered
+            # it) while the parking run unwound; the approval must answer to the level now, not at park time
+            md = (await db.execute(text("SELECT metadata FROM jobs WHERE id = :jid"), {"jid": job_id})).scalar()
+            md = md if isinstance(md, dict) else json.loads(md or "{}")
+            ok, now_why = qualifies(payload or {}, level_for(md),
+                                    failed_before=await failed_before(db, job_id, node_key))
+            if not ok:
+                logger.info("auto_run_level_changed job=%s node=%s why=%s", job_id, node_key, now_why)
+                return
             out = await decision_pause.resolve_decision(
                 db, job_id, node_key, choice="run", by=POLICY,
                 note=f"Run without asking ({why}).", principal=ADMIN_PRINCIPAL)
