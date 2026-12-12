@@ -127,7 +127,13 @@ _READ_FORMS: dict = {
     "ufw": {"subs": {"status", "version", "show"}},
     "firewall-cmd": {"flag_prefix": ("--list-", "--get-", "--state", "--query-", "--info-", "--version")},
     "update-alternatives": {"flags": {"--display", "--list", "--query", "--get-selections"}},
-    "make": {"flags": {"-n", "--dry-run", "-q", "--question", "-p", "--print-data-base", "--version"}},
+    # §17.2321 — `make -n` is not read-only (`$(shell …)` runs while parsing, `+` lines run): removed. rpm and
+    # ldconfig read ONLY in these forms (`rpm -e`, `rpm --eval '%(cmd)'`, a bare `ldconfig` rewrites the cache).
+    "rpm": {"flags": {"-q", "--query"},
+            "only": {"-q", "--query", "-a", "--all", "-i", "--info", "-l", "--list", "-f", "--file", "-c",
+                     "--configfiles", "-d", "--docfiles", "-R", "--requires", "--provides", "--whatprovides",
+                     "--whatrequires", "--changelog", "--last", "-s", "--state", "--scripts", "--dump"}},
+    "ldconfig": {"flags": {"-p", "--print-cache"}, "only": {"-p", "--print-cache"}},
     "nginx": {"flags": {"-t", "-T", "-v", "-V"}, "deny": {"-s", "-g"}},
     "apache2ctl": {"flags": {"-t", "-S", "-v", "-V", "-M", "configtest"}},
     "httpd": {"flags": {"-t", "-S", "-v", "-V", "-M"}},
@@ -156,6 +162,9 @@ def read_form(argv) -> bool:
     args = list(argv[1:])
     if any(a in rule.get("deny", ()) for a in args):
         return False
+    if "only" in rule:          # §17.2321 — every option (getopt-style, bundles split) a read option
+        opts = [o for o, _v in _options(argv[0].rsplit("/", 1)[-1], args)[0]]
+        return any(o in rule["flags"] for o in opts) and all(o in rule["only"] for o in opts)
     if "flags" in rule:
         return any(a in rule["flags"] for a in args)
     if "subs" in rule:
@@ -318,9 +327,9 @@ _READ_ONLY_HEADS = frozenset({
     # §17.1290d — a packet CAPTURE is a read: the engine could not see why a guest it
     # had just installed got no DHCP lease. Writing a capture file (-w/-C/-G/-z) is denied below.
     "tcpdump",
-    "dig", "nslookup", "host", "whois", "getconf", "ethtool", "iw", "iwconfig",
+    "dig", "nslookup", "host", "whois", "getconf", "ethtool", "iwconfig",
     # package and module queries (binaries that cannot install)
-    "dpkg-query", "apt-cache", "rpm", "modinfo", "ldconfig", "ldd",
+    "dpkg-query", "modinfo", "ldd",
     # LVM / storage display
     "lvs", "vgs", "pvs", "lvdisplay", "vgdisplay", "pvdisplay", "blkid",
     # nc/ncat SCAN (`nc -z host port`) is a read — the engine's own
@@ -355,9 +364,9 @@ _READ_SUBCOMMANDS = {
     "journalctl": set(),        # flag-only: no subcommand vocabulary; its write flags are denied below
     "firewall-cmd": set(),      # flag-only: its options must be read options (_READ_HEAD_FLAG_ALLOW)
     "pct":   {"config", "status", "list", "df", "listsnapshot", "pending",
-              "cpusets", "exec", "enter"},
+              "cpusets", "exec"},
     "qm":    {"config", "status", "list", "listsnapshot", "pending", "showcmd",
-              "cloudinit", "agent", "guest", "monitor", "terminal"},
+              "cloudinit", "agent", "guest"},
     "pvesh": {"get", "ls", "usage"},
     "pvesm": {"status", "list", "path", "scan", "apiinfo"},
     "pveum": {"user", "group", "role", "acl", "pool", "realm"},
@@ -400,6 +409,10 @@ _READ_SUBCOMMANDS = {
     "networkctl": {"status", "list", "lldp"},
     "pm2": {"list", "ls", "status", "show", "describe", "logs", "info", "jlist",
             "prettylist", "env", "report"},
+    # §17.2321 — `iw dev wlan0 del`, `iw reg set US` and `apt-cache gencaches` were reads; now by grammar
+    "iw": {"dev", "phy", "list", "reg"},
+    "apt-cache": {"show", "showpkg", "showsrc", "policy", "depends", "rdepends", "search", "pkgnames", "madison",
+                  "stats", "unmet"},
 }
 
 # §17.2110 — what may follow a read subcommand. A spec is one of: None — anything (the words are operands);
@@ -435,6 +448,9 @@ _READ_VERBS = {
     "pvenode": {"cert": frozenset({"info"}), "config": frozenset({"get"}), "task": frozenset({"list", "log", "status"})},
     "tailscale": {"dns": frozenset({"status", "query"})},
     "ufw": {"app": frozenset({"list", "info"})},
+    "iw": {"dev": ("*", {"info": 0, "link": 0, "get": None, "station": frozenset({"dump"}),
+                         "scan": frozenset({"dump"}), "survey": frozenset({"dump"})}),
+           "phy": ("*", {"info": 0, "channels": 0, "get": None}), "list": 0, "reg": frozenset({"get"})},
 }
 
 # §17.2110 — git's listers create what they are given a name for (`git branch evil`, `git tag v9`).
@@ -473,26 +489,21 @@ _READ_HEAD_DENY_FLAGS = {
     "dmesg": {"-C", "--clear", "-c", "--read-clear", "-D", "--console-off", "-E", "--console-on", "-n",
               "--console-level"},                       # clears the ring buffer / sets the console
     "ss":    {"-K", "--kill"},                          # kills sockets
-    "nc":    {"-l", "-L", "-k", "-e", "-c", "--exec", "--sh-exec", "--lua-exec", "--listen"},
-    "ncat":  {"-l", "-L", "-k", "-e", "-c", "--exec", "--sh-exec", "--lua-exec", "--listen"},
-    "netcat": {"-l", "-L", "-k", "-e", "-c", "--exec", "--sh-exec", "--listen"},
     "yq":    {"-i", "--inplace", "--in-place", "-s", "--split-exp"},   # edits in place / writes files
     "jq":    {"-i", "--in-place"},
     # §17.1288l — nmap's ping sweep is a read; a report to disk or an NSE script is not
     "nmap":  {"-o", "--script", "-sC", "-A", "--resume"},
     "tcpdump": {"-w", "-C", "-G", "-z", "-W", "-F", "--write-file"},   # §17.1290d — a capture to disk is not a read
-    "journalctl": {"--vacuum-time", "--vacuum-size", "--vacuum-files", "--rotate", "--flush", "--sync",
-                   "--relinquish-var", "--smart-relinquish-var", "--setup-keys", "--update-catalog"},
     "caddy": {"--overwrite", "-w"},                     # `caddy fmt --overwrite` rewrites the Caddyfile
     "sort":  {"-o", "--output", "--compress-program"},
-    "tree":  {"-o"},
+    "tree":  {"-o", "-R"},                              # §17.2321 — -R with -H writes 00Tree.html per dir
+    "file":  {"-C", "--compile"},                       # §17.2321 — compiles a magic file to disk
+    "apt-cache": {"-o", "--option", "-c", "--config-file", "-p", "--pkg-cache", "-s", "--src-cache"},
     "date":  {"-s", "--set"},
     "hostname": {"-F", "--file", "-b", "--boot"},
-    "smartctl": {"-s", "--smart", "-o", "--offlineauto", "-S", "--saveauto", "-t", "--test", "-X", "--abort",
-                 "--set"},
 }
 # tools whose single-dash words are NOT getopt bundles (`nmap -sn` is not `-s -n`): matched by prefix instead
-_NO_BUNDLE = frozenset({"nmap"})
+_NO_BUNDLE = frozenset({"nmap", "nvidia-smi", "xxd", "ip", "bridge"})
 # getopt value-takers: (short letters whose value is the rest of the word or the next word, long options that take
 # the next word). A letter after a value-taker is its value, not a flag (`tcpdump -iwlan0`, `curl -w '%{…}'`).
 _GETOPT = {
@@ -518,10 +529,27 @@ _GETOPT = {
     "tree": ("LPIHTo", ()),
     "smartctl": ("dTbrnsoStlvFPBgfq", ()),
     "hostname": ("F", ()),
+    # §17.2321 — single-word option tools (_NO_BUNDLE): the second member is every option that takes the next word
+    "nvidia-smi": ("", ("-i", "--id", "-d", "--display", "-l", "--loop", "-lms", "--loop-ms", "-f", "--filename")),
+    "xxd": ("", ("-c", "-cols", "-g", "-groupsize", "-l", "-len", "-n", "-name", "-o", "-s", "-seek", "-R")),
+    "ip": ("", ("-n", "-netns", "-f", "-family", "-rc", "-rcvbuf", "-l", "-loops")),
+    "bridge": ("", ("-n", "-netns", "-f", "-family")),
+    "arp": ("iH", ("--device", "--hw-type")),
+    "blkid": ("cosStLUnuwOH", ("--cache-file", "--output", "--match-tag", "--size", "--match-token", "--label",
+                               "--uuid", "--match-types", "--usages", "--offset", "--hint")),
+    "sensors": ("c", ("--config-file",)),
+    "dmidecode": ("tsdH", ("--type", "--string", "--dev-mem", "--handle", "--from-dump", "--dump-bin",
+                           "--oem-string")),
+    "arp-scan": ("IrtiBbF", ("--interface", "--retry", "--timeout", "--interval", "--bandwidth", "--backoff",
+                             "--format")),
+    "journalctl": ("uSUoptgDcFM", ("--unit", "--user-unit", "--since", "--until", "--output", "--priority",
+                                   "--identifier", "--grep", "--directory", "--file", "--cursor", "--after-cursor",
+                                   "--field", "--machine", "--facility", "--output-fields", "--namespace")),
 }
 # §17.2111 — readers whose OPERANDS can write: `uniq IN OUT` writes OUT, `hostname NAME` sets it, `iwconfig wlan0
 # essid x` sets it, `date MMDDhhmm` sets the clock ("+" — only `+FORMAT` operands).
-_READ_HEAD_OPERANDS = {"uniq": 1, "hostname": 0, "iwconfig": 1, "date": "+"}
+_READ_HEAD_OPERANDS = {"uniq": 1, "hostname": 0, "iwconfig": 1, "date": "+", "xxd": 1, "nvidia-smi": 0,
+                       "nc": 2, "ncat": 2, "netcat": 2}
 # §17.2111 — tools whose every option must be a READ option (a trailing "-" is a prefix): `ethtool -s eth0 speed 10`
 # changes the link and `firewall-cmd --panic-on` drops all traffic; a deny list would miss the next one.
 _READ_HEAD_FLAG_ALLOW = {
@@ -535,7 +563,56 @@ _READ_HEAD_FLAG_ALLOW = {
     "iwconfig": frozenset({"--help", "--version"}),
     "firewall-cmd": frozenset({"--list-", "--get-", "--query-", "--info-", "--state", "--version", "--zone",
                                "--permanent", "--policy", "-h", "--help", "-q", "--quiet"}),
+    # §17.2321 — review 2026-12-12: these heads each had a write/exec option both gates passed (`nvidia-smi -r/-pl/-pm`,
+    # `arp -d/-s`, `xxd -r`, `blkid -c/-g`, `sensors -s`, `dmidecode --dump-bin`, `arp-scan -W`, `smartctl -l
+    # scterc,70,70`, `journalctl --cursor-file`, `ip -batch -`, `nc` sending stdin). Their READ options, listed:
+    "nvidia-smi": frozenset({"-q", "--query", "-L", "--list-gpus", "-B", "--list-excluded-gpus", "-i", "--id", "-d",
+                             "--display", "-x", "--xml-format", "--format", "--query-", "-l", "--loop", "-lms",
+                             "--loop-ms", "-u", "--unit", "-h", "--help", "--version"}),
+    "xxd": frozenset({"-a", "-autoskip", "-b", "-bits", "-c", "-cols", "-C", "-capitalize", "-d", "-e", "-g",
+                      "-groupsize", "-h", "-help", "-i", "-include", "-l", "-len", "-n", "-name", "-o", "-p", "-ps",
+                      "-postscript", "-plain", "-s", "-seek", "-u", "-v", "-version", "-R"}),
+    "arp": frozenset({"-a", "--all", "-n", "--numeric", "-e", "-v", "--verbose", "-i", "--device", "-H",
+                      "--hw-type"}),
+    "blkid": frozenset({"-o", "--output", "-s", "--match-tag", "-t", "--match-token", "-p", "--probe", "-i", "--info",
+                        "-k", "--list-filesystems", "-l", "--list-one", "-L", "--label", "-U", "--uuid", "-d",
+                        "--no-encoding", "-n", "--match-types", "-u", "--usages", "-S", "--size", "-O", "--offset",
+                        "-H", "--hint", "-V", "--version", "-h", "--help"}),
+    "sensors": frozenset({"-u", "-A", "--no-adapter", "-j", "-f", "--fahrenheit", "-c", "--config-file", "-h",
+                          "--help", "-v", "--version"}),
+    "dmidecode": frozenset({"-t", "--type", "-s", "--string", "-q", "--quiet", "-u", "--dump", "-d", "--dev-mem",
+                            "-H", "--handle", "--from-dump", "--oem-string", "--no-sysfs", "--no-quirks", "-V",
+                            "--version", "-h", "--help"}),
+    "arp-scan": frozenset({"-l", "--localnet", "-I", "--interface", "-q", "--quiet", "-x", "--plain", "-g",
+                           "--ignoredups", "-N", "--numeric", "-r", "--retry", "-t", "--timeout", "-i", "--interval",
+                           "-B", "--bandwidth", "-b", "--backoff", "-R", "--random", "-F", "--format", "-V",
+                           "--version", "-h", "--help", "-v", "--verbose"}),
+    "smartctl": frozenset({"-a", "--all", "-x", "--xall", "-i", "--info", "-H", "--health", "-A", "--attributes",
+                           "-c", "--capabilities", "-l", "--log", "-d", "--device", "-j", "--json", "-q",
+                           "--quietmode", "-n", "--nocheck", "-f", "--format", "-T", "--tolerance", "-b", "--badsum",
+                           "-r", "--report", "-g", "--get", "--scan", "--scan-open", "--identify", "-h", "--help",
+                           "-V", "--version"}),
+    "journalctl": frozenset({"-u", "--unit", "--user-unit", "-n", "--lines", "-b", "--boot", "-S", "--since", "-U",
+                             "--until", "--no-pager", "-o", "--output", "--output-fields", "-p", "--priority", "-k",
+                             "--dmesg", "-t", "--identifier", "-g", "--grep", "--case-sensitive", "-r", "--reverse",
+                             "-e", "--pager-end", "-x", "--catalog", "-q", "--quiet", "-a", "--all", "-l", "--full",
+                             "--no-full", "--utc", "--system", "--user", "-f", "--follow", "--no-hostname",
+                             "--no-tail", "--list-boots", "--disk-usage", "-F", "--field", "-N", "--fields",
+                             "--header", "-m", "--merge", "-D", "--directory", "--file", "--facility", "-c",
+                             "--cursor", "--after-cursor", "--show-cursor", "-h", "--help", "--version"}),
+    "nc": frozenset({"-z", "-w", "-v", "-n", "-4", "-6", "-u"}),
+    "ncat": frozenset({"-z", "-w", "--wait", "-v", "--verbose", "-n", "--nodns", "-4", "-6", "-u", "--udp"}),
+    "netcat": frozenset({"-z", "-w", "-v", "-n", "-4", "-6", "-u"}),
+    "ip": frozenset({"-4", "-6", "-0", "-j", "-json", "-p", "-pretty", "-d", "-details", "-s", "-stats",
+                     "-statistics", "-br", "-brief", "-c", "-color", "-o", "-oneline", "-h", "-human",
+                     "-human-readable", "-r", "-resolve", "-a", "-all", "-t", "-timestamp", "-ts", "-tshort", "-iec",
+                     "-N", "-Numeric", "-n", "-netns", "-f", "-family", "-V", "-Version", "-help"}),
+    "bridge": frozenset({"-4", "-6", "-j", "-json", "-p", "-pretty", "-d", "-details", "-s", "-stats",
+                         "-statistics", "-c", "-color", "-o", "-oneline", "-n", "-netns", "-f", "-family", "-t",
+                         "-timestamp", "-compressvlans", "-h", "-help", "-V", "-Version"}),
 }
+#: §17.2321 — an allowed option whose VALUE can still write: `smartctl -l scterc,70,70` SETS the timeout
+_OPT_VALUE_RE = {"smartctl": {"-l": r"[A-Za-z]+", "--log": r"[A-Za-z]+"}}
 
 # awk reads in every idiom the corpus uses (`… | awk 'NR==2{print $1}'`) and
 # WRITES the moment its program calls out: `awk 'BEGIN{system("rm -rf /x")}'`
@@ -578,7 +655,7 @@ def _options(name: str, args: list) -> tuple[list, list]:
         if a == "--":
             operands.extend(args[i:])
             break
-        if a.startswith("--"):
+        if a.startswith("--") or (name in _NO_BUNDLE and a.startswith("-") and len(a) > 1):
             n, eq, v = a.partition("=")
             if not eq and n in long_vals and i < len(args):
                 v = args[i]
@@ -627,17 +704,34 @@ def _flag_denied(name: str, args: list) -> bool:
 
 
 def _flags_allowed(name: str, args: list) -> bool:
+    """Every option an allow-listed READ option (a trailing "-" entry is a prefix). §17.2321 — judged on the raw
+    words AND getopt-style: a short bundle (`arp -an`) is each letter, up to a letter that takes a value; a word a
+    value-taker would swallow is still judged when it looks like an option (`journalctl -b --cursor-file=F`); and a
+    value with its own rule (`_OPT_VALUE_RE`) must match it."""
     allow = _READ_HEAD_FLAG_ALLOW.get(name)
     if allow is None:
         return True
+
+    def ok(o: str) -> bool:
+        return o in allow or any(p.endswith("-") and o.startswith(p) for p in allow)
+
+    short_vals = _GETOPT.get(name, ("", ()))[0]
     for a in args:
         if a == "--":
             break
-        if a.startswith("-") and len(a) > 1:
-            n = a.split("=", 1)[0]
-            if n not in allow and not any(p.endswith("-") and n.startswith(p) for p in allow):
+        if not a.startswith("-") or len(a) < 2 or re.match(r"-\d", a):
+            continue
+        if ok(a.split("=", 1)[0]):
+            continue
+        if a.startswith("--") or name in _NO_BUNDLE:
+            return False
+        for ch in a[1:]:
+            if not ok("-" + ch):
                 return False
-    return True
+            if ch in short_vals:
+                break
+    rules = _OPT_VALUE_RE.get(name, {})
+    return all(v is None or o not in rules or re.fullmatch(rules[o], v) for o, v in _options(name, args)[0])
 
 
 def _operands_read(name: str, args: list) -> bool:
@@ -652,8 +746,16 @@ def _operands_read(name: str, args: list) -> bool:
 
 def _curl_reads(args: list) -> bool:
     """§17.2111 — curl reads unless it sends a body or a method, reads a config, or writes a file. Judged per option,
-    so `-sXPOST`, `-o/tmp/x`, `--data-binary`, `--json`, `-F`, `-K`, `-c jar` are what they are."""
-    for o, v in _options("curl", args)[0]:
+    so `-sXPOST`, `-o/tmp/x`, `--data-binary`, `--json`, `-F`, `-K`, `-c jar` are what they are.
+    §17.2317 — and only over HTTP(S): every URL (operand or `--url`) by `_CURL_URL_RE`; FTP commands (`-Q`), mail,
+    a session file, a default protocol, and a `-w` that writes (`%output{F}`) are refused."""
+    opts, operands = _options("curl", args)
+    if not all(_CURL_URL_RE.match(u) for u in operands + [v or "" for o, v in opts if o == "--url"]):
+        return False
+    for o, v in opts:
+        if o in _CURL_REFUSED or o.startswith(("--mail", "--proto")) or (
+                o in ("-w", "--write-out") and "%output" in (v or "")):
+            return False
         if o in ("-o", "--output", "-D", "--dump-header", "--trace", "--trace-ascii", "--stderr"):
             if v not in ("/dev/null", "-"):
                 return False
@@ -854,7 +956,7 @@ def _awk_writes(args: list) -> bool:
             break
         if a.startswith("--"):
             n, eq, v = a.partition("=")
-            if any(w.startswith(n) and len(n) > 3 or n.startswith(w) for w in _AWK_WRITE_LONG):
+            if any(w.startswith(n) and len(n) > 2 or n.startswith(w) for w in _AWK_WRITE_LONG):   # §17.2321 `--e`
                 return True
             if len(n) > 3 and "--source".startswith(n):
                 if not eq and i < len(args):
@@ -930,7 +1032,7 @@ def _git_reads(sub: str, args: list) -> bool:
 
 def _verbs_read(name: str, args: list) -> bool:
     """§17.2110 — the words after a read subcommand, judged against `_READ_VERBS` (and `_git_reads`)."""
-    words = [a for a in args if not a.startswith("-")]
+    words = _options(name, args)[1] if name in _GETOPT else [a for a in args if not a.startswith("-")]
     if not words:
         return True
     if name == "git" and words[0] in ("config", "branch", "tag", "reflog"):
@@ -965,6 +1067,8 @@ def head_reads(argv: list) -> bool:
         return False
     name = argv[0].rsplit("/", 1)[-1]
     args = _without_redirects(argv[1:])
+    if any(secret_path(a) for a in args):      # §17.2319 — the runner's token, credentials, a process environment
+        return False
     if name == "command":
         return any(a in ("-v", "-V") for a in args)   # a lookup, not an invocation
     if name in _SHELL_HEADERS or name in _SHELL_CLOSERS:
@@ -981,6 +1085,8 @@ def head_reads(argv: list) -> bool:
         return not _sed_writes(args)
     if name == "curl":
         return _curl_reads(args)
+    if name in ("nc", "ncat", "netcat") and not any(o == "-z" for o, _v in _options(name, args)[0]):
+        return False                  # §17.2317 — a port PROBE; without -z nc sends its stdin to the service
     if name in _READ_ONLY_HEADS:
         return _operands_read(name, args) and _flags_allowed(name, args)
     subs = _READ_SUBCOMMANDS.get(name)
@@ -988,9 +1094,108 @@ def head_reads(argv: list) -> bool:
         return False
     if not subs:                      # flag-only tool; its options are judged above and here
         return _flags_allowed(name, args)
-    sub = next((a for a in args if not a.startswith("-")), "")
-    return sub in subs and _verbs_read(name, args)
-# ── end shared read judge ──
+    operands = _options(name, args)[1] if name in _GETOPT else [a for a in args if not a.startswith("-")]
+    sub = operands[0] if operands else ""
+    if name == "git" and not _git_opts_read(args):     # §17.2316
+        return False
+    return sub in subs and _verbs_read(name, args) and _flags_allowed(name, args)
+
+
+# §17.2316 — git's options, ALLOW-listed. `--output=F` (log/diff/show truncate F), `--upload-pack CMD` (ls-remote runs
+# CMD through the shell for a local path), `--ext-diff`/`--textconv` (run configured programs), `-c key=cmd` and
+# `--config-env`/`--exec-path` (run anything) all passed both gates because only the SUBCOMMAND was judged. A long
+# option a read subcommand may carry is named here; anything else is refused, abbreviations included.
+_GIT_GLOBAL_OPTS = frozenset({"-P", "--no-pager", "--no-optional-locks", "--bare", "--literal-pathspecs",
+                              "--glob-pathspecs", "--noglob-pathspecs", "--icase-pathspecs", "--no-replace-objects",
+                              "--git-dir", "--work-tree", "--version", "--help"})
+_GIT_READ_LONG = frozenset({
+    "--oneline", "--pretty", "--format", "--abbrev", "--abbrev-commit", "--no-abbrev-commit", "--no-abbrev", "--stat",
+    "--shortstat", "--numstat", "--dirstat", "--compact-summary", "--summary", "--name-only", "--name-status",
+    "--patch", "--no-patch", "--raw", "--patch-with-stat", "--graph", "--decorate", "--no-decorate", "--all",
+    "--branches", "--tags", "--remotes", "--since", "--until", "--after", "--before", "--author", "--committer",
+    "--grep", "--invert-grep", "--all-match", "--regexp-ignore-case", "--max-count", "--skip", "--reverse",
+    "--first-parent", "--merges", "--no-merges", "--date", "--relative-date", "--follow", "--porcelain", "--short",
+    "--long", "--branch", "--show-stash", "--untracked-files", "--ignored", "--ignore-submodules", "--cached",
+    "--staged", "--color", "--no-color", "--word-diff", "--unified", "--ignore-space-change", "--ignore-all-space",
+    "--ignore-blank-lines", "--ignore-cr-at-eol", "--ignore-space-at-eol", "--quiet", "--exit-code", "--check",
+    "--show-toplevel", "--show-prefix", "--show-cdup", "--abbrev-ref", "--symbolic", "--symbolic-full-name",
+    "--verify", "--git-dir", "--git-common-dir", "--absolute-git-dir", "--is-inside-work-tree", "--is-inside-git-dir",
+    "--is-bare-repository", "--show-superproject-working-tree", "--verbose", "--heads", "--refs", "--get-url",
+    "--global", "--system", "--local", "--worktree", "--show-origin", "--show-scope", "--null", "--others",
+    "--modified", "--deleted", "--exclude-standard", "--exclude", "--error-unmatch", "--full-name", "--always",
+    "--dirty", "--match", "--candidates", "--exact-match", "--line-porcelain", "--incremental", "--show-email",
+    "--show-name", "--show-number", "--root", "--batch", "--batch-check", "--numbered", "--email", "--diff-filter",
+    "--find-renames", "--find-copies", "--relative", "--minimal", "--histogram", "--patience", "--text",
+    "--full-index", "--no-prefix", "--src-prefix", "--dst-prefix", "--no-renames", "--renames", "--name",
+    "--stage", "--eol", "--expand-tabs", "--simplify-by-decoration", "--left-right", "--cherry-pick", "--cherry-mark",
+    "--boundary", "--count", "--walk-reflogs", "--mailmap", "--use-mailmap", "--parents", "--children",
+    "--topo-order", "--date-order", "--author-date-order", "--no-walk", "--source", "--ahead-behind",
+    "--no-ahead-behind", "--full-history", "--ancestry-path", "--no-ext-diff", "--no-textconv", "--submodule",
+    "--stat-width", "--stat-name-width", "--stat-count", "--function-context", "--diff-algorithm", "--color-moved",
+    "--color-words", "--word-diff-regex", "--cc", "--killed", "--unmerged", "--directory", "--no-empty-directory",
+    "--recurse-submodules", "--symref", "--show-current", "--version", "--help",
+    # the listing/reading forms of git config / branch / tag (their WRITE forms are refused by _git_reads)
+    "--get", "--get-all", "--get-regexp", "--get-urlmatch", "--get-color", "--get-colorbool", "--list", "--file",
+    "--blob", "--type", "--default", "--contains", "--no-contains", "--merged", "--no-merged", "--points-at",
+    "--sort", "--column", "--no-column",
+})
+#: short letters a read subcommand must not carry (`git ls-remote -u CMD` is --upload-pack)
+_GIT_SHORT_DENY = {"ls-remote": "u"}
+
+
+def _git_opts_read(args: list) -> bool:
+    """§17.2316 — every option on a git read: before the subcommand only `_GIT_GLOBAL_OPTS`; after it a long option
+    from `_GIT_READ_LONG` and any short letter but the subcommand's `_GIT_SHORT_DENY`."""
+    sub = None
+    for a in args:
+        if a == "--":
+            break
+        if not a.startswith("-") or len(a) < 2:
+            if sub is None:
+                sub = a
+            continue
+        n = a.split("=", 1)[0]
+        if sub is None:
+            if n not in _GIT_GLOBAL_OPTS:
+                return False
+        elif a.startswith("--"):
+            if n not in _GIT_READ_LONG:
+                return False
+        elif any(ch in _GIT_SHORT_DENY.get(sub, "") for ch in a[1:]):
+            return False
+    return True
+
+
+#: §17.2317 — curl may only speak HTTP(S) on a read. `gopher://…/_FLUSHALL`, `dict://`, `telnet://` (stdin is the
+#: payload) and FTP with `-Q 'DELE x'` were all reads to both gates. A URL with no scheme is HTTP unless curl's own
+#: guess makes it another protocol (a host starting `ftp.` `dict.` `ldap.` `imap.` `smtp.` `pop3.`).
+_CURL_URL_RE = re.compile(r"(?i)^(?:https?://|(?![a-z][a-z0-9+.-]*://)(?!(?:ftp|dict|ldap|imap|smtp|pop3)\.))")
+_CURL_REFUSED = ("-Q", "--quote", "--prequote", "--postquote", "--mail-from", "--mail-rcpt", "--mail-auth",
+                 "--mail-rcpt-allowfails", "--ssl-sessions", "--proto-default", "--proto-redir")
+
+
+# §17.2318 — environment assignments. `GIT_EXTERNAL_DIFF='touch x' git diff`, `BASH_ENV=/tmp/x bash -c …` and
+# `LD_PRELOAD=/tmp/x.so cat …` make a reader run something else; the engine's AST gate dropped the assignment and
+# judged the bare reader. Only locale/terminal shaping is a read's business.
+_ENV_ASSIGN_ALLOW_RE = re.compile(r"^(?:LC_[A-Z]+|LANG|LANGUAGE|TZ|COLUMNS|LINES|TERM|NO_COLOR|SYSTEMD_COLORS)$")
+
+
+def env_assignment_allowed(name: str, prefix: bool = True) -> bool:
+    """A command's PREFIX assignment (it lands in that program's environment): the allow-list only. A bare
+    `name=value` statement (the engine's own probes: `port=$(ss -ltnpH …)`) changes a child's environment only for a
+    name already exported, so a lower-case shell variable passes too; an upper-case one (`PATH=/tmp/evil`) does not."""
+    return bool(_ENV_ASSIGN_ALLOW_RE.match(name or "")) or (
+        not prefix and bool(re.match(r"^[a-z_][a-z0-9_]*$", name or "")))
+
+
+# §17.2319 — the runner's own secrets are not readable through a read: its token file, systemd credentials, any
+# process's environment (the runner's own process carries what systemd handed it), and a glob that could reach them.
+_SECRET_PATH_RE = re.compile(r"/proc/[^/\s]+/(?:task/[^/\s]+/)?environ|/etc/scaffold-runner|/run/credentials|"
+                             r"CREDENTIALS_DIRECTORY|scaffold-runner\.env|^/(?:proc|run)/.*[*?\[]")
+
+
+def secret_path(word: str) -> bool:
+    return bool(_SECRET_PATH_RE.search(word or ""))
 
 
 def _requote(parts: list) -> str:
@@ -1009,78 +1214,147 @@ def _requote(parts: list) -> str:
     return " ".join(shlex.quote(p) for p in parts).strip()
 
 
-_SSH_FLAGS_WITH_ARG = {"-p", "-i", "-l", "-o", "-F", "-J", "-L", "-R", "-D", "-W", "-b", "-c", "-e", "-I", "-m", "-O", "-Q", "-S", "-w", "-E", "-B"}
-
-
-# §17.1166 — privilege/environment WRAPPERS are judged on what they RUN.
-# The old peel dropped a bare leading `sudo` only: `sudo -n apt install x`
-# left `-n` as the head, which matches no mutation verb, so it passed. Mirrors
-# `privilege_wrapper_remainder` in app/modules/assist_state_check.py — the two
-# gates must agree or the engine sends what the helper then refuses.
+# §17.1166 — privilege/environment WRAPPERS are judged on what they RUN. Fail closed — a wrapper with nothing after it
+# (`sudo -i`, a bare `time`) is an interactive shell, not a look-up.
+# §17.2320 — and on their OWN options, by allow-list: `time -o FILE` / `--output=FILE` truncated any file (live
+# measure: `/usr/bin/time -o /bin/ls true` passed both gates, the remainder `true` being the only thing judged).
+# Each wrapper lists (options without a value, options that take one); an option it does not list refuses the line.
 _PRIV_WRAPPERS = ("sudo", "doas", "env", "nohup", "nice", "ionice", "stdbuf",
                   "command", "time", "timeout", "setsid")
-_WRAPPER_FLAG_WITH_ARG = {
-    "sudo": {"-u", "-g", "-p", "-C", "-D", "-h", "-R", "-T", "-U",
-             "--user", "--group", "--prompt", "--chdir", "--host",
-             "--close-from", "--command-timeout", "--other-user"},
-    "doas": {"-u", "-C"},
-    "nice": {"-n", "--adjustment"},
-    "ionice": {"-c", "-n", "-p", "-P", "-u"},
-    "stdbuf": {"-i", "-o", "-e", "--input", "--output", "--error"},
-    "timeout": {"-s", "--signal", "-k", "--kill-after"},
-    "env": {"-u", "--unset", "-C", "--chdir", "-S", "--split-string"},
+_WRAPPER_OPTS = {
+    "sudo": (frozenset({"-n", "--non-interactive", "-H", "--set-home", "-E", "--preserve-env", "-k",
+                        "--reset-timestamp", "-P", "--preserve-groups"}),
+             frozenset({"-u", "--user", "-g", "--group"})),
+    "doas": (frozenset({"-n"}), frozenset({"-u"})),
+    "env": (frozenset({"-i", "--ignore-environment", "-0", "--null"}), frozenset({"-u", "--unset", "-C", "--chdir"})),
+    "nohup": (frozenset(), frozenset()),
+    "nice": (frozenset(), frozenset({"-n", "--adjustment"})),
+    "ionice": (frozenset({"-t", "--ignore"}), frozenset({"-c", "--class", "-n", "--classdata"})),
+    "stdbuf": (frozenset(), frozenset({"-i", "--input", "-o", "--output", "-e", "--error"})),
+    "command": (frozenset(), frozenset()),
+    "time": (frozenset({"-p", "--portability", "-v", "--verbose", "-q", "--quiet"}), frozenset({"-f", "--format"})),
+    "timeout": (frozenset({"--preserve-status", "--foreground", "-v", "--verbose"}),
+                frozenset({"-s", "--signal", "-k", "--kill-after"})),
+    "setsid": (frozenset({"-w", "--wait", "-f", "--fork"}), frozenset()),
 }
 
 
 def privilege_wrapper_remainder(argv: list) -> str | None:
-    """The command a wrapper runs. None = not a wrapper; "" = no command
-    (an interactive shell — refused)."""
+    """``sudo`` / ``doas`` / ``env VAR=v`` / ``nohup`` / ``timeout 5s`` …: the
+    command the wrapper actually runs. ``None`` when argv is not a wrapper;
+    ``""`` when the wrapper carries no command or an option its table does not list (refuse)."""
     head = argv[0].rsplit("/", 1)[-1] if argv else ""
     if head not in _PRIV_WRAPPERS:
         return None
-    # §17.1173 — `command -v X` / `-V X` ASKS whether X exists; it does not run
-    # it. Unwrapping it to X made `command -v gpg` a refusal the moment the
-    # allowlist landed (gpg is not a reader — but nothing ran it). `which` and
-    # `type` are plain readers already; `command` needs the carve-out because it
-    # is also a genuine wrapper (`command rm -rf /` DOES run rm).
+    # §17.1173 — `command -v X` / `-V X` ASKS whether X exists; it does not run it.
     if head == "command" and any(a in ("-v", "-V") for a in argv[1:]):
         return None
-    flags = _WRAPPER_FLAG_WITH_ARG.get(head, set())
+    flags, valued = _WRAPPER_OPTS[head]
     i = 1
     while i < len(argv):
         a = argv[i]
         if a == "--":
             i += 1
             break
-        if a.startswith("-"):
-            i += 2 if a in flags else 1
+        if a.startswith("-") and len(a) > 1:
+            n, eq, _v = a.partition("=")
+            if n in valued:
+                i += 1 if eq else 2
+                continue
+            if n in flags or (head == "nice" and re.fullmatch(r"-\d+", a)):
+                i += 1
+                continue
+            if a.startswith("--"):
+                return ""
+            step = 1
+            for k, ch in enumerate(a[1:]):            # a short bundle: `-nE`, `-nu root`
+                if "-" + ch in valued:
+                    step = 1 if a[k + 2:] else 2
+                    break
+                if "-" + ch not in flags:
+                    return ""
+            i += step
             continue
-        if head == "env" and "=" in a[1:]:
+        if head == "env" and "=" in a[1:]:           # env NAME=VALUE … cmd
+            if not env_assignment_allowed(a.split("=", 1)[0]):
+                return ""
             i += 1
             continue
         break
     if head == "timeout" and i < len(argv):
-        i += 1
+        i += 1                                       # the DURATION, not the command
     return _requote(argv[i:])
 
 
+# §17.2315 — ssh's own options, by allow-list. `-o ProxyCommand=…`, `-o LocalCommand=… -o PermitLocalCommand=yes`,
+# `-o KnownHostsCommand=…`, `-F cfg` (a config can carry all of those) run a LOCAL command through the shell; the old
+# loop skipped every option without reading its value and judged only the remote command. OpenSSH also keeps parsing
+# options AFTER the host (`ssh host -o ProxyCommand=x uptime`), so they are read until the remote command starts.
+_SSH_FLAGS = frozenset("46qTnxCtv")
+_SSH_VALUE_FLAGS = frozenset("pliJo")
+#: `-o Key=value` keys a read may set (lower-case); a value pinned here must match exactly. A known-hosts file other
+#: than /dev/null is a file ssh WRITES (`-o UserKnownHostsFile=/etc/passwd -o StrictHostKeyChecking=no`).
+_SSH_OPTIONS = {"connecttimeout": None, "batchmode": None, "stricthostkeychecking": None,
+                "userknownhostsfile": "/dev/null", "loglevel": None, "port": None, "user": None,
+                "serveraliveinterval": None, "serveralivecountmax": None, "connectionattempts": None,
+                "identitiesonly": None, "passwordauthentication": None, "addressfamily": None, "checkhostip": None}
+_SSH_JUMP_RE = re.compile(r"^[A-Za-z0-9_.@:\[\]-]+(?:,[A-Za-z0-9_.@:\[\]-]+)*$")
+
+
+def _ssh_option_ok(text_value: str) -> bool:
+    k, sep, v = text_value.partition("=")
+    if not sep:
+        k, _s, v = text_value.strip().partition(" ")      # `-o 'Key value'`
+    want = _SSH_OPTIONS.get(k.strip().lower(), "")
+    return want is None or (bool(want) and v.strip() == want)
+
+
 def ssh_remote_read_only(argv: list, judge) -> tuple[bool, str]:
-    """``ssh [opts] [user@]host <remote command>``: the remote command must pass
-    the same gate; no remote command (an interactive login) is refused."""
-    i = 1
-    while i < len(argv) and argv[i].startswith("-"):
-        i += 2 if argv[i] in _SSH_FLAGS_WITH_ARG else 1
-    if i >= len(argv):
+    """``ssh [opts] [user@]host [opts] <remote command>``: every option on the allow-list, the remote command
+    through the same gate; no remote command (an interactive login) is refused."""
+    i, host = 1, None
+    while i < len(argv):
+        a = argv[i]
+        if a == "--":
+            i += 1
+            if host is None and i < len(argv):
+                host = argv[i]
+                i += 1
+            break
+        if a.startswith("-") and len(a) > 1:
+            for k, ch in enumerate(a[1:]):
+                if ch in _SSH_VALUE_FLAGS:
+                    v = a[k + 2:]
+                    if not v:
+                        i += 1
+                        if i >= len(argv):
+                            return False, f"ssh -{ch} without a value"
+                        v = argv[i]
+                    if ch == "o" and not _ssh_option_ok(v):
+                        return False, f"ssh option {v.split('=', 1)[0].split(' ', 1)[0]!r} is not allowed on a read"
+                    if ch == "J" and not _SSH_JUMP_RE.match(v):
+                        return False, "ssh -J takes hosts only"
+                    break
+                if ch not in _SSH_FLAGS:
+                    return False, f"ssh -{ch} is not allowed on a read"
+            i += 1
+            continue
+        if host is None:
+            host = a
+            i += 1
+            continue
+        break
+    if host is None:
         return False, "ssh without a host"
     # NOT _requote: ssh JOINS its remaining arguments into one command line and
     # hands that to the remote shell, so a plain join is what actually runs.
-    # (`pct exec` / the wrappers exec an argv instead — those keep _requote.)
-    remote = " ".join(argv[i + 1:]).strip()
+    remote = " ".join(argv[i:]).strip()
     if not remote:
         return False, "interactive ssh"
     res = judge(remote)
     ok = res[0] if isinstance(res, tuple) else bool(res)
     return (True, "") if ok else (False, "ssh remote command writes")
+# ── end shared read judge ──
 
 
 def mask_quoted(cmd: str) -> str:
@@ -1191,6 +1465,13 @@ def read_only(cmd: str, _depth: int = 0) -> tuple[bool, str]:
             argv = shlex.split(segment.strip())
         except ValueError:
             return False, "unparsable"
+        # §17.2318 — `NAME=value cmd` / a bare `NAME=value`: only locale/terminal names (env_assignment_allowed)
+        bare = all(re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", a) for a in argv)
+        while argv and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", argv[0]):
+            name = argv[0].split("=", 1)[0]
+            if not env_assignment_allowed(name, prefix=not bare):
+                return False, f"environment assignment {name}"
+            argv = argv[1:]
         if not argv:
             continue
         head = argv[0].rsplit("/", 1)[-1]
