@@ -185,9 +185,9 @@ def test_runner_supervised_tool_refuses_before_it_runs():
     src = inspect.getsource(_runner().build_server)
     body = src[src.index("async def run_supervised"):]
     order = [body.index(k) for k in ("if not writes", "catastrophic(command)", "write_allowed(command, writes)",
-                                     "verify_approval(command, approval", "create_subprocess_shell")]
+                                     "verify_approval(command, approval", "run_capped(run_cmd")]
     assert order == sorted(order)
-    assert 'log.warning("SUPERVISED id=%s RUN' in body and "[exit {proc.returncode}]" in body
+    assert 'log.warning("SUPERVISED id=%s RUN' in body and "[exit {rc}]" in body
 
 
 def test_the_route_is_the_approval_and_refuses_without_a_channel():

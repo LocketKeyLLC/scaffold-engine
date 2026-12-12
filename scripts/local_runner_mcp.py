@@ -65,6 +65,7 @@ import os
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -1918,6 +1919,18 @@ def secret_refs(command: str) -> list[str]:
     return out
 
 
+#: §17.2319 — the environment a probe or block runs with. The child used to inherit the whole service environment —
+#: SCAFFOLD_RUNNER_TOKEN (the approval key's root) included — so `printenv` through the READ channel handed it out.
+_CHILD_ENV_KEEP = ("PATH", "LANG", "LC_ALL", "TZ", "HOME", "TERM")
+
+
+def child_env() -> dict:
+    env = {k: os.environ[k] for k in _CHILD_ENV_KEEP if os.environ.get(k)}
+    env.setdefault("PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
+    env.setdefault("LANG", "C.UTF-8")
+    return env
+
+
 def redact(text_out: str, secrets: dict) -> str:
     """Replace every known secret VALUE with ``***``.
 
@@ -1930,6 +1943,84 @@ def redact(text_out: str, secrets: dict) -> str:
     for value in sorted((v for v in secrets.values() if v), key=len, reverse=True):
         text_out = text_out.replace(value, "***")
     return text_out
+
+
+# §17.2323 — how a probe or a block runs. `proc.communicate()` buffered a probe's WHOLE output before the 20 000-char
+# slice (`cat /dev/zero` for 20 s: gigabytes on the hypervisor), the child inherited the server's stdin (in --stdio
+# mode a `cat` ate the MCP stream), and a timeout killed only /bin/sh — `sleep 377 | cat` left `sleep` running, and a
+# root child of `sudo -n` survives a SIGKILL to sudo. Now: stdin is /dev/null, the child leads its own process group,
+# output is read incrementally up to a cap, and a timeout or the cap ends the GROUP (TERM, which sudo relays, then
+# KILL). Timeouts are clamped: the caller no longer chooses an unbounded one.
+OUTPUT_CAP_BYTES = 1 << 20
+TEXT_CAP_CHARS = 20000
+READ_TIMEOUT_MAX_S = 120
+SUPERVISED_TIMEOUT_MAX_S = 1800
+
+
+def clamp_timeout(value, ceiling: int) -> int:
+    try:
+        return max(1, min(int(value), ceiling))
+    except (TypeError, ValueError):
+        return ceiling
+
+
+async def _end_group(proc) -> None:
+    for sig, grace in ((signal.SIGTERM, 2.0), (signal.SIGKILL, 5.0)):
+        try:
+            os.killpg(proc.pid, sig)
+        except (ProcessLookupError, PermissionError):
+            pass
+        try:
+            await asyncio.wait_for(proc.wait(), timeout=grace)
+            return
+        except asyncio.TimeoutError:
+            continue
+
+
+async def run_capped(command: str, *, timeout_s: int, env: dict | None = None, feed: bytes | None = None,
+                     cap: int = OUTPUT_CAP_BYTES) -> tuple[int | None, bytes, bool, bool]:
+    """``(returncode, output, truncated, timed_out)`` for ``command`` run by /bin/sh in its own session."""
+    proc = await asyncio.create_subprocess_shell(
+        command, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT, env=env,
+        stdin=asyncio.subprocess.PIPE if feed is not None else asyncio.subprocess.DEVNULL, start_new_session=True)
+    if feed is not None and proc.stdin is not None:
+        try:
+            proc.stdin.write(feed)
+            await proc.stdin.drain()
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        proc.stdin.close()
+    buf = bytearray()
+    truncated = False
+
+    async def pump() -> None:
+        nonlocal truncated
+        assert proc.stdout is not None
+        while True:
+            chunk = await proc.stdout.read(65536)
+            if not chunk:
+                return
+            room = cap - len(buf)
+            if len(chunk) >= room:
+                buf.extend(chunk[:room])
+                truncated = True
+                return
+            buf.extend(chunk)
+
+    timed_out = False
+    try:
+        await asyncio.wait_for(pump(), timeout=timeout_s)
+    except asyncio.TimeoutError:
+        timed_out = True
+    if timed_out or truncated:
+        await _end_group(proc)
+    else:
+        try:
+            await asyncio.wait_for(proc.wait(), timeout=timeout_s)
+        except asyncio.TimeoutError:
+            timed_out = True
+            await _end_group(proc)
+    return proc.returncode, bytes(buf), truncated, timed_out
 
 
 def build_server(token: str | None, sudo_allow: list[str] | None = None,
@@ -1949,6 +2040,8 @@ def build_server(token: str | None, sudo_allow: list[str] | None = None,
     if ANY in writes and write_sudo and ANY not in allow:
         allow.append(ANY)
     store = dict(secrets or {})          # §17.1191 — values live here and nowhere else
+    # §17.2319 — output is redacted of the runner's OWN token too; no read may hand it out
+    secret_values = {**store, **({"__runner_token__": token} if token else {})}
     # §17.1271 — where a written file may land. Defaults to /tmp so a step's
     # scratch script works out of the box; nothing outside is writable unless
     # the operator says so, and the write channel being on does not imply it.
@@ -1962,19 +2055,18 @@ def build_server(token: str | None, sudo_allow: list[str] | None = None,
         if not ok:
             log.warning("REFUSED (%s): %s", why, command)
             return f"(refused by the local runner: {why})"
+        timeout_s = clamp_timeout(timeout_s, READ_TIMEOUT_MAX_S)      # §17.2323
         command, note = apply_sudo_policy(command, allow)
         log.info("RUN: %s", command)
-        proc = await asyncio.create_subprocess_shell(command, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
-        try:
-            out, _ = await asyncio.wait_for(proc.communicate(), timeout=timeout_s)
-        except asyncio.TimeoutError:
-            proc.kill()
+        rc, out, truncated, timed_out = await run_capped(command, timeout_s=timeout_s, env=child_env())
+        if timed_out:
             return f"(timed out after {timeout_s}s)"
         # §17.1191 — a READ-ONLY command can still print a secret (a `grep` over
         # a config file, a tool that echoes its connection string). Redact what
         # this runner knows before the text leaves the machine.
-        text = redact(out.decode("utf-8", errors="replace")[:20000], store)
-        return note + _privilege_note(text, proc.returncode) + text
+        text = redact(out.decode("utf-8", errors="replace")[:TEXT_CAP_CHARS], secret_values)
+        cut = f"\n(output cut at {len(out)} bytes)" if truncated else ""
+        return note + _privilege_note(text, rc) + text + cut
 
     @mcp.tool(description="§17.1185 — what this runner may WRITE: the operator's --write-allow prefixes "
                           "(empty = the supervised channel is off) and whether they run as root. "
@@ -2049,6 +2141,7 @@ def build_server(token: str | None, sudo_allow: list[str] | None = None,
                           f"(helper v{HELPER_VERSION})")
     async def run_supervised(command: str, approval: dict, timeout_s: int = 180,
                              env: dict | None = None) -> str:
+        timeout_s = clamp_timeout(timeout_s, SUPERVISED_TIMEOUT_MAX_S)   # §17.2323
         if not writes:
             return "(refused by the local runner: no --write-allow list — the supervised channel is off here)"
         why = catastrophic(command)
@@ -2092,7 +2185,7 @@ def build_server(token: str | None, sudo_allow: list[str] | None = None,
                 return ("(refused by the local runner: this command needs "
                         + ", ".join(f"${n}" for n in unknown)
                         + ", which neither the engine sent nor this runner's secrets file holds)")
-            run_env = {**os.environ, **resolved}
+            run_env = {**child_env(), **resolved}
         run_cmd, feed = command, None
         # §17.1199 — with ANY, a READ in the block gets the grant too. That
         # split is what made `qm start 106` succeed as root and `qm agent 106
@@ -2104,23 +2197,19 @@ def build_server(token: str | None, sudo_allow: list[str] | None = None,
             feed = stdin_for(refs, resolved) if refs else None
         aid = str(approval.get("id", "?"))
         log.warning("SUPERVISED id=%s RUN: %s", aid, run_cmd)   # `$NAME`, never its value
-        proc = await asyncio.create_subprocess_shell(
-            run_cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT, env=run_env,
-            stdin=asyncio.subprocess.PIPE if feed is not None else None)
-        try:
-            out, _ = await asyncio.wait_for(proc.communicate(feed), timeout=timeout_s)
-        except asyncio.TimeoutError:
-            proc.kill()
+        rc, out, truncated, timed_out = await run_capped(run_cmd, timeout_s=timeout_s,
+                                                         env=run_env or child_env(), feed=feed)
+        if timed_out:
             return f"[exit timeout] (timed out after {timeout_s}s)"
-        text = redact(out.decode("utf-8", errors="replace")[:20000], {**store, **sent})
-        log.warning("SUPERVISED id=%s exit=%s chars=%d secrets=%d", aid, proc.returncode, len(text), len(refs))
+        text = redact(out.decode("utf-8", errors="replace")[:TEXT_CAP_CHARS], {**secret_values, **sent})
+        log.warning("SUPERVISED id=%s exit=%s chars=%d secrets=%d", aid, rc, len(text), len(refs))
         # §17.1198 — the privilege note belonged on THIS path too. A block is a
         # mix: its writes get the root grant, its read-only checks deliberately
         # do not — and on a Proxmox host a read needs root just as much. Live,
         # `qm start 106` ran as root and succeeded, then `qm agent 106 ping`
         # ran unprivileged, failed, and the step was marked failed as though
         # the machine were broken.
-        return f"[exit {proc.returncode}]\n" + _privilege_note(text, proc.returncode) + text
+        return f"[exit {rc}]\n" + _privilege_note(text, rc) + text
 
     return mcp
 
@@ -2239,6 +2328,9 @@ def unit_text(*, python: str, script: str, host: str, port: int, token: str | No
         f"Group={user}\n"
         f"{hardening}"
         f"ExecStart={exec_start}\n"
+        # §17.2323 — the cgroup bounds every child, a root one under sudo included
+        "MemoryMax=1G\n"
+        "TasksMax=512\n"
         "Restart=on-failure\n"
         "RestartSec=3\n\n"
         "[Install]\n"
