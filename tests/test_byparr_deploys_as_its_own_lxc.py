@@ -27,7 +27,7 @@ def test_the_step_fires_and_emits_create_start_waits_last():
 
 def test_the_create_is_host_side_2gb_idempotent_and_nests_no_guest_exec():
     create = rewrite_deploy_byparr(NODE, ["x"], ["y"])[0][0]
-    assert create.startswith("sh -c 'if pct status %s" % _BYPARR_VMID)
+    assert create.startswith("sh -c 'gw=") and "; if pct status %s " % _BYPARR_VMID in create   # §17.2366
     assert f"pct create {_BYPARR_VMID} " in create and "--hostname byparr" in create
     assert "--memory 2048" in create and f"ip={_BYPARR_IP}/24" in create and "nesting=1,keyctl=1" in create
     assert f"pct set {_BYPARR_VMID} --memory 2048" in create, "recover/right-size an existing one"

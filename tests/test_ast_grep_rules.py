@@ -51,6 +51,7 @@ EXPECTED_HITS = {
     "local-storage-read-needs-try": 1,
     "probe-log-names-the-error": 2,  # §17.2084
     "outbound-fetch-through-safe-fetch": 3,  # §17.2152
+    "no-splice-into-sh-c": 4,  # §17.2354
     "ingest-api-base-is-https": 2,  # §17.2650
 }
 

@@ -51,13 +51,30 @@ _NON_ANSWER_RE = re.compile(
     r"i\s*(?:'m|am|m)?\s*(?:really\s+|quite\s+|honestly\s+)?"
     r"(?:un\s?sure|not\s+sure|don'?t\s+know|do\s+not\s+know|have\s+no\s+idea|no\s+idea)"
     r"|un\s?sure|not\s+sure|no\s+idea(?:\s+yet)?|dunno|idk|don'?t\s+know|do\s+not\s+know"
-    r"|n/?a|none|nothing|no\s+preference|tbd|to\s+be\s+decided"
-    r"|whatever|anything|up\s+to\s+you|you\s+(?:pick|choose|decide)"
+    # §17.2371 — "none", "nothing", "n/a" are ANSWERS ("which VPN?" -- "none") and are no longer listed; a
+    # delegation ("up to you") is not "I don't know" either: see _DELEGATED_RE.
+    r"|tbd|to\s+be\s+decided"
     r"|\?+"
     r")"
     r"[\s.!,]*$",
     re.I,
 )
+
+#: §17.2371 — the operator handing the choice to the engine. Settled, not open: never re-asked as a decision step;
+#: the engine picks, and says what it picked (`Assumed: … (you left this to the engine)`) where it can be overruled.
+_DELEGATED_RE = re.compile(
+    r"^(?:(?:it'?s\s+)?up\s+to\s+you|you\s+(?:pick|choose|decide)|your\s+call|whatever(?:\s+you\s+think)?"
+    r"|anything|any(?:\s+is\s+fine)?|no\s+preference|don'?t\s+care|dealer'?s\s+choice|surprise\s+me)"
+    r"[\s.!,]*$",
+    re.I,
+)
+DELEGATED_NOTE = ("(left to the engine: take the most conservative option and state it as "
+                  "`Assumed: <choice> (you left this to the engine)` so the operator can overrule it)")
+
+
+def is_delegated(answer: str) -> bool:
+    """§17.2371 — did the operator hand this choice to the engine ("up to you", "you decide", "no preference")?"""
+    return bool(_DELEGATED_RE.match((answer or "").strip()))
 
 
 def is_non_answer(answer: str) -> bool:
@@ -141,7 +158,15 @@ def answers(brief: dict) -> list[dict]:
     """§17.1605 — every answer the operator gave to the brief: `Q:`/`A:` pairs, else numbered, else (§17.1984) restated."""
     blob = str((brief or {}).get("user_feedback") or "")
     amb = (brief or {}).get("ambiguities") or []
-    return parse_feedback(blob) or parse_numbered(blob, amb) or parse_restated(blob, amb)
+    pairs = parse_feedback(blob) or parse_numbered(blob, amb) or parse_restated(blob, amb)
+    # §17.2371 — a delegated answer is settled (never re-asked) and carries the instruction to state the choice, so
+    # every reader of the answers (the planner's brief, each step's prompt) shows it as the engine's to make
+    for p in pairs:
+        if is_delegated(p.get("answer", "")):
+            p["delegated"] = True
+            p["answered"] = True
+            p["answer"] = f"{p['answer']} {DELEGATED_NOTE}"
+    return pairs
 
 
 #: §17.1984 — words that say nothing about WHICH question a sentence answers

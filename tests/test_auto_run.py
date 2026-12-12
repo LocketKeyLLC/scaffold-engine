@@ -19,7 +19,7 @@ pytestmark = pytest.mark.smoke
 def _frame(**kw):
     f = {"kind": "run", "suggested": "run", "commands": ["pct status 111"], "verify": ["pct status 111"],
          "refused": [], "engine_fixed": [], "inputs": [], "secrets_missing": [], "not_measured": [],
-         "files": [], "runner": "pve-runner"}
+         "files": [], "runner": "pve-runner", "allow": ["pct start", "mkdir -p"]}
     f.update(kw)
     return f
 
@@ -107,14 +107,14 @@ def test_after_park_ignores_a_question_frame():
 
 
 def test_approve_resolves_the_parked_frame_by_policy_and_restarts():
-    cm = MagicMock(); cm.__aenter__ = AsyncMock(return_value=MagicMock()); cm.__aexit__ = AsyncMock(return_value=False)
+    cm = _db_ctx({"auto_run": "reads"})
     with patch("app.database.async_session", return_value=cm), \
          patch("app.modules.run_broker.is_running", return_value=False), \
          patch("app.modules.run_broker.start_job") as start, \
          patch("app.modules.decision_pause.parked_frame_id", new=AsyncMock(return_value="f1")), \
          patch("app.modules.decision_pause.resolve_decision", new=AsyncMock(return_value={"outcome": "ran"})) as rd, \
          patch("app.modules.profiles.resolve_job_overrides", new=AsyncMock(return_value=None)):
-        asyncio.run(auto_run._approve("job-1", "T4", "f1", "all 1 command(s) only read"))
+        asyncio.run(auto_run._approve("job-1", "T4", "f1", "all 1 command(s) only read", _frame()))
     kw = rd.await_args.kwargs
     assert kw["choice"] == "run" and kw["by"] == auto_run.POLICY and "only read" in kw["note"]
     start.assert_called_once()
@@ -224,3 +224,48 @@ def test_the_host_inventory_gap_matters_only_to_a_command_that_addresses_a_guest
     ok, why = auto_run.qualifies(_frame(commands=["pct exec 111 -- systemctl restart caddy"], not_measured=gap),
                                  "allowlisted")
     assert not ok and "inventory" in why
+
+
+# ── §17.2327–2329 (review 2026-12-12: runs-2, runs-9, runs-10) ──────────────────────────────────────────────
+
+def test_allowlisted_on_an_any_runner_runs_only_reads():
+    """ANY's whole safety premise is the per-block human approval; `allowlisted` would remove it for every
+    non-catastrophic write (`rm -rf /opt/x`, `pct destroy`)."""
+    for allow in (["ANY"], [], None):
+        ok, why = auto_run.qualifies(_frame(commands=["rm -rf /opt/x"], allow=allow), "allowlisted")
+        assert not ok and "ANY" in why, allow
+        ok, _ = auto_run.qualifies(_frame(commands=["pct status 111", "cat /etc/hosts"], allow=allow), "allowlisted")
+        assert ok, allow
+    # an explicit allow-list still clears its writes (the gate already matched them; no refusal on the frame)
+    assert auto_run.qualifies(_frame(commands=["pct start 111"]), "allowlisted")[0]
+
+
+def test_approve_rereads_the_level_and_stops_when_the_job_was_switched_off():
+    cm = _db_ctx({"auto_run": "off"})
+    with patch("app.database.async_session", return_value=cm), \
+         patch("app.modules.run_broker.is_running", return_value=False), \
+         patch("app.modules.run_broker.start_job") as start, \
+         patch("app.modules.decision_pause.parked_frame_id", new=AsyncMock(return_value="f1")), \
+         patch("app.modules.decision_pause.resolve_decision", new=AsyncMock()) as rd:
+        asyncio.run(auto_run._approve("job-1", "T4", "f1", "why", _frame()))
+    rd.assert_not_awaited()
+    start.assert_not_called()
+
+
+def test_a_scheduled_approval_is_held_until_it_finishes():
+    payload = {**_frame(), "node_key": "T4", "frame_id": "f1"}
+
+    async def go():
+        gate = asyncio.Event()
+
+        async def slow(*a, **k):
+            await gate.wait()
+        with patch("app.database.async_session", return_value=_db_ctx({"auto_run": "reads"})), \
+             patch.object(auto_run, "_approve", new=slow):
+            assert await auto_run.after_park("job-1", payload)
+            held = len(auto_run._TASKS)
+            gate.set()
+            await asyncio.sleep(0.01)
+            return held, len(auto_run._TASKS)
+    held, after = asyncio.run(go())
+    assert held == 1 and after == 0

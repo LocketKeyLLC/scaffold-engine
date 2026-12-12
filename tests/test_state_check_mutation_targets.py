@@ -123,17 +123,22 @@ async def test_plan_probes_model_call_arguments_are_exact(model):
     assert kw["tool_choice"] == "auto" and kw["max_tokens"] == 2500
 
 
-async def test_plan_probes_truncates_command_300_expect_200_refused_120(model):
+async def test_plan_probes_refuses_a_command_over_300_clips_expect_200_refused_120(model):
     long_ro = "echo " + "a" * 320
     long_mut = "rm -rf /" + "b" * 130
     model["queue"].append(_tool_resp("plan_state_probes", {"probes": [
         {"id": "F:1", "command": long_ro, "expect": "e" * 210},
         {"id": "F:2", "command": long_mut}]}))
     probes, refused = await sc.plan_probes(_claims(2), None)
-    assert len(probes[0]["command"]) == 300 and probes[0]["command"] == long_ro[:300]
-    assert len(probes[0]["expect"]) == 200
+    # §17.2332 — a probe over the cap is refused, never cut (the stored probe is the judged one)
+    assert probes == []
+    assert refused == [{"id": "F:1", "command": long_ro[:120]}, {"id": "F:2", "command": long_mut[:120]}]
+    assert len(refused[1]["command"]) == 120
+    model["queue"].append(_tool_resp("plan_state_probes", {"probes": [{"id": "F:1", "command": "echo ok",
+                                                                         "expect": "e" * 210}]}))
+    probes, _ = await sc.plan_probes(_claims(1), None)
+    assert probes[0]["command"] == "echo ok" and len(probes[0]["expect"]) == 200
     assert probes[0]["claim"] == "claim 1" and probes[0]["kind"] == "fact" and probes[0]["node_key"] is None
-    assert refused == [{"id": "F:2", "command": long_mut[:120]}] and len(refused[0]["command"]) == 120
 
 
 async def test_plan_probes_stops_exactly_at_the_cap_without_another_batch(model):
@@ -188,7 +193,7 @@ def _probe(cid, claim="c", command="uptime", expect="", kind="fact", node_key=No
 async def test_judge_defaults_when_no_marker_at_all(model):
     v = await sc.judge_outputs([_probe("F:1", node_key="T2")], "nothing pasted")
     assert v == [{"id": "F:1", "verdict": "unknown", "reason": "no output pasted for this check",
-                  "repair": "", "kind": "fact", "node_key": "T2", "claim": "c", "title": ""}]
+                  "repair": "", "kind": "fact", "node_key": "T2", "claim": "c", "claim_full": "c", "title": ""}]
     assert model["calls"] == []
 
 
@@ -369,7 +374,8 @@ async def test_build_claims_queries_by_sid_reads_metadata_and_raises_on_missing_
         _res_first({"job_id": "j1", "metadata": '{"environment": {"facts": ["nginx listens on 8080"]}}', "current_node_key": "T2"}),
         _res_all([])])
     out = await sc.build_claims(db=db, session_id="sid-1")
-    assert out["claims"] == [{"id": "F:1", "kind": "fact", "text": "nginx listens on 8080"}]
+    assert out["claims"] == [{"id": "F:1", "kind": "fact", "text": "nginx listens on 8080",
+                              "full": "nginx listens on 8080"}]
     assert out["job_id"] == "j1" and out["current_node_key"] == "T2"
     assert db.execute.await_args_list[1].args[1] == {"sid": "sid-1"}
     assert "s.status = 'committed'" in str(db.execute.await_args_list[1].args[0])

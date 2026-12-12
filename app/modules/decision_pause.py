@@ -25,6 +25,7 @@ engine's to make.
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
@@ -557,6 +558,14 @@ async def resolve_decision(
             # §17.1496 — the run claimed the node and then died (runner error, the client
             # dropping this request, a restart): record it on the node before the error
             # goes up, so nothing is left at `running` under a job still waiting.
+            # §17.2374 — release THIS session's row lock first: resolve_run's uncommitted `status='done'` UPDATE
+            # holds the node's row while it awaits the after-run probes, and settle_interrupted's own-session UPDATE
+            # of the same row would wait on it forever (no lock_timeout anywhere). Shielded: a cancelled request
+            # still rolls back.
+            try:
+                await asyncio.shield(db.rollback())
+            except BaseException as rb_exc:          # noqa: BLE001 — the original error is what goes up
+                logger.warning("resolve_run_rollback_failed job=%s node=%s err=%r", job_id, node_key, rb_exc)
             await supervised_runs.settle_interrupted(job_id, node_key, exc)
             raise
         if res["outcome"] in ("bad_choice", "not_runnable", "no_channel", "node_gone", "inputs_missing"):

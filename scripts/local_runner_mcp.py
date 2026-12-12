@@ -65,6 +65,7 @@ import os
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -76,7 +77,7 @@ log = logging.getLogger("local-runner")
 # with the copy it ships (the tool description carries it) and, when the
 # helper on the target is older, walks the operator through a one-paste
 # refresh instead of feeding itself refusals it cannot act on.
-HELPER_VERSION = "26"
+HELPER_VERSION = "27"
 
 # The same verb table as the engine's assist_state_check._MUTATION_RE, applied
 # to the head of every simple command.
@@ -127,7 +128,13 @@ _READ_FORMS: dict = {
     "ufw": {"subs": {"status", "version", "show"}},
     "firewall-cmd": {"flag_prefix": ("--list-", "--get-", "--state", "--query-", "--info-", "--version")},
     "update-alternatives": {"flags": {"--display", "--list", "--query", "--get-selections"}},
-    "make": {"flags": {"-n", "--dry-run", "-q", "--question", "-p", "--print-data-base", "--version"}},
+    # §17.2321 — `make -n` is not read-only (`$(shell …)` runs while parsing, `+` lines run): removed. rpm and
+    # ldconfig read ONLY in these forms (`rpm -e`, `rpm --eval '%(cmd)'`, a bare `ldconfig` rewrites the cache).
+    "rpm": {"flags": {"-q", "--query"},
+            "only": {"-q", "--query", "-a", "--all", "-i", "--info", "-l", "--list", "-f", "--file", "-c",
+                     "--configfiles", "-d", "--docfiles", "-R", "--requires", "--provides", "--whatprovides",
+                     "--whatrequires", "--changelog", "--last", "-s", "--state", "--scripts", "--dump"}},
+    "ldconfig": {"flags": {"-p", "--print-cache"}, "only": {"-p", "--print-cache"}},
     "nginx": {"flags": {"-t", "-T", "-v", "-V"}, "deny": {"-s", "-g"}},
     "apache2ctl": {"flags": {"-t", "-S", "-v", "-V", "-M", "configtest"}},
     "httpd": {"flags": {"-t", "-S", "-v", "-V", "-M"}},
@@ -156,6 +163,9 @@ def read_form(argv) -> bool:
     args = list(argv[1:])
     if any(a in rule.get("deny", ()) for a in args):
         return False
+    if "only" in rule:          # §17.2321 — every option (getopt-style, bundles split) a read option
+        opts = [o for o, _v in _options(argv[0].rsplit("/", 1)[-1], args)[0]]
+        return any(o in rule["flags"] for o in opts) and all(o in rule["only"] for o in opts)
     if "flags" in rule:
         return any(a in rule["flags"] for a in args)
     if "subs" in rule:
@@ -176,7 +186,11 @@ def read_form(argv) -> bool:
 def split_segments(cmd: str) -> list[str]:
     """§17.1151 — split on `||`, `&&`, `;`, `|` OUTSIDE quotes. The naive split
     broke `grep -E 'net0|hostpci'` into an unbalanced quote → "unparsable"
-    (live, three refusals in a row on the operator's step)."""
+    (live, three refusals in a row on the operator's step).
+
+    §17.2314 — and on EVERY other list operator the shell honours: a lone `&` (background, then the next command)
+    and an unquoted newline. `cat /etc/hosts & rm -rf /x` and `cat x<LF>touch y` were judged as ONE `cat` here and
+    then run by /bin/sh as two commands. `>&2`, `2>&1`, `&>/dev/null` and `|&` are redirections, not operators."""
     out: list[str] = []
     buf: list[str] = []
     q: str | None = None
@@ -195,7 +209,7 @@ def split_segments(cmd: str) -> list[str]:
             buf.append(ch); buf.append(cmd[i + 1]); i += 2; continue
         elif cmd.startswith(("||", "&&"), i):
             out.append("".join(buf)); buf = []; i += 2; continue
-        elif ch in (";", "|"):
+        elif ch in (";", "|", "\n") or (ch == "&" and cmd[i - 1:i] not in (">", "<") and cmd[i + 1:i + 2] != ">"):
             out.append("".join(buf)); buf = []
         else:
             buf.append(ch)
@@ -314,9 +328,9 @@ _READ_ONLY_HEADS = frozenset({
     # §17.1290d — a packet CAPTURE is a read: the engine could not see why a guest it
     # had just installed got no DHCP lease. Writing a capture file (-w/-C/-G/-z) is denied below.
     "tcpdump",
-    "dig", "nslookup", "host", "whois", "getconf", "ethtool", "iw", "iwconfig",
+    "dig", "nslookup", "host", "whois", "getconf", "ethtool", "iwconfig",
     # package and module queries (binaries that cannot install)
-    "dpkg-query", "apt-cache", "rpm", "modinfo", "ldconfig", "ldd",
+    "dpkg-query", "modinfo", "ldd",
     # LVM / storage display
     "lvs", "vgs", "pvs", "lvdisplay", "vgdisplay", "pvdisplay", "blkid",
     # nc/ncat SCAN (`nc -z host port`) is a read — the engine's own
@@ -351,9 +365,9 @@ _READ_SUBCOMMANDS = {
     "journalctl": set(),        # flag-only: no subcommand vocabulary; its write flags are denied below
     "firewall-cmd": set(),      # flag-only: its options must be read options (_READ_HEAD_FLAG_ALLOW)
     "pct":   {"config", "status", "list", "df", "listsnapshot", "pending",
-              "cpusets", "exec", "enter"},
+              "cpusets", "exec"},
     "qm":    {"config", "status", "list", "listsnapshot", "pending", "showcmd",
-              "cloudinit", "agent", "guest", "monitor", "terminal"},
+              "cloudinit", "agent", "guest"},
     "pvesh": {"get", "ls", "usage"},
     "pvesm": {"status", "list", "path", "scan", "apiinfo"},
     "pveum": {"user", "group", "role", "acl", "pool", "realm"},
@@ -396,6 +410,10 @@ _READ_SUBCOMMANDS = {
     "networkctl": {"status", "list", "lldp"},
     "pm2": {"list", "ls", "status", "show", "describe", "logs", "info", "jlist",
             "prettylist", "env", "report"},
+    # §17.2321 — `iw dev wlan0 del`, `iw reg set US` and `apt-cache gencaches` were reads; now by grammar
+    "iw": {"dev", "phy", "list", "reg"},
+    "apt-cache": {"show", "showpkg", "showsrc", "policy", "depends", "rdepends", "search", "pkgnames", "madison",
+                  "stats", "unmet"},
 }
 
 # §17.2110 — what may follow a read subcommand. A spec is one of: None — anything (the words are operands);
@@ -431,6 +449,9 @@ _READ_VERBS = {
     "pvenode": {"cert": frozenset({"info"}), "config": frozenset({"get"}), "task": frozenset({"list", "log", "status"})},
     "tailscale": {"dns": frozenset({"status", "query"})},
     "ufw": {"app": frozenset({"list", "info"})},
+    "iw": {"dev": ("*", {"info": 0, "link": 0, "get": None, "station": frozenset({"dump"}),
+                         "scan": frozenset({"dump"}), "survey": frozenset({"dump"})}),
+           "phy": ("*", {"info": 0, "channels": 0, "get": None}), "list": 0, "reg": frozenset({"get"})},
 }
 
 # §17.2110 — git's listers create what they are given a name for (`git branch evil`, `git tag v9`).
@@ -469,26 +490,21 @@ _READ_HEAD_DENY_FLAGS = {
     "dmesg": {"-C", "--clear", "-c", "--read-clear", "-D", "--console-off", "-E", "--console-on", "-n",
               "--console-level"},                       # clears the ring buffer / sets the console
     "ss":    {"-K", "--kill"},                          # kills sockets
-    "nc":    {"-l", "-L", "-k", "-e", "-c", "--exec", "--sh-exec", "--lua-exec", "--listen"},
-    "ncat":  {"-l", "-L", "-k", "-e", "-c", "--exec", "--sh-exec", "--lua-exec", "--listen"},
-    "netcat": {"-l", "-L", "-k", "-e", "-c", "--exec", "--sh-exec", "--listen"},
     "yq":    {"-i", "--inplace", "--in-place", "-s", "--split-exp"},   # edits in place / writes files
     "jq":    {"-i", "--in-place"},
     # §17.1288l — nmap's ping sweep is a read; a report to disk or an NSE script is not
     "nmap":  {"-o", "--script", "-sC", "-A", "--resume"},
     "tcpdump": {"-w", "-C", "-G", "-z", "-W", "-F", "--write-file"},   # §17.1290d — a capture to disk is not a read
-    "journalctl": {"--vacuum-time", "--vacuum-size", "--vacuum-files", "--rotate", "--flush", "--sync",
-                   "--relinquish-var", "--smart-relinquish-var", "--setup-keys", "--update-catalog"},
     "caddy": {"--overwrite", "-w"},                     # `caddy fmt --overwrite` rewrites the Caddyfile
     "sort":  {"-o", "--output", "--compress-program"},
-    "tree":  {"-o"},
+    "tree":  {"-o", "-R"},                              # §17.2321 — -R with -H writes 00Tree.html per dir
+    "file":  {"-C", "--compile"},                       # §17.2321 — compiles a magic file to disk
+    "apt-cache": {"-o", "--option", "-c", "--config-file", "-p", "--pkg-cache", "-s", "--src-cache"},
     "date":  {"-s", "--set"},
     "hostname": {"-F", "--file", "-b", "--boot"},
-    "smartctl": {"-s", "--smart", "-o", "--offlineauto", "-S", "--saveauto", "-t", "--test", "-X", "--abort",
-                 "--set"},
 }
 # tools whose single-dash words are NOT getopt bundles (`nmap -sn` is not `-s -n`): matched by prefix instead
-_NO_BUNDLE = frozenset({"nmap"})
+_NO_BUNDLE = frozenset({"nmap", "nvidia-smi", "xxd", "ip", "bridge"})
 # getopt value-takers: (short letters whose value is the rest of the word or the next word, long options that take
 # the next word). A letter after a value-taker is its value, not a flag (`tcpdump -iwlan0`, `curl -w '%{…}'`).
 _GETOPT = {
@@ -514,10 +530,27 @@ _GETOPT = {
     "tree": ("LPIHTo", ()),
     "smartctl": ("dTbrnsoStlvFPBgfq", ()),
     "hostname": ("F", ()),
+    # §17.2321 — single-word option tools (_NO_BUNDLE): the second member is every option that takes the next word
+    "nvidia-smi": ("", ("-i", "--id", "-d", "--display", "-l", "--loop", "-lms", "--loop-ms", "-f", "--filename")),
+    "xxd": ("", ("-c", "-cols", "-g", "-groupsize", "-l", "-len", "-n", "-name", "-o", "-s", "-seek", "-R")),
+    "ip": ("", ("-n", "-netns", "-f", "-family", "-rc", "-rcvbuf", "-l", "-loops")),
+    "bridge": ("", ("-n", "-netns", "-f", "-family")),
+    "arp": ("iH", ("--device", "--hw-type")),
+    "blkid": ("cosStLUnuwOH", ("--cache-file", "--output", "--match-tag", "--size", "--match-token", "--label",
+                               "--uuid", "--match-types", "--usages", "--offset", "--hint")),
+    "sensors": ("c", ("--config-file",)),
+    "dmidecode": ("tsdH", ("--type", "--string", "--dev-mem", "--handle", "--from-dump", "--dump-bin",
+                           "--oem-string")),
+    "arp-scan": ("IrtiBbF", ("--interface", "--retry", "--timeout", "--interval", "--bandwidth", "--backoff",
+                             "--format")),
+    "journalctl": ("uSUoptgDcFM", ("--unit", "--user-unit", "--since", "--until", "--output", "--priority",
+                                   "--identifier", "--grep", "--directory", "--file", "--cursor", "--after-cursor",
+                                   "--field", "--machine", "--facility", "--output-fields", "--namespace")),
 }
 # §17.2111 — readers whose OPERANDS can write: `uniq IN OUT` writes OUT, `hostname NAME` sets it, `iwconfig wlan0
 # essid x` sets it, `date MMDDhhmm` sets the clock ("+" — only `+FORMAT` operands).
-_READ_HEAD_OPERANDS = {"uniq": 1, "hostname": 0, "iwconfig": 1, "date": "+"}
+_READ_HEAD_OPERANDS = {"uniq": 1, "hostname": 0, "iwconfig": 1, "date": "+", "xxd": 1, "nvidia-smi": 0,
+                       "nc": 2, "ncat": 2, "netcat": 2}
 # §17.2111 — tools whose every option must be a READ option (a trailing "-" is a prefix): `ethtool -s eth0 speed 10`
 # changes the link and `firewall-cmd --panic-on` drops all traffic; a deny list would miss the next one.
 _READ_HEAD_FLAG_ALLOW = {
@@ -531,7 +564,56 @@ _READ_HEAD_FLAG_ALLOW = {
     "iwconfig": frozenset({"--help", "--version"}),
     "firewall-cmd": frozenset({"--list-", "--get-", "--query-", "--info-", "--state", "--version", "--zone",
                                "--permanent", "--policy", "-h", "--help", "-q", "--quiet"}),
+    # §17.2321 — review 2026-12-12: these heads each had a write/exec option both gates passed (`nvidia-smi -r/-pl/-pm`,
+    # `arp -d/-s`, `xxd -r`, `blkid -c/-g`, `sensors -s`, `dmidecode --dump-bin`, `arp-scan -W`, `smartctl -l
+    # scterc,70,70`, `journalctl --cursor-file`, `ip -batch -`, `nc` sending stdin). Their READ options, listed:
+    "nvidia-smi": frozenset({"-q", "--query", "-L", "--list-gpus", "-B", "--list-excluded-gpus", "-i", "--id", "-d",
+                             "--display", "-x", "--xml-format", "--format", "--query-", "-l", "--loop", "-lms",
+                             "--loop-ms", "-u", "--unit", "-h", "--help", "--version"}),
+    "xxd": frozenset({"-a", "-autoskip", "-b", "-bits", "-c", "-cols", "-C", "-capitalize", "-d", "-e", "-g",
+                      "-groupsize", "-h", "-help", "-i", "-include", "-l", "-len", "-n", "-name", "-o", "-p", "-ps",
+                      "-postscript", "-plain", "-s", "-seek", "-u", "-v", "-version", "-R"}),
+    "arp": frozenset({"-a", "--all", "-n", "--numeric", "-e", "-v", "--verbose", "-i", "--device", "-H",
+                      "--hw-type"}),
+    "blkid": frozenset({"-o", "--output", "-s", "--match-tag", "-t", "--match-token", "-p", "--probe", "-i", "--info",
+                        "-k", "--list-filesystems", "-l", "--list-one", "-L", "--label", "-U", "--uuid", "-d",
+                        "--no-encoding", "-n", "--match-types", "-u", "--usages", "-S", "--size", "-O", "--offset",
+                        "-H", "--hint", "-V", "--version", "-h", "--help"}),
+    "sensors": frozenset({"-u", "-A", "--no-adapter", "-j", "-f", "--fahrenheit", "-c", "--config-file", "-h",
+                          "--help", "-v", "--version"}),
+    "dmidecode": frozenset({"-t", "--type", "-s", "--string", "-q", "--quiet", "-u", "--dump", "-d", "--dev-mem",
+                            "-H", "--handle", "--from-dump", "--oem-string", "--no-sysfs", "--no-quirks", "-V",
+                            "--version", "-h", "--help"}),
+    "arp-scan": frozenset({"-l", "--localnet", "-I", "--interface", "-q", "--quiet", "-x", "--plain", "-g",
+                           "--ignoredups", "-N", "--numeric", "-r", "--retry", "-t", "--timeout", "-i", "--interval",
+                           "-B", "--bandwidth", "-b", "--backoff", "-R", "--random", "-F", "--format", "-V",
+                           "--version", "-h", "--help", "-v", "--verbose"}),
+    "smartctl": frozenset({"-a", "--all", "-x", "--xall", "-i", "--info", "-H", "--health", "-A", "--attributes",
+                           "-c", "--capabilities", "-l", "--log", "-d", "--device", "-j", "--json", "-q",
+                           "--quietmode", "-n", "--nocheck", "-f", "--format", "-T", "--tolerance", "-b", "--badsum",
+                           "-r", "--report", "-g", "--get", "--scan", "--scan-open", "--identify", "-h", "--help",
+                           "-V", "--version"}),
+    "journalctl": frozenset({"-u", "--unit", "--user-unit", "-n", "--lines", "-b", "--boot", "-S", "--since", "-U",
+                             "--until", "--no-pager", "-o", "--output", "--output-fields", "-p", "--priority", "-k",
+                             "--dmesg", "-t", "--identifier", "-g", "--grep", "--case-sensitive", "-r", "--reverse",
+                             "-e", "--pager-end", "-x", "--catalog", "-q", "--quiet", "-a", "--all", "-l", "--full",
+                             "--no-full", "--utc", "--system", "--user", "-f", "--follow", "--no-hostname",
+                             "--no-tail", "--list-boots", "--disk-usage", "-F", "--field", "-N", "--fields",
+                             "--header", "-m", "--merge", "-D", "--directory", "--file", "--facility", "-c",
+                             "--cursor", "--after-cursor", "--show-cursor", "-h", "--help", "--version"}),
+    "nc": frozenset({"-z", "-w", "-v", "-n", "-4", "-6", "-u"}),
+    "ncat": frozenset({"-z", "-w", "--wait", "-v", "--verbose", "-n", "--nodns", "-4", "-6", "-u", "--udp"}),
+    "netcat": frozenset({"-z", "-w", "-v", "-n", "-4", "-6", "-u"}),
+    "ip": frozenset({"-4", "-6", "-0", "-j", "-json", "-p", "-pretty", "-d", "-details", "-s", "-stats",
+                     "-statistics", "-br", "-brief", "-c", "-color", "-o", "-oneline", "-h", "-human",
+                     "-human-readable", "-r", "-resolve", "-a", "-all", "-t", "-timestamp", "-ts", "-tshort", "-iec",
+                     "-N", "-Numeric", "-n", "-netns", "-f", "-family", "-V", "-Version", "-help"}),
+    "bridge": frozenset({"-4", "-6", "-j", "-json", "-p", "-pretty", "-d", "-details", "-s", "-stats",
+                         "-statistics", "-c", "-color", "-o", "-oneline", "-n", "-netns", "-f", "-family", "-t",
+                         "-timestamp", "-compressvlans", "-h", "-help", "-V", "-Version"}),
 }
+#: §17.2321 — an allowed option whose VALUE can still write: `smartctl -l scterc,70,70` SETS the timeout
+_OPT_VALUE_RE = {"smartctl": {"-l": r"[A-Za-z]+", "--log": r"[A-Za-z]+"}}
 
 # awk reads in every idiom the corpus uses (`… | awk 'NR==2{print $1}'`) and
 # WRITES the moment its program calls out: `awk 'BEGIN{system("rm -rf /x")}'`
@@ -574,7 +656,7 @@ def _options(name: str, args: list) -> tuple[list, list]:
         if a == "--":
             operands.extend(args[i:])
             break
-        if a.startswith("--"):
+        if a.startswith("--") or (name in _NO_BUNDLE and a.startswith("-") and len(a) > 1):
             n, eq, v = a.partition("=")
             if not eq and n in long_vals and i < len(args):
                 v = args[i]
@@ -623,17 +705,34 @@ def _flag_denied(name: str, args: list) -> bool:
 
 
 def _flags_allowed(name: str, args: list) -> bool:
+    """Every option an allow-listed READ option (a trailing "-" entry is a prefix). §17.2321 — judged on the raw
+    words AND getopt-style: a short bundle (`arp -an`) is each letter, up to a letter that takes a value; a word a
+    value-taker would swallow is still judged when it looks like an option (`journalctl -b --cursor-file=F`); and a
+    value with its own rule (`_OPT_VALUE_RE`) must match it."""
     allow = _READ_HEAD_FLAG_ALLOW.get(name)
     if allow is None:
         return True
+
+    def ok(o: str) -> bool:
+        return o in allow or any(p.endswith("-") and o.startswith(p) for p in allow)
+
+    short_vals = _GETOPT.get(name, ("", ()))[0]
     for a in args:
         if a == "--":
             break
-        if a.startswith("-") and len(a) > 1:
-            n = a.split("=", 1)[0]
-            if n not in allow and not any(p.endswith("-") and n.startswith(p) for p in allow):
+        if not a.startswith("-") or len(a) < 2 or re.match(r"-\d", a):
+            continue
+        if ok(a.split("=", 1)[0]):
+            continue
+        if a.startswith("--") or name in _NO_BUNDLE:
+            return False
+        for ch in a[1:]:
+            if not ok("-" + ch):
                 return False
-    return True
+            if ch in short_vals:
+                break
+    rules = _OPT_VALUE_RE.get(name, {})
+    return all(v is None or o not in rules or re.fullmatch(rules[o], v) for o, v in _options(name, args)[0])
 
 
 def _operands_read(name: str, args: list) -> bool:
@@ -648,8 +747,16 @@ def _operands_read(name: str, args: list) -> bool:
 
 def _curl_reads(args: list) -> bool:
     """§17.2111 — curl reads unless it sends a body or a method, reads a config, or writes a file. Judged per option,
-    so `-sXPOST`, `-o/tmp/x`, `--data-binary`, `--json`, `-F`, `-K`, `-c jar` are what they are."""
-    for o, v in _options("curl", args)[0]:
+    so `-sXPOST`, `-o/tmp/x`, `--data-binary`, `--json`, `-F`, `-K`, `-c jar` are what they are.
+    §17.2317 — and only over HTTP(S): every URL (operand or `--url`) by `_CURL_URL_RE`; FTP commands (`-Q`), mail,
+    a session file, a default protocol, and a `-w` that writes (`%output{F}`) are refused."""
+    opts, operands = _options("curl", args)
+    if not all(_CURL_URL_RE.match(u) for u in operands + [v or "" for o, v in opts if o == "--url"]):
+        return False
+    for o, v in opts:
+        if o in _CURL_REFUSED or o.startswith(("--mail", "--proto")) or (
+                o in ("-w", "--write-out") and "%output" in (v or "")):
+            return False
         if o in ("-o", "--output", "-D", "--dump-header", "--trace", "--trace-ascii", "--stderr"):
             if v not in ("/dev/null", "-"):
                 return False
@@ -850,7 +957,7 @@ def _awk_writes(args: list) -> bool:
             break
         if a.startswith("--"):
             n, eq, v = a.partition("=")
-            if any(w.startswith(n) and len(n) > 3 or n.startswith(w) for w in _AWK_WRITE_LONG):
+            if any(w.startswith(n) and len(n) > 2 or n.startswith(w) for w in _AWK_WRITE_LONG):   # §17.2321 `--e`
                 return True
             if len(n) > 3 and "--source".startswith(n):
                 if not eq and i < len(args):
@@ -926,7 +1033,7 @@ def _git_reads(sub: str, args: list) -> bool:
 
 def _verbs_read(name: str, args: list) -> bool:
     """§17.2110 — the words after a read subcommand, judged against `_READ_VERBS` (and `_git_reads`)."""
-    words = [a for a in args if not a.startswith("-")]
+    words = _options(name, args)[1] if name in _GETOPT else [a for a in args if not a.startswith("-")]
     if not words:
         return True
     if name == "git" and words[0] in ("config", "branch", "tag", "reflog"):
@@ -961,6 +1068,8 @@ def head_reads(argv: list) -> bool:
         return False
     name = argv[0].rsplit("/", 1)[-1]
     args = _without_redirects(argv[1:])
+    if any(secret_path(a) for a in args):      # §17.2319 — the runner's token, credentials, a process environment
+        return False
     if name == "command":
         return any(a in ("-v", "-V") for a in args)   # a lookup, not an invocation
     if name in _SHELL_HEADERS or name in _SHELL_CLOSERS:
@@ -977,6 +1086,8 @@ def head_reads(argv: list) -> bool:
         return not _sed_writes(args)
     if name == "curl":
         return _curl_reads(args)
+    if name in ("nc", "ncat", "netcat") and not any(o == "-z" for o, _v in _options(name, args)[0]):
+        return False                  # §17.2317 — a port PROBE; without -z nc sends its stdin to the service
     if name in _READ_ONLY_HEADS:
         return _operands_read(name, args) and _flags_allowed(name, args)
     subs = _READ_SUBCOMMANDS.get(name)
@@ -984,9 +1095,108 @@ def head_reads(argv: list) -> bool:
         return False
     if not subs:                      # flag-only tool; its options are judged above and here
         return _flags_allowed(name, args)
-    sub = next((a for a in args if not a.startswith("-")), "")
-    return sub in subs and _verbs_read(name, args)
-# ── end shared read judge ──
+    operands = _options(name, args)[1] if name in _GETOPT else [a for a in args if not a.startswith("-")]
+    sub = operands[0] if operands else ""
+    if name == "git" and not _git_opts_read(args):     # §17.2316
+        return False
+    return sub in subs and _verbs_read(name, args) and _flags_allowed(name, args)
+
+
+# §17.2316 — git's options, ALLOW-listed. `--output=F` (log/diff/show truncate F), `--upload-pack CMD` (ls-remote runs
+# CMD through the shell for a local path), `--ext-diff`/`--textconv` (run configured programs), `-c key=cmd` and
+# `--config-env`/`--exec-path` (run anything) all passed both gates because only the SUBCOMMAND was judged. A long
+# option a read subcommand may carry is named here; anything else is refused, abbreviations included.
+_GIT_GLOBAL_OPTS = frozenset({"-P", "--no-pager", "--no-optional-locks", "--bare", "--literal-pathspecs",
+                              "--glob-pathspecs", "--noglob-pathspecs", "--icase-pathspecs", "--no-replace-objects",
+                              "--git-dir", "--work-tree", "--version", "--help"})
+_GIT_READ_LONG = frozenset({
+    "--oneline", "--pretty", "--format", "--abbrev", "--abbrev-commit", "--no-abbrev-commit", "--no-abbrev", "--stat",
+    "--shortstat", "--numstat", "--dirstat", "--compact-summary", "--summary", "--name-only", "--name-status",
+    "--patch", "--no-patch", "--raw", "--patch-with-stat", "--graph", "--decorate", "--no-decorate", "--all",
+    "--branches", "--tags", "--remotes", "--since", "--until", "--after", "--before", "--author", "--committer",
+    "--grep", "--invert-grep", "--all-match", "--regexp-ignore-case", "--max-count", "--skip", "--reverse",
+    "--first-parent", "--merges", "--no-merges", "--date", "--relative-date", "--follow", "--porcelain", "--short",
+    "--long", "--branch", "--show-stash", "--untracked-files", "--ignored", "--ignore-submodules", "--cached",
+    "--staged", "--color", "--no-color", "--word-diff", "--unified", "--ignore-space-change", "--ignore-all-space",
+    "--ignore-blank-lines", "--ignore-cr-at-eol", "--ignore-space-at-eol", "--quiet", "--exit-code", "--check",
+    "--show-toplevel", "--show-prefix", "--show-cdup", "--abbrev-ref", "--symbolic", "--symbolic-full-name",
+    "--verify", "--git-dir", "--git-common-dir", "--absolute-git-dir", "--is-inside-work-tree", "--is-inside-git-dir",
+    "--is-bare-repository", "--show-superproject-working-tree", "--verbose", "--heads", "--refs", "--get-url",
+    "--global", "--system", "--local", "--worktree", "--show-origin", "--show-scope", "--null", "--others",
+    "--modified", "--deleted", "--exclude-standard", "--exclude", "--error-unmatch", "--full-name", "--always",
+    "--dirty", "--match", "--candidates", "--exact-match", "--line-porcelain", "--incremental", "--show-email",
+    "--show-name", "--show-number", "--root", "--batch", "--batch-check", "--numbered", "--email", "--diff-filter",
+    "--find-renames", "--find-copies", "--relative", "--minimal", "--histogram", "--patience", "--text",
+    "--full-index", "--no-prefix", "--src-prefix", "--dst-prefix", "--no-renames", "--renames", "--name",
+    "--stage", "--eol", "--expand-tabs", "--simplify-by-decoration", "--left-right", "--cherry-pick", "--cherry-mark",
+    "--boundary", "--count", "--walk-reflogs", "--mailmap", "--use-mailmap", "--parents", "--children",
+    "--topo-order", "--date-order", "--author-date-order", "--no-walk", "--source", "--ahead-behind",
+    "--no-ahead-behind", "--full-history", "--ancestry-path", "--no-ext-diff", "--no-textconv", "--submodule",
+    "--stat-width", "--stat-name-width", "--stat-count", "--function-context", "--diff-algorithm", "--color-moved",
+    "--color-words", "--word-diff-regex", "--cc", "--killed", "--unmerged", "--directory", "--no-empty-directory",
+    "--recurse-submodules", "--symref", "--show-current", "--version", "--help",
+    # the listing/reading forms of git config / branch / tag (their WRITE forms are refused by _git_reads)
+    "--get", "--get-all", "--get-regexp", "--get-urlmatch", "--get-color", "--get-colorbool", "--list", "--file",
+    "--blob", "--type", "--default", "--contains", "--no-contains", "--merged", "--no-merged", "--points-at",
+    "--sort", "--column", "--no-column",
+})
+#: short letters a read subcommand must not carry (`git ls-remote -u CMD` is --upload-pack)
+_GIT_SHORT_DENY = {"ls-remote": "u"}
+
+
+def _git_opts_read(args: list) -> bool:
+    """§17.2316 — every option on a git read: before the subcommand only `_GIT_GLOBAL_OPTS`; after it a long option
+    from `_GIT_READ_LONG` and any short letter but the subcommand's `_GIT_SHORT_DENY`."""
+    sub = None
+    for a in args:
+        if a == "--":
+            break
+        if not a.startswith("-") or len(a) < 2:
+            if sub is None:
+                sub = a
+            continue
+        n = a.split("=", 1)[0]
+        if sub is None:
+            if n not in _GIT_GLOBAL_OPTS:
+                return False
+        elif a.startswith("--"):
+            if n not in _GIT_READ_LONG:
+                return False
+        elif any(ch in _GIT_SHORT_DENY.get(sub, "") for ch in a[1:]):
+            return False
+    return True
+
+
+#: §17.2317 — curl may only speak HTTP(S) on a read. `gopher://…/_FLUSHALL`, `dict://`, `telnet://` (stdin is the
+#: payload) and FTP with `-Q 'DELE x'` were all reads to both gates. A URL with no scheme is HTTP unless curl's own
+#: guess makes it another protocol (a host starting `ftp.` `dict.` `ldap.` `imap.` `smtp.` `pop3.`).
+_CURL_URL_RE = re.compile(r"(?i)^(?:https?://|(?![a-z][a-z0-9+.-]*://)(?!(?:ftp|dict|ldap|imap|smtp|pop3)\.))")
+_CURL_REFUSED = ("-Q", "--quote", "--prequote", "--postquote", "--mail-from", "--mail-rcpt", "--mail-auth",
+                 "--mail-rcpt-allowfails", "--ssl-sessions", "--proto-default", "--proto-redir")
+
+
+# §17.2318 — environment assignments. `GIT_EXTERNAL_DIFF='touch x' git diff`, `BASH_ENV=/tmp/x bash -c …` and
+# `LD_PRELOAD=/tmp/x.so cat …` make a reader run something else; the engine's AST gate dropped the assignment and
+# judged the bare reader. Only locale/terminal shaping is a read's business.
+_ENV_ASSIGN_ALLOW_RE = re.compile(r"^(?:LC_[A-Z]+|LANG|LANGUAGE|TZ|COLUMNS|LINES|TERM|NO_COLOR|SYSTEMD_COLORS)$")
+
+
+def env_assignment_allowed(name: str, prefix: bool = True) -> bool:
+    """A command's PREFIX assignment (it lands in that program's environment): the allow-list only. A bare
+    `name=value` statement (the engine's own probes: `port=$(ss -ltnpH …)`) changes a child's environment only for a
+    name already exported, so a lower-case shell variable passes too; an upper-case one (`PATH=/tmp/evil`) does not."""
+    return bool(_ENV_ASSIGN_ALLOW_RE.match(name or "")) or (
+        not prefix and bool(re.match(r"^[a-z_][a-z0-9_]*$", name or "")))
+
+
+# §17.2319 — the runner's own secrets are not readable through a read: its token file, systemd credentials, any
+# process's environment (the runner's own process carries what systemd handed it), and a glob that could reach them.
+_SECRET_PATH_RE = re.compile(r"/proc/[^/\s]+/(?:task/[^/\s]+/)?environ|/etc/scaffold-runner|/run/credentials|"
+                             r"CREDENTIALS_DIRECTORY|scaffold-runner\.env|^/(?:proc|run)/.*[*?\[]")
+
+
+def secret_path(word: str) -> bool:
+    return bool(_SECRET_PATH_RE.search(word or ""))
 
 
 def _requote(parts: list) -> str:
@@ -1005,78 +1215,147 @@ def _requote(parts: list) -> str:
     return " ".join(shlex.quote(p) for p in parts).strip()
 
 
-_SSH_FLAGS_WITH_ARG = {"-p", "-i", "-l", "-o", "-F", "-J", "-L", "-R", "-D", "-W", "-b", "-c", "-e", "-I", "-m", "-O", "-Q", "-S", "-w", "-E", "-B"}
-
-
-# §17.1166 — privilege/environment WRAPPERS are judged on what they RUN.
-# The old peel dropped a bare leading `sudo` only: `sudo -n apt install x`
-# left `-n` as the head, which matches no mutation verb, so it passed. Mirrors
-# `privilege_wrapper_remainder` in app/modules/assist_state_check.py — the two
-# gates must agree or the engine sends what the helper then refuses.
+# §17.1166 — privilege/environment WRAPPERS are judged on what they RUN. Fail closed — a wrapper with nothing after it
+# (`sudo -i`, a bare `time`) is an interactive shell, not a look-up.
+# §17.2320 — and on their OWN options, by allow-list: `time -o FILE` / `--output=FILE` truncated any file (live
+# measure: `/usr/bin/time -o /bin/ls true` passed both gates, the remainder `true` being the only thing judged).
+# Each wrapper lists (options without a value, options that take one); an option it does not list refuses the line.
 _PRIV_WRAPPERS = ("sudo", "doas", "env", "nohup", "nice", "ionice", "stdbuf",
                   "command", "time", "timeout", "setsid")
-_WRAPPER_FLAG_WITH_ARG = {
-    "sudo": {"-u", "-g", "-p", "-C", "-D", "-h", "-R", "-T", "-U",
-             "--user", "--group", "--prompt", "--chdir", "--host",
-             "--close-from", "--command-timeout", "--other-user"},
-    "doas": {"-u", "-C"},
-    "nice": {"-n", "--adjustment"},
-    "ionice": {"-c", "-n", "-p", "-P", "-u"},
-    "stdbuf": {"-i", "-o", "-e", "--input", "--output", "--error"},
-    "timeout": {"-s", "--signal", "-k", "--kill-after"},
-    "env": {"-u", "--unset", "-C", "--chdir", "-S", "--split-string"},
+_WRAPPER_OPTS = {
+    "sudo": (frozenset({"-n", "--non-interactive", "-H", "--set-home", "-E", "--preserve-env", "-k",
+                        "--reset-timestamp", "-P", "--preserve-groups"}),
+             frozenset({"-u", "--user", "-g", "--group"})),
+    "doas": (frozenset({"-n"}), frozenset({"-u"})),
+    "env": (frozenset({"-i", "--ignore-environment", "-0", "--null"}), frozenset({"-u", "--unset", "-C", "--chdir"})),
+    "nohup": (frozenset(), frozenset()),
+    "nice": (frozenset(), frozenset({"-n", "--adjustment"})),
+    "ionice": (frozenset({"-t", "--ignore"}), frozenset({"-c", "--class", "-n", "--classdata"})),
+    "stdbuf": (frozenset(), frozenset({"-i", "--input", "-o", "--output", "-e", "--error"})),
+    "command": (frozenset(), frozenset()),
+    "time": (frozenset({"-p", "--portability", "-v", "--verbose", "-q", "--quiet"}), frozenset({"-f", "--format"})),
+    "timeout": (frozenset({"--preserve-status", "--foreground", "-v", "--verbose"}),
+                frozenset({"-s", "--signal", "-k", "--kill-after"})),
+    "setsid": (frozenset({"-w", "--wait", "-f", "--fork"}), frozenset()),
 }
 
 
 def privilege_wrapper_remainder(argv: list) -> str | None:
-    """The command a wrapper runs. None = not a wrapper; "" = no command
-    (an interactive shell — refused)."""
+    """``sudo`` / ``doas`` / ``env VAR=v`` / ``nohup`` / ``timeout 5s`` …: the
+    command the wrapper actually runs. ``None`` when argv is not a wrapper;
+    ``""`` when the wrapper carries no command or an option its table does not list (refuse)."""
     head = argv[0].rsplit("/", 1)[-1] if argv else ""
     if head not in _PRIV_WRAPPERS:
         return None
-    # §17.1173 — `command -v X` / `-V X` ASKS whether X exists; it does not run
-    # it. Unwrapping it to X made `command -v gpg` a refusal the moment the
-    # allowlist landed (gpg is not a reader — but nothing ran it). `which` and
-    # `type` are plain readers already; `command` needs the carve-out because it
-    # is also a genuine wrapper (`command rm -rf /` DOES run rm).
+    # §17.1173 — `command -v X` / `-V X` ASKS whether X exists; it does not run it.
     if head == "command" and any(a in ("-v", "-V") for a in argv[1:]):
         return None
-    flags = _WRAPPER_FLAG_WITH_ARG.get(head, set())
+    flags, valued = _WRAPPER_OPTS[head]
     i = 1
     while i < len(argv):
         a = argv[i]
         if a == "--":
             i += 1
             break
-        if a.startswith("-"):
-            i += 2 if a in flags else 1
+        if a.startswith("-") and len(a) > 1:
+            n, eq, _v = a.partition("=")
+            if n in valued:
+                i += 1 if eq else 2
+                continue
+            if n in flags or (head == "nice" and re.fullmatch(r"-\d+", a)):
+                i += 1
+                continue
+            if a.startswith("--"):
+                return ""
+            step = 1
+            for k, ch in enumerate(a[1:]):            # a short bundle: `-nE`, `-nu root`
+                if "-" + ch in valued:
+                    step = 1 if a[k + 2:] else 2
+                    break
+                if "-" + ch not in flags:
+                    return ""
+            i += step
             continue
-        if head == "env" and "=" in a[1:]:
+        if head == "env" and "=" in a[1:]:           # env NAME=VALUE … cmd
+            if not env_assignment_allowed(a.split("=", 1)[0]):
+                return ""
             i += 1
             continue
         break
     if head == "timeout" and i < len(argv):
-        i += 1
+        i += 1                                       # the DURATION, not the command
     return _requote(argv[i:])
 
 
+# §17.2315 — ssh's own options, by allow-list. `-o ProxyCommand=…`, `-o LocalCommand=… -o PermitLocalCommand=yes`,
+# `-o KnownHostsCommand=…`, `-F cfg` (a config can carry all of those) run a LOCAL command through the shell; the old
+# loop skipped every option without reading its value and judged only the remote command. OpenSSH also keeps parsing
+# options AFTER the host (`ssh host -o ProxyCommand=x uptime`), so they are read until the remote command starts.
+_SSH_FLAGS = frozenset("46qTnxCtv")
+_SSH_VALUE_FLAGS = frozenset("pliJo")
+#: `-o Key=value` keys a read may set (lower-case); a value pinned here must match exactly. A known-hosts file other
+#: than /dev/null is a file ssh WRITES (`-o UserKnownHostsFile=/etc/passwd -o StrictHostKeyChecking=no`).
+_SSH_OPTIONS = {"connecttimeout": None, "batchmode": None, "stricthostkeychecking": None,
+                "userknownhostsfile": "/dev/null", "loglevel": None, "port": None, "user": None,
+                "serveraliveinterval": None, "serveralivecountmax": None, "connectionattempts": None,
+                "identitiesonly": None, "passwordauthentication": None, "addressfamily": None, "checkhostip": None}
+_SSH_JUMP_RE = re.compile(r"^[A-Za-z0-9_.@:\[\]-]+(?:,[A-Za-z0-9_.@:\[\]-]+)*$")
+
+
+def _ssh_option_ok(text_value: str) -> bool:
+    k, sep, v = text_value.partition("=")
+    if not sep:
+        k, _s, v = text_value.strip().partition(" ")      # `-o 'Key value'`
+    want = _SSH_OPTIONS.get(k.strip().lower(), "")
+    return want is None or (bool(want) and v.strip() == want)
+
+
 def ssh_remote_read_only(argv: list, judge) -> tuple[bool, str]:
-    """``ssh [opts] [user@]host <remote command>``: the remote command must pass
-    the same gate; no remote command (an interactive login) is refused."""
-    i = 1
-    while i < len(argv) and argv[i].startswith("-"):
-        i += 2 if argv[i] in _SSH_FLAGS_WITH_ARG else 1
-    if i >= len(argv):
+    """``ssh [opts] [user@]host [opts] <remote command>``: every option on the allow-list, the remote command
+    through the same gate; no remote command (an interactive login) is refused."""
+    i, host = 1, None
+    while i < len(argv):
+        a = argv[i]
+        if a == "--":
+            i += 1
+            if host is None and i < len(argv):
+                host = argv[i]
+                i += 1
+            break
+        if a.startswith("-") and len(a) > 1:
+            for k, ch in enumerate(a[1:]):
+                if ch in _SSH_VALUE_FLAGS:
+                    v = a[k + 2:]
+                    if not v:
+                        i += 1
+                        if i >= len(argv):
+                            return False, f"ssh -{ch} without a value"
+                        v = argv[i]
+                    if ch == "o" and not _ssh_option_ok(v):
+                        return False, f"ssh option {v.split('=', 1)[0].split(' ', 1)[0]!r} is not allowed on a read"
+                    if ch == "J" and not _SSH_JUMP_RE.match(v):
+                        return False, "ssh -J takes hosts only"
+                    break
+                if ch not in _SSH_FLAGS:
+                    return False, f"ssh -{ch} is not allowed on a read"
+            i += 1
+            continue
+        if host is None:
+            host = a
+            i += 1
+            continue
+        break
+    if host is None:
         return False, "ssh without a host"
     # NOT _requote: ssh JOINS its remaining arguments into one command line and
     # hands that to the remote shell, so a plain join is what actually runs.
-    # (`pct exec` / the wrappers exec an argv instead — those keep _requote.)
-    remote = " ".join(argv[i + 1:]).strip()
+    remote = " ".join(argv[i:]).strip()
     if not remote:
         return False, "interactive ssh"
     res = judge(remote)
     ok = res[0] if isinstance(res, tuple) else bool(res)
     return (True, "") if ok else (False, "ssh remote command writes")
+# ── end shared read judge ──
 
 
 def mask_quoted(cmd: str) -> str:
@@ -1187,6 +1466,13 @@ def read_only(cmd: str, _depth: int = 0) -> tuple[bool, str]:
             argv = shlex.split(segment.strip())
         except ValueError:
             return False, "unparsable"
+        # §17.2318 — `NAME=value cmd` / a bare `NAME=value`: only locale/terminal names (env_assignment_allowed)
+        bare = all(re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", a) for a in argv)
+        while argv and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", argv[0]):
+            name = argv[0].split("=", 1)[0]
+            if not env_assignment_allowed(name, prefix=not bare):
+                return False, f"environment assignment {name}"
+            argv = argv[1:]
         if not argv:
             continue
         head = argv[0].rsplit("/", 1)[-1]
@@ -1318,11 +1604,89 @@ _CATASTROPHIC = (
 )
 
 
-def catastrophic(cmd: str) -> str:
-    """The reason this command is refused even with an approval, or ''."""
+#: §17.2330 — the same floor judged per command on its argv: `rm -rf /;`, `bash -c 'rm -rf /'`, `rm -rf /etc/`,
+#: `sudo rm -r -f /var/*`, `rm -rf "/"` and `echo y|mkfs.ext4 /dev/sdb` all slipped the flat-line regexes above.
+_CATASTROPHIC_DIRS = frozenset({"/", "/etc", "/boot", "/usr", "/bin", "/sbin", "/lib", "/lib64", "/var", "/home",
+                                "/root", "/dev", "/proc", "/sys", "/opt", "/srv"})
+_DISK_DESTROYERS = frozenset({"wipefs", "blkdiscard", "sgdisk", "sfdisk", "parted", "fdisk"})
+_CATASTROPHIC_PEEL = {"sudo": "ugpCDhRTU", "doas": "uC", "env": "uCS", "nohup": "", "nice": "n", "ionice": "cnp",
+                      "stdbuf": "ioe", "timeout": "sk", "setsid": "", "command": "", "exec": "a", "time": "fo",
+                      "xargs": "ILndaEsP"}
+
+
+def _catastrophic_argv(argv: list, depth: int = 0) -> str:
+    """The floor's reason for ONE simple command (wrappers peeled, `sh -c` scripts recursed), or ''."""
+    import posixpath
+    while argv:
+        head = argv[0].rsplit("/", 1)[-1]
+        if head not in _CATASTROPHIC_PEEL:
+            break
+        valued, i = _CATASTROPHIC_PEEL[head], 1
+        while i < len(argv) and (argv[i].startswith("-") or (head == "env" and "=" in argv[i])):
+            i += 2 if (argv[i].startswith("-") and len(argv[i]) == 2 and argv[i][1] in valued) else 1
+        if head == "timeout" and i < len(argv):
+            i += 1
+        argv = argv[i:]
+    if not argv:
+        return ""
+    head = argv[0].rsplit("/", 1)[-1]
+    args = argv[1:]
+    if head in ("sh", "bash", "dash", "zsh", "ksh", "ash") and depth < 3:
+        for k, a in enumerate(args):
+            if re.match(r"^-[A-Za-z]*c$", a) and k + 1 < len(args):
+                return catastrophic(args[k + 1], _depth=depth + 1)
+        return ""
+    flags = "".join(a[1:] for a in args if a.startswith("-") and not a.startswith("--"))
+    longs = [a for a in args if a.startswith("--")]
+    operands = [a for a in args if not a.startswith("-")]
+
+    def system_dir(p: str) -> bool:
+        if not p.startswith("/"):
+            return False
+        while p.endswith(("/*", "/.")):
+            p = p[:-2]
+        return posixpath.normpath(p or "/") in _CATASTROPHIC_DIRS
+
+    if head == "rm" and ("r" in flags.lower() or "--recursive" in longs) and any(system_dir(o) for o in operands):
+        return "recursive delete of a system directory"
+    if head.startswith("mkfs") or head in _DISK_DESTROYERS:
+        return "disk or filesystem destroyer"
+    if head == "dd" and any(re.match(r"^of=/dev/(?!null$|zero$)", a) for a in args):
+        return "dd onto a device"
+    if head in ("shutdown", "poweroff", "halt", "reboot") or (head == "init" and operands[:1] in (["0"], ["6"])) or (
+            head == "systemctl" and operands[:1] and operands[0] in ("poweroff", "halt", "reboot", "kexec")):
+        return "host power — do that by hand"
+    if head in ("iptables", "ip6tables") and ("F" in flags or "--flush" in longs):
+        return "firewall flush"
+    if head == "nft" and operands[:2] == ["flush", "ruleset"]:
+        return "firewall flush"
+    if (head == "systemctl" and operands[:1] and operands[0] in ("stop", "disable", "mask")
+            and any(o.startswith("local-runner-mcp") for o in operands[1:])) or (
+            head == "userdel" and "scaffold-runner" in operands) or (
+            head == "rm" and any("scaffold-runner" in o for o in operands)):
+        return "the runner's own service"
+    if head in ("chmod", "chown") and ("R" in flags or "--recursive" in longs) and any(
+            posixpath.normpath(o) == "/" for o in operands if o.startswith("/")):
+        return "recursive mode/owner change of /"
+    return ""
+
+
+def catastrophic(cmd: str, _depth: int = 0) -> str:
+    """The reason this command is refused even with an approval, or ''.
+
+    §17.2330 — the flat-line patterns run first (fork bomb, a redirect onto a device), then every command of the
+    line is judged on its own argv (`_catastrophic_argv`). A segment that cannot be split is judged flat only."""
     flat = " ".join((cmd or "").split())
     for rx, why in _CATASTROPHIC:
         if rx.search(flat):
+            return why
+    for seg in split_segments(cmd or ""):
+        try:
+            argv = shlex.split(seg)
+        except ValueError:
+            continue
+        why = _catastrophic_argv(argv, _depth)
+        if why:
             return why
     return ""
 
@@ -1453,13 +1817,65 @@ def write_file_allowed(path: str, dirs: list[str]) -> tuple[bool, str]:
 
 _SEEN_NONCES: dict[str, int] = {}
 APPROVAL_MAX_TTL = 900
+#: §17.2324 — where used nonces outlive a restart: systemd's StateDirectory= (the unit sets it). In memory only, a
+#: restart within APPROVAL_MAX_TTL made every unexpired approval replayable.
+NONCE_FILE_NAME = "nonces.json"
+
+
+def _nonce_path() -> str | None:
+    d = os.environ.get("STATE_DIRECTORY", "").split(":")[0]
+    return os.path.join(d, NONCE_FILE_NAME) if d else None
+
+
+def load_nonces(path: str | None) -> dict:
+    import json as _json
+    if not path:
+        return {}
+    try:
+        with open(path, encoding="utf-8") as fh:
+            data = _json.load(fh)
+        return {str(k): int(v) for k, v in data.items()} if isinstance(data, dict) else {}
+    except (OSError, ValueError, TypeError):
+        return {}
+
+
+def save_nonces(path: str | None, seen: dict) -> None:
+    import json as _json
+    if not path:
+        return
+    tmp = f"{path}.tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        _json.dump(seen, fh)
+    os.replace(tmp, path)
+
+
+def ed25519_verify(pubkey_hex: str, sig_hex: str, message: bytes) -> tuple[bool, str]:
+    """§17.2324 — True when ``sig_hex`` is the engine's Ed25519 signature of ``message``. The runner holds only the
+    PUBLIC key, so nothing it can be made to print (its token included) lets anyone mint an approval."""
+    try:
+        from cryptography.exceptions import InvalidSignature
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+    except ImportError:
+        return False, "this runner has no Ed25519 support (pip install cryptography) — approvals refused"
+    try:
+        Ed25519PublicKey.from_public_bytes(bytes.fromhex(pubkey_hex)).verify(bytes.fromhex(sig_hex or ""), message)
+    except (InvalidSignature, ValueError):
+        return False, "approval signature does not match this command"
+    return True, ""
 
 
 def verify_approval(command: str, approval: dict, token: str, *, now: int | None = None,
-                    seen: dict | None = None) -> tuple[bool, str]:
+                    seen: dict | None = None, pubkey: str | None = None,
+                    nonce_path: str | None = None) -> tuple[bool, str]:
     """``(ok, why)``: the signature covers these exact bytes, it is not
     expired (nor minted for longer than APPROVAL_MAX_TTL), and the nonce has
-    not been used on this runner before."""
+    not been used on this runner before.
+
+    §17.2324 — with ``pubkey`` (`--approval-pubkey`, written by an install from this version on) the signature is the
+    engine's Ed25519 ``sig2`` and the token-derived HMAC is ignored: the transport token, which a read could once
+    print, no longer mints approvals. Without it the legacy HMAC still verifies, so a runner installed earlier keeps
+    working until it is re-installed. Used nonces persist across a restart when the unit has a StateDirectory."""
     import hashlib
     now = int(time.time()) if now is None else now
     seen = _SEEN_NONCES if seen is None else seen
@@ -1467,28 +1883,97 @@ def verify_approval(command: str, approval: dict, token: str, *, now: int | None
         aid, nonce, exp, sig = str(approval["id"]), str(approval["nonce"]), int(approval["exp"]), str(approval["sig"])
     except (KeyError, TypeError, ValueError):
         return False, "malformed approval"
-    if not token:
+    if not token and not pubkey:
         return False, "no token on this runner — approvals cannot be verified"
     if exp <= now:
         return False, "approval expired"
     if exp - now > APPROVAL_MAX_TTL:
         return False, "approval lifetime too long"
-    want = hmac.new(approval_key(token), approval_message(aid, nonce, exp, command), hashlib.sha256).hexdigest()
-    if not hmac.compare_digest(want, sig):
-        return False, "approval signature does not match this command"
+    message = approval_message(aid, nonce, exp, command)
+    if pubkey:
+        ok, why = ed25519_verify(pubkey, str(approval.get("sig2") or ""), message)
+        if not ok:
+            return False, why
+    else:
+        want = hmac.new(approval_key(token), message, hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(want, sig):
+            return False, "approval signature does not match this command"
+    if nonce_path and not seen:
+        seen.update(load_nonces(nonce_path))
     for k, e in list(seen.items()):
         if e <= now:
             del seen[k]
     if nonce in seen:
         return False, "approval already used"
     seen[nonce] = exp
+    try:
+        save_nonces(nonce_path, seen)
+    except OSError as exc:
+        log.warning("could not persist used approval nonces to %s: %s", nonce_path, exc)
     return True, ""
+
+
+#: §17.2322 — under ANY the READ channel no longer runs every read as root. A read is elevated only when every command
+#: in it (substitutions, loops and pipelines included) is a Proxmox / storage / hardware reader that needs root to
+#: answer at all, or a text filter whose only file operands are under /etc/pve/. Everything else — `cat`, `grep -r`,
+#: `find`, `xxd` over the host's files — runs as the unprivileged service account, so a judge gap is not a root write
+#: and a read cannot reach a root-only file (the runner's own credentials included).
+_ROOT_READ_HEADS = frozenset({
+    "qm", "pct", "pvesh", "pvesm", "pveum", "pvecm", "pvenode", "pveam", "pve-firewall", "pveversion", "ha-manager",
+    "zfs", "zpool", "lvs", "vgs", "pvs", "lvdisplay", "vgdisplay", "pvdisplay", "smartctl", "dmidecode", "ipmitool",
+    "iptables", "ip6tables", "nft", "journalctl", "dmesg", "ras-mc-ctl", "blkid", "lsof", "ss", "nvidia-smi",
+})
+_ROOT_FILTERS = frozenset({"awk", "gawk", "mawk", "grep", "egrep", "fgrep", "head", "tail", "sort", "uniq", "wc",
+                           "cut", "tr", "sed", "jq", "column", "cat", "ls", "stat", "echo", "printf", "test", "[",
+                           "true", "false", ":", "seq", "basename", "dirname"})
+_ROOT_READ_PATHS = ("/etc/pve/",)
+#: the filters whose first operand is a PROGRAM or a pattern, not a file (`awk '/running/{print $1}'`)
+_PROGRAM_FIRST = frozenset({"awk", "gawk", "mawk", "grep", "egrep", "fgrep", "sed", "jq"})
+
+
+def root_read(cmd: str, _depth: int = 0) -> bool:
+    """§17.2322 — may this READ run as root under ANY? Fail closed: anything it cannot read runs unprivileged."""
+    if _depth > 3:
+        return False
+    outer, inners = extract_substitutions(cmd or "")
+    if "$(" in outer or "`" in outer or not all(root_read(i, _depth + 1) for i in inners):
+        return False
+    for seg in split_segments(outer):
+        try:
+            argv = shlex.split(seg.strip())
+        except ValueError:
+            return False
+        while argv and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", argv[0]):
+            argv = argv[1:]
+        if argv and argv[0].rsplit("/", 1)[-1] in _SHELL_PREFIXES:
+            argv = argv[1:]
+        if not argv:
+            continue
+        head = argv[0].rsplit("/", 1)[-1]
+        if head in _SHELL_HEADERS or head in _SHELL_CLOSERS:
+            continue
+        wrapped = privilege_wrapper_remainder(argv)
+        if wrapped is not None:
+            if not wrapped or not root_read(wrapped, _depth + 1):
+                return False
+            continue
+        if head in _ROOT_READ_HEADS:
+            continue
+        if head not in _ROOT_FILTERS:
+            return False
+        operands = [a for a in _without_redirects(argv[1:]) if not a.startswith("-")]
+        if head in _PROGRAM_FIRST:
+            operands = operands[1:]
+        if not all(not a.startswith("/") or (a.startswith(_ROOT_READ_PATHS) and ".." not in a.split("/"))
+                   for a in operands):
+            return False
+    return True
 
 
 _COMPOUND_RE = re.compile(r"^\s*(?:for|while|until|if|case|function|\{|\()\b|^\s*[({]|[;|&\n]|\$\(|`")
 
 
-def apply_sudo_policy(cmd: str, allow: list[str]) -> tuple[str, str]:
+def apply_sudo_policy(cmd: str, allow: list[str], timeout_s: int | None = None) -> tuple[str, str]:
     """``(command to run, note)``. A leading ``sudo`` becomes ``sudo -n`` when
     the rest matches an allowed prefix (whole-token match), and is dropped
     otherwise. Only the FIRST segment is considered; a ``sudo`` later in a
@@ -1501,12 +1986,17 @@ def apply_sudo_policy(cmd: str, allow: list[str]) -> tuple[str, str]:
     if ANY in [p.strip() for p in (allow or []) if p and p.strip()]:
         m_any = _SUDO_RE.match(cmd)
         rest = cmd[m_any.end():].strip() if m_any else cmd
+        # §17.2322 — root only for a read that needs it (`root_read`); the rest runs as the service account
+        if not root_read(rest):
+            return rest, ""
+        # §17.2323 — SIGKILL to `sudo` is not relayed: a root child is bounded by its own `timeout`
+        sudo = f"sudo -n timeout -k 5 {int(timeout_s)}" if timeout_s else "sudo -n"
         # §17.1806 — a compound command (a loop, `if`, a group, a list, a pipeline, a substitution) is not a program
         # `sudo` can run: `sudo -n for id in …; do …; done` is a shell syntax error ("do" unexpected), and in
         # `sudo -n a | b` only `a` ran as root. Live (job 0fb4ea7f RB1): both verify loops over `qm list` died this way.
         if _COMPOUND_RE.search(rest):
-            return f"sudo -n sh -c {shlex.quote(rest)}", ""
-        return f"sudo -n {rest}", ""
+            return f"{sudo} sh -c {shlex.quote(rest)}", ""
+        return f"{sudo} {rest}", ""
     m = _SUDO_RE.match(cmd)
     if not m:
         return cmd, ""
@@ -1633,6 +2123,18 @@ def secret_refs(command: str) -> list[str]:
     return out
 
 
+#: §17.2319 — the environment a probe or block runs with. The child used to inherit the whole service environment —
+#: SCAFFOLD_RUNNER_TOKEN (the approval key's root) included — so `printenv` through the READ channel handed it out.
+_CHILD_ENV_KEEP = ("PATH", "LANG", "LC_ALL", "TZ", "HOME", "TERM")
+
+
+def child_env() -> dict:
+    env = {k: os.environ[k] for k in _CHILD_ENV_KEEP if os.environ.get(k)}
+    env.setdefault("PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
+    env.setdefault("LANG", "C.UTF-8")
+    return env
+
+
 def redact(text_out: str, secrets: dict) -> str:
     """Replace every known secret VALUE with ``***``.
 
@@ -1647,10 +2149,88 @@ def redact(text_out: str, secrets: dict) -> str:
     return text_out
 
 
+# §17.2323 — how a probe or a block runs. `proc.communicate()` buffered a probe's WHOLE output before the 20 000-char
+# slice (`cat /dev/zero` for 20 s: gigabytes on the hypervisor), the child inherited the server's stdin (in --stdio
+# mode a `cat` ate the MCP stream), and a timeout killed only /bin/sh — `sleep 377 | cat` left `sleep` running, and a
+# root child of `sudo -n` survives a SIGKILL to sudo. Now: stdin is /dev/null, the child leads its own process group,
+# output is read incrementally up to a cap, and a timeout or the cap ends the GROUP (TERM, which sudo relays, then
+# KILL). Timeouts are clamped: the caller no longer chooses an unbounded one.
+OUTPUT_CAP_BYTES = 1 << 20
+TEXT_CAP_CHARS = 20000
+READ_TIMEOUT_MAX_S = 120
+SUPERVISED_TIMEOUT_MAX_S = 1800
+
+
+def clamp_timeout(value, ceiling: int) -> int:
+    try:
+        return max(1, min(int(value), ceiling))
+    except (TypeError, ValueError):
+        return ceiling
+
+
+async def _end_group(proc) -> None:
+    for sig, grace in ((signal.SIGTERM, 2.0), (signal.SIGKILL, 5.0)):
+        try:
+            os.killpg(proc.pid, sig)
+        except (ProcessLookupError, PermissionError):
+            pass
+        try:
+            await asyncio.wait_for(proc.wait(), timeout=grace)
+            return
+        except asyncio.TimeoutError:
+            continue
+
+
+async def run_capped(command: str, *, timeout_s: int, env: dict | None = None, feed: bytes | None = None,
+                     cap: int = OUTPUT_CAP_BYTES) -> tuple[int | None, bytes, bool, bool]:
+    """``(returncode, output, truncated, timed_out)`` for ``command`` run by /bin/sh in its own session."""
+    proc = await asyncio.create_subprocess_shell(
+        command, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT, env=env,
+        stdin=asyncio.subprocess.PIPE if feed is not None else asyncio.subprocess.DEVNULL, start_new_session=True)
+    if feed is not None and proc.stdin is not None:
+        try:
+            proc.stdin.write(feed)
+            await proc.stdin.drain()
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        proc.stdin.close()
+    buf = bytearray()
+    truncated = False
+
+    async def pump() -> None:
+        nonlocal truncated
+        assert proc.stdout is not None
+        while True:
+            chunk = await proc.stdout.read(65536)
+            if not chunk:
+                return
+            room = cap - len(buf)
+            if len(chunk) >= room:
+                buf.extend(chunk[:room])
+                truncated = True
+                return
+            buf.extend(chunk)
+
+    timed_out = False
+    try:
+        await asyncio.wait_for(pump(), timeout=timeout_s)
+    except asyncio.TimeoutError:
+        timed_out = True
+    if timed_out or truncated:
+        await _end_group(proc)
+    else:
+        try:
+            await asyncio.wait_for(proc.wait(), timeout=timeout_s)
+        except asyncio.TimeoutError:
+            timed_out = True
+            await _end_group(proc)
+    return proc.returncode, bytes(buf), truncated, timed_out
+
+
 def build_server(token: str | None, sudo_allow: list[str] | None = None,
                  write_allow: list[str] | None = None, write_sudo: bool = False,
                  secrets: dict | None = None, secrets_file: str | None = None,
-                 write_file_allow: list[str] | None = None):
+                 write_file_allow: list[str] | None = None, approval_pubkey: str | None = None):
     from mcp.server import MCPServer
     mcp = MCPServer("scaffold-local-runner")
     allow = list(sudo_allow or [])
@@ -1664,11 +2244,15 @@ def build_server(token: str | None, sudo_allow: list[str] | None = None,
     if ANY in writes and write_sudo and ANY not in allow:
         allow.append(ANY)
     store = dict(secrets or {})          # §17.1191 — values live here and nowhere else
+    # §17.2319 — output is redacted of the runner's OWN token too; no read may hand it out
+    secret_values = {**store, **({"__runner_token__": token} if token else {})}
     # §17.1271 — where a written file may land. Defaults to /tmp so a step's
     # scratch script works out of the box; nothing outside is writable unless
     # the operator says so, and the write channel being on does not imply it.
+    # §17.2325 — and only when writes are ON: a read-only runner (no --write-allow) exposed a file-write tool into
+    # /tmp by default. An explicit --write-file-allow still turns it on by itself.
     write_file_dirs = [d.strip() for d in (write_file_allow if write_file_allow is not None
-                                           else DEFAULT_WRITE_FILE_DIRS) if d and d.strip()]
+                                           else (DEFAULT_WRITE_FILE_DIRS if writes else ())) if d and d.strip()]
 
     @mcp.tool(description=f"Run ONE read-only shell command on this machine and return its output. "
                           f"Refuses anything that writes. (helper v{HELPER_VERSION})")
@@ -1677,19 +2261,18 @@ def build_server(token: str | None, sudo_allow: list[str] | None = None,
         if not ok:
             log.warning("REFUSED (%s): %s", why, command)
             return f"(refused by the local runner: {why})"
-        command, note = apply_sudo_policy(command, allow)
+        timeout_s = clamp_timeout(timeout_s, READ_TIMEOUT_MAX_S)      # §17.2323
+        command, note = apply_sudo_policy(command, allow, timeout_s=timeout_s)
         log.info("RUN: %s", command)
-        proc = await asyncio.create_subprocess_shell(command, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
-        try:
-            out, _ = await asyncio.wait_for(proc.communicate(), timeout=timeout_s)
-        except asyncio.TimeoutError:
-            proc.kill()
+        rc, out, truncated, timed_out = await run_capped(command, timeout_s=timeout_s, env=child_env())
+        if timed_out:
             return f"(timed out after {timeout_s}s)"
         # §17.1191 — a READ-ONLY command can still print a secret (a `grep` over
         # a config file, a tool that echoes its connection string). Redact what
         # this runner knows before the text leaves the machine.
-        text = redact(out.decode("utf-8", errors="replace")[:20000], store)
-        return note + _privilege_note(text, proc.returncode) + text
+        text = redact(out.decode("utf-8", errors="replace")[:TEXT_CAP_CHARS], secret_values)
+        cut = f"\n(output cut at {len(out)} bytes)" if truncated else ""
+        return note + _privilege_note(text, rc) + text + cut
 
     @mcp.tool(description="§17.1185 — what this runner may WRITE: the operator's --write-allow prefixes "
                           "(empty = the supervised channel is off) and whether they run as root. "
@@ -1698,6 +2281,9 @@ def build_server(token: str | None, sudo_allow: list[str] | None = None,
         import json as _json
         return _json.dumps({"helper": HELPER_VERSION, "allow": writes, "sudo": bool(write_sudo and writes),
                             "max_ttl": APPROVAL_MAX_TTL,
+                            # §17.2324 — how approvals are verified here: the engine's Ed25519 key, or (a runner
+                            # installed before v27) the legacy HMAC derived from the transport token
+                            "approval": "ed25519" if approval_pubkey else "token-hmac",
                             # §17.1204 — the READ grant and the values file are part of
                             # this runner's setup too, and the installer REPLACES the lot.
                             # Reporting them is what lets the engine rebuild the install
@@ -1706,57 +2292,60 @@ def build_server(token: str | None, sudo_allow: list[str] | None = None,
                             "secrets_file": secrets_file or None,
                             # §17.1191 — the NAMES this runner can resolve. Never the values:
                             # the engine writes `$NAME` into a command and this runner expands it.
-                            "secrets": sorted(store)})
+                            "secrets": sorted(store),
+                            "write_file_dirs": list(write_file_dirs)})
 
-    @mcp.tool(description="§17.1271 — write ONE file on this machine from content the engine sends, with its "
-                          "signed approval of that exact path and content (the operator approved the block "
-                          f"first). Confined to {', '.join(write_file_dirs) or '(nothing — off)'}. No shell is "
-                          f"involved, so the content needs no quoting. (helper v{HELPER_VERSION})")
-    async def write_file(path: str, content: str, approval: dict) -> str:
-        if not write_file_dirs:
-            return ("(refused by the local runner: no --write-file-allow directory — "
-                    "writing files is off here)")
-        body = content if isinstance(content, str) else ""
-        size = len(body.encode())
-        if size > WRITE_FILE_MAX_BYTES:
-            log.warning("REFUSED write_file (%d bytes): %s", size, path)
-            return (f"(refused by the local runner: {size} bytes is past the "
-                    f"{WRITE_FILE_MAX_BYTES}-byte limit for a written file)")
-        ok, why = write_file_allowed(str(path or ""), write_file_dirs)
-        if not ok:
-            log.warning("REFUSED write_file (%s): %s", why, path)
-            return f"(refused by the local runner: {why})"
-        # The approval covers the path AND a digest of the content, so neither
-        # can be swapped after the operator approved the block.
-        ok, why = verify_approval(write_file_message(str(path), body), approval, token or "")
-        if not ok:
-            log.warning("REFUSED write_file (%s): %s", why, path)
-            return f"(refused by the local runner: {why})"
-        import tempfile
-        target = str(path)
-        parent = os.path.dirname(target) or "/"
-        aid = str(approval.get("id", "?"))
-        try:
-            # Written beside the target and renamed, so a reader never sees a
-            # half-written script, and created 0600 by mkstemp so the content is
-            # not world-readable even for the instant before the rename.
-            fd, tmp = tempfile.mkstemp(dir=parent, prefix=".scaffold-", suffix=".tmp")
+    if write_file_dirs:
+        @mcp.tool(description="§17.1271 — write ONE file on this machine from content the engine sends, with its "
+                              "signed approval of that exact path and content (the operator approved the block "
+                              f"first). Confined to {', '.join(write_file_dirs) or '(nothing — off)'}. No shell is "
+                              f"involved, so the content needs no quoting. (helper v{HELPER_VERSION})")
+        async def write_file(path: str, content: str, approval: dict) -> str:
+            if not write_file_dirs:
+                return ("(refused by the local runner: no --write-file-allow directory — "
+                        "writing files is off here)")
+            body = content if isinstance(content, str) else ""
+            size = len(body.encode())
+            if size > WRITE_FILE_MAX_BYTES:
+                log.warning("REFUSED write_file (%d bytes): %s", size, path)
+                return (f"(refused by the local runner: {size} bytes is past the "
+                        f"{WRITE_FILE_MAX_BYTES}-byte limit for a written file)")
+            ok, why = write_file_allowed(str(path or ""), write_file_dirs)
+            if not ok:
+                log.warning("REFUSED write_file (%s): %s", why, path)
+                return f"(refused by the local runner: {why})"
+            # The approval covers the path AND a digest of the content, so neither
+            # can be swapped after the operator approved the block.
+            ok, why = verify_approval(write_file_message(str(path), body), approval, token or "",
+                                      pubkey=approval_pubkey, nonce_path=_nonce_path())
+            if not ok:
+                log.warning("REFUSED write_file (%s): %s", why, path)
+                return f"(refused by the local runner: {why})"
+            import tempfile
+            target = str(path)
+            parent = os.path.dirname(target) or "/"
+            aid = str(approval.get("id", "?"))
             try:
-                with os.fdopen(fd, "w") as fh:
-                    fh.write(body)
-                os.replace(tmp, target)
-            except BaseException:
+                # Written beside the target and renamed, so a reader never sees a
+                # half-written script, and created 0600 by mkstemp so the content is
+                # not world-readable even for the instant before the rename.
+                fd, tmp = tempfile.mkstemp(dir=parent, prefix=".scaffold-", suffix=".tmp")
                 try:
-                    os.unlink(tmp)
-                except OSError:
-                    pass
-                raise
-        except OSError as exc:
-            log.warning("write_file FAILED id=%s %s: %s", aid, target, exc)
-            return f"(the local runner could not write {target}: {exc})"
-        lines = body.count("\n") + (0 if body.endswith("\n") or not body else 1)
-        log.warning("WRITE_FILE id=%s %s (%d bytes, %d lines)", aid, target, size, lines)
-        return f"wrote {target} ({size} bytes, {lines} lines)"
+                    with os.fdopen(fd, "w") as fh:
+                        fh.write(body)
+                    os.replace(tmp, target)
+                except BaseException:
+                    try:
+                        os.unlink(tmp)
+                    except OSError:
+                        pass
+                    raise
+            except OSError as exc:
+                log.warning("write_file FAILED id=%s %s: %s", aid, target, exc)
+                return f"(the local runner could not write {target}: {exc})"
+            lines = body.count("\n") + (0 if body.endswith("\n") or not body else 1)
+            log.warning("WRITE_FILE id=%s %s (%d bytes, %d lines)", aid, target, size, lines)
+            return f"wrote {target} ({size} bytes, {lines} lines)"
 
     @mcp.tool(description="§17.1185 — run ONE command that WRITES, with the engine's signed approval of these exact "
                           "bytes (the operator approved the block first). Refused unless its head is on this runner's "
@@ -1764,6 +2353,7 @@ def build_server(token: str | None, sudo_allow: list[str] | None = None,
                           f"(helper v{HELPER_VERSION})")
     async def run_supervised(command: str, approval: dict, timeout_s: int = 180,
                              env: dict | None = None) -> str:
+        timeout_s = clamp_timeout(timeout_s, SUPERVISED_TIMEOUT_MAX_S)   # §17.2323
         if not writes:
             return "(refused by the local runner: no --write-allow list — the supervised channel is off here)"
         why = catastrophic(command)
@@ -1774,7 +2364,8 @@ def build_server(token: str | None, sudo_allow: list[str] | None = None,
         if not ok:
             log.warning("REFUSED supervised (%s): %s", why, command)
             return f"(refused by the local runner: {why})"
-        ok, why = verify_approval(command, approval, token or "")
+        ok, why = verify_approval(command, approval, token or "", pubkey=approval_pubkey,
+                                  nonce_path=_nonce_path())
         if not ok:
             log.warning("REFUSED supervised (%s): %s", why, command)
             return f"(refused by the local runner: {why})"
@@ -1807,7 +2398,7 @@ def build_server(token: str | None, sudo_allow: list[str] | None = None,
                 return ("(refused by the local runner: this command needs "
                         + ", ".join(f"${n}" for n in unknown)
                         + ", which neither the engine sent nor this runner's secrets file holds)")
-            run_env = {**os.environ, **resolved}
+            run_env = {**child_env(), **resolved}
         run_cmd, feed = command, None
         # §17.1199 — with ANY, a READ in the block gets the grant too. That
         # split is what made `qm start 106` succeed as root and `qm agent 106
@@ -1819,23 +2410,19 @@ def build_server(token: str | None, sudo_allow: list[str] | None = None,
             feed = stdin_for(refs, resolved) if refs else None
         aid = str(approval.get("id", "?"))
         log.warning("SUPERVISED id=%s RUN: %s", aid, run_cmd)   # `$NAME`, never its value
-        proc = await asyncio.create_subprocess_shell(
-            run_cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT, env=run_env,
-            stdin=asyncio.subprocess.PIPE if feed is not None else None)
-        try:
-            out, _ = await asyncio.wait_for(proc.communicate(feed), timeout=timeout_s)
-        except asyncio.TimeoutError:
-            proc.kill()
+        rc, out, truncated, timed_out = await run_capped(run_cmd, timeout_s=timeout_s,
+                                                         env=run_env or child_env(), feed=feed)
+        if timed_out:
             return f"[exit timeout] (timed out after {timeout_s}s)"
-        text = redact(out.decode("utf-8", errors="replace")[:20000], {**store, **sent})
-        log.warning("SUPERVISED id=%s exit=%s chars=%d secrets=%d", aid, proc.returncode, len(text), len(refs))
+        text = redact(out.decode("utf-8", errors="replace")[:TEXT_CAP_CHARS], {**secret_values, **sent})
+        log.warning("SUPERVISED id=%s exit=%s chars=%d secrets=%d", aid, rc, len(text), len(refs))
         # §17.1198 — the privilege note belonged on THIS path too. A block is a
         # mix: its writes get the root grant, its read-only checks deliberately
         # do not — and on a Proxmox host a read needs root just as much. Live,
         # `qm start 106` ran as root and succeeded, then `qm agent 106 ping`
         # ran unprivileged, failed, and the step was marked failed as though
         # the machine were broken.
-        return f"[exit {proc.returncode}]\n" + _privilege_note(text, proc.returncode) + text
+        return f"[exit {rc}]\n" + _privilege_note(text, rc) + text
 
     return mcp
 
@@ -1849,7 +2436,7 @@ def build_server(token: str | None, sudo_allow: list[str] | None = None,
 
 INSTALL_DIR = "/opt/scaffold-runner"
 UNIT_NAME = "local-runner-mcp"
-DEPS = ('"mcp>=2.0"', "uvicorn", "starlette")
+DEPS = ('"mcp>=2.0"', "uvicorn", "starlette", "cryptography")   # §17.2324 — Ed25519 approvals
 # §17.1171 — the service account. The unit carried NO `User=`, so systemd ran
 # the helper as **root** — while this module's own docstring said "the runner
 # is unprivileged" and engine_setup's `runner_sudo` recipe walked the operator
@@ -1880,6 +2467,22 @@ def ensure_user(user: str = RUNNER_USER, *, run=None) -> tuple[bool, str]:
 #: lives in an EnvironmentFile mode 0600 owned by the service account, and the
 #: helper reads SCAFFOLD_RUNNER_TOKEN when --token is absent.
 ENV_FILE = "/etc/scaffold-runner.env"
+#: §17.2319 — the token now lives in a root:root 0600 file systemd hands the service through LoadCredential= (under
+#: $CREDENTIALS_DIRECTORY), not an EnvironmentFile chowned to the service account: an environment variable is
+#: inherited by every child (`printenv` through the read channel) and the old file was readable by the runner itself.
+TOKEN_FILE = "/etc/scaffold-runner/token"
+TOKEN_CREDENTIAL = "runner-token"
+
+
+def read_credential_token() -> str | None:
+    d = os.environ.get("CREDENTIALS_DIRECTORY")
+    if not d:
+        return None
+    try:
+        with open(os.path.join(d, TOKEN_CREDENTIAL), encoding="utf-8") as fh:
+            return fh.read().strip() or None
+    except OSError:
+        return None
 
 
 #: §17.1179 — a serve launch with no token binds the app with NO guard at all.
@@ -1913,14 +2516,12 @@ def refuse_unauthenticated(host: str, token: str | None, *, stdio: bool = False,
     return None
 
 
-def env_file_text(token: str) -> str:
-    return f"SCAFFOLD_RUNNER_TOKEN={token}\n"
-
-
 def unit_text(*, python: str, script: str, host: str, port: int, token: str | None,
               sudo_allow: list[str] | None = None, user: str = RUNNER_USER,
-              env_file: str | None = ENV_FILE, write_allow: list[str] | None = None,
-              write_sudo: bool = False, secrets_file: str | None = None) -> str:
+              token_file: str | None = TOKEN_FILE, write_allow: list[str] | None = None,
+              write_sudo: bool = False, secrets_file: str | None = None,
+              approval_pubkey: str | None = None, write_file_allow: list[str] | None = None,
+              tls_cert: str | None = None, tls_key: str | None = None) -> str:
     """The systemd unit, as text. Pure: tests read it without a root shell.
 
     §17.1171 — `User=`/`Group=` are REQUIRED, not decoration: without them
@@ -1930,7 +2531,7 @@ def unit_text(*, python: str, script: str, host: str, port: int, token: str | No
     transition and silently break the one feature that needs it.
     """
     cmd = [python, script, "--host", host, "--port", str(port)]
-    if token and not env_file:          # legacy shape, kept for a caller that asks
+    if token and not token_file:        # legacy shape, kept for a caller that asks
         cmd += ["--token", token]
     if sudo_allow:
         cmd += ["--sudo-allow", *sudo_allow]
@@ -1940,10 +2541,19 @@ def unit_text(*, python: str, script: str, host: str, port: int, token: str | No
             cmd += ["--write-sudo"]
     if secrets_file:                    # §17.1191 — values the runner resolves, never the engine
         cmd += ["--secrets-file", secrets_file]
+    if approval_pubkey:                 # §17.2324 — approvals verify against the engine's PUBLIC key
+        cmd += ["--approval-pubkey", approval_pubkey]
+    if write_file_allow is not None and write_allow:   # §17.2325 — the file-write grant is carried, never implied
+        cmd += ["--write-file-allow", *write_file_allow]
+    if tls_cert and tls_key:            # §17.2326 — TLS, the key handed over as a credential
+        cmd += ["--tls-cert", tls_cert, "--tls-key", "%d/tls-key"]
     exec_start = " ".join(shlex.quote(c) for c in cmd)
     hardening = "" if (sudo_allow or (write_allow and write_sudo)) else "NoNewPrivileges=yes\n"
-    if token and env_file:
-        hardening += f"EnvironmentFile={env_file}\n"
+    if token and token_file:
+        hardening += f"LoadCredential={TOKEN_CREDENTIAL}:{token_file}\n"
+    if tls_cert and tls_key:
+        hardening += f"LoadCredential=tls-key:{tls_key}\n"
+    hardening += "StateDirectory=scaffold-runner\nStateDirectoryMode=0700\n"   # §17.2324 — used approval nonces
     return (
         "[Unit]\n"
         "Description=scaffold-engine local runner (read-only MCP helper" + ("; supervised writes on" if write_allow else "") + ")\n"
@@ -1954,6 +2564,9 @@ def unit_text(*, python: str, script: str, host: str, port: int, token: str | No
         f"Group={user}\n"
         f"{hardening}"
         f"ExecStart={exec_start}\n"
+        # §17.2323 — the cgroup bounds every child, a root one under sudo included
+        "MemoryMax=1G\n"
+        "TasksMax=512\n"
         "Restart=on-failure\n"
         "RestartSec=3\n\n"
         "[Install]\n"
@@ -1990,16 +2603,24 @@ def ensure_venv(venv: str, *, run=_run, apt: bool = True) -> tuple[bool, str]:
     return False, f"python3 -m venv failed:\n{out.strip()[-400:]}"
 
 
-def port_answers(host: str, port: int, token: str | None, *, timeout: float = 2.0) -> tuple[bool, str]:
+def port_answers(host: str, port: int, token: str | None, *, timeout: float = 2.0,
+                 tls: bool = False) -> tuple[bool, str]:
     """Does the runner answer on ``port``? ANY HTTP status is an answer (the
     MCP endpoint rejects a plain GET); a connection refusal is not. 401 means
     the running service has a DIFFERENT token."""
     import urllib.error
     import urllib.request
-    url = f"http://{'127.0.0.1' if host in ('0.0.0.0', '::') else host}:{port}/mcp/"
+    url = f"{'https' if tls else 'http'}://{'127.0.0.1' if host in ('0.0.0.0', '::') else host}:{port}/mcp/"
     req = urllib.request.Request(url, headers={"X-Runner-Token": token or "", "Accept": "application/json, text/event-stream"})
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        ctx = None
+        if tls:                       # the installer's own local check of its own self-signed certificate
+            import ssl
+            ctx = ssl.create_default_context()
+            ctx.check_hostname = False
+            ctx.verify_mode = ssl.CERT_NONE
+        kw = {"context": ctx} if ctx is not None else {}
+        with urllib.request.urlopen(req, timeout=timeout, **kw) as resp:
             return True, f"HTTP {resp.status}"
     except urllib.error.HTTPError as exc:
         if exc.code == 401:
@@ -2009,22 +2630,39 @@ def port_answers(host: str, port: int, token: str | None, *, timeout: float = 2.
         return False, str(exc)
 
 
-def _write_env_file(token: str, user: str, *, path: str = ENV_FILE) -> None:
-    """§17.1177 — 0600, owned by the service account, created before the unit
-    references it. Written with os.open so the secret is never briefly
-    world-readable between create and chmod."""
-    import pwd
+def _write_token_file(token: str, *, path: str = TOKEN_FILE) -> None:
+    """§17.2319 — root:root 0600 in a 0700 directory; systemd (PID 1) reads it for LoadCredential=, the service
+    account never can. Written with os.open so it is never briefly world-readable."""
+    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+    os.chmod(os.path.dirname(path), 0o700)
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     try:
-        os.write(fd, env_file_text(token).encode())
+        os.write(fd, (token + "\n").encode())
     finally:
         os.close(fd)
-    try:
-        ent = pwd.getpwnam(user)
-        os.chown(path, ent.pw_uid, ent.pw_gid)
-    except (KeyError, PermissionError, OSError) as exc:
-        log.warning("could not chown %s to %s: %s (root-owned 0600 still readable by the unit)",
-                    path, user, exc)
+    os.chmod(path, 0o600)
+    if os.path.exists(ENV_FILE):         # the old, service-readable copy goes
+        os.unlink(ENV_FILE)
+
+
+TLS_CERT = "/etc/scaffold-runner/tls.crt"
+TLS_KEY = "/etc/scaffold-runner/tls.key"
+
+
+def ensure_tls(*, run=None) -> tuple[bool, str]:
+    """§17.2326 — a self-signed P-256 certificate for this runner (kept across re-installs). Returns
+    ``(ok, sha256 fingerprint or why)``. The key is root:root 0600 and reaches the service through LoadCredential=."""
+    run = run or _run
+    os.makedirs(os.path.dirname(TLS_KEY), mode=0o700, exist_ok=True)
+    if not (os.path.exists(TLS_CERT) and os.path.exists(TLS_KEY)):
+        r = run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes",
+                 "-days", "3650", "-subj", "/CN=scaffold-runner", "-keyout", TLS_KEY, "-out", TLS_CERT])
+        if r.returncode != 0:
+            return False, f"openssl could not make a certificate:\n{(r.stdout or '')[-300:]}"
+    os.chmod(TLS_KEY, 0o600)
+    os.chmod(TLS_CERT, 0o644)
+    r = run(["openssl", "x509", "-in", TLS_CERT, "-noout", "-fingerprint", "-sha256"])
+    return (r.returncode == 0), (r.stdout or "").strip().split("=", 1)[-1]
 
 
 SUDOERS_WRITES = "/etc/sudoers.d/scaffold-runner-writes"
@@ -2123,10 +2761,21 @@ def install(args, *, run=_run) -> int:
     elif os.path.exists(SUDOERS_WRITES):
         os.unlink(SUDOERS_WRITES)          # writes switched off: the root grant goes with them
         print(f"[2b/4] supervised writes off — removed {SUDOERS_WRITES}")
+    tls_cert = tls_key = None
+    if getattr(args, "tls", False):
+        ok, fp = ensure_tls(run=run)
+        if not ok:
+            print(f"FAILED: {fp}")
+            return 1
+        tls_cert, tls_key = TLS_CERT, TLS_KEY
+        print(f"[2c/4] TLS on: certificate {TLS_CERT}, SHA-256 fingerprint {fp}")
     unit = unit_text(python=os.path.join(venv, "bin", "python"), script=script, host=args.host, port=args.port,
                      token=args.token, sudo_allow=args.sudo_allow, user=args.run_as,
                      write_allow=write_allow, write_sudo=write_sudo,
-                     secrets_file=getattr(args, "secrets_file", None))
+                     secrets_file=getattr(args, "secrets_file", None),
+                     approval_pubkey=getattr(args, "approval_pubkey", None),
+                     write_file_allow=getattr(args, "write_file_allow", None),
+                     tls_cert=tls_cert, tls_key=tls_key)
     detached = not shutil.which("systemctl")
     if detached:
         # no systemd (a container, a BSD): start it detached and say so plainly.
@@ -2150,7 +2799,7 @@ def install(args, *, run=_run) -> int:
             fh.write(str(proc.pid))
         print(f"[3/4] no systemd here — started the helper detached (pid {proc.pid}, log: {dest_dir}/runner.log); it will NOT survive a reboot")
     else:
-        _write_env_file(args.token, args.run_as, path=ENV_FILE)
+        _write_token_file(args.token, path=TOKEN_FILE)
         unit_path = f"/etc/systemd/system/{UNIT_NAME}.service"
         with open(unit_path, "w") as fh:
             fh.write(unit)
@@ -2163,7 +2812,7 @@ def install(args, *, run=_run) -> int:
     deadline = time.time() + 20
     ok, why = False, ""
     while time.time() < deadline:
-        ok, why = port_answers(args.host, args.port, args.token)
+        ok, why = port_answers(args.host, args.port, args.token, tls=bool(tls_cert))
         if ok or "401" in why:
             break
         time.sleep(1)
@@ -2219,9 +2868,17 @@ def main() -> int:
                     help="§17.1191 — a KEY=VALUE file (mode 0600) this runner reads. The engine learns only the "
                          "NAMES and writes $NAME into a command; the value is injected as an environment variable "
                          "here, so it never enters the engine, the transcript, the log line or the process table")
+    ap.add_argument("--approval-pubkey", default=None, metavar="HEX",
+                    help="§17.2324 — the engine's Ed25519 public key; approvals must carry its signature (the "
+                         "transport token then mints nothing). The engine's install line passes it.")
     ap.add_argument("--install", action="store_true",
                     help="§17.1147 — as root: copy to --install-dir, make a venv, install deps, write+start the systemd unit, check the port")
     ap.add_argument("--install-dir", default=INSTALL_DIR)
+    ap.add_argument("--tls", action="store_true",
+                    help="§17.2326 — with --install: generate a self-signed ECDSA certificate and serve HTTPS only "
+                         "(TLS 1.2+); the install prints its SHA-256 fingerprint for the engine to pin")
+    ap.add_argument("--tls-cert", default=None, metavar="PATH", help="serve HTTPS with this certificate")
+    ap.add_argument("--tls-key", default=None, metavar="PATH", help="…and this private key")
     ap.add_argument("--run-as", default=RUNNER_USER,
                     help=f"§17.1171 — the unprivileged system account the service runs as (default {RUNNER_USER}); "
                          "created by --install if missing, and the account any --sudo-allow sudoers rule must name")
@@ -2231,7 +2888,8 @@ def main() -> int:
     # §17.1177 — the systemd unit supplies the token through EnvironmentFile
     # rather than the command line, so it is not in `ps aux`.
     if not args.token:
-        args.token = os.environ.get("SCAFFOLD_RUNNER_TOKEN") or None
+        # §17.2319 — systemd's credential first (the installed shape), the environment for the detached/legacy one
+        args.token = read_credential_token() or os.environ.get("SCAFFOLD_RUNNER_TOKEN") or None
     if args.install:
         return install(args)
     why = refuse_unauthenticated(args.host, args.token, stdio=args.stdio,
@@ -2242,7 +2900,8 @@ def main() -> int:
     mcp = build_server(args.token, sudo_allow=args.sudo_allow, write_allow=args.write_allow,
                        write_file_allow=args.write_file_allow,
                        write_sudo=args.write_sudo, secrets=load_secrets(getattr(args, "secrets_file", None)),
-                       secrets_file=getattr(args, "secrets_file", None))
+                       secrets_file=getattr(args, "secrets_file", None),
+                       approval_pubkey=getattr(args, "approval_pubkey", None))
     if args.stdio:
         asyncio.run(mcp.run_stdio_async()); return 0
     import contextlib
@@ -2278,7 +2937,12 @@ def main() -> int:
         app = Starlette(routes=[Mount("/mcp", app=sub)], lifespan=lifespan)
     log.info("local runner listening on %s:%s/mcp/ (%s)", args.host, args.port,
              f"read-only + supervised writes for {len(args.write_allow)} prefix(es)" if args.write_allow else "read-only")
-    uvicorn.run(app, host=args.host, port=args.port, log_level="warning")
+    tls = {}
+    if args.tls_cert and args.tls_key:      # §17.2326 — TLS 1.2+ only
+        import ssl
+        tls = {"ssl_certfile": args.tls_cert, "ssl_keyfile": args.tls_key, "ssl_version": ssl.PROTOCOL_TLS_SERVER,
+               "ssl_ciphers": "ECDHE+AESGCM:ECDHE+CHACHA20"}
+    uvicorn.run(app, host=args.host, port=args.port, log_level="warning", **tls)
     return 0
 
 
