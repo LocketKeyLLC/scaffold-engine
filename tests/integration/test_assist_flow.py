@@ -560,7 +560,8 @@ async def test_reconcile_plan_against_facts(insert_job, monkeypatch):
         ])
     # verifier: the 40G step is satisfied by the 40G fact; nothing else
     async def fake_verify(*, title, task_prompt, tool, evidence, environment=None, is_decision=False, done_criteria="", **_kw):
-        return {"outcome": "succeeded" if ("40G" in title and "40G" in evidence) else "incomplete", "reason": "x"}
+        return {"outcome": "succeeded" if ("40G" in title and "40G" in evidence) else "incomplete", "reason": "x",
+                "confidence": "high"}  # §17.2485 — only a confident success commits
     monkeypatch.setattr(assist_guide, "verify_step_success", fake_verify)
     monkeypatch.setattr(assist_guide, "read_cached_guidance", AsyncMock(return_value=None))
 
@@ -583,6 +584,47 @@ async def test_reconcile_plan_against_facts(insert_job, monkeypatch):
             "SELECT node_key,status FROM assist_steps WHERE session_id=:s"), {"s": sid})).mappings()}
     assert "N2" in (applied.get("dropped") or []), applied
     assert st2["N2"] == "skipped"                                            # engine's Apply dropped it
+
+
+@pytest.mark.validate
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["dependency_not_done", "low_confidence"])
+async def test_reconcile_never_commits_out_of_order_or_unconfidently(insert_job, monkeypatch, case):
+    """§17.2485 — a fact-satisfied step is committed only when its upstream
+    steps are done AND the verdict is a confident success; otherwise it stays
+    pending (the side door §17.2141 closed for the evidence match)."""
+    from unittest.mock import AsyncMock
+    from app.modules import assist_guide, assist_agent
+
+    job_id = await insert_job(status="planning", title="reconcile-gate",
+                              refined_brief={"description": "g", "goals": ["g"]})
+    deps = ["P1"] if case == "dependency_not_done" else []
+    nodes = [("P1", "Install the NVIDIA driver on the host", [], 1),
+             ("P2", "Set VM 106 scsi0 disk to 40G", deps, 2)]
+    async with async_session() as db:
+        for nk, title, d, o in nodes:
+            await db.execute(text("""INSERT INTO dag_nodes (job_id,node_key,title,depends_on,execution_order,prompt_template,tool,domain)
+                VALUES (:j,:n,:t,:d,:o,:p,'LLM','eng')"""), {"j": job_id, "n": nk, "t": title, "d": d, "o": o, "p": "do "+title})
+        await db.commit()
+        out = await assist_agent.start_assist_session(job_id=job_id, replan_policy="disabled", db=db)
+        sid = out["session_id"]
+        await assist_agent.set_environment(session_id=sid, db=db, facts=[
+            "VM 106 scsi0 disk is now local-lvm:vm-106-disk-0,size=40G (confirmed by qm config 106)"])
+    conf = "high" if case == "dependency_not_done" else "low"
+
+    async def fake_verify(*, title, task_prompt, tool, evidence, environment=None, is_decision=False, done_criteria="", **_kw):
+        return {"outcome": "succeeded" if "40G" in title else "incomplete", "reason": "x", "confidence": conf}
+    monkeypatch.setattr(assist_guide, "verify_step_success", fake_verify)
+    monkeypatch.setattr(assist_guide, "read_cached_guidance", AsyncMock(return_value=None))
+
+    async with async_session() as db:
+        res = await assist_agent.reconcile_plan_against_facts(session_id=sid, db=db)
+        st = {r["node_key"]: r["status"] for r in (await db.execute(text(
+            "SELECT node_key,status FROM assist_steps WHERE session_id=:s"), {"s": sid})).mappings()}
+        node = (await db.execute(text(
+            "SELECT status FROM dag_nodes WHERE job_id=:j AND node_key='P2'"), {"j": job_id})).scalar()
+    assert res["completed"] == [], res
+    assert st["P2"] == "pending" and node == "pending"
 
 
 @pytest.mark.validate

@@ -3440,13 +3440,30 @@ async def _present_and_commit_step(*, session_id: str, node_key: str, evidence: 
     from app.modules.assist_step_fsm import check as _fsm_check
     _fsm_check("evidence_match_claim", src="pending", dst="presented", node_status="pending",
                node_key=node_key, trigger="claim")
+    # §17.2485 — the dependency gate lives in the CLAIM, so every out-of-order
+    # commit inherits it: the step's node must still be pending and every node
+    # it depends on done/skipped. reconcile_plan_against_facts used to commit a
+    # step whose upstream work had not happened (the side door §17.2141 closed
+    # for the evidence match only).
     upd = await db.execute(
-        text("UPDATE assist_steps SET status='presented', presented_at=NOW(), "
-             "updated_at=NOW() WHERE session_id=:sid AND node_key=:nk AND status='pending'"),
+        text("""
+            UPDATE assist_steps s SET status='presented', presented_at=NOW(), updated_at=NOW()
+             WHERE s.session_id = :sid AND s.node_key = :nk AND s.status = 'pending'
+               AND EXISTS (
+                   SELECT 1 FROM dag_nodes d
+                    WHERE d.job_id = s.job_id AND d.node_key = s.node_key AND d.status = 'pending'
+                      AND NOT EXISTS (
+                          SELECT 1 FROM unnest(d.depends_on) dep_key
+                           WHERE NOT EXISTS (
+                               SELECT 1 FROM dag_nodes ud
+                                WHERE ud.job_id = d.job_id AND ud.node_key = dep_key
+                                  AND ud.status IN ('done', 'skipped')))
+               )
+        """),
         {"sid": session_id, "nk": node_key},
     )
     if upd.rowcount != 1:
-        return False   # nothing was written
+        return False   # nothing was written (already claimed, or its dependencies are not done)
     try:
         res = await submit_step(
             session_id=session_id, node_key=node_key, evidence=evidence,
@@ -4576,7 +4593,15 @@ async def reconcile_plan_against_facts(*, session_id: str, db) -> dict:
                 title=step["title"] or nk, task_prompt=step["prompt_template"] or "", tool="shell",
                 evidence=cand["fact"], done_criteria=dc, is_decision=is_decision_node(step["node_type"]))
             _record_verdict(session_id=session_id, node_key=nk, verdict=verdict, source="reconcile_fact")
-            if (verdict or {}).get("outcome") == "succeeded" and await _present_and_commit_step(
+            # §17.2485 — the same bar as the evidence match: a confident success
+            # only (high confidence, not goal-met-via-alternative). Anything less
+            # stays pending for the operator; the fact is still on file.
+            if not _confident_success(verdict):
+                if (verdict or {}).get("outcome") == "succeeded":
+                    logger.info("assist_plan_reconcile_unconfirmed session_id=%s node_key=%s confidence=%s",
+                                session_id, nk, (verdict or {}).get("confidence"))
+                continue
+            if await _present_and_commit_step(
                     session_id=session_id, node_key=nk, evidence=f"[reconciled from a confirmed fact] {cand['fact']}", db=db):
                 completed.append({"node_key": nk, "title": step["title"]})
                 done_keys.add(nk)
