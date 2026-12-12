@@ -127,13 +127,41 @@ export function renderTheater(container, jobId, ctx = {}) {
   // operator away from a door that is no longer a trapdoor is worse than not
   // warning them — it teaches them the console's warnings are noise.
 
+  // §17.2307 — how much this job runs without asking. The engine still parks every hands-on step and
+  // records it; at "reads"/"allowlisted" it approves the ones whose own commands prove them safe.
+  const AUTO_RUN_LEVELS = [
+    ["off", "Ask before every step"],
+    ["reads", "Run read-only steps without asking"],
+    ["allowlisted", "Also run allow-listed changes without asking"],
+  ];
+  const autoSel = el("select", { class: "input input-sm auto-run-select", "aria-label": "Run without asking" },
+    ...AUTO_RUN_LEVELS.map(([v, label]) => el("option", { value: v, text: label })));
+  const autoNote = el("span", { class: "faint auto-run-note" });
+  const autoHelp = "It always stops for a question, a refused or corrected command, a value it needs, "
+    + "or a step that failed before — and every step it runs for you is recorded as approved by the engine.";
+  function showAutoRun(st) {
+    if (!st) return;
+    autoSel.value = st.level;
+    autoNote.textContent = st.auto_approved ? `${st.auto_approved} step${st.auto_approved === 1 ? "" : "s"} run for you so far` : "";
+  }
+  autoSel.addEventListener("change", async () => {
+    try { showAutoRun(await api.post(`/jobs/${jobId}/auto_run`, { level: autoSel.value })); toast("Saved.", "ok"); }
+    catch (e) { toast(`Could not change it: ${e.detail || e.message}`, "err"); }
+  });
+  const autoBox = el("div", { class: "row auto-run-box", title: autoHelp }, autoSel, autoNote);
+  api.get(`/jobs/${jobId}/auto_run`).then(showAutoRun).catch((e) => {
+    console.debug("auto_run: unavailable (older server)", e);
+    autoBox.classList.add("hidden");
+  });
   const header = el(
     "div",
     { class: "row row-wrap theater-toolbar" },
+    autoBox,
     el("span", { class: "spacer" }),
     statusPill,
     runBtn
   );
+  const autoHelpLine = el("p", { class: "faint auto-run-help", text: autoHelp });
 
   // §17.818 (plan 5.6) — the §17.811 progress/ETA signal, previously
   // emitted-but-unrendered here. Seeded from /exec/status (compute-on-read),
@@ -208,7 +236,7 @@ export function renderTheater(container, jobId, ctx = {}) {
     const fg = flowGuide(job, { here: `#/job/${jobId}/run`, steps: false });
     if (fg) mount(flowSlot, fg);
   }).catch(() => {});
-  mount(container, header, flowSlot, progressBar, grid);
+  mount(container, header, autoHelpLine, flowSlot, progressBar, grid);
 
   let lastJobStatus = null; // §17.818 — compare payload state, not DOM text
   function setStatusPill(status, actions) {

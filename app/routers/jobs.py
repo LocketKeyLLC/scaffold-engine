@@ -41,6 +41,8 @@ from app.modules.execution_handler import cancel_active_job, resume_cancelled_jo
 from app.modules import decision_pause, run_broker
 from app.modules.profiles import resolve_job_overrides
 from app.schemas import (
+    AutoRunInput,
+    AutoRunResult,
     DecideInput,
     DecideResult,
     BriefUpdateInput,
@@ -288,6 +290,53 @@ async def replan_endpoint(
         raise HTTPException(status_code=result.get("http_status", 500),
                             detail={**result, "cleared": cleared["cleared"]})
     return {**result, "replanned_from": cleared}
+
+
+async def _auto_run_state(db: AsyncSession, job_id: str) -> AutoRunResult:
+    from app.modules import auto_run
+    row = (await db.execute(text(
+        "SELECT metadata->>'auto_run' AS lvl, (SELECT count(*) FROM jsonb_each(COALESCE(metadata->'decisions', "
+        "'{}'::jsonb)) d WHERE d.value->>'by' = :by) AS n FROM jobs WHERE id = :jid"),
+        {"jid": job_id, "by": auto_run.POLICY})).mappings().first()
+    if not row:
+        raise HTTPException(status_code=404, detail=f"Job {job_id} not found")
+    return AutoRunResult(job_id=job_id, level=auto_run.level_for({"auto_run": row["lvl"]}),
+                         job_level=row["lvl"], auto_approved=int(row["n"] or 0))
+
+
+@router.get("/jobs/{job_id}/auto_run", response_model=AutoRunResult, tags=["Management"])
+async def get_auto_run(job_id: UuidPath, db: AsyncSession = Depends(get_db),
+                       principal: Principal = Depends(get_principal)):
+    """§17.2307 — how much this job runs without asking (`off` | `reads` | `allowlisted`) and how many steps the
+    engine has approved on the operator's behalf (decisions recorded `by: "policy"`)."""
+    await assert_visible(db, principal, str(job_id), detail=f"Job {job_id} not found")
+    return await _auto_run_state(db, str(job_id))
+
+
+@router.post("/jobs/{job_id}/auto_run", response_model=AutoRunResult, tags=["Management"])
+async def set_auto_run(job_id: UuidPath, body: AutoRunInput, db: AsyncSession = Depends(get_db),
+                       principal: Principal = Depends(get_principal)):
+    """§17.2307 — set this job's auto-run level. `off` asks before every hands-on step; `reads` runs steps whose
+    every command only reads; `allowlisted` also runs writes the runner's allow-list permits. A question, a
+    refusal, a corrected command, a needed value or a step that failed before is ALWAYS asked. `default` clears
+    the job's level. When the job is parked on a step the new level allows, it is approved now."""
+    await assert_visible(db, principal, str(job_id), detail=f"Job {job_id} not found")
+    if body.level == "default":
+        await db.execute(text("UPDATE jobs SET metadata = COALESCE(metadata, '{}'::jsonb) - 'auto_run' WHERE id = :jid"),
+                         {"jid": str(job_id)})
+    else:
+        await db.execute(text("UPDATE jobs SET metadata = COALESCE(metadata, '{}'::jsonb) || "
+                              "jsonb_build_object('auto_run', CAST(:lvl AS text)) WHERE id = :jid"),
+                         {"jid": str(job_id), "lvl": body.level})
+    await db.commit()
+    logger.info('event="auto_run_level_set" job=%s level=%s', job_id, body.level)
+    # the step it is parked on now may qualify under the new level
+    row = (await db.execute(text("SELECT status, metadata->'awaiting_decision' AS asked FROM jobs WHERE id = :jid"),
+                            {"jid": str(job_id)})).mappings().first()
+    if row and row["status"] == decision_pause.STATUS and isinstance(row["asked"], dict):
+        from app.modules import auto_run
+        await auto_run.after_park(str(job_id), row["asked"])
+    return await _auto_run_state(db, str(job_id))
 
 
 @router.post("/jobs/{job_id}/decide", response_model=DecideResult, tags=["Management"])

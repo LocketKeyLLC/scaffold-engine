@@ -449,7 +449,7 @@ def decision_record(choice: str, note: str, frame: dict | None) -> str:
 
 async def resolve_decision(
     db: AsyncSession, job_id: str, node_key: str, *, choice: str | None, note: str = "", delegate: bool = False,
-    inputs: dict | None = None, verdict: str | None = None,
+    inputs: dict | None = None, verdict: str | None = None, by: str = "operator",
 ) -> dict:
     """Record the operator's answer (or their delegation) and put the job back
     to ``executing`` so the run can be restarted. Returns ``{"outcome": …}``:
@@ -562,7 +562,8 @@ async def resolve_decision(
         if res["outcome"] in ("bad_choice", "not_runnable", "no_channel", "node_gone", "inputs_missing"):
             await db.rollback()
             return {"outcome": res["outcome"], "current_status": job["status"], "waiting_on": node_key, **{k: v for k, v in res.items() if k != "outcome"}}
-        entry = {"by": "operator", "choice": ("myself" if delegate else choice), "note": (note or "").strip(),
+        # §17.2307 — `by` is "policy" when auto_run approved the step for the operator (their level, its proof)
+        entry = {"by": by, "choice": ("myself" if delegate else choice), "note": (note or "").strip(),
                  "at": now, "result": res["outcome"], "node_status": res.get("node_status"),
                  "inputs": sorted((inputs or {}).keys())}       # names only — a value may be a secret
         outcome = res["outcome"]

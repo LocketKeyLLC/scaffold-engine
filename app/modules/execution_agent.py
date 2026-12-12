@@ -5052,7 +5052,13 @@ async def _pause_for_decision(job_id: str, _depth: int = 0) -> dict | None:
                        job_id, target.get("node_key"), _unmet)
         return await _pause_for_decision(job_id, _depth + 1) if _depth < 6 else None
     async with async_session() as db:
-        return await decision_pause.park_awaiting_decision(db, job_id, target, frame)
+        parked = await decision_pause.park_awaiting_decision(db, job_id, target, frame)
+    # §17.2307 — a hands-on step the job's auto-run level and the frame's own commands prove safe is approved
+    # on the operator's behalf AFTER it is parked: same frame, same record, same run path as their Run click
+    if parked is not None and run_node is not None and target is run_node:
+        from app.modules import auto_run
+        await auto_run.after_park(job_id, parked)
+    return parked
 
 
 async def _decision_is_stale(db: AsyncSession, job_id: str, node_key: str, entry: dict) -> bool:

@@ -429,6 +429,22 @@ class ResumeJobInput(BaseModel):
     skip_verify: bool = False
     model_overrides: dict | None = None
 
+class AutoRunInput(BaseModel):
+    """§17.2307 — body for POST /jobs/{job_id}/auto_run: how much this job may
+    run without asking. ``default`` clears the job's own level (the engine
+    setting ``auto_run_safe_steps`` applies)."""
+    level: str = Field(pattern="^(off|reads|allowlisted|default)$")
+
+
+class AutoRunResult(BaseModel):
+    """§17.2307 — the job's auto-run level after the change, and how many of its
+    steps the engine has approved on the operator's behalf so far."""
+    job_id: str
+    level: str
+    job_level: str | None = None
+    auto_approved: int = 0
+
+
 class DecideInput(BaseModel):
     """§17.1184 — body for POST /jobs/{job_id}/decide. Either the operator's
     ``choice`` (an option label or their own words) or ``delegate=True``
