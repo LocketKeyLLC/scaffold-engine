@@ -686,6 +686,26 @@ def acceptance_checks(node: Optional[dict]) -> list[str]:
     return list(dict.fromkeys(out))
 
 
+def staged_names(stage: str, paths) -> dict[str, str]:
+    """§17.2436 — each delivered path's flat stage file, one per path.
+
+    The readable name is the path with '/' as '--' (`<stage>--opt--panel--server.js`); that flattening is not
+    one-to-one (/opt/panel/a--b/c.js and /opt/panel/a/b--c.js both map to `…--a--b--c.js`, and the second write
+    won, so both targets received the same content). A path whose readable name is already taken -- by another
+    path or by the delivery script itself -- is staged under a server-generated name: a hash of the full path plus
+    its basename."""
+    import hashlib
+    out: dict[str, str] = {}
+    taken = {f"{stage}--deliver.sh"}
+    for p in sorted(paths or ()):
+        name = stage + "--" + p.strip("/").replace("/", "--")
+        if name in taken:
+            name = f"{stage}--{hashlib.sha256(p.encode()).hexdigest()[:16]}--{p.rsplit('/', 1)[-1]}"
+        taken.add(name)
+        out[p] = name
+    return out
+
+
 def render_delivery(node: Optional[dict], host: Host, files: dict[str, str], checks: list[str],
                     acceptance: Optional[list[str]] = None, credentials: Optional[dict[str, str]] = None) -> str:
     """The delivery runbook -- a shape the engine owns: stage, back up, push, restart, check."""
@@ -694,9 +714,10 @@ def render_delivery(node: Optional[dict], host: Host, files: dict[str, str], che
     # (live: "'/tmp/scaffold-dev/ADD122/opt/…' is not a directory on this machine"), so a nested
     # stage path is refused before anything runs. The target path is encoded in the name.
     stage = f"{STAGE_ROOT}-{nk}"
+    names = staged_names(stage, files)
 
     def staged(path: str) -> str:
-        return stage + "--" + path.strip("/").replace("/", "--")
+        return names[path]
     wd_rel = host.workdir.lstrip("/")
     visible: dict[str, str] = {}
     carried: dict[str, str] = {}

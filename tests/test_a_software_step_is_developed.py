@@ -142,6 +142,21 @@ def test_every_staged_file_sits_directly_in_tmp():
         assert f["path"].rsplit("/", 1)[0] == "/tmp", f["path"]
 
 
+def test_two_paths_that_flatten_alike_get_two_stage_files():
+    """§17.2436 — /a--b/c.js and /a/b--c.js both flattened to …--a--b--c.js; the second write won."""
+    files = {"/opt/control-panel-backend/a--b/c.js": "module.exports = 'one';\n",
+             "/opt/control-panel-backend/a/b--c.js": "module.exports = 'two';\n",
+             "/opt/control-panel-backend/server.js": "require('./a/b--c');\n"}
+    rb = dv.render_delivery(ADD122, HOST, files, dv.done_checks(ADD122, HOST))
+    writes = {f["path"]: f["content"] for f in sr.file_writes(rb)}
+    assert len(writes) == len(files) + 1                                                # + deliver.sh
+    sh = writes["/tmp/scaffold-dev-ADD122--deliver.sh"]
+    for target, body in files.items():
+        stage = next(p for p, c in writes.items() if c.strip() == body.strip())
+        assert f"pct push 111 {stage} {target}" in sh, (stage, target)
+    assert _staged("/opt/control-panel-backend/server.js") in writes                   # the readable name stays
+
+
 def _delivery(files=FILES, host=HOST):
     return dv.render_delivery(ADD122, host, files, dv.done_checks(ADD122, host))
 
