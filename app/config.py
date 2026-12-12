@@ -2117,6 +2117,12 @@ class Settings(BaseSettings):
     # answer, so a 40-node DAG (~15-20k tokens) needs generous headroom or it
     # truncates mid-JSON (done=length). min_count stays 3.
     dag_max_nodes: int = Field(default=40, ge=3, le=120)
+    # §17.2310 — a job the refined brief itself rates `complexity: low` is planned small: at most
+    # `dag_small_max_nodes` work steps (3 is the planner's hard floor), and its open questions are asked
+    # in ONE decision step instead of one each. Live, a one-file bash script was planned at 13 steps:
+    # seven "Decide with the operator" questions and six work steps.
+    dag_small_job_enabled: bool = Field(default=True)
+    dag_small_max_nodes: int = Field(default=4, ge=3, le=20)
     dag_generation_max_tokens: int = Field(default=32768, ge=2048, le=65536)
     # §17.476 (Phase 2) — dependency-completeness / dead-end detection. A
     # substantive node whose output neither feeds nor is fed by any

@@ -1562,10 +1562,13 @@ async def _generate_dag_with_validator(
     # flag-gated; "" when disabled / no servers / any error).
     _mcp_block = await _build_mcp_catalog_block()
 
+    _max_nodes = max_nodes_for(brief_data)                       # §17.2310 — a small job is planned small
+    if _max_nodes != settings.dag_max_nodes:
+        logger.info("dag_small_job max_nodes=%d title=%r", _max_nodes, str(brief_data.get("title") or "")[:80])
     for attempt in range(1, max_attempts + 1):
         prompt_body = DAG_PROMPT.format(
             brief=json.dumps(brief_data, indent=2),
-            max_nodes=settings.dag_max_nodes,
+            max_nodes=_max_nodes,
         )
         prompt = (corrections_block + "\n\n" + prompt_body) if corrections_block else prompt_body
         if _exemplar_block:
@@ -2012,7 +2015,7 @@ async def generate_dag(
     # (single try/except so any ValueError from these steps fails the job cleanly)
     _coverage: dict | None = None      # §17.2256 — the coverage critic's record (None when the critic is off)
     try:
-        tasks = _enforce_node_count(tasks, max_count=settings.dag_max_nodes)
+        tasks = _enforce_node_count(tasks, max_count=max_nodes_for(brief_data))
         normalized, errors, normalize_warnings = _normalize_tasks(tasks)
         if errors:
             await _fail_job(db, uid, f"Task validation errors: {'; '.join(errors)}")
@@ -2130,8 +2133,10 @@ async def generate_dag(
     # raised on the edge build, swallowed it, and handed the half-inserted list
     # to the leaf computation — `KeyError('id')`, job stranded in `planning`.
     try:
-        from app.modules.unanswered import decisions_for_tasks
+        from app.modules.unanswered import combine_decisions, decisions_for_tasks
         _asks = decisions_for_tasks(normalized, brief_data)
+        if is_small_job(brief_data):                          # §17.2310 — one sitting, every question kept
+            _asks = combine_decisions(_asks)
         if _asks:
             _candidate = [dict(t) for t in normalized]
             _by = {t["id"]: t for t in _candidate}
@@ -2392,6 +2397,32 @@ def outputs_as_done_when(tasks: list[dict]) -> list[str]:
         t["notes"] = (notes.rstrip() + "\n\n" if notes.strip() else "") + f"Done when: {bar}."
         changed.append(str(t.get("id")))
     return changed
+
+
+# §17.2310 — a brief that targets machines is planned one step per machine on purpose (the run pauses,
+# frames and verifies per guest), so "low complexity" alone is not small: live, "Disable IPv6 on seven
+# LXC containers" (24 steps, completed) and "Fix IPv6 egress on six LXC containers" (23) were both `low`.
+# Not "container", "node" or "instance" alone: measured on the live `low` briefs, the four Docker-script
+# briefs all say "container" in Docker's sense (the volumes' containers) and were wrongly kept big.
+_TARGETS_MACHINES = re.compile(
+    r"\b(?:lxcs?|ct\s*\d{2,5}|vms?|virtual machines?|guests?|proxmox|pve|hosts?|servers?"
+    r"|cluster|pct|qm|ssh)\b", re.I)
+
+
+def is_small_job(brief: object) -> bool:
+    """§17.2310 — the refined brief rates the job `complexity: low`, targets no machine, and is not prescribed."""
+    if not settings.dag_small_job_enabled or not isinstance(brief, dict) or brief.get("prescribed"):
+        return False
+    if str(brief.get("complexity") or "").strip().lower() != "low":
+        return False
+    words = " ".join([str(brief.get("title") or ""), str(brief.get("description") or ""),
+                      " ".join(str(g) for g in (brief.get("goals") or []))])
+    return not _TARGETS_MACHINES.search(words)
+
+
+def max_nodes_for(brief: object) -> int:
+    """§17.2310 — the step budget the planner is given and held to for this brief."""
+    return settings.dag_small_max_nodes if is_small_job(brief) else settings.dag_max_nodes
 
 
 def _enforce_node_count(

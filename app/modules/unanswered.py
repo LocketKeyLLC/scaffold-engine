@@ -411,6 +411,33 @@ def decisions_for_tasks(tasks: list[dict], brief: dict, *, key_prefix: str = "AS
     return out
 
 
+def combine_decisions(asks: list[dict]) -> list[dict]:
+    """§17.2310 — a small job's open questions in ONE decision step (planner vocabulary in and out).
+
+    Live, 2026-12-11: a one-file bash script carried seven "Decide with the operator" steps (what laptop,
+    what "10 GB" means, which volumes, how to show it, …) before one line of work. Each question is kept
+    word for word — the operator still answers every one, nothing is picked for them — but in one sitting.
+    """
+    if len(asks or []) <= 1:
+        return list(asks or [])
+    questions = [str(a.get("name") or "").removeprefix("Decide with the operator: ") for a in asks]
+    waiters: list[str] = []
+    for a in asks:
+        for w in a.get("_waiters") or []:
+            if w not in waiters:
+                waiters.append(w)
+    first = dict(asks[0])
+    first["name"] = f"Decide with the operator: {len(questions)} quick questions about this job"
+    first["notes"] = (
+        "DECISION — the operator was asked these and could not answer. Ask them TOGETHER, in plain words, one "
+        "short block each with 2-3 concrete options and a one-line trade-off; they are not expected to know the "
+        "technology (§17.1219). Do NOT pick for them and do NOT ask for a specification.\n\n"
+        + "\n".join(f"  {i}. {q}" for i, q in enumerate(questions, 1))
+        + "\n\nDone when the operator has answered each one in their own words.")
+    first["_waiters"] = waiters
+    return [first]
+
+
 # ---------------------------------------------------------------------------
 # §17.1221 — ask at the NODE, not in the plan.
 #
