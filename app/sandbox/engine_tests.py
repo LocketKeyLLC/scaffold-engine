@@ -177,6 +177,8 @@ def files_of(row: dict) -> dict[str, str]:
             continue
         if "/" not in path:
             path = f"tests/{path}" if _TEST_NAME_RE.search(path) else f"app/modules/{path}"
+        if any(seg in ("", ".", "..") for seg in path.split("/")):
+            continue                                        # §17.2401 — `# app/../../x.py` names no file of the tree
         if path.split("/")[0] not in ("app", "tests") and not path.startswith("alembic/versions/"):
             continue                                        # a script: not imported by a test
         # §17.1783 — a job's Alembic revision IS carried: the sandbox applies it to the run's scratch database
