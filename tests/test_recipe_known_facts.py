@@ -99,7 +99,7 @@ async def test_the_open_plan_job_is_the_build_not_the_setup_walkthrough():
 async def test_start_recipe_sends_the_augmented_brief_through_both_doors():
     import inspect
     src = inspect.getsource(es.start_recipe)
-    assert "brief = r.brief + await known_facts_block(db, r)" in src
+    assert "brief = r.brief + await known_facts_block(db, r, owner=owner)" in src
     assert "create_ideation_job(brief" in src and "spawn_phase1_background(job_id, brief)" in src
     assert "r.brief," not in src, "one door still gets the un-augmented brief"
 

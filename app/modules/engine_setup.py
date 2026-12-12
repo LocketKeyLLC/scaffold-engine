@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Optional
 
@@ -236,6 +237,18 @@ def expected_helper_version() -> Optional[str]:
     return _EXPECTED_HELPER_VERSION or None
 
 
+def expected_helper_sha256() -> Optional[str]:
+    """§17.2438 — the sha256 of the helper this engine serves at /setup/runner/local_runner_mcp.py; None when the
+    script is not in the image."""
+    import hashlib
+    from pathlib import Path
+    try:
+        return hashlib.sha256((Path(__file__).resolve().parents[2] / "scripts" / "local_runner_mcp.py").read_bytes()).hexdigest()
+    except Exception as exc:
+        logger.warning("expected_helper_sha256_read_failed err=%r", exc)
+        return None
+
+
 def runner_repair_block(diag: dict, *, engine_ip: Optional[str] = None) -> str:
     """The troubleshooting the operator does on the TARGET, per failure class:
     what the engine established, ONE fenced block to paste, and what to do
@@ -351,13 +364,18 @@ async def probe_local_runner(db) -> dict:
 
 async def _engine_ip_from_sessions(db) -> Optional[str]:
     """The engine's LAN address, when any session learned it (§17.1146
-    remember_engine_url). None on this host (the API binds to 127.0.0.1)."""
+    remember_engine_url). None on this host (the API binds to 127.0.0.1).
+
+    §17.2438 — the configured URL first; a learned one only when its host is on the trusted list."""
     from urllib.parse import urlparse
-    row = (await db.execute(text("""
-        SELECT metadata->'environment'->>'engine_url' AS u FROM assist_sessions
-         WHERE metadata->'environment'->>'engine_url' IS NOT NULL ORDER BY updated_at DESC LIMIT 1
-    """))).mappings().first()
-    host = urlparse((row or {}).get("u") or "").hostname
+    url = configured_engine_url()
+    if not url:
+        row = (await db.execute(text("""
+            SELECT metadata->'environment'->>'engine_url' AS u FROM assist_sessions
+             WHERE metadata->'environment'->>'engine_url' IS NOT NULL ORDER BY updated_at DESC LIMIT 1
+        """))).mappings().first()
+        url = trusted_engine_url((row or {}).get("u") or "")
+    host = urlparse(url).hostname if url else None
     return host if host and not _url_is_local(f"http://{host}") else None
 
 
@@ -836,7 +854,7 @@ async def list_recipes(db) -> list[dict]:
     return out
 
 
-async def known_facts_block(db, recipe: "Recipe") -> str:
+async def known_facts_block(db, recipe: "Recipe", *, owner: Optional[str] = None) -> str:
     """§17.1192 — the answers the engine already holds, appended to a recipe's
     brief before it goes through refinement.
 
@@ -860,7 +878,7 @@ async def known_facts_block(db, recipe: "Recipe") -> str:
         return ""
     lines: list[str] = []
     try:
-        ctx = await recipe_context(db)
+        ctx = await recipe_context(db, owner=owner)          # §17.2438 — the caller's own session
         if known(ctx, "target_host") or known(ctx, "target_ip"):
             where = ctx.get("target_host") if known(ctx, "target_host") else ctx.get("target_ip")
             lines.append(f"- The target machine is **{where}**"
@@ -1149,7 +1167,7 @@ async def start_recipe(db, recipe_id: str, *, owner: Optional[str]) -> dict:
             raise ValueError(f"'{BY_ID[dep].title}' must be on first")
     from app.modules.idea_refinement import create_ideation_job
     from app.modules.ideation_workflow import spawn_phase1_background
-    brief = r.brief + await known_facts_block(db, r)          # §17.1192
+    brief = r.brief + await known_facts_block(db, r, owner=owner)          # §17.1192, §17.2438
     job_id = await create_ideation_job(brief, db, owner=owner)
     await db.execute(text("""
         UPDATE jobs SET metadata = COALESCE(metadata, '{}'::jsonb) || CAST(:m AS jsonb) WHERE id = :jid
@@ -1280,7 +1298,14 @@ def fetch_runner(url: Optional[str] = None) -> str:
     import shlex as _shlex
     line = f"curl -fsSL{hdr} {_shlex.quote(url)} -o /tmp/local_runner_mcp.py"
     v = expected_helper_version()
-    if v:   # parentheses, not braces: a rendered step holding `{` reads as an unfilled placeholder
+    digest = expected_helper_sha256()
+    if digest and url != RUNNER_SCRIPT_FALLBACK_URL:
+        # §17.2438 — the engine serves ITS OWN file: pinned byte for byte. A version line is not integrity (any file
+        # can carry it), and this line runs the download as root with the runner token.
+        line += (f" && (echo {_shlex.quote(digest + '  /tmp/local_runner_mcp.py')} | sha256sum -c --quiet - "
+                 f"|| (echo 'FAILED: the downloaded runner is not the file this engine ships (sha256 mismatch) -- "
+                 f"nothing installed'; false))")
+    elif v:   # parentheses, not braces: a rendered step holding `{` reads as an unfilled placeholder
         line += (f" && (grep -q '^HELPER_VERSION = \"{v}\"' /tmp/local_runner_mcp.py || (echo 'FAILED: the "
                  f"downloaded runner is not helper {v} (an older or cached copy) -- nothing installed; paste this "
                  f"line again in a few minutes'; false))")
@@ -1324,13 +1349,58 @@ def _own_subnets() -> list:
     return nets
 
 
+def configured_engine_url() -> str:
+    """§17.2438 — the engine's LAN URL as CONFIGURED (`SCAFFOLD_LAN_URL`, set by docker-compose.lan.yml), or ''.
+
+    The install line the operator pastes as root on the Proxmox host `curl`s the helper from this URL and hands it
+    the runner token, so the URL must come from configuration -- never from a request's Host header, which any
+    caller sets (OWASP: do not build URLs from the Host header)."""
+    url = os.environ.get("SCAFFOLD_LAN_URL", "").strip().rstrip("/")
+    return url if url.startswith(("http://", "https://")) and not _url_is_local(url) else ""
+
+
+def _trusted_engine_hosts() -> set[str]:
+    """§17.2438 — the hosts a LEARNED engine URL may name: the configured LAN URL's host, `SCAFFOLD_LAN_ADDRESS`, and
+    the comma-separated `SCAFFOLD_TRUSTED_HOSTS`. Empty: no learned URL is trusted (fail closed)."""
+    from urllib.parse import urlparse
+    hosts = {(urlparse(configured_engine_url()).hostname or "").lower(),
+             os.environ.get("SCAFFOLD_LAN_ADDRESS", "").strip().lower()}
+    hosts |= {h.strip().lower() for h in os.environ.get("SCAFFOLD_TRUSTED_HOSTS", "").split(",")}
+    return {h for h in hosts if h}
+
+
+def trusted_engine_url(url: str) -> str:
+    """§17.2438 — `url` (a learned engine URL) when its host is on the allow-list and it is http(s), else ''."""
+    from urllib.parse import urlparse
+    u = str(url or "").strip().rstrip("/")
+    try:
+        parsed = urlparse(u)
+        host = (parsed.hostname or "").lower()
+        _ = parsed.port                                   # a malformed port raises
+    except ValueError:
+        return ""
+    if parsed.scheme not in ("http", "https") or _url_is_local(u) or host not in _trusted_engine_hosts():
+        return ""
+    if parsed.username or parsed.password or parsed.query or parsed.fragment or parsed.path not in ("", "/"):
+        return ""
+    return u
+
+
+def engine_url_for(learned: str = "") -> str:
+    """§17.2438 — the engine URL an install line may name: the configured one, else a learned one on the allow-list."""
+    return configured_engine_url() or trusted_engine_url(learned)
+
+
 async def remember_engine_url(db, session_id: str, base_url: str) -> None:
     """§17.1146 — the engine learns its own reachable address from the request
     the operator's browser makes: the ONE fact every setup step needs and that
     no fact ledger records. Loopback addresses are not remembered (they are
-    not reachable from the target machine). Fail-soft."""
-    url = (base_url or "").rstrip("/")
-    if not url or _url_is_local(url):
+    not reachable from the target machine). Fail-soft.
+
+    §17.2438 — only a URL whose host is on the trusted list (`trusted_engine_url`): the request's Host header is the
+    caller's to set, and this URL becomes what the root install line downloads and runs."""
+    url = trusted_engine_url(base_url)
+    if not url:
         return
     try:
         await db.execute(text("""
@@ -1358,7 +1428,7 @@ async def _registered_runner_token(db) -> str:
     return str(headers.get("X-Runner-Token") or "") if isinstance(headers, dict) else ""
 
 
-async def recipe_context(db, session_id: Optional[str] = None) -> dict:
+async def recipe_context(db, session_id: Optional[str] = None, *, owner: Optional[str] = None) -> dict:
     """What the engine already knows that a recipe step needs: the target
     machine (system map host + the profile's `user@host`), its own reachable
     URL (remembered from the operator's requests), and a fresh token.
@@ -1381,11 +1451,21 @@ async def recipe_context(db, session_id: Optional[str] = None) -> dict:
     # A new token is now minted ONLY when none is registered.
     ctx["token"] = await _registered_runner_token(db) or secrets.token_hex(24)
     try:
-        row = (await db.execute(
-            text("SELECT metadata FROM assist_sessions WHERE id = :sid"), {"sid": session_id},
-        )).mappings().first() if session_id else (await db.execute(
-            text("SELECT metadata FROM assist_sessions WHERE status = 'active' "
-                 "ORDER BY updated_at DESC LIMIT 1"))).mappings().first()
+        # §17.2438 — with no session, the newest active walkthrough OF THE CALLER (`owner`); unscoped only for an
+        # owner-less (admin) caller. Before, any owner's newest session supplied the facts the admin's line carries.
+        if session_id:
+            row = (await db.execute(
+                text("SELECT metadata FROM assist_sessions WHERE id = :sid"), {"sid": session_id},
+            )).mappings().first()
+        elif owner is not None:
+            row = (await db.execute(text(
+                "SELECT s.metadata FROM assist_sessions s JOIN jobs j ON j.id = s.job_id "
+                "WHERE s.status = 'active' AND j.owner = :owner ORDER BY s.updated_at DESC LIMIT 1"),
+                {"owner": owner})).mappings().first()
+        else:
+            row = (await db.execute(
+                text("SELECT metadata FROM assist_sessions WHERE status = 'active' "
+                     "ORDER BY updated_at DESC LIMIT 1"))).mappings().first()
         meta = (row or {}).get("metadata") or {}
         env = meta.get("environment") if isinstance(meta, dict) else {}
         env = env if isinstance(env, dict) else {}
@@ -1398,11 +1478,13 @@ async def recipe_context(db, session_id: Optional[str] = None) -> dict:
             ctx["target_user"], ctx["target_host"] = m.group(1), m.group(2)
         elif ip:
             ctx["target_host"] = ip
-        url = str(env.get("engine_url") or "").strip().rstrip("/")
-        if url and not _url_is_local(url):
+        url = engine_url_for(str(env.get("engine_url") or ""))     # §17.2438 — configured, or learned AND trusted
+        if url:
             ctx["engine_url"] = url
     except Exception as exc:
         logger.warning("recipe_context_failed sid=%s err=%r", session_id, exc)
+    if not known(ctx, "engine_url") and configured_engine_url():
+        ctx["engine_url"] = configured_engine_url()
     ctx["script_url"] = (f"{ctx['engine_url']}/setup/runner/local_runner_mcp.py" if known(ctx, "engine_url")
                          else RUNNER_SCRIPT_FALLBACK_URL)
     ctx["fetch_runner"] = fetch_runner(ctx["script_url"])
