@@ -5,8 +5,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { NAV, NAV_GROUPS, PAGES, PLACE_OF, placeOf } from "../../app/ui/static/nav.js";
 
-test("the rail is exactly three places: Home, Knowledge, Settings", () => {
-  assert.deepEqual(NAV.map((n) => n.id), ["home", "knowledge", "settings"]);
+test("the rail is exactly four places: Home, Systems (§17.2309), Knowledge, Settings", () => {
+  assert.deepEqual(NAV.map((n) => n.id), ["home", "systems", "knowledge", "settings"]);
   assert.deepEqual(NAV, NAV_GROUPS.flatMap((g) => g.items));
   for (const n of NAV) assert.ok(!n.adminOnly, `${n.id} must not be admin-gated — a place is for everyone`);
 });

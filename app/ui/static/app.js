@@ -540,6 +540,7 @@ const VIEWS = {
   assist: lazy("assist", "Assistant"),
   compare: lazy("compare", "Compare Jobs"),
   knowledge: lazy("knowledge", "Knowledge"),
+  systems: lazy("systems", "Your systems"),   // §17.2309
   settings: lazy("settings", "Settings"),
   setup: lazy("setup", "Connect your models"),
 };
@@ -578,6 +579,7 @@ function registerRoutes() {
   router.route("/compare", (p) => go("compare", p));
   router.route("/compare/:jobA", (p) => go("compare", p));
   router.route("/compare/:jobA/:jobB", (p) => go("compare", p));
+  router.route("/systems", (p) => go("systems", p));   // §17.2309
   router.route("/knowledge", (p) => go("knowledge", p));
   router.route("/knowledge/:tab", (p) => go("knowledge", p));
   router.route("/knowledge/:tab/:sessionId", (p) => go("knowledge", p));
