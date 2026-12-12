@@ -107,3 +107,12 @@ test("a blocked, failed or decision-waiting job offers the walkthrough; a runnin
   for (const s of ["blocked", "failed", "awaiting_decision"]) assert.equal(walkthroughOffered(s), true, s);
   for (const s of ["running", "completed", "planning", "assisted_executing", "", undefined]) assert.equal(walkthroughOffered(s), false, String(s));
 });
+
+test("the try-again toast says what carried over (§17.2312)", async () => {
+  const { tryAgainToast } = await import("../../app/ui/static/views/job_hub.js");
+  assert.equal(tryAgainToast({ carried_answers: 8, carried_decisions: 0 }),
+    "Started a new attempt — carried 8 answers over, so they won't be asked again.");
+  assert.equal(tryAgainToast({ carried_answers: 1, carried_decisions: 2 }),
+    "Started a new attempt — carried 1 answer and 2 decisions over, so they won't be asked again.");
+  assert.equal(tryAgainToast({}), "Started a new attempt.");
+});
