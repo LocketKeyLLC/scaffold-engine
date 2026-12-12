@@ -506,7 +506,15 @@ async def _finalize_session(
     duration_ms: int,
     summary: str | None = None,
     error_message: str | None = None,
+    *,
+    only_if_live: bool = False,
 ) -> None:
+    """Write a session's terminal status.
+
+    §17.2646 — ``summary`` is COALESCEd (a finalize without one never NULLs a stored summary), and
+    ``only_if_live=True`` (the cancel and pause-expiry finalizes) writes only while the row is still
+    ``running`` / ``paused_awaiting_reply``: a late cancel cannot overwrite a session that already completed."""
+    guard = " AND status IN ('running', 'paused_awaiting_reply')" if only_if_live else ""
     async with _ra().async_session() as db:
         await db.execute(
             text("""
@@ -514,11 +522,10 @@ async def _finalize_session(
                 SET status = :status,
                     completed_at = NOW(),
                     duration_ms = :dur,
-                    summary = :summary,
+                    summary = COALESCE(:summary, summary),
                     error_message = COALESCE(:error_message, error_message),
                     updated_at = NOW()
-                WHERE id = :sid
-            """),
+                WHERE id = :sid""" + guard),
             {
                 "sid": session_id,
                 "status": status,
@@ -528,6 +535,13 @@ async def _finalize_session(
             },
         )
         await db.commit()
+
+
+def cancel_reason_of(exc: BaseException) -> str:
+    """§17.2646 — why a run was cancelled: the message its canceller passed (``task.cancel(msg)``), else
+    ``client_disconnect``."""
+    msg = exc.args[0] if isinstance(exc, asyncio.CancelledError) and exc.args else None
+    return str(msg)[:64] if isinstance(msg, str) and msg.strip() else "client_disconnect"
 
 
 async def _run_with_session_lifecycle(
@@ -558,10 +572,16 @@ async def _run_with_session_lifecycle(
     flow partially progressed before raising.
     """
     finalized = False
+    cancel_reason = "client_disconnect"
     try:
         async for evt in coro_factory():
             yield evt
         finalized = True
+    except asyncio.CancelledError as exc:
+        # §17.2646 — the canceller names itself (`task.cancel(msg)`: run_broker's operator cancel,
+        # the deploy's shutdown); a bare cancellation is the SSE client going away.
+        cancel_reason = cancel_reason_of(exc)
+        raise
     except Exception as exc:
         elapsed_ms = int((time.monotonic() - t0) * 1000)
         logger.error(
@@ -602,7 +622,8 @@ async def _run_with_session_lifecycle(
                 await asyncio.shield(
                     _ra()._finalize_session(
                         session_id, "cancelled", elapsed_ms,
-                        error_message="client_disconnect",
+                        error_message=cancel_reason,
+                        only_if_live=True,
                     )
                 )
             except asyncio.CancelledError:

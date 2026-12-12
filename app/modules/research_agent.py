@@ -3653,6 +3653,7 @@ async def resume_research(
                 session_id, "cancelled",
                 int((time.monotonic() - t0) * 1000),
                 error_message="Pause expired before reply received",
+                only_if_live=True,   # §17.2646
             )
             yield _sse("error", {
                 "message": "Pause expired; session cancelled",
