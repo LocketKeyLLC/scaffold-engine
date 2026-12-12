@@ -215,7 +215,9 @@ export default function home(container, params) {
   function row(job) {
     const m = rowModel(job, { work: workById.get(job.id), progress: progressById.get(job.id) });
     const actionBtn = el("a", {
-      class: "btn btn-sm home-action" + (m.action.primary ? " btn-primary" : ""),
+      // §17.2306 — quiet accent outline: a filled button on every row made the
+      // list shout; "＋ New idea" is the page's one filled button.
+      class: "btn btn-sm home-action" + (m.action.primary ? " btn-accent" : ""),
       href: m.action.href, text: m.action.label + " →",
     });
     // §17.1134 — the server's next_actions as quiet chips (only /work rows carry them)

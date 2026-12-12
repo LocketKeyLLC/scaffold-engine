@@ -276,7 +276,7 @@ a:hover { text-decoration: underline; }
 .home-pulse:empty { display: none; }
 .pulse-tile { gap: 2px; min-width: 0; }
 .pulse-tile.selected { border-color: var(--accent-dim); background: var(--accent-soft); }
-.pulse-val { font-size: var(--fs-xl); line-height: 1.2; }
+.pulse-tile .stat-val.pulse-val { font-size: var(--fs-2xl); line-height: 1.2; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .pulse-sub { font-size: var(--fs-xs); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .home-toolbar { margin: 4px 0 14px; gap: 8px; }
 .home-chips { gap: 6px; }
@@ -1985,3 +1985,29 @@ a.stage:hover { text-decoration: none; background: var(--bg-elev-2); color: var(
 .corpus-label { font-size: var(--fs-xs); text-transform: uppercase; letter-spacing: 0.03em; margin-top: 4px; }
 .corpus-chips { gap: 6px; }
 .corpus-topic { border: 1px solid var(--border); border-radius: 999px; }
+
+/* ── §17.2306 UI phase 3 — visual pass ─────────────────────────────────
+   Color is for what needs attention. A healthy tile is plain text with a
+   small green mark; only running (blue), waiting (amber) and broken (red)
+   values take a color. One loud button per page: job rows use a quiet
+   accent-outline button, so "＋ New idea" is the only filled one on Home. */
+.pulse-val.accent-ok { color: var(--text); }
+.pulse-val.accent-ok::before { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--ok); margin-right: 8px; vertical-align: middle; position: relative; top: -2px; }
+.btn-accent { color: var(--accent); border-color: var(--accent-dim); background: transparent; }
+.btn-accent:hover { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
+/* A finished run has no event log: the stage panel takes its natural height
+   instead of 1.4fr of an empty column. */
+.theater-center:has(> .log-panel.hidden) { grid-template-rows: none; align-content: start; }
+.theater-center:has(> .log-panel.hidden) .stage-panel { min-height: 0; }
+@media (max-width: 820px) {
+  /* The pulse row filled a phone's first screen; three across, no sublines. */
+  .home-pulse { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; margin-bottom: 12px; }
+  .pulse-tile { padding: 8px 10px; }
+  .pulse-tile .stat-label { font-size: 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .pulse-tile .stat-val.pulse-val { font-size: var(--fs-sm); }
+  .home-toolbar .home-search { max-width: none; flex: 1 1 100%; }
+  .home-toolbar .spacer { display: none; }
+  .pulse-val.accent-ok::before { width: 6px; height: 6px; margin-right: 5px; top: -1px; }
+  .pulse-sub { display: none; }
+}
+.output-doc-h { margin: 0; }
