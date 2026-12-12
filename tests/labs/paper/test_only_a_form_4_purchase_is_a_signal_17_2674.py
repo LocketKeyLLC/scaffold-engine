@@ -106,7 +106,8 @@ async def _batch(prices: dict) -> dict:
     context = AsyncMock(return_value={"day_start_equity": Decimal("100000"), "orders_today": 0})
     with patch("app.modules.paper_trade_proposer.generate_json", new=AsyncMock(side_effect=RuntimeError("down"))), \
          patch(f"{BATCH}.load_account_state", new=AsyncMock(return_value=account)), \
-         patch(f"{BATCH}.load_batch_context", new=context):
+         patch(f"{BATCH}.load_batch_context", new=context), \
+         patch("app.modules.paper_operator_approval_gate.open_decision_job", new=AsyncMock(return_value="job-x")):
         return await run_daily_batch(timestamp=TS)
 
 

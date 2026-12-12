@@ -341,21 +341,21 @@ async def _proposal() -> int:
 async def test_an_approved_proposal_is_sent_with_its_approval(monkeypatch):
     pid = await _proposal()
     placed = AsyncMock(return_value={"broker_order_id": 7, "status": "submitted"})
-    monkeypatch.setattr(gate, "execute_order", placed)
+    monkeypatch.setattr(gate, "submit_approved", placed)
 
     await gate.handle_approval_answer("job-1", f"approve_proposal_{pid}", {"approved": True, "choice": "Approve"},
                                       {"proposal_id": pid, "proposal": {"proposal_id": pid}})
 
     async with async_session() as db:
         approval_id = (await db.execute(text("SELECT id FROM approval WHERE proposal_id = :p"), {"p": pid})).scalar_one()
-    placed.assert_awaited_once_with({"id": approval_id, "proposal_id": pid, "decision": "approved"})
+    placed.assert_awaited_once_with(approval_id)   # §17.2680 -- through the one send chokepoint
 
 
 @pytest.mark.asyncio
 async def test_a_rejected_proposal_is_never_sent(monkeypatch):
     pid = await _proposal()
     placed = AsyncMock()
-    monkeypatch.setattr(gate, "execute_order", placed)
+    monkeypatch.setattr(gate, "submit_approved", placed)
 
     await gate.handle_approval_answer("job-1", f"approve_proposal_{pid}", {"approved": False, "note": "no"},
                                       {"proposal_id": pid, "proposal": {"proposal_id": pid}})
@@ -366,7 +366,7 @@ async def test_a_rejected_proposal_is_never_sent(monkeypatch):
 @pytest.mark.asyncio
 async def test_an_order_that_cannot_be_placed_leaves_the_approval_for_execution(monkeypatch):
     pid = await _proposal()
-    monkeypatch.setattr(gate, "execute_order", AsyncMock(side_effect=AlpacaSecretsMissingError("no keys")))
+    monkeypatch.setattr(gate, "submit_approved", AsyncMock(side_effect=AlpacaSecretsMissingError("no keys")))
 
     await gate.handle_approval_answer("job-1", f"approve_proposal_{pid}", {"approved": True, "choice": "Approve"},
                                       {"proposal_id": pid, "proposal": {"proposal_id": pid}})

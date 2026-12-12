@@ -15,7 +15,7 @@ from fastapi.templating import Jinja2Templates
 from jinja2 import TemplateNotFound
 from sqlalchemy import text
 
-from app.authz import get_principal
+from app.authz import get_principal, require_admin
 from app.database import async_session
 from app.modules.paper_daily_signal_proposal_batch import run_on_demand_batch
 from app.modules.paper_dashboard_view_builder import build_dashboard_context
@@ -333,31 +333,29 @@ def _render_dashboard(request: Request, context: Dict[str, Any]) -> HTMLResponse
 def _make_router() -> APIRouter:
     router = APIRouter(prefix=ROUTER_PREFIX, tags=["paper"])
 
+    # §17.2689 -- every route that proposes, asks, backtests (model calls) or sends an order is the operator's
+    # (admin); a 'user'-role key reads the view and the dashboard only
     @router.post("/daily-batch")
-    async def daily_batch(_principal: Any = Depends(get_principal)) -> dict[str, Any]:
+    async def daily_batch(_principal: Any = Depends(require_admin)) -> dict[str, Any]:
         # §17.2041 -- the same run the scheduler starts: day-start equity, then the batch unless paused
         return await run_scheduled_daily_batch()
 
     @router.post("/on-demand-batch")
-    async def on_demand_batch(_principal: Any = Depends(get_principal)) -> dict[str, Any]:
+    async def on_demand_batch(_principal: Any = Depends(require_admin)) -> dict[str, Any]:
         return await run_on_demand_batch()
 
     @router.post("/approval")
-    async def approval(_principal: Any = Depends(get_principal)) -> dict[str, Any]:
+    async def approval(_principal: Any = Depends(require_admin)) -> dict[str, Any]:
         return await run_approval_entry_point()
 
     @router.post("/backtesting")
-    async def backtesting(_principal: Any = Depends(get_principal)) -> dict[str, Any]:
+    async def backtesting(_principal: Any = Depends(require_admin)) -> dict[str, Any]:
         return await run_backtesting_entry_point()
 
     @router.post("/execution")
-    async def execution(_principal: Any = Depends(get_principal)) -> dict[str, Any]:
+    async def execution(_principal: Any = Depends(require_admin)) -> dict[str, Any]:
         async with async_session() as db:
-            return await run_execution_entry_point(
-                db=db,
-                operator_id=_principal.identity,
-                timestamp=datetime.now(timezone.utc),
-            )
+            return await run_execution_entry_point(db=db, timestamp=datetime.now(timezone.utc))
 
     @router.get("/view")
     async def view(_principal: Any = Depends(get_principal)) -> dict[str, Any]:

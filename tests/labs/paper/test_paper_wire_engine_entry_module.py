@@ -54,6 +54,14 @@ ROUTE_SUFFIXES = (
 
 class MockPrincipal:
     identity = "test-operator"
+    role = "admin"
+    is_admin = True
+
+
+class MockUserPrincipal:
+    identity = "a-user-key"
+    role = "user"
+    is_admin = False
 
 
 @pytest.fixture(autouse=True)
@@ -426,7 +434,7 @@ def test_execution_route_passes_identity_timestamp_and_session():
         assert response.status_code == 200
         call = exec_mock.call_args
         assert call is not None
-        assert call.kwargs["operator_id"] == "test-operator"
+        assert "operator_id" not in call.kwargs     # §17.2676 -- approvals are the lab's, not one key's
         assert "timestamp" in call.kwargs
         assert "db" in call.kwargs
 
@@ -448,13 +456,32 @@ def test_execution_route_opens_its_own_session():
 
 
 def test_execution_route_uses_the_principal_from_the_engine_dependency():
+    """§17.2689 -- the principal comes from the engine's dependency (get_principal, through require_admin)."""
     with patch.object(entry, "run_execution_entry_point", new=AsyncMock(return_value={"ok": True})) as exec_mock:
         app = _app_with_router()
+        app.dependency_overrides[get_principal] = _refuse
+        with TestClient(app) as c:
+            assert c.post(f"{ROUTER_PREFIX}/execution").status_code == 401
+        exec_mock.assert_not_awaited()
+
+
+def test_every_mutating_route_is_the_operators_and_a_user_key_reads_only():
+    """§17.2689 -- a 'user'-role key may not run a batch, ask, backtest or send; it may read the view."""
+    mocks = {name: AsyncMock(return_value={"ok": True}) for name in (
+        "run_scheduled_daily_batch", "run_on_demand_batch", "run_approval_entry_point",
+        "run_backtesting_entry_point", "run_execution_entry_point", "get_operator_view")}
+    with patch.multiple(entry, **mocks):
+        app = _app_with_router()
+        _satisfy_auth_dependencies(app, f"{ROUTER_PREFIX}/execution", MockUserPrincipal())
+        with TestClient(app) as c:
+            refused = [c.post(f"{ROUTER_PREFIX}{suffix}").status_code
+                       for suffix in ("/daily-batch", "/on-demand-batch", "/approval", "/backtesting", "/execution")]
+            view = c.get(f"{ROUTER_PREFIX}/view").status_code
+        assert refused == [403] * 5 and view == 200
+        assert all(not mocks[name].await_count for name in mocks if name != "get_operator_view")
         _satisfy_auth_dependencies(app, f"{ROUTER_PREFIX}/execution")
         with TestClient(app) as c:
-            response = c.post(f"{ROUTER_PREFIX}/execution")
-        assert response.status_code == 200
-        assert exec_mock.call_args.kwargs["operator_id"] == "test-operator"
+            assert c.post(f"{ROUTER_PREFIX}/execution").status_code == 200
 
 
 # ---- Dashboard auth and rendering tests ----

@@ -1,48 +1,41 @@
 # app/modules/paper_entry_approval.py
-"""Paper trading lab approval entry point.
+"""Paper trading lab approval entry point (POST /labs/paper/approval).
 
-Runs the end-to-end approval path: generate signals, propose trades,
-run risk checks, and ask the operator to approve each proposal that
-passed them.
+§17.2677 — every batch (scheduled or on demand) now puts each proposal it writes to the operator itself; this
+entry point no longer re-runs the batch (that batch skipped the day's signals as already proposed, so it asked
+about nothing while the scheduled batch's proposals waited unasked). It opens the operator question for every
+proposal still waiting: written today, no approval row, and no decision job open for it (an ask that failed, or
+one withdrawn). A proposal from an earlier day has expired (§17.2680) and is not asked about. While the strategy
+is paused (§17.2683) nothing is asked.
 
-§17.2164 -- it crashed whenever a signal existed: `propose_trades` got
-``equity=None`` (TypeError on ``None <= 0``), `evaluate_proposal` was called
-with ``symbol=`` (its parameter is ``ticker``), and the proposal id was read
-from ``"id"`` (proposals carry ``signal_id``; nothing was written, so there was
-no proposal id at all). It also wrote an approval row the moment it asked,
-before the operator answered. It now runs the batch's own path -- live
-account, `screen_proposals`, each allowed proposal and its risk check
-written -- and opens one approval question per written proposal. The
-operator's answer is recorded by the approval gate's answer handler.
+The operator's answer is recorded by the approval gate's answer handler.
 """
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timezone
-from decimal import Decimal
+from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
+from sqlalchemy import text
+
 from app.database import async_session
-from app.modules.paper_daily_signal_proposal_batch import run_on_demand_batch
-from app.modules.paper_operator_approval_gate import request_approval
+from app.modules.paper_operator_approval_gate import APPROVAL_MODULE, approval_proposal, request_approval
 
 logger = logging.getLogger("scaffold")
 
-
-def _approval_proposal(result: dict[str, Any]) -> dict[str, Any]:
-    """The proposal as the approval gate shows it (``symbol``, Decimal figures, the risk verdict)."""
-    def _dec(value: Any) -> Optional[Decimal]:
-        return None if value in (None, "") else Decimal(str(value))
-    return {
-        "proposal_id": result["proposal_id"],
-        "symbol": result["ticker"],
-        "ticker": result["ticker"],
-        "side": result["side"],
-        "quantity": _dec(result.get("quantity")),
-        "limit_price": _dec(result.get("limit_price")),
-        "rationale": result.get("rationale") or "",
-        "risk_check": {"allowed": True, "reason": None, "metrics": result.get("risk_metrics") or {}},
-    }
+_PENDING_SQL = text(
+    """
+    SELECT p.id AS proposal_id, p.ticker, p.side, p.quantity, p.limit_price, p.rationale
+    FROM proposal p
+    WHERE p.data_ts >= :day_start AND p.data_ts < :day_end
+      AND NOT EXISTS (SELECT 1 FROM approval a WHERE a.proposal_id = p.id)
+      AND NOT EXISTS (SELECT 1 FROM jobs j
+                      WHERE j.metadata->>'on_answer' = :handler
+                        AND j.title = 'Paper proposal ' || p.id::text
+                        AND j.status NOT IN ('cancelled', 'failed'))
+    ORDER BY p.id
+    """
+)
 
 
 async def run_approval_entry_point(
@@ -50,46 +43,31 @@ async def run_approval_entry_point(
     db: Optional[Any] = None,
     timestamp: Optional[datetime] = None,
 ) -> dict[str, Any]:
-    """Run the approval path end to end.
+    """Open an operator approval question for each of today's proposals still waiting for one.
 
-    Runs the signal-to-proposal batch (signals, proposals, the deterministic
-    risk screen with the live account, audit-trail writes) and opens an
-    operator approval question for each proposal that passed. Returns a
-    summary with counts and per-proposal results; ``rejected`` names the
-    proposals the risk screen refused, with the reason.
+    Returns ``approvals_requested`` and per-proposal ``results`` (``decision: pending`` with the question's job
+    id); ``paused`` and ``reason`` while the strategy is paused.
     """
     own_db = db is None
     if own_db:
         db = async_session()
     try:
         now = timestamp or datetime.now(timezone.utc)
-        batch = await run_on_demand_batch(db=db, timestamp=now)
-
+        from app.modules.paper_lab_schedule import strategy_pause   # the schedule imports the batch
+        paused = await strategy_pause(db)
+        if paused:
+            return {"approvals_requested": 0, "approvals": 0, "results": [], "paused": True,
+                    "reason": paused.get("reason")}
+        day_start = datetime.combine(now.date(), datetime.min.time(), tzinfo=timezone.utc)
+        rows = (await db.execute(_PENDING_SQL, {
+            "day_start": day_start, "day_end": day_start + timedelta(days=1),
+            "handler": f"{APPROVAL_MODULE}:handle_approval_answer"})).mappings().all()
         results: list[dict[str, Any]] = []
-        for written in batch.get("results") or []:
-            approval = await request_approval(_approval_proposal(written), db=db)
-            results.append(
-                {
-                    "proposal_id": written["proposal_id"],
-                    "ticker": written["ticker"],
-                    "decision": "pending",
-                    "job_id": approval.get("job_id"),
-                }
-            )
-        for refused in batch.get("rejected") or []:
-            results.append({"proposal_id": None, "ticker": refused.get("ticker"), "decision": "rejected",
-                            "reason": refused.get("reason")})
-
-        summary: dict[str, Any] = {
-            "signals": batch.get("signals", 0),
-            "proposals": batch.get("proposals", 0),
-            "approvals_requested": len(batch.get("results") or []),
-            "approvals": 0,
-            "results": results,
-        }
-        if batch.get("aborted"):
-            summary["aborted"] = batch["aborted"]
-        return summary
+        for row in rows:
+            asked = await request_approval(approval_proposal(dict(row)), db=db)
+            results.append({"proposal_id": row["proposal_id"], "ticker": row["ticker"], "decision": "pending",
+                            "job_id": asked.get("job_id")})
+        return {"approvals_requested": len(results), "approvals": 0, "results": results}
     finally:
         if own_db:
             await db.close()

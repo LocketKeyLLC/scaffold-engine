@@ -23,6 +23,7 @@ from app.modules.paper_risk_control_module import MAX_ORDERS_PER_DAY, screen_pro
 from app.modules.paper_signal_generator import tradable
 from app.modules.paper_trade_proposer import MAX_PROPOSALS_PER_BATCH, propose_trades
 from app.modules.paper_audit_trail_writer import write_proposal, write_risk_check
+from app.modules.paper_operator_approval_gate import approval_proposal, request_approval
 
 logger = logging.getLogger("scaffold")
 
@@ -49,6 +50,13 @@ async def _run_batch(
     try:
         now = timestamp or datetime.now(timezone.utc)
         trading_day = now.date()
+
+        # §17.2683 -- the pause is the lab's kill switch: every batch (scheduled, on demand) stops here while it holds
+        from app.modules.paper_lab_schedule import strategy_pause   # the schedule imports this module
+        paused = await strategy_pause(db)
+        if paused:
+            logger.info('event="paper_batch_paused" reason=%s', paused.get("reason"))
+            return _empty(paused=True, reason=paused.get("reason"))
 
         context = await load_batch_context(
             timestamp=now, trading_day=trading_day, db=db
@@ -137,17 +145,25 @@ async def _run_batch(
             )
             proposals_written += 1
             risk_checks_written += 1
-            results.append(
-                {
-                    "proposal_id": proposal_id,
-                    "ticker": proposal["ticker"],
-                    "side": proposal["side"],
-                    "quantity": proposal["quantity"],
-                    "limit_price": proposal.get("limit_price"),
-                    "rationale": proposal["rationale"],
-                    "risk_metrics": item.metrics,
-                }
-            )
+            written = {
+                "proposal_id": proposal_id,
+                "ticker": proposal["ticker"],
+                "side": proposal["side"],
+                "quantity": proposal["quantity"],
+                "limit_price": proposal.get("limit_price"),
+                "rationale": proposal["rationale"],
+                "risk_metrics": item.metrics,
+            }
+            # §17.2677 -- every written proposal is put to the operator here, whichever path ran the batch: the
+            # scheduled batch wrote proposals no one was ever asked about (only POST /approval asked). A failed ask
+            # leaves the proposal pending; POST /approval asks for it.
+            try:
+                asked = await request_approval(approval_proposal(written), db=db)
+                written["job_id"] = asked.get("job_id")
+            except Exception as exc:  # noqa: BLE001 - the proposal stands; /approval asks again
+                logger.warning('event="paper_approval_not_asked" proposal=%s error=%s', proposal_id, exc)
+                written["job_id"] = None
+            results.append(written)
 
         return {
             "signals": len(read),
@@ -156,6 +172,7 @@ async def _run_batch(
             "risk_checks_written": risk_checks_written,
             "results": results,
             "rejected": rejected,
+            "approvals_requested": sum(1 for r in results if r.get("job_id")),
         }
     finally:
         if own_db:
