@@ -106,6 +106,17 @@ async def calibration_watchdog(timestamp: int) -> dict:
     return {"ran": "calibration_watchdog", "ts": timestamp}
 
 
+# §17.2308 — the twin of scheduler.py's x26_needs_you job: the same coroutine when the queue owns the periodics.
+@app.periodic(cron=cron_from_seconds(settings.needs_you_interval_seconds))
+@app.task(name="scaffold.needs_you", queue="maintenance", retry=1, lock="needs_you")
+async def needs_you(timestamp: int) -> dict:
+    if not settings.needs_you_push_enabled:
+        return {"skipped": "needs_you_push_enabled=false", "ts": timestamp}
+    from app.observability import needs_you as _needs_you
+    await _needs_you.tick()
+    return {"ran": "needs_you", "ts": timestamp}
+
+
 async def _succeeded_within(task_name: str, seconds: int) -> float | None:
     """Seconds since this task last SUCCEEDED, when that is inside ``seconds``
     — read from procrastinate's own events table, so it survives worker

@@ -34,7 +34,8 @@ def test_startup_delegates_the_loop_only_when_the_queue_owns_it():
 def test_follow_on_tasks_are_registered_with_locks_and_queues():
     from app.queue import app
     for name, queue in (("scaffold.threshold_eval", "maintenance"), ("scaffold.calibration_watchdog", "maintenance"),
-                        ("scaffold.model_role_learning", "learning"), ("scaffold.zombie_run_sweep", "maintenance")):
+                        ("scaffold.model_role_learning", "learning"), ("scaffold.zombie_run_sweep", "maintenance"),
+                        ("scaffold.needs_you", "maintenance")):
         assert name in app.tasks, name
         assert app.tasks[name].queue == queue and app.tasks[name].lock == name.split(".", 1)[1]
 
