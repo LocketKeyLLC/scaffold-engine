@@ -47,9 +47,9 @@ def _db() -> AsyncMock:
 async def test_a_crashing_gate_is_named_and_the_others_still_run(monkeypatch):
     assist_gates.reset_for_tests()
 
-    def boom(_files):
+    def stdlib_attrs(_files):
         raise RecursionError("maximum recursion depth exceeded")
-    monkeypatch.setattr(ec, "stdlib_attrs", boom)
+    monkeypatch.setattr(ec, "stdlib_attrs", stdlib_attrs)
     found = await es.engine_findings(_db(), "job-1", "T1", DRAFT)
     assert any("app.clients" in f for f in found), found                      # another gate still refused
     crashed = [f for f in found if "check `stdlib_attrs` crashed" in f]
@@ -59,9 +59,9 @@ async def test_a_crashing_gate_is_named_and_the_others_still_run(monkeypatch):
 
 
 async def test_a_clean_draft_with_a_crashing_gate_is_still_refused(monkeypatch):
-    def boom(*_a, **_k):
+    def wrong_fakes(*_a, **_k):
         raise IndexError("odd tree")
-    monkeypatch.setattr(ec, "wrong_fakes", boom)
+    monkeypatch.setattr(ec, "wrong_fakes", wrong_fakes)
     clean = "```python\n# app/modules/paper_probe.py\ndef probe(q):\n    return q\n```\n"
     found = await es.engine_findings(_db(), "job-1", "T1", clean)
     assert [f for f in found if "crashed" in f] == found and len(found) == 1, found

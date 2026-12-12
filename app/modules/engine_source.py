@@ -3323,7 +3323,7 @@ async def lint_findings(files: dict[str, str]) -> list[str]:
             f'"tests/**" = {list(LINT_TESTS_IGNORE)!r}\n"**/__init__.py" = ["F401"]\n'.replace("'", '"'))
         args = [exe, "check", "--no-cache", "--output-format=json", *sorted(py)]
         try:
-            rc, out, err = await _run_tool(args, str(tmp), 60, split=True)
+            rc, out, err = await _run_tool_split(args, str(tmp), 60)
             if rc not in (0, 1):                                   # 1: findings; anything else: ruff itself failed
                 raise RuntimeError(err[:300])
             items = _json.loads(out or "[]")
@@ -3352,8 +3352,14 @@ PYRIGHT_CONFIG = {"typeCheckingMode": "basic", "pythonVersion": "3.12", "reportM
                   "reportUndefinedVariable": True, "reportUnusedExpression": True}
 
 
-async def _run_tool(args: list[str], cwd: str, timeout: int, *, split: bool = False):
-    """(exit code, stdout + stderr) of a tool -- (exit code, stdout, stderr) with `split`. §17.2402 — a tool that
+async def _run_tool(args: list[str], cwd: str, timeout: float) -> tuple[int, str]:
+    """(exit code, stdout + stderr) of a tool (`_run_tool_split`)."""
+    rc, out, err = await _run_tool_split(args, cwd, timeout)
+    return rc, out + err
+
+
+async def _run_tool_split(args: list[str], cwd: str, timeout: float) -> tuple[int, str, str]:
+    """(exit code, stdout, stderr) of a tool. §17.2402 — a tool that
     outlives its timeout, or whose caller is cancelled, is killed AND reaped (`wait`): it kept running over a
     directory being deleted, and stayed a zombie in the long-lived orchestrator."""
     import asyncio
@@ -3368,10 +3374,7 @@ async def _run_tool(args: list[str], cwd: str, timeout: int, *, split: bool = Fa
                 proc.kill()
             with contextlib.suppress(Exception):
                 await asyncio.shield(proc.wait())
-    rc = proc.returncode or 0
-    if split:
-        return rc, out.decode(), err.decode()
-    return rc, out.decode() + err.decode()
+    return proc.returncode or 0, out.decode(), err.decode()
 
 
 _ENGINE_TREE: dict[str, Path] = {}
@@ -3783,7 +3786,7 @@ def _static_findings(g: _Gates, output: str, rows: list[dict], me: dict, node_ke
     after += g.run(unreturned_reads, dict(fs), _cur)
     # §17.1841 — nor delete from the job's own tables
     after += g.run(raw_dict_binds, dict(fs))                                                         # §17.1843
-    after += g.run(deletes_in_tests, dict(fs), g.run(append_only_tables, others, default=set()) & set(jobs_own))
+    after += g.run(deletes_in_tests, dict(fs), set(g.run(append_only_tables, others, default=set())) & set(jobs_own))
     return found, after
 
 

@@ -830,7 +830,7 @@ def test_a_near_miss_of_the_required_test_path_is_not_it_and_is_named():
     import inspect
 
     from app.modules import execution_agent
-    assert "misnamed_required_tests(output" in inspect.getsource(es.engine_findings)
+    assert "g.run(misnamed_required_tests, output" in inspect.getsource(es._static_findings)    # §17.2400
     src = inspect.getsource(execution_agent)
     assert "_mis = _es_t.misnamed_test_file(output" in src and "output = drop_file_block(output, _mis)" in src
 
