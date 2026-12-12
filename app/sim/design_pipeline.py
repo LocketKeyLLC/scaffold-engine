@@ -189,6 +189,23 @@ async def _job_was_cancelled(
     return r is not None and r["status"] == "cancelled"
 
 
+async def _job_status(db: AsyncSession, job_id: uuid.UUID) -> str | None:
+    """§17.2690 — the job's status as it is now (to name it when a status write was refused)."""
+    row = await db.execute(text("SELECT status FROM jobs WHERE id = :id"), {"id": str(job_id)})
+    r = row.mappings().first()
+    return None if r is None else str(r["status"])
+
+
+async def _retry_failed_job(db: AsyncSession, job_id: uuid.UUID) -> bool:
+    """§17.2690 — the explicit retry: a ``failed`` design job re-running stage=topology goes back to ``planning``
+    (the default guard refuses every terminal status, so a failed job's later stages ran but its status never
+    moved). Only from ``failed``; returns whether the row moved."""
+    prior = await transition(db, job_id, to="planning", expected_from=("failed",),
+                             reason="design_pipeline:retry from failed")
+    await db.commit()
+    return prior is not None
+
+
 async def _fetch_design_job(
     db: AsyncSession, job_id: uuid.UUID
 ) -> dict[str, Any]:
@@ -489,6 +506,21 @@ async def advance_design_stage(
         yield _sse("done", {"ok": False})
         return
 
+    # §17.2690 — a finished job is not advanced: a failed one only by an explicit retry (stage=topology), a completed
+    # one only re-renders its report. Before, every stage ran on a failed job (LLM and sim time spent) while its
+    # status stayed failed, and the final report then said "cancelled during final status write".
+    job_status = job.get("status")
+    if job_status == "failed" and stage != "topology":
+        yield _sse("stage_error", {"stage": stage, "errors": [
+            f"job {job_id} is failed; re-run stage=topology to retry it (that moves it back to planning)"]})
+        yield _sse("done", {"ok": False})
+        return
+    if job_status == "completed" and stage != "report":
+        yield _sse("stage_error", {"stage": stage, "errors": [
+            f"job {job_id} is completed; only stage=report re-renders a completed design"]})
+        yield _sse("done", {"ok": False})
+        return
+
     spec_row = await _fetch_spec_for_job(db, job_id)
     if spec_row is None:
         yield _sse(
@@ -527,7 +559,16 @@ async def advance_design_stage(
     yield _sse("stage_start", _stage_start_data)
 
     if stage == "topology":
-        await _set_job_status(db, job_id, "planning")
+        # §17.2690 — an unconfirmed spec is the operator's next step, not a failure: refuse before any status write
+        if spec_row.get("confirmed_at") is None:
+            yield _sse("stage_error", {"stage": stage, "errors": [
+                f"spec {spec_id} is not confirmed; POST /specs/{spec_id}/confirm first"]})
+            yield _sse("done", {"ok": False})
+            return
+        if job_status == "failed":
+            await _retry_failed_job(db, job_id)
+        else:
+            await _set_job_status(db, job_id, "planning")
         try:
             result = await select_topologies(spec_id, db=db)
         except SpecNotFoundError as exc:
@@ -552,10 +593,11 @@ async def advance_design_stage(
             yield _sse("done", {"ok": False})
             return
         if not result.ok:
-            await _set_job_status(db, job_id, "failed")
+            # §17.2690 — retryable (0 RAG chunks, an LLM hiccup, an unverified citation): the job stays in planning
+            # and stage=topology runs again, as size leaves it executing on non-convergence
             yield _sse(
                 "stage_error",
-                {"stage": stage, "errors": result.errors},
+                {"stage": stage, "errors": result.errors, "retryable": True},
             )
             yield _sse("done", {"ok": False})
             return
@@ -811,16 +853,23 @@ async def advance_design_stage(
         if doc.converged:
             transitioned = await _set_job_status(db, job_id, "completed")
             if not transitioned:
-                # §17.356 — _set_job_status refused (cancelled won the
-                # race). Emit cancelled instead of stage_done so the
-                # client doesn't think we shipped a final report.
-                yield _sse(
-                    "cancelled",
-                    {"stage": stage, "job_id": str(job_id),
-                     "reason": "cancelled during final status write"},
-                )
-                yield _sse("done", {"ok": False})
-                return
+                # §17.356 — _set_job_status refused. §17.2690: say why from the job's own status -- it was
+                # "cancelled during final status write" whatever the status was (a failed job read as cancelled)
+                current = await _job_status(db, job_id)
+                if current == "cancelled":
+                    yield _sse(
+                        "cancelled",
+                        {"stage": stage, "job_id": str(job_id),
+                         "reason": "cancelled during final status write"},
+                    )
+                    yield _sse("done", {"ok": False})
+                    return
+                if current != "completed":
+                    yield _sse("stage_error", {"stage": stage, "errors": [
+                        f"the report converged but job {job_id} is {current}; its status was not moved to "
+                        "completed"]})
+                    yield _sse("done", {"ok": False})
+                    return
         yield _sse(
             "stage_done",
             {
