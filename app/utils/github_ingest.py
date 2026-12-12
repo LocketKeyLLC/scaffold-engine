@@ -722,7 +722,7 @@ async def fetch_repo_issues_and_prs(
         return []
     cache = get_fetch_cache()
     per_page = min(limit * 2, 100)
-    cache_path = f"issues:{owner}/{repo}:state-closed:sort-reactions:per_page-{per_page}"
+    cache_path = f"issues:{owner}/{repo}:state-closed:search-reactions:per_page-{per_page}"
 
     issues_json: list | None = None
     cached = await cache.get("gh", "list-latest", cache_path)
@@ -734,19 +734,25 @@ async def fetch_repo_issues_and_prs(
 
     if issues_json is None:
         client = get_github_client()
+        # §17.2649 — the list-issues endpoint sorts only by created/updated/comments and ignored
+        # `reactions-+1`, so this read the most recently created closed issues and the reaction gate
+        # dropped most. The Search API sorts by reactions (its own 30/min limit; the same headers).
+        q_repo = f"{segment(owner)}/{segment(repo)}"   # validated: the qualifier stays one repo:owner/name term
         r = await client.get(
-            _repo_api(owner, repo, "issues"),
+            "/search/issues",
             params={
-                "state": "closed",
+                "q": f"repo:{q_repo} is:closed",
                 "sort": "reactions-+1",
+                "order": "desc",
                 "per_page": per_page,
             },
         )
         _check_rate_limit(r)
-        if r.status_code == 404:
+        if r.status_code in (404, 422):     # 422: the repository does not exist / is not searchable
             return []
         r.raise_for_status()
-        issues_json = r.json()
+        body_json = r.json()
+        issues_json = body_json.get("items", []) if isinstance(body_json, dict) else []
         try:
             await cache.put(
                 "gh", "list-latest", cache_path,
@@ -760,6 +766,8 @@ async def fetch_repo_issues_and_prs(
     for item in issues_json:
         if len(out) >= limit:
             break
+        if not isinstance(item, dict):
+            continue
         reactions = item.get("reactions") or {}
         positive = (
             int(reactions.get("+1", 0))
