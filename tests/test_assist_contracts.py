@@ -259,3 +259,43 @@ def test_the_finding_names_the_value_to_ask_for():
         find_unresolved_placeholders({_BE: _SERVER_WITH_PLACEHOLDER}))
     assert "PVE_TOKEN_ID" in block
     assert "Ask the operator for the value" in block
+
+
+# ── §17.2478 — parameterised routes and a server's own outbound calls ─────
+
+_PARAM_SERVER = """
+const PVE = 'https://10.20.30.40:8006';
+const app = express();
+app.get('/api/vm/:id', async (req, res) => {
+  const r = await fetch(`${PVE}/api2/json/nodes/pve/qemu/${req.params.id}/status/current`);
+  res.json(await r.json());
+});
+app.get('/api/list', (req, res) => { const vms = []; res.json(vms); });
+app.listen(3001);
+"""
+
+_PARAM_CLIENT = """
+const API_BASE = 'http://10.20.30.41:3001';
+function Vm({ id }) {
+  useEffect(() => { fetch(`${API_BASE}/api/vm/${id}`).then(r => r.json()); }, [id]);
+  fetch('https://cdn.made-up-host.test:9443/lib/data.json');
+}
+"""
+
+
+def test_a_parameterised_route_and_an_outbound_server_call_are_not_conflicts():
+    conflicts = find_contract_conflicts({_BE: _PARAM_SERVER, _FE: _PARAM_CLIENT})
+    assert [c for c in conflicts if c["kind"] == "endpoint"] == [], conflicts
+
+
+def test_a_parameterised_call_to_an_unserved_path_is_still_caught():
+    client = _PARAM_CLIENT.replace("/api/vm/${id}", "/api/vms/${id}/power")
+    hits = [c for c in find_contract_conflicts({_BE: _PARAM_SERVER, _FE: client})
+            if c["kind"] == "endpoint"]
+    assert [h["endpoint"] for h in hits] == ["/api/vms/:param/power"]
+
+
+def test_a_template_hole_becomes_a_segment_not_an_empty_one():
+    assert client_endpoints(_PARAM_CLIENT, {"3001"}) == {"/api/vm/:param"}
+    # the server's own Proxmox call is not one of this session's calls
+    assert client_endpoints(_PARAM_SERVER, {"3001"}) == set()
