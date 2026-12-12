@@ -9673,7 +9673,7 @@
     },
     "/jobs/{job_id}": {
       "delete": {
-        "description": "Hard-delete a job. Cascade removes dag_nodes / execution_logs / artifacts /\nerror_logs (FK ON DELETE CASCADE). llm_call_logs rows are unaffected\n(no FK; off-job calls live there too).",
+        "description": "Hard-delete a job. Cascade removes dag_nodes / execution_logs / artifacts /\nerror_logs (FK ON DELETE CASCADE). llm_call_logs rows are unaffected\n(no FK; off-job calls live there too).\n\n§17.2601 — 409 while the job is being worked on (a detached run in flight, or a status whose background task\nwrites the row: ``WORKING_STATUSES``): cancel it first (POST /jobs/{id}/cancel). Deleting under a live run\nlet the in-flight step (an LLM call, an approved runner command) finish against a deleted job.",
         "operationId": "delete_job_jobs__job_id__delete",
         "parameters": [
           {

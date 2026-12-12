@@ -40,6 +40,7 @@ from app.database import get_db
 from app.modules.cleanup import reap_stale_jobs
 from app.modules.execution_handler import cancel_active_job, resume_cancelled_job
 from app.modules import decision_pause, run_broker
+from app.modules.job_state import sql_status_list
 from app.modules.profiles import resolve_job_overrides
 from app.schemas import (
     AutoRunInput,
@@ -850,6 +851,16 @@ async def update_brief(
     return BriefUpdateResponse(job_id=job_id, refined_brief=brief)
 
 
+#: §17.2601 — statuses in which a background task (refine, research, planning, the run, an assist turn, the
+#: aggregate) is writing the job: never deleted under it. A parked or finished job has none.
+WORKING_STATUSES = frozenset({"refining", "researching", "planning", "running", "assisted_running", "aggregating"})
+
+
+def _still_working(job_id: str, status: str) -> dict:
+    return {"error": "the job is still being worked on -- cancel it first, then delete it",
+            "current_status": status, "hint": f"POST /jobs/{job_id}/cancel"}
+
+
 @router.delete("/jobs/{job_id}", response_model=DeleteResponse, tags=["Management"])
 async def delete_job(
     job_id: UuidPath,
@@ -858,7 +869,11 @@ async def delete_job(
 ):
     """Hard-delete a job. Cascade removes dag_nodes / execution_logs / artifacts /
     error_logs (FK ON DELETE CASCADE). llm_call_logs rows are unaffected
-    (no FK; off-job calls live there too)."""
+    (no FK; off-job calls live there too).
+
+    §17.2601 — 409 while the job is being worked on (a detached run in flight, or a status whose background task
+    writes the row: ``WORKING_STATUSES``): cancel it first (POST /jobs/{id}/cancel). Deleting under a live run
+    let the in-flight step (an LLM call, an approved runner command) finish against a deleted job."""
     try:
         UUID(job_id)
     except (ValueError, AttributeError, TypeError):
@@ -867,12 +882,23 @@ async def delete_job(
     # §17.810 — owner predicate in the DELETE: a non-owner deletes zero rows and
     # gets the same 404 as a missing job.
     owner_clause, owner_params = owner_filter(principal, column="owner")
+    params = {"id": job_id, **owner_params}
+    # §17.2601 — the in-memory run first (no DB), and the status in the DELETE itself, so a job that is being
+    # worked on is never deleted; only an owner who may see it learns why (a non-owner still gets the 404)
+    if run_broker.is_running(job_id):
+        await assert_visible(db, principal, job_id, detail=f"job not found: {job_id}")
+        raise HTTPException(status_code=409, detail=_still_working(job_id, "running"))
     r = await db.execute(
-        text(f"DELETE FROM jobs WHERE id = :id{owner_clause} RETURNING id"),
-        {"id": job_id, **owner_params},
+        text(f"DELETE FROM jobs WHERE id = :id{owner_clause} "
+             f"AND status NOT IN ({sql_status_list(WORKING_STATUSES)}) RETURNING id"),
+        params,
     )
     if r.fetchone() is None:
-        raise HTTPException(status_code=404, detail=f"job not found: {job_id}")
+        row = (await db.execute(text(f"SELECT status FROM jobs WHERE id = :id{owner_clause}"), params)).fetchone()
+        await db.rollback()
+        if row is None:
+            raise HTTPException(status_code=404, detail=f"job not found: {job_id}")
+        raise HTTPException(status_code=409, detail=_still_working(job_id, str(row[0])))
     await db.commit()
     # §17.2074 — Postgres cascades; the corpus does not. The job's exemplar (its deliverable, ingested by the
     # flywheel) leaves with it -- in the background, after the commit, fail-soft: Milvus down never fails a delete.
