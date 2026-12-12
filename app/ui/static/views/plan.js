@@ -6,7 +6,7 @@
 import * as api from "../api.js";
 import { jobStore } from "../store.js";
 import { el, mount, moveItem, mdToHtml, errText } from "../util.js";
-import { statusBadge, loading, errorPanel, toast, openDialog, askConfirm } from "../components.js";
+import { statusBadge, loading, errorPanel, toast, openDialog, askConfirm, makeClickable } from "../components.js";
 import { createGraphCanvas } from "./dag_render.js";
 import { startControl } from "./job_hub.js";
 import { handOffAutorun } from "../storage.js";
@@ -94,6 +94,34 @@ export function coverageNotes(job) {
   return out;
 }
 
+// §17.2303 — a big plan opens as a LIST. Fitted to the screen, a 300-step
+// graph is ~60 unreadable boxes in its first column alone; the list reads in
+// execution order with status filters and search, and a row opens the same
+// step drawer as a box. Small plans keep the graph as the default.
+export const LIST_THRESHOLD = 40;
+export const STEP_FILTERS = [["all", "All"], ["pending", "To do"], ["running", "Running"], ["failed", "Failed"], ["done", "Done"], ["skipped", "Skipped"]];
+
+export function defaultPlanView(count) {
+  return count > LIST_THRESHOLD ? "list" : "graph";
+}
+
+/** Pure: the step list's rows and per-filter counts. */
+export function stepListModel(nodes, { filter = "all", query = "" } = {}) {
+  const q = String(query || "").trim().toLowerCase();
+  const ordered = [...(nodes || [])].sort((a, b) => (a.execution_order ?? 0) - (b.execution_order ?? 0));
+  const counts = Object.fromEntries(STEP_FILTERS.map(([k]) => [k, k === "all" ? ordered.length : ordered.filter((n) => n.status === k).length]));
+  const rows = ordered
+    .filter((n) => filter === "all" || n.status === filter)
+    .filter((n) => !q || `${n.node_key} ${n.title || ""}`.toLowerCase().includes(q))
+    .map((n) => ({
+      key: n.node_key, title: n.title || "(untitled)", status: n.status,
+      tool: TOOL_LABELS[n.tool] || n.tool || "",
+      after: (n.depends_on || []).slice(0, 3), moreAfter: Math.max(0, (n.depends_on || []).length - 3),
+      reason: n.status === "failed" ? (n.failure_reason || "") : "",
+    }));
+  return { rows, counts };
+}
+
 function field(label, control, hint) {
   return el(
     "div",
@@ -136,12 +164,21 @@ export function renderPlan(container, jobId, opts = {}) {
   const status = (opts.job && opts.job.status) || null;
   // a plan that is already being worked (or done) has no "start" — the Run stage owns it
   const startable = !status || ["executing", "planning", "awaiting_assist", "cancelled"].includes(status);
+  let view = null;            // "graph" | "list" — chosen on first load from the step count
+  let listFilter = "all";
+  let listQuery = "";
+  const lede = el("span", { class: "dim plan-lede" });
+  const fitBtn = el("button", { class: "btn btn-sm", text: "Fit", onClick: () => graph.fit() });
+  const viewBtns = Object.fromEntries([["list", "☰ List"], ["graph", "⬡ Graph"]].map(([v, label]) =>
+    [v, el("button", { class: "btn btn-sm seg-btn", text: label, "aria-pressed": "false", onClick: () => setView(v) })]));
+  const viewToggle = el("div", { class: "seg", role: "group", "aria-label": "Plan view" }, viewBtns.list, viewBtns.graph);
   const header = el(
     "div",
     { class: "row row-wrap plan-toolbar" },
-    el("span", { class: "dim plan-lede", text: "Every box is a step, in the order the arrows give. Click one to read or edit what it will do." }),
+    lede,
     el("span", { class: "spacer" }),
-    el("button", { class: "btn btn-sm", text: "Fit", onClick: () => graph.fit() }),
+    viewToggle,
+    fitBtn,
     editMenu,
     startable ? startControl(jobId) : null
   );
@@ -150,7 +187,8 @@ export function renderPlan(container, jobId, opts = {}) {
   const drawer = el("div", { class: "dag-drawer hidden", role: "dialog", "aria-label": "Step editor" });
   let drawerDialog = null;   // §17.1118 — focus in on open, Escape closes, focus back on close
   const reorderPanel = el("div", { class: "reorder-panel hidden" });
-  const stage = el("div", { class: "dag-stage" }, canvas, drawer);
+  const listEl = el("div", { class: "step-list hidden" });
+  const stage = el("div", { class: "dag-stage" }, canvas, listEl, drawer);
   // Shown only at ≤820px (CSS): plan editing is a desktop-first surface.
   const mobileNote = el(
     "div",
@@ -216,10 +254,61 @@ export function renderPlan(container, jobId, opts = {}) {
   const graph = createGraphCanvas(canvas);
   graph.onNodeClick((key) => openEditDrawer(byKey[key]));   // opens the READ view; Edit is a verb inside
 
+  function setView(v) {
+    view = v;
+    const list = v === "list";
+    canvas.classList.toggle("hidden", list);
+    listEl.classList.toggle("hidden", !list);
+    stage.classList.toggle("as-list", list);
+    fitBtn.classList.toggle("hidden", list);
+    for (const [k, b] of Object.entries(viewBtns)) {
+      b.classList.toggle("active", k === v);
+      b.setAttribute("aria-pressed", k === v ? "true" : "false");
+    }
+    lede.textContent = list
+      ? "Every step in the order it runs. Click one to read or edit what it will do."
+      : "Every box is a step, in the order the arrows give. Click one to read or edit what it will do.";
+    if (list) renderList();
+    else graph.fit();
+  }
+
+  const listSearch = el("input", { class: "input input-sm step-list-search", placeholder: "Find a step…", "aria-label": "Find a step",
+    onInput: (e) => { listQuery = e.target.value; renderListRows(); } });
+  const listChips = el("div", { class: "row row-wrap step-list-chips" });
+  const listRows = el("div", { class: "step-list-rows", role: "list" });
+  mount(listEl, el("div", { class: "row row-wrap step-list-bar" }, listChips, el("span", { class: "spacer" }), listSearch), listRows);
+
+  function renderList() {
+    const { counts } = stepListModel(nodes);
+    mount(listChips, ...STEP_FILTERS.filter(([k]) => k === "all" || counts[k]).map(([k, label]) =>
+      el("button", { class: "btn btn-sm home-chip" + (k === listFilter ? " btn-primary" : ""), text: `${label} ${counts[k]}`,
+        "aria-pressed": k === listFilter ? "true" : "false",
+        onClick: () => { listFilter = k; renderList(); } })));
+    renderListRows();
+  }
+  function renderListRows() {
+    const { rows } = stepListModel(nodes, { filter: listFilter, query: listQuery });
+    if (!rows.length) { mount(listRows, el("div", { class: "faint step-list-empty", text: "No steps match." })); return; }
+    mount(listRows, ...rows.map((r) => {
+      const row = el("div", { class: "step-row" + (r.key === selectedKey ? " selected" : "") + (r.key === (parked && parked.node_key) ? " parked" : ""), role: "listitem" },
+        el("span", { class: "mono step-row-key", text: r.key }),
+        el("div", { class: "step-row-main" },
+          el("div", { class: "step-row-title", text: r.title }),
+          el("div", { class: "step-row-meta faint" },
+            r.tool ? el("span", { text: r.tool }) : null,
+            r.after.length ? el("span", { text: `after ${r.after.join(", ")}${r.moreAfter ? ` +${r.moreAfter}` : ""}` }) : null),
+          r.reason ? el("div", { class: "step-row-reason mono", text: r.reason }) : null),
+        statusBadge(r.status));
+      makeClickable(row, () => { selectedKey = r.key; openEditDrawer(byKey[r.key]); renderListRows(); }, { label: `${r.key}: ${r.title}` });
+      return row;
+    }));
+  }
+
   function closeDrawer() {
     drawer.classList.add("hidden");
     selectedKey = null;
     graph.clearSelected();
+    if (view === "list") renderListRows();
     if (drawerDialog) { drawerDialog.close(); drawerDialog = null; }
   }
   function armDrawer() {
@@ -261,6 +350,8 @@ export function renderPlan(container, jobId, opts = {}) {
         coverage.classList.add("hidden");
       }
       graph.render(nodes, { parked: parked && parked.node_key });
+      if (!view) setView(defaultPlanView(nodes.length));
+      else if (view === "list") renderList();
       // §17.1513 — open the drawer only on the FIRST load. A poll tick must never re-open it:
       // that would clobber a step the operator is editing. The graph recolours live; clicking a
       // node (re)reads its current status and frame.

@@ -175,6 +175,8 @@ export function mountCommandPalette() {
     open ? close() : openPalette();
   }
 
+  // §17.2301 — the rail's Search button opens the palette without a shortcut.
+  window.addEventListener("scaffold:palette", () => openPalette());
   window.addEventListener("keydown", (e) => {
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
       e.preventDefault();

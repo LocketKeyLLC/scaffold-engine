@@ -230,6 +230,13 @@ a:hover { text-decoration: underline; }
   background: transparent; border: 1px solid transparent; border-radius: var(--radius-sm); color: var(--text-dim);
 }
 .rail-btn:hover { background: var(--bg-elev-2); color: var(--text); }
+/* §17.2301 — labelled rail-foot buttons, same shape as the places above. */
+.rail-foot .rail-btn, .rail-foot .rail-menu > summary.rail-btn { width: 52px; height: auto; flex-direction: column; gap: 2px; padding: 5px 2px; }
+.rail-btn-icon svg { width: 15px; height: 15px; }
+.rail-btn-icon { font-size: 15px; line-height: 1; display: inline-flex; align-items: center; justify-content: center; height: 16px; }
+.rail-btn-label { font-size: 9.5px; font-weight: var(--fw-semi); letter-spacing: 0.02em; color: var(--text-faint); }
+.rail-foot .rail-btn:hover .rail-btn-label { color: var(--text-dim); }
+.rail-foot { gap: 2px; }
 .rail-menu { position: relative; }
 .rail-menu > summary { list-style: none; }
 .rail-menu > summary::-webkit-details-marker { display: none; }
@@ -264,6 +271,13 @@ a:hover { text-decoration: underline; }
 .home-notice { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 10px 14px; font-size: var(--fs-sm); color: var(--text-dim); margin-bottom: 10px; }
 .home-notice.warn { border-color: rgba(210, 153, 34, 0.45); }
 .home-notice > span { flex: 1; min-width: 200px; }
+/* §17.2302 — the pulse row: six questions at a glance, each a door. */
+.home-pulse { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin: 0 0 18px; }
+.home-pulse:empty { display: none; }
+.pulse-tile { gap: 2px; min-width: 0; }
+.pulse-tile.selected { border-color: var(--accent-dim); background: var(--accent-soft); }
+.pulse-val { font-size: var(--fs-xl); line-height: 1.2; }
+.pulse-sub { font-size: var(--fs-xs); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .home-toolbar { margin: 4px 0 14px; gap: 8px; }
 .home-chips { gap: 6px; }
 .home-chip { border-radius: 999px; }
@@ -1007,7 +1021,26 @@ button.step-hero-loop.linklike:hover { color: var(--text); text-decoration: unde
 .output-view { display: flex; flex-direction: column; gap: 16px; }
 .output-head { gap: 10px; }
 .output-title { margin: 0; font-size: 18px; font-weight: 620; }
-.output-doc { max-height: 60vh; overflow-y: auto; }
+/* §17.2304 — the deliverable reads as a document: no 60vh scroll box inside
+   the page, prose capped near 80 characters, a sticky contents column when it
+   has four or more headings (stacked above the text on narrow screens). */
+.output-doc-wrap { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; align-items: start; }
+.output-doc-wrap.with-toc { grid-template-columns: minmax(0, 1fr) 220px; }
+.output-prose p, .output-prose li, .output-prose h1, .output-prose h2, .output-prose h3, .output-prose h4 { max-width: 82ch; }
+.output-prose hr { margin-left: 0; margin-right: 0; }
+.output-toc { position: sticky; top: 12px; display: flex; flex-direction: column; gap: 1px; max-height: calc(100vh - 40px); overflow-y: auto; padding: 4px 0 4px 12px; border-left: 1px solid var(--border); }
+.output-toc-h { font-size: var(--fs-xs); text-transform: uppercase; letter-spacing: 0.03em; color: var(--text-faint); margin-bottom: 6px; }
+.output-toc-item { all: unset; cursor: pointer; font-size: var(--fs-sm); color: var(--text-dim); padding: 3px 6px; border-radius: var(--radius-sm); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.output-toc-item:hover { background: var(--bg-elev-2); color: var(--text); }
+.output-toc-item:focus-visible { outline: var(--focus-outline); }
+.output-toc-item.lvl-3 { padding-left: 18px; font-size: var(--fs-xs); }
+.output-steps { display: flex; flex-direction: column; gap: 8px; }
+.output-steps-head { gap: 8px; align-items: center; }
+.output-step-search { max-width: 240px; margin-top: 0; }
+@media (max-width: 1000px) {
+  .output-doc-wrap.with-toc { grid-template-columns: minmax(0, 1fr); }
+  .output-toc { position: static; order: -1; max-height: 220px; border-left: 0; border-bottom: 1px solid var(--border); padding: 0 0 8px; }
+}
 .output-section-h { margin: 6px 0 0; font-size: 13px; text-transform: uppercase; letter-spacing: 0.03em; color: var(--text-faint); }
 .node-details { border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--bg-elev); overflow: hidden; }
 .node-details > summary { display: flex; align-items: center; gap: 10px; padding: 10px 14px; cursor: pointer; list-style: none; }
@@ -1916,3 +1949,39 @@ a.stage:hover { text-decoration: none; background: var(--bg-elev-2); color: var(
    rule. The logins card's empty <code> rendered as a blank pill beside every
    login, and the Run tab now hides its idle run button and empty event log. */
 .secret-shown.hidden, .log-panel.hidden, .btn.hidden { display: none; }
+
+/* §17.2303 — the plan's list view (default above 40 steps) and the
+   Graph/List segmented toggle. The list lives inside .dag-stage so the step
+   drawer opens over it exactly as it does over the graph. */
+.seg { display: inline-flex; border: 1px solid var(--border-strong); border-radius: var(--radius-sm); overflow: hidden; }
+.seg .seg-btn { border: 0; border-radius: 0; background: transparent; }
+.seg .seg-btn + .seg-btn { border-left: 1px solid var(--border-strong); }
+.seg .seg-btn.active { background: var(--accent-soft); color: var(--accent); }
+.dag-canvas.hidden, .step-list.hidden, .plan-toolbar .btn.hidden { display: none; }
+.dag-stage.as-list { height: auto; min-height: 0; max-height: none; overflow: visible; background: transparent; border: 0; }
+.step-list { display: flex; flex-direction: column; gap: 10px; }
+.step-list-bar { gap: 8px; }
+.step-list-chips { gap: 6px; }
+.step-list-search { max-width: 240px; margin-top: 0; }
+.step-list-rows { display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg-elev); overflow: hidden; }
+.step-row { display: flex; align-items: flex-start; gap: 12px; padding: 9px 14px; border-top: 1px solid var(--border); cursor: pointer; }
+.step-row:first-child { border-top: 0; }
+.step-row:hover { background: var(--bg-elev-2); }
+.step-row:focus-visible { outline: var(--focus-outline); outline-offset: -2px; }
+.step-row.selected { background: var(--accent-soft); }
+.step-row.parked { box-shadow: inset 3px 0 0 var(--warn); }
+.step-row-key { flex: none; width: 56px; color: var(--text-faint); font-size: var(--fs-sm); padding-top: 1px; }
+.step-row-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.step-row-title { font-size: var(--fs-sm); color: var(--text); }
+.step-row-meta { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: var(--fs-xs); }
+.step-row-reason { font-size: var(--fs-xs); color: var(--err); white-space: pre-wrap; }
+.step-list-empty { padding: 16px; }
+.dag-stage.as-list .dag-drawer { position: fixed; top: 0; right: 0; bottom: 0; z-index: 40; }
+
+/* §17.2305 — Knowledge › Search: what the corpus holds, before a query. */
+.corpus-card { display: flex; flex-direction: column; gap: 10px; }
+.corpus-head { gap: 10px; align-items: baseline; }
+.corpus-total { font-size: var(--fs-2xl); font-weight: var(--fw-bold); font-variant-numeric: tabular-nums; }
+.corpus-label { font-size: var(--fs-xs); text-transform: uppercase; letter-spacing: 0.03em; margin-top: 4px; }
+.corpus-chips { gap: 6px; }
+.corpus-topic { border: 1px solid var(--border); border-radius: 999px; }

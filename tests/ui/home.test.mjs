@@ -9,7 +9,7 @@ globalThis.document = { createElement: noopEl, createTextNode: noopEl, createDoc
   addEventListener() {}, removeEventListener() {}, body: noopEl(), documentElement: noopEl() };
 globalThis.window = { location: { hash: "" }, addEventListener() {}, removeEventListener() {}, dispatchEvent() {}, matchMedia: () => ({ matches: false, addEventListener() {} }) };
 
-const { FILTERS, FILTER_ALIASES, resolveFilter, matchesFilter, rowModel, defaultFilter } = await import("../../app/ui/static/views/home.js");
+const { FILTERS, FILTER_ALIASES, resolveFilter, matchesFilter, rowModel, defaultFilter, pulseModel } = await import("../../app/ui/static/views/home.js");
 
 test("old #/jobs/:filter addresses resolve to the four chips", () => {
   const keys = FILTERS.map(([k]) => k);
@@ -56,4 +56,32 @@ test("Home opens on Needs you only when nothing is running (§17.2296)", () => {
   assert.equal(defaultFilter([j("failed"), j("running")]), "active");
   assert.equal(defaultFilter([j("completed")]), "active");
   assert.equal(defaultFilter([]), "active");
+});
+
+test("the pulse row counts, words health, and drops a tile it could not read (§17.2302)", () => {
+  const now = Date.parse("2026-12-11T12:00:00Z");
+  const jobs = [
+    { id: "a", status: "running" },
+    { id: "b", status: "failed" }, { id: "c", status: "awaiting_decision" },
+    { id: "d", status: "completed", completed_at: "2026-12-10T00:00:00Z" },
+    { id: "e", status: "completed", completed_at: "2026-11-01T00:00:00Z" },
+  ];
+  const bare = pulseModel({ jobs, now });
+  assert.deepEqual(bare.map((t) => [t.key, t.value]), [["running", "1"], ["needs_you", "2"], ["finished", "1"]]);
+  const full = pulseModel({ jobs, now,
+    health: { status: "healthy", checks: { postgresql: { status: "up" }, redis: { status: "down" } }, warnings: [] },
+    machines: { connected: true, paused: false, runner: { name: "pve-runner" } },
+    llm: { total_calls: 1000, by_model: [{ failures: 30 }, { failures: 0 }] } });
+  const by = Object.fromEntries(full.map((t) => [t.key, t]));
+  assert.equal(by.engine.value, "Degraded");
+  assert.match(by.engine.sub, /redis down/);
+  assert.equal(by.runner.value, "Connected");
+  assert.equal(by.models.value, "1,000");
+  assert.match(by.models.sub, /30 failed \(3%\)/);
+  assert.equal(by.models.accent, "warn");
+  const fine = pulseModel({ jobs, now, health: { status: "healthy", warnings: [],
+    checks: { calibration: { status: "ok" }, alerts: { status: "pushed" }, embedding_cache: { hits: 0 } } } });
+  assert.equal(fine.find((t) => t.key === "engine").value, "Healthy");
+  assert.equal(pulseModel({ jobs, now, machines: { paused: true, runner: { name: "r" } } }).find((t) => t.key === "runner").value, "Paused");
+  assert.equal(pulseModel({ jobs, now, machines: { runner: null } }).find((t) => t.key === "runner").value, "Not set up");
 });

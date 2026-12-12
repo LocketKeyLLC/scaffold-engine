@@ -18,6 +18,25 @@ function download(filename, textContent) {
   URL.revokeObjectURL(url);
 }
 
+// §17.2304 — Pure: the document's outline (h1–h3, the levels mdToHtml
+// renders), skipping fenced code exactly as the renderer does, so entry i is
+// the i-th rendered h1/h2/h3. A long deliverable gets a contents column.
+export const OUTLINE_MIN = 4;
+export function outlineOf(markdown) {
+  const out = [];
+  let fenced = false;
+  for (const line of String(markdown || "").split("\n")) {
+    if (/^```/.test(line)) { fenced = !fenced; continue; }
+    if (fenced) continue;
+    const m = /^(#{1,3}) (.*)$/.exec(line);
+    if (m) out.push({ level: m[1].length, text: m[2].replace(/\*\*|`/g, "").trim() });
+  }
+  return out;
+}
+
+// §17.2304 — the step list under a long job: searchable, first STEP_PAGE shown.
+export const STEP_PAGE = 50;
+
 // ── Detail ───────────────────────────────────────────────────────────
 // §17.859 — embedded as the job hub's Output tab (picker + standalone route
 // died with the hub; the hub header carries back/compare).
@@ -62,8 +81,22 @@ export function renderOutput(container, jobId) {
         onClick: () => download(`${(job.title || jobId).replace(/[^\w.-]+/g, "_").slice(0, 60)}.md`, compiled),
       });
 
+      const docMd = compiled ? el("div", { class: "md output-prose", html: mdToHtml(shown) }) : null;
+      const outline = outlineOf(shown);
+      let tocEl = null;
+      if (docMd && outline.length >= OUTLINE_MIN) {
+        const heads = [...docMd.querySelectorAll("h1, h2, h3")];
+        tocEl = el("nav", { class: "output-toc", "aria-label": "Contents" },
+          el("div", { class: "output-toc-h", text: "Contents" }),
+          ...outline.map((o, i) => el("button", {
+            class: `output-toc-item lvl-${o.level}`, type: "button", text: o.text, title: o.text,
+            // a hash anchor would fight the #/ router — scroll the heading instead
+            onClick: () => heads[i] && heads[i].scrollIntoView({ behavior: "smooth", block: "start" }),
+          })));
+      }
       const compiledBlock = compiled
-        ? el("div", { class: "card card-pad output-doc" }, el("div", { class: "md", html: mdToHtml(shown) }))
+        ? el("div", { class: "output-doc-wrap" + (tocEl ? " with-toc" : "") },
+            el("div", { class: "card card-pad output-doc" }, docMd), tocEl)
         : emptyState({ icon: "∅", title: "No output yet", body: "This job hasn't produced a deliverable yet. What each step produced is below." });
       // A plan that is still being walked through: the compiled document says
       // "not executed" and names a CLI command — in the console the way onward
@@ -76,7 +109,7 @@ export function renderOutput(container, jobId) {
             el("a", { class: "btn btn-sm btn-primary", href: `#/job/${jobId}/run`, text: "Continue the walkthrough →" }))
         : null;
 
-      const nodeBlocks = nodes.map((n) =>
+      const nodeBlock = (n) => (
         el(
           "details",
           { class: "node-details" },
@@ -92,6 +125,25 @@ export function renderOutput(container, jobId) {
             : el("div", { class: "dim node-details-body", text: "No output." })
         )
       );
+      // §17.2304 — 300 collapsed rows was a wall; search them, show the first page.
+      const stepsBox = el("div", { class: "output-steps" });
+      let stepQuery = "";
+      let showAll = false;
+      function renderSteps() {
+        const q = stepQuery.trim().toLowerCase();
+        const match = nodes.filter((n) => !q || `${n.node_key} ${n.title || ""}`.toLowerCase().includes(q));
+        const page = showAll || q ? match : match.slice(0, STEP_PAGE);
+        mount(stepsBox, ...page.map(nodeBlock),
+          !match.length ? el("div", { class: "faint", text: "No steps match." }) : null,
+          page.length < match.length
+            ? el("button", { class: "btn btn-sm btn-ghost", text: `Show all ${match.length} steps`, onClick: () => { showAll = true; renderSteps(); } })
+            : null);
+      }
+      renderSteps();
+      const stepSearch = nodes.length > STEP_PAGE
+        ? el("input", { class: "input input-sm output-step-search", placeholder: "Find a step…", "aria-label": "Find a step",
+            onInput: (e) => { stepQuery = e.target.value; renderSteps(); } })
+        : null;
 
       mount(
         outlet,
@@ -107,8 +159,12 @@ export function renderOutput(container, jobId) {
         ),
         onward,
         compiledBlock,
-        nodeBlocks.length ? el("h3", { class: "output-section-h", text: `What each step produced (${nodeBlocks.length})` }) : null,
-        ...nodeBlocks
+        nodes.length
+          ? el("div", { class: "row row-wrap output-steps-head" },
+              el("h3", { class: "output-section-h", text: `What each step produced (${nodes.length})` }),
+              el("span", { class: "spacer" }), stepSearch)
+          : null,
+        nodes.length ? stepsBox : null
       );
     } catch (e) {
       if (!disposed) mount(outlet, errorPanel(e, () => renderOutput(container, jobId)));
