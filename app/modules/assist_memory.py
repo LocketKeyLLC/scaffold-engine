@@ -1273,10 +1273,13 @@ async def _propose_plan_correction(
             tpl = (r.get("prompt_template") or "").lower()
             hit = next((t for t in toks if t in tpl), None)
             if hit and all(a["node_key"] != r["node_key"] for a in affected):
+                # §17.2516 — the shared sink (`apply_note_replan`) acts on `action` and
+                # reads `proposed_change`; without them Apply raised and the card stuck.
                 affected.append({
                     "node_key": r["node_key"],
+                    "action": "revise",
                     "current_assumption": f"uses {hit} (ruled out on this system: {lesson[:120]})",
-                    "required_change": (
+                    "proposed_change": (
                         "Use the session-proven method instead"
                         + (f": {proven[0][:160]}" if proven else " (see session playbook)")
                     ),

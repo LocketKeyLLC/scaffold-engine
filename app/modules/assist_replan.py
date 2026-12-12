@@ -293,6 +293,8 @@ being rebuilt) stays DONE — do NOT reopen it. When unsure, leave it done."""
 #: from code, not from the model). Kept beside the tool so the two are read
 #: together and the difference stays deliberate.
 _KNOWN_ACTIONS = frozenset({"revise", "drop", "reopen", "repair", "rewrite"})
+#: §17.2516 — public name: `assist_notes._stage_replan_proposal` validates every proposal against it.
+KNOWN_ACTIONS = _KNOWN_ACTIONS
 
 RECORD_PLAN_IMPACT_TOOL = Tool(
     name="record_plan_impact",

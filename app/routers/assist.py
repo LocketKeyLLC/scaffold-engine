@@ -2152,9 +2152,17 @@ async def assist_replan_apply(
     sess = await assist_agent.get_session(session_id=session_id, db=db)
     if not sess:
         raise HTTPException(status_code=404, detail=f"assist session not found: {session_id}")
-    result = await assist_agent.apply_pending_replan(
-        session_id=session_id, decision=body.decision, db=db,
-    )
+    try:
+        result = await assist_agent.apply_pending_replan(
+            session_id=session_id, decision=body.decision, db=db,
+        )
+    except ValueError as e:
+        # §17.2516 — a proposal the engine cannot apply is a conflict with the staged state, not a 500;
+        # Discard still clears it.
+        await db.rollback()
+        raise HTTPException(status_code=409, detail={
+            "error_code": "replan_not_applicable",
+            "message": f"This plan change cannot be applied ({e}). Discard it to clear the card."}) from e
     return {"session_id": session_id, **result}
 
 

@@ -570,6 +570,15 @@ async def _stage_replan_proposal(
     stage through here.
     """
     from datetime import datetime, timezone
+    # §17.2516 — a proposal the sink cannot act on is the PRODUCER's bug: refuse it here, at its own
+    # call site, instead of staging a card whose Apply can only fail (live: §17.882 staged
+    # `required_change` with no `action`, so every Apply 500'd and the card never cleared).
+    bad = [a for a in (affected or []) if not isinstance(a, dict)
+           or a.get("action") not in assist_replan.KNOWN_ACTIONS or not a.get("node_key")]
+    if bad:
+        raise ValueError(
+            f"_stage_replan_proposal: {len(bad)} proposal(s) with an unknown action or no node_key "
+            f"(first: {str(bad[0])[:160]}); expected action in {sorted(assist_replan.KNOWN_ACTIONS)}")
     sig = _replan_signature(note_text, affected)
     meta_row = (await db.execute(
         text("SELECT metadata FROM assist_sessions WHERE id = :sid"),
