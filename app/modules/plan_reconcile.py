@@ -102,6 +102,11 @@ def _prune_prefix_paths(values: list[str]) -> list[str]:
     return out
 
 
+def _literal(text: str):
+    """§17.2565 — a re.sub replacement that inserts ``text`` exactly (no backslash or group processing)."""
+    return lambda _m: text
+
+
 def _mentions(value: str, hay: str) -> bool:
     return re.search(r"(?<![\w.])" + re.escape(value) + r"(?![\w])", hay or "") is not None
 
@@ -178,12 +183,14 @@ def plan_changes(nodes: list[dict], steps: list[dict], corrections: list[dict],
                 if c["kind"] == "port":
                     # `host:container` mappings (docker -p 127.0.0.1:3001:3001): the
                     # correction names the HOST side; the container side stays.
+                    # §17.2565 — every replacement is a callable: operator/model text is a VALUE, never a re.sub
+                    # template (`C:\\Users` raised "bad escape \\U"; a literal `\\n` became a newline).
                     new_body = re.sub(r"(?<![\w.])" + re.escape(c["old"]) + ":" + re.escape(c["old"]) + r"(?![\w])",
-                                      c["new"] + ":" + c["old"], new_body)
+                                      _literal(c["new"] + ":" + c["old"]), new_body)
                     new_body = re.sub(r"(?<!" + re.escape(c["new"]) + r":)(?<![\w.])" + re.escape(c["old"]) + r"(?![\w])",
-                                      c["new"], new_body)
+                                      _literal(c["new"]), new_body)
                 else:
-                    new_body = re.sub(r"(?<![\w.])" + re.escape(c["old"]) + r"(?![\w])", c["new"], new_body)
+                    new_body = re.sub(r"(?<![\w.])" + re.escape(c["old"]) + r"(?![\w])", _literal(c["new"]), new_body)
                 applied.append(c)
         if applied:
             prov_lines.extend(
