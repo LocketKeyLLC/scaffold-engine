@@ -178,3 +178,19 @@ class TestAdvanceEndpoint:
         assert '"phase": "research"' in resp.text
         assert "brief missing" in resp.text
         assert '"phase": "planning"' not in resp.text  # never reached planning
+
+
+class TestThePublishedBoundIsTheCheck:
+    """§17.2606 — GET /jobs published limit<=500 and 422'd above 100 (and /rag/dedup, /research/sessions the
+    same): a spec-driven client sending a value the contract allows was refused. The bound in the OpenAPI
+    document is now the only check: its maximum is accepted, one more is refused."""
+
+    ROUTES = [("/jobs", "limit"), ("/rag/dedup", "limit"), ("/research/sessions", "limit"),
+              ("/schedule", "limit")]
+
+    @pytest.mark.parametrize("path,param", ROUTES)
+    def test_the_advertised_maximum_is_accepted(self, client, path, param):
+        spec = app.openapi()["paths"][path]["get"]["parameters"]
+        top = next(p for p in spec if p["name"] == param)["schema"]["maximum"]
+        assert client.get(f"{path}?{param}={top}").status_code == 200
+        assert client.get(f"{path}?{param}={top + 1}").status_code == 422

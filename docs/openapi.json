@@ -9169,6 +9169,7 @@
             "required": false,
             "schema": {
               "default": 1,
+              "minimum": 1,
               "title": "Page",
               "type": "integer"
             }
@@ -9179,6 +9180,8 @@
             "required": false,
             "schema": {
               "default": 20,
+              "maximum": 100,
+              "minimum": 1,
               "title": "Per Page",
               "type": "integer"
             }
@@ -9594,7 +9597,7 @@
             "required": false,
             "schema": {
               "default": 25,
-              "maximum": 500,
+              "maximum": 100,
               "minimum": 1,
               "title": "Limit",
               "type": "integer"
@@ -13568,7 +13571,7 @@
             "required": false,
             "schema": {
               "default": 50,
-              "maximum": 500,
+              "maximum": 200,
               "minimum": 1,
               "title": "Limit",
               "type": "integer"
@@ -14087,7 +14090,7 @@
             "required": false,
             "schema": {
               "default": 25,
-              "maximum": 500,
+              "maximum": 100,
               "minimum": 1,
               "title": "Limit",
               "type": "integer"

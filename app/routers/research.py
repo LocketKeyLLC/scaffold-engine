@@ -411,16 +411,12 @@ async def research_pdf_upload_page():
 async def list_research_sessions(
     status: str | None = None,
     q: str | None = None,
-    limit: Annotated[int, Query(ge=1, le=500)] = 25,
+    limit: Annotated[int, Query(ge=1, le=100)] = 25,     # §17.2606 — was le=500 with a 422 above 100
     offset: Annotated[int, Query(ge=0, le=1_000_000)] = 0,
     db: AsyncSession = Depends(get_db),
     principal: Principal = Depends(get_principal),
 ):
     """Paginated research session list with optional status + topic search."""
-    if limit < 1 or limit > 100:
-        raise HTTPException(status_code=422, detail="limit must be 1..100")
-    if offset < 0:
-        raise HTTPException(status_code=422, detail="offset must be >= 0")
 
     where_clauses = []
     params: dict = {}

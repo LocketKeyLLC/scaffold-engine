@@ -10,5 +10,17 @@
     "text_contains": "the `file` request property `format` changed from `none` to `binary`",
     "reason": "deps batch #1321 \u2014 fastapi 0.165.1 now emits format: binary for UploadFile fields. The endpoint always took a multipart file; only the schema's description changed, no client sends anything different.",
     "expires": "2027-01-31"
+  },
+  {
+    "id": "request-parameter-max-decreased",
+    "text_contains": "the max was decreased from `500.00` to `100.00`",
+    "reason": "§17.2606 — GET /jobs and GET /research/sessions published limit<=500 while the handler 422'd above 100; the contract now states the limit the handler always enforced (no request that succeeded before is refused now).",
+    "expires": "2027-01-31"
+  },
+  {
+    "id": "request-parameter-max-decreased",
+    "text_contains": "the max was decreased from `500.00` to `200.00`",
+    "reason": "§17.2606 — GET /rag/dedup published limit<=500 while the handler 422'd above 200; the contract now states the limit the handler always enforced.",
+    "expires": "2027-01-31"
   }
 ]

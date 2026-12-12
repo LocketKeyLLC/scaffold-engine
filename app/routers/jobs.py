@@ -639,7 +639,8 @@ async def list_jobs(
     status: str | None = None,
     q: str | None = None,
     synthesized: bool | None = None,
-    limit: Annotated[int, Query(ge=1, le=500)] = 25,
+    # §17.2606 — the published bound IS the check (it said 500 while the handler 422'd above 100)
+    limit: Annotated[int, Query(ge=1, le=100)] = 25,
     offset: Annotated[int, Query(ge=0, le=1_000_000)] = 0,
     db: AsyncSession = Depends(get_db),
     principal: Principal = Depends(get_principal),
@@ -652,10 +653,6 @@ async def list_jobs(
     everything else (heuristic compile, unsynthesized, or not-yet-compiled).
     Omit the param to see all jobs.
     """
-    if limit < 1 or limit > 100:
-        raise HTTPException(status_code=422, detail="limit must be 1..100")
-    if offset < 0:
-        raise HTTPException(status_code=422, detail="offset must be >= 0")
 
     where_clauses = []
     params: dict = {}
