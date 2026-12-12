@@ -238,3 +238,18 @@ async def test_enforce_coherence_returns_only_the_rewrite_as_durable():
     assert "Phase 2" not in durable and "apt install caddy" not in durable
     assert meta.get("action") == "regenerated" and meta["issues"].get("multi_action")
     assert block.startswith("\n\n---\n♻️") and one in block      # the legacy append block still exists for non-stream callers
+
+
+def test_the_clip_never_cuts_at_a_second_spelling_of_the_same_machine():
+    """§17.2481 — _first_split_point used a raw normaliser while
+    execution_contexts used _ctx_key, so the clip cut at the repeated banner
+    of ONE shell. The clip must cut at the genuinely different context."""
+    text = ("📍 On: the Proxmox host shell (root@pve) — all commands below run here\n"
+            "```bash\npct set 120 --memory 1024\n```\n\n"
+            "📍 On: the Proxmox host shell (root@pve)\n```bash\npct start 120\n```\n\n"
+            "📍 On: the caddy container console (pct enter 120)\n"
+            "```bash\nnano /etc/caddy/Caddyfile\n```\n")
+    clipped, did = first_action_only(text)
+    assert did
+    assert "pct start 120" in clipped           # same shell — kept
+    assert "nano /etc/caddy/Caddyfile" not in clipped
