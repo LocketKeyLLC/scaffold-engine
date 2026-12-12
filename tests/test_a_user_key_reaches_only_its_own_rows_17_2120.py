@@ -512,6 +512,25 @@ def test_a_spec_stage_row_is_its_jobs_owners_only(router_name, path):
     assert r.status_code == 404, (path, r.status_code, r.text)
 
 
+def test_the_sizing_loop_bounds_are_part_of_the_contract():
+    """§17.2598 — POST /topology-selections/{id}/size took any max_iterations/candidate_idx; the published bounds
+    now refuse an unbounded ask with 422 before anything runs, and pass an in-range one through."""
+    from app.routers import specs
+    sized = AsyncMock(side_effect=RuntimeError("stop after the call"))
+    with patch.object(specs, "_fetch_design_kind_for_selection", AsyncMock(return_value="analog_circuit")), \
+         patch.object(specs, "size_device", sized), \
+         _app_with(specs.sizing_router, ADMIN_PRINCIPAL, db=_owner_db(("admin",))) as c:
+        for q in ("max_iterations=100000", "max_iterations=0", "candidate_idx=-1", "candidate_idx=100000"):
+            r = c.post(f"/topology-selections/{RID}/size?{q}")
+            assert r.status_code == 422, (q, r.status_code, r.text)
+        assert sized.await_count == 0
+        try:
+            c.post(f"/topology-selections/{RID}/size?max_iterations=2&candidate_idx=1")
+        except RuntimeError:
+            pass
+    assert sized.await_args.kwargs["max_iterations"] == 2 and sized.await_args.kwargs["candidate_idx"] == 1
+
+
 def test_the_api_map_is_not_served_without_a_key():
     from app.config import settings
     from app.main import app

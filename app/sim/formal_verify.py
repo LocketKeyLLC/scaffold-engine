@@ -54,6 +54,7 @@ from app import model_router
 from app.config import settings
 from app.utils.llm_retry import chat_until_nonempty
 from app.sim.device_sizing import (
+    iteration_budget,
     CandidateIndexError,
     TopologySelectionNotFoundError,
     _candidate_to_dict,
@@ -463,8 +464,7 @@ async def verify_design(
         mode = settings.formal_verify_mode
     if depth is None:
         depth = settings.formal_verify_depth
-    if max_iterations is None:
-        max_iterations = settings.formal_verify_max_iterations
+    max_iterations = iteration_budget(max_iterations, settings.formal_verify_max_iterations)   # §17.2598
 
     sizing = await _fetch_digital_sizing(db, digital_sizing_id)
     spec_id = sizing["spec_id"]

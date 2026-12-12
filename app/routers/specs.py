@@ -25,6 +25,7 @@ to avoid.
 from __future__ import annotations
 
 import uuid
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -46,6 +47,8 @@ from app.schemas import (
     TopologySelectionRead,
 )
 from app.sim.device_sizing import (
+    MAX_TOPOLOGY_CANDIDATES,
+    SIZING_ITERATIONS_HARD_CAP,
     CandidateIndexError,
     TopologySelectionNotFoundError,
     size_device,
@@ -328,8 +331,10 @@ async def _fetch_design_kind_for_selection(
 )
 async def post_size_device(
     topology_selection_id: uuid.UUID,
-    candidate_idx: int = 0,
-    max_iterations: int | None = None,
+    # §17.2598 — bounded: each iteration is one LLM proposal + one simulator run, and the sizers also clamp to
+    # settings.device_sizing_max_iterations (the operator's ceiling) for callers that are not this route
+    candidate_idx: Annotated[int, Query(ge=0, le=MAX_TOPOLOGY_CANDIDATES - 1)] = 0,
+    max_iterations: Annotated[int | None, Query(ge=1, le=SIZING_ITERATIONS_HARD_CAP)] = None,
     db: AsyncSession = Depends(get_db),
 ):
     """Run the closed-loop sizing stage against a topology candidate.

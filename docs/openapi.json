@@ -15636,6 +15636,8 @@
             "required": false,
             "schema": {
               "default": 0,
+              "maximum": 15,
+              "minimum": 0,
               "title": "Candidate Idx",
               "type": "integer"
             }
@@ -15647,6 +15649,8 @@
             "schema": {
               "anyOf": [
                 {
+                  "maximum": 10,
+                  "minimum": 1,
                   "type": "integer"
                 },
                 {
