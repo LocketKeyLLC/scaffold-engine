@@ -3468,28 +3468,7 @@ _INTERP_C_BEFORE_RE = re.compile(r"\b(?:python[0-9.]*|perl|ruby|node)(?:\s+-[A-Z
 _PROGRAM_WRITER_RE = re.compile(r"^\s*(?:printf|echo)\b")
 
 
-def _single_quoted_spans(cmd: str) -> list[tuple[int, int]]:
-    """§17.2370 — ``[(start, end)]`` of the CONTENT of every single-quoted shell word, by POSIX rules: a `'` inside
-    "…" is a character, a backslash outside single quotes escapes the next character, nothing escapes inside '…'."""
-    spans: list[tuple[int, int]] = []
-    i, n, in_dq = 0, len(cmd), False
-    while i < n:
-        c = cmd[i]
-        if c == "\\" and i + 1 < n:
-            i += 2
-            continue
-        if in_dq:
-            in_dq = c != '"'
-        elif c == '"':
-            in_dq = True
-        elif c == "'":
-            j = cmd.find("'", i + 1)
-            if j < 0:
-                break                                  # unterminated: judge nothing
-            spans.append((i + 1, j))
-            i = j
-        i += 1
-    return spans
+# §17.2370 — the spans come from the module's ONE POSIX quote scanner, `_single_quoted_spans` (§17.1638, below)
 
 
 def repair_shell_quoted_payloads(commands: list[str]) -> tuple[list[str], list[dict]]:
