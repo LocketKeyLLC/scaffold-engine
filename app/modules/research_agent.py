@@ -2056,10 +2056,17 @@ async def _generate_summary(
         state.citation_faithfulness = await _maybe_score_citation_faithfulness(
             summary_text, cite_sources, overrides,
         )
+        _first_draft = summary_text
         summary_text = await _maybe_regenerate_low_citation_summary(
             summary_text, state, cite_sources,
             prompt=prompt, system=system, role=role, overrides=overrides,
         )
+        if summary_text is not _first_draft:
+            # §17.2638 — the regenerated draft is the one delivered: the CoVe note described a revision of
+            # the discarded draft (this one was never CoVe-revised, and revising it now would unpin the
+            # citation score just computed), and the B1 score was computed on the discarded draft.
+            state.cove = None
+            state.faithfulness = await _maybe_score_faithfulness(summary_text, state, overrides)
         # §17.2293 — the delivered draft's citation score is kept with the session. It rode only the
         # research_complete stream: the 2026-12-08 ZFS run (c4432f87) was scored, and afterwards nothing
         # said whether 0.7 regeneration had been due — no score was stored, only a regen record when one ran.
