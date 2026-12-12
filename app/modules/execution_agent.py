@@ -661,6 +661,11 @@ async def _get_next_node(db: AsyncSession, job_id: str) -> dict | None:
         {"id": str(target["id"])},
     )
     claimed = claim.mappings().first()
+    # §17.1119 heartbeat, §17.2555 -- in the claim's own transaction so claim and heartbeat commit together. The
+    # serial path used to touch AFTER this commit and never commit again on the LLM path: the session closed, the
+    # UPDATE rolled back, and a long serial run went reap-eligible while a step was being drafted.
+    if claimed:
+        await touch(db, job_id, reason="node_claim")
     await db.commit()
     return dict(claimed) if claimed else None
 
@@ -2182,11 +2187,8 @@ async def execute_next_node(
             preclaimed_node if preclaimed_node is not None
             else await _get_next_node(db, job_id)
         )
-        # §17.1119 (ledger S-7) — heartbeat: a claim proves the run is alive.
-        # The reaper reads jobs.updated_at; without this a long run was
-        # reap-eligible between node claims once stale_threshold passed.
-        if node is not None and preclaimed_node is None:
-            await touch(db, job_id, reason="node_claim")
+        # §17.1119 (ledger S-7) — heartbeat: a claim proves the run is alive. The serial claim's heartbeat
+        # commits inside `_get_next_node` (§17.2555); the parallel frontier's inside `_claim_frontier`.
         if node is None:
             if await _all_nodes_done(db, job_id):
                 await _complete_finished_job(db, job_id, reason="no_step_left")
