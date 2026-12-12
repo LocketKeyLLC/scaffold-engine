@@ -1618,7 +1618,9 @@ async def build_claims(*, db, session_id: str, max_facts: int = 24) -> dict:
     facts = [str(f).strip() for f in (env.get("facts") or []) if str(f).strip()]
     facts = [f for f in facts if probe_worthy(f)]  # §17.1052 — desired state only
     for i, f in enumerate(facts[-max_facts:]):
-        claims.append({"id": f"F:{i + 1}", "kind": "fact", "text": f[:300]})
+        # §17.2333 — clipped for display only; the ledger retracts on the WHOLE fact (a long one was never retracted
+        # while its "NOT true any more" replacement was added, so the prompt carried both)
+        claims.append({"id": f"F:{i + 1}", "kind": "fact", "text": f[:300], "full": f})
     for k, v in (env.get("substitutions") or {}).items():
         claims.append({"id": f"K:{k}", "kind": "pin", "text": f"{k} = {v}"})
     return {"claims": claims, "job_id": job_id, "environment": env,
@@ -1666,6 +1668,7 @@ _PROBE_OPENING = (
 
 _PROBE_BATCH = 10
 _MAX_PROBES = 48
+_PROBE_MAX_CHARS = 300
 
 
 @tagged_calls("assist.state_check.plan_probes")
@@ -1718,12 +1721,14 @@ async def plan_probes(claims: list[dict], environment: Optional[dict], *,
             if cid not in by_id or cid in seen or not cmd:
                 continue
             seen.add(cid)
-            if not read_only_command(cmd):
+            # §17.2332 — the stored probe IS the judged one: one longer than the cap is refused, never cut (a cut
+            # mid-quote swallowed the next markers, or turned `-o /dev/null` into `-o /dev/nu`)
+            if len(cmd) > _PROBE_MAX_CHARS or not read_only_command(cmd):
                 refused.append({"id": cid, "command": cmd[:120]})
                 continue
-            probes.append({"id": cid, "command": cmd[:300], "expect": str(item.get("expect") or "")[:200],
-                           "claim": by_id[cid]["text"], "kind": by_id[cid]["kind"],
-                           "node_key": by_id[cid].get("node_key")})
+            probes.append({"id": cid, "command": cmd, "expect": str(item.get("expect") or "")[:200],
+                           "claim": by_id[cid]["text"], "claim_full": by_id[cid].get("full") or by_id[cid]["text"],
+                           "kind": by_id[cid]["kind"], "node_key": by_id[cid].get("node_key")})
             got += 1
             if len(probes) >= _MAX_PROBES:
                 break
@@ -1872,6 +1877,22 @@ def _json_error_body(text_out: str) -> str:
     return ""
 
 
+_NEGATED_BEFORE_RE = re.compile(r"(?:\bnot|\bno|\bnon-?|\bnever)\s*$")
+
+
+def expected_present(exp: str, body: str) -> bool:
+    """§17.2331 — ``exp`` occurs in ``body`` as a whole token (not inside `inactive` / `unhealthy` /
+    `unreachable`) and not right after a negation (`not running`, `no route`, `non-active`)."""
+    hay = " ".join((body or "").split()).lower()
+    needle = " ".join((exp or "").split()).lower()
+    if not needle:
+        return False
+    for m in re.finditer(r"(?<![\w-])" + re.escape(needle) + r"(?![\w-])", hay):
+        if not _NEGATED_BEFORE_RE.search(hay[max(0, m.start() - 8):m.start()]):
+            return True
+    return False
+
+
 def negative_evidence(command: str, output: str, claim: str = "") -> str:
     """The reason a check's output CONTRADICTS its claim with no model, or ``""``.
 
@@ -1993,6 +2014,7 @@ async def judge_outputs(probes: list[dict], pasted: str, *,
     for cid, p in probed.items():
         verdicts[cid] = {"id": cid, "verdict": "unknown", "reason": "no output pasted for this check",
                          "repair": "", "kind": p["kind"], "node_key": p.get("node_key"), "claim": p["claim"],
+                         "claim_full": p.get("claim_full") or p["claim"],
                          "title": p.get("title") or ""}
     # A marker that is PRESENT with nothing under it is evidence too ("docker
     # ps … returns no rows"); only an absent marker is "no output pasted".
@@ -2011,13 +2033,15 @@ async def judge_outputs(probes: list[dict], pasted: str, *,
         # operator's terminal) carries the command's own `echo STATE-OK || echo STATE-WRONG`, and the expected word
         # was found in that line while the output's last line said STATE-WRONG (live, c2792d4b T2: recorded done).
         body = "\n".join(ln for ln in txt.splitlines() if not ln.startswith("$ "))
-        if len(exp) >= 6 and exp in " ".join(body.split()).lower():
-            verdicts[cid].update({"verdict": "confirmed", "reason": f"output contains the expected '{exp[:80]}'"})
-        elif neg:
+        # §17.2331 — an explicit failure wins over the expectation, and the expectation is matched as a whole word
+        # that is not negated: `active` was "found" in `inactive`, `healthy` in `(unhealthy)`.
+        if neg:
             # §17.1310 — a health check that answered "Cannot GET /api/health" is not
             # ambiguous; live the model judge called it unknown and a step that did
             # nothing stood as done.
             verdicts[cid].update({"verdict": "contradicted", "reason": neg})
+        elif len(exp) >= 6 and expected_present(exp, body):
+            verdicts[cid].update({"verdict": "confirmed", "reason": f"output contains the expected '{exp[:80]}'"})
         elif _accepts_a_clear_error(probed[cid].get("claim") or "") and _json_error_body(body):
             # §17.1593 (after negative evidence, §17.1597) — the step ASKED for "real data or a clear JSON error": a route that reports its upstream's
             # failure as `{"error": …}` did what the step said (live, c2792d4b T7: Byparr's own /health takes 8 s;
@@ -2235,7 +2259,7 @@ async def resolve_state_check(*, db, session_id: str, pasted: str, finish: bool 
     contradicted = [v for v in verdicts if v["verdict"] == "contradicted"]
     retracted: list[str] = []
     if contradicted:
-        facts = [v["claim"] for v in contradicted if v["kind"] == "fact"]
+        facts = [v.get("claim_full") or v["claim"] for v in contradicted if v["kind"] == "fact"]
         if facts:
             try:
                 from app.modules.assist_environment import set_environment
