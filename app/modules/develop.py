@@ -281,19 +281,46 @@ def allowed_path(path: str, host: Host, node: Optional[dict]) -> bool:
 
 
 #: §17.1603c — a file whose NAME says it holds a secret (the machine's own, minted there: a Proxmox API token)
-SECRET_FILE_RE = re.compile(r"(?:token|secret|passw(?:or)?d|credential|api[-_]?key|private[-_]?key)[^/]*$|\.key$", re.I)
+#: §17.2437 — and the files whose KIND holds only secrets: `.npmrc`, `.pgpass`. A `.env` is NOT one: it carries the
+#: credential MARKS the delivery fills (§17.1583/§17.1587 deliver it back), so its secret values are masked by key name
+#: in `prompt_view` instead of the whole file being withheld
+SECRET_FILE_RE = re.compile(r"(?:token|secret|passw(?:or)?d|credential|api[-_]?key|private[-_]?key)[^/]*$|\.key$"
+                            r"|^\.npmrc$|^\.pgpass$", re.I)
 SECRET_MASK = "@@MASKED: kept on the machine@@"
+#: §17.2437 — a `KEY=value` line (a .env file, `Environment=KEY=value` in a unit, `export KEY=value`)
+_ASSIGN_LINE_RE = re.compile(r"^(?P<pre>\s*(?:export\s+|Environment=[\"']?)?(?P<key>[A-Za-z_][A-Za-z0-9_.-]*)\s*=\s*)"
+                             r"(?P<val>.*?)(?P<post>[\"']?\s*)$", re.M)
+#: a key whose NAME says it holds a secret
+_SECRET_KEY_RE = re.compile(r"(?:pass(?:wd|word|phrase)?|secret|token|api[_-]?key|apikey|private[_-]?key|credential|"
+                            r"auth|cookie|session[_-]?key|(?:^|_)pw|(?:^|_)key)(?:$|_)", re.I)
+
+
+def _mask_assignments(body: str, every: bool) -> str:
+    """§17.2437 — `KEY=value` lines with the value masked: every value (`every`, a secret file) or only the ones whose
+    KEY names a secret (`Environment=PIHOLE_PASSWORD=…` in a unit file). A credential MARK is left as it is."""
+    def _m(m: "re.Match[str]") -> str:
+        val = m.group("val")
+        if not val or _MARK_RE.fullmatch(val.strip("\"'")) or val.lstrip("\"'").startswith("$"):
+            return m.group(0)
+        if every or _SECRET_KEY_RE.search(m.group("key")):
+            return m.group("pre") + SECRET_MASK + m.group("post")
+        return m.group(0)
+    return _ASSIGN_LINE_RE.sub(_m, str(body or ""))
 
 
 def mask_secret_file(path: str, body: str) -> str:
     """§17.1603c — what the model is shown of a secret file: a JSON file's KEYS with every value masked (the code can
-    be written against its shape), anything else replaced whole. The value never enters a prompt."""
+    be written against its shape), a `KEY=value` file's keys with every value masked (§17.2437), anything else
+    replaced whole. The value never enters a prompt."""
     if not SECRET_FILE_RE.search(path.rsplit("/", 1)[-1]):
         return body
     import json
     try:
         doc = json.loads(body)
     except Exception:
+        if body and all(not ln.strip() or ln.lstrip().startswith("#") or _ASSIGN_LINE_RE.fullmatch(ln)
+                        for ln in body.splitlines()):
+            return _mask_assignments(body, every=True)
         return f"{SECRET_MASK}\n"
 
     def _mask(v):
@@ -311,7 +338,78 @@ def writes_a_secret_file(files: dict[str, str]) -> list[dict]:
     return [{"command": f"{p}: (secret file)", "why": (
         f"`{p}` is named as a secret and the machine holds its value; the version would overwrite it (the model was "
         f"shown it masked). Leave it out of the version and READ it at run time.")}
-        for p in files or {} if SECRET_FILE_RE.search(p.rsplit("/", 1)[-1])]
+        for p in files or {} if SECRET_FILE_RE.search(p.rsplit("/", 1)[-1])] + [
+        # §17.2437 — and a version that carries a MASK the prompt put in place of a value: written back, the mask
+        # would replace the machine's real value
+        {"command": f"{p}: (masked value)", "why": (
+            f"`{p}` carries `{_masked_token(c)}` -- the engine masked a secret value there before showing you the file. "
+            f"Writing it back would replace the real value with the mask: leave that line as the machine has it (do not "
+            f"include the file), or read the value at run time.")}
+        for p, c in (files or {}).items()
+        if not SECRET_FILE_RE.search(p.rsplit("/", 1)[-1]) and _masked_token(c)]
+
+
+def _masked_token(body: str) -> str:
+    b = str(body or "")
+    for tok in (SECRET_MASK, "[REDACTED:"):
+        if tok in b:
+            return tok
+    return ""
+
+
+#: §17.2437 — source files: an assignment there is CODE (`const token = getToken()`), never masked by key name
+_CODE_FILE_RE = re.compile(r"\.(?:m?js|cjs|jsx|tsx?|py|html?|css|vue|svelte|go|rb|php|java|rs)$", re.I)
+#: a value that is an EXPRESSION, not a literal: a call, an index, a dotted path, a bare identifier
+_IDENT = r"[A-Za-z_$][\w$]{0,40}"
+_EXPRESSION_RE = re.compile(
+    rf"^\s*(?!eyJ)(?:{_IDENT}(?:\.{_IDENT})+(?:\s*[(\[].*)?|{_IDENT}\s*[(\[].*|[A-Za-z_$][A-Za-z_$]{{0,40}}\d{{0,2}})[;,)]*\s*$")
+_REDACTED_RE = re.compile(r"\[REDACTED:[^\]\n]*\]")
+
+
+def _keep_code(orig: str, scrubbed: str) -> str:
+    """§17.2437 — undo a redaction that hid an EXPRESSION (`req.body.password`, `getToken()`, `os.environ['X']`): the
+    scrubber was built for terminal output, where `password = <x>` is a value; in source it is code the model must see.
+    A literal (`hunter2hunter2`, a hex key) stays redacted."""
+    o_lines, s_lines = orig.split("\n"), scrubbed.split("\n")
+    if orig == scrubbed or len(o_lines) != len(s_lines):
+        return scrubbed
+    out: list[str] = []
+    for o_ln, s_ln in zip(o_lines, s_lines, strict=True):
+        pieces = _REDACTED_RE.split(s_ln)
+        tags = _REDACTED_RE.findall(s_ln)
+        m = re.fullmatch("(.*?)".join(re.escape(p) for p in pieces), o_ln, re.S) if tags else None
+        if not m:
+            out.append(s_ln)
+            continue
+        line = pieces[0]
+        for i, tag in enumerate(tags):
+            seg = m.group(i + 1)
+            line += (seg if _EXPRESSION_RE.match(seg) else tag) + pieces[i + 1]
+        out.append(line)
+    return "\n".join(out)
+
+
+def prompt_view(body: str, path: str = "") -> str:
+    """§17.2437 — a workspace file as the MODEL is shown it: every secret value masked, whatever the file is called.
+
+    Before, only a file NAMED as a secret (`mask_secret_file`) and a value the engine already HOLDS
+    (`mark_held_credentials`) were masked; `/opt/panel/.env`'s JELLYFIN_TOKEN, or `Environment=PIHOLE_PASSWORD=…` in a
+    unit, reached the (cloud-routable) model in the clear every round, and llm_traces kept it. Now every body passes the
+    shared scrubber (`supervised_runs.scrub_run_output`: house and detect-secrets shapes), and in a config file a
+    `KEY=value` line whose key names a secret is masked by name. Code stays code: a redaction that hid an expression is
+    undone (`_keep_code`). A credential MARK (`@@SCAFFOLD:NAME@@`) survives untouched -- the delivery fills it. Every
+    mask reads as `SECRET_MASK` or `[REDACTED:kind]`, which `writes_a_secret_file` refuses in a version."""
+    from app.modules.supervised_runs import scrub_run_output
+    src = str(body or "")
+    staged = src if _CODE_FILE_RE.search(path or "") else _mask_assignments(src, every=False)
+    keep: list[str] = []
+
+    def _hold(m: "re.Match[str]") -> str:
+        keep.append(m.group(0))
+        return f"$__SCAFFOLD_KEEP_{len(keep) - 1}__"
+    held = re.sub(r"@@SCAFFOLD:[A-Z][A-Z0-9_]{2,60}@@|\*\*\*|" + re.escape(SECRET_MASK), _hold, staged)
+    out = _keep_code(held, scrub_run_output(held, None)).replace("***", SECRET_MASK)
+    return re.sub(r"\$__SCAFFOLD_KEEP_(\d+)__", lambda m: keep[int(m.group(1))], out)
 
 
 async def read_workspace(spec, host: Host) -> dict[str, str]:
@@ -1897,11 +1995,11 @@ def build_prompt(node: dict, host: Host, facts: str, workspace: dict[str, str],
              f"directory {host.workdir}, unit {host.unit}" + (f", runs as {host.user}" if host.user else ", runs as root"),
              "", facts.strip(), "", kit.strip(), "", test.strip(), "", "=== THE SERVICE'S CURRENT FILES (on the machine now) ==="]
     for p, c in workspace.items():
-        parts += [f"--- {p} ---", c]
+        parts += [f"--- {p} ---", prompt_view(c, p)]                  # §17.2437 — no secret value reaches the model
     if current:
         parts += ["", f"=== YOUR PREVIOUS VERSION (round {round_no - 1}) — start from it, keep what worked ==="]
         for p, c in current.items():
-            parts += [f"--- {p} ---", c]
+            parts += [f"--- {p} ---", prompt_view(c, p)]
     if evidence:
         parts += ["", "=== WHAT HAPPENED WHEN THE ENGINE RAN IT ===", evidence]
     parts += ["", "Return {\"files\": [{\"path\": …, \"content\": …}], \"summary\": …} with every file you change "
