@@ -421,7 +421,64 @@ def service_port(host: Host, services: Optional[list]) -> str:
     return str(getattr(host, "port", "") or "")      # §17.1590 — the host remembers the port the picker saw
 
 
-_IPV4_RE = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
+#: §17.2434 — a WHOLE IPv4 token: not a piece of a longer dotted number (192.168.1.25 inside 192.168.1.250 or
+#: 10.0.0.1.5); a sentence-ending period after it is allowed
+_ADDR_TOKEN_RE = re.compile(r"(?<!\d\.)(?<!\d)((?:\d{1,3}\.){3}\d{1,3})(?!\d)(?!\.\d)")
+#: §17.2434 — the text before a value under a key that names where a service IS (host, url, address, server, ...)
+_KEY_BEFORE_VALUE_RE = re.compile(r"([A-Za-z][\w-]*)[\"']?\s*[:=]\s*[\"']?\s*$")
+_ADDR_KEY_WORDS = frozenset({"host", "hostname", "url", "uri", "addr", "address", "server", "endpoint", "upstream",
+                             "target", "ip", "remote", "base"})
+
+
+def _addr_key_before(before: str) -> bool:
+    """The key a value sits under names an address: `"host": "`, `BYPARR_URL=`, `serverAddr: ` (word parts, not
+    substrings -- `description` is not `ip`)."""
+    m = _KEY_BEFORE_VALUE_RE.search(before)
+    if not m:
+        return False
+    parts = re.split(r"[_-]|(?<=[a-z])(?=[A-Z])", m.group(1))
+    return any(p.lower() in _ADDR_KEY_WORDS for p in parts)
+
+
+def host_addresses(text: str) -> list[str]:
+    """§17.2434 — the IPv4 HOST addresses in `text`, as whole tokens, validated by `ipaddress`: a listen address
+    (0.0.0.0), loopback, link-local, multicast and reserved addresses are not where any service is, so they are
+    never judged stale or rewritten."""
+    import ipaddress
+    out: list[str] = []
+    for m in _ADDR_TOKEN_RE.finditer(str(text or "")):
+        try:
+            a = ipaddress.ip_address(m.group(1))
+        except ValueError:
+            continue
+        if not (a.is_unspecified or a.is_loopback or a.is_link_local or a.is_multicast or a.is_reserved):
+            out.append(m.group(1))
+    return list(dict.fromkeys(out))
+
+
+def rewrite_service_address(text: str, addr: str, ports) -> str:
+    """§17.2434 — every stale copy of a service's address in `text` replaced by the measured `addr`, token by token.
+
+    Defect: `c.replace(ip, addr)` per stale ip turned {"host":"192.168.1.2","fallback":"192.168.1.25",
+    "bind":"0.0.0.0"} (Byparr at .27) into host .27, fallback "192.168.1.275", bind "192.168.1.277" — a substring
+    replace hits every longer address the short one prefixes, and the listen address was rewritten too. Now one
+    `re.sub` over whole tokens: an address is rewritten only when it is a host address (`host_addresses`) other than
+    the measured one AND sits where a service is named -- under a host/url/address-shaped key, inside a URL
+    (`http://<ip>`), or paired with one of the service's own ports (`<ip>:<port>`). Anything else stays as written."""
+    want = {str(p) for p in (ports or ()) if str(p).strip()}
+    hosts = set(host_addresses(text)) - {addr}
+    src = str(text or "")
+
+    def _sub(m: re.Match) -> str:
+        ip = m.group(1)
+        if ip not in hosts:
+            return ip
+        before = src[max(0, m.start() - 200):m.start()].rsplit("\n", 1)[-1]
+        pm = re.match(r":(\d{2,5})(?!\d)", src[m.end():m.end() + 7])
+        if before.endswith("://") or (pm and pm.group(1) in want) or _addr_key_before(before):
+            return addr
+        return ip
+    return _ADDR_TOKEN_RE.sub(_sub, src)
 
 
 def _service_named_by(path: str, services: Optional[list]):
@@ -453,7 +510,7 @@ def stale_service_addresses(files: dict[str, str], services: Optional[list]) -> 
                     break
         named = _service_named_by(path, services)
         if named and getattr(named, "address", ""):
-            others = sorted({ip for ip in _IPV4_RE.findall(c) if ip != named.address and not ip.startswith("127.")})
+            others = sorted(set(host_addresses(c)) - {named.address})        # §17.2434 — whole host addresses only
             if others and not any(o["command"].startswith(path + ":") for o in out):
                 out.append({"command": f"{path}: {others[0]}", "why": (
                     f"this file is {named.name}'s and carries `{others[0]}`, but {named.name} is at {named.address} "
@@ -487,9 +544,7 @@ def refresh_address_copies(files: dict[str, str], workspace: dict[str, str], ser
         if not addr:
             continue
         c = str(content or "")
-        stale = sorted({ip for ip in _IPV4_RE.findall(c) if ip != addr and not ip.startswith("127.")})
-        for ip in stale:
-            c = c.replace(ip, addr)
+        c = rewrite_service_address(c, addr, getattr(s, "ports", ()) or ())   # §17.2434 — token-wise, never a substring
         nports = [str(p) for p in (getattr(s, "ports", ()) or ())]
         pm = _PORT_KEY_RE.search(c)
         if len(nports) == 1 and pm and pm.group(1) != nports[0]:                      # §17.1591 — the port too
