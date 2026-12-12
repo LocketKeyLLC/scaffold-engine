@@ -1295,6 +1295,10 @@ async def _extract_entries(
                         entry["confidence_score"] = _resolve_confidence(
                             entry.get("confidence_score"), src_url,
                         )
+                        # §17.2640 — the distilled entry carries its source like the bypass, raw-fallback
+                        # and URL-mode entries do, so ingest writes its rag_entry_provenance row (§17.564
+                        # said this path already did; it never had) and /research/verify can see it.
+                        entry.setdefault("provenance", build_provenance(source_ref=src_url))
                 all_entries.extend(entries)
                 logger.info(
                     "extraction_batch: %d entries from batch %d",
