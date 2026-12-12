@@ -10571,6 +10571,33 @@ async def run_verify(spec, verify_cmds: list[str], env: Optional[dict[str, str]]
     return pasted, ran
 
 
+async def run_checks_with_their_values(db, spec, verify_cmds: list[str]) -> tuple[str, list[dict], list[str]]:
+    """§17.2372 — ``(pasted, ran, unread)``: re-run checks the way the FIRST verify ran them -- a `$NAME` check gets
+    the stored value through `run_verify`'s supervised path; a check whose value the store does not hold is not
+    sent at all and comes back in ``unread`` (never judged "failed").
+
+    Live class (review 2026-12-12, runs-6): keep_checking re-ran every check through `run_probes`, which expands
+    nothing -- the §17.1281 failure (an empty key, a 401, a blank answer) returned as false "no longer holds"
+    pushes; operator_steps passed an EMPTY env to `run_verify`, the same class."""
+    from app.modules import runner_secrets as _rs
+    refs = sorted({n for c in verify_cmds for n in _SECRET_REF_RE.findall(c)})
+    values = await _rs.values_for(db, refs) if refs else {}
+    sendable, unread = [], []
+    for c in verify_cmds:
+        (unread if any(n not in values for n in _SECRET_REF_RE.findall(c)) else sendable).append(c)
+    if not sendable:
+        return "", [], unread
+    pasted, ran = await run_verify(spec, sendable, {n: values[n] for n in refs if n in values})
+    # the markers are numbered over what was SENT: map them back onto the caller's own order
+    pos = {i: verify_cmds.index(c) + 1 for i, c in enumerate(sendable, 1)}
+    pasted = re.sub(r"^== V(\d+) ==", lambda m: f"== V{pos.get(int(m.group(1)), m.group(1))} ==", pasted or "",
+                    flags=re.M)
+    for r in ran:
+        k = int(str(r.get("id", "V0"))[1:] or 0)
+        r["id"] = f"V{pos.get(k, k)}"
+    return pasted, ran, unread
+
+
 #: §17.1391 — a credential carried in the clear by the thing that asks for it:
 #: `X-Api-Key: <token>`, `X-Emby-Token: <token>`, `?api_key=<token>`,
 #: `Authorization: Bearer <token>`. The header NAME is kept so a reader can see
