@@ -11015,6 +11015,21 @@ def _sq_payload(s: str) -> str:
     return "'" + s.replace("'", "'\\''") + "'"
 
 
+#: §17.2363 — characters a double-quoted shell word leaves alone (no `$`, backtick, `"` or `\`)
+_DQ_INERT_RE = re.compile(r"^[A-Za-z0-9 ._:,'&()!?+/=@%-]*$")
+
+
+def shell_data_arg(value: str) -> str:
+    """§17.2363 — a value taken from step text (a show, a series, a name) as ONE inert argument of a capability's
+    program, inside the guest's shell. Plain text keeps the double-quoted shape every reader knows (`"Scrubs"`);
+    anything a double quote would let the shell act on (`$(…)`, backticks, `$VAR`, `"`, `\\`) is `shlex.quote`d.
+    Live class (review 2026-12-12, runs2-4): the completeness rewrite stripped only `"` and `\\` from the title and
+    put it in `"{show}"`, so `$(reboot)` in a planner-written title ran as root in the guest."""
+    import shlex
+    v = str(value or "")
+    return f'"{v}"' if _DQ_INERT_RE.match(v) else shlex.quote(v)
+
+
 def _arr_guest(app: str, services: Optional[list], inventory: Optional[dict]) -> Optional[str]:
     """The container id running ``app`` (sonarr/radarr), from the measured services
     first, then the inventory names. None when neither names it."""
@@ -11059,12 +11074,14 @@ def rewrite_completeness_check(node: Optional[dict], commands: list[str], verify
     if not gid:
         return list(commands or []), list(verify or []), []
     m = _SHOW_FROM_TITLE_RE.search(text) or _SHOW_FROM_PROMPT_RE.search(str((node or {}).get("prompt_template") or ""))
-    show = re.sub(r'["\\]', "", (m.group(1).strip() if m else "")).strip()
+    show = (m.group(1).strip() if m else "").strip()
     if not show:
         return list(commands or []), list(verify or []), []
     port, keyname = _ARR_PORTS[app], f"{app.upper()}_API_KEY"
+    # §17.2363 — the show is the planner's words from the step title: DATA, one quoted word (`$(…)`, backticks and
+    # `$` in a title were expanded by the guest's root shell inside the old double-quoted `"{show}"`)
     payload = (f'curl -s --fail-with-body -H "X-Api-Key: <{keyname}>" '
-               f'"http://127.0.0.1:{port}/api/v3/series" | python3 -c "{_COMPLETENESS_PY}" "{show}"')
+               f'"http://127.0.0.1:{port}/api/v3/series" | python3 -c "{_COMPLETENESS_PY}" {shell_data_arg(show)}')
     run = f"pct exec {gid} -- sh -c {_sq_payload(payload)}"
     # §17.1505 — the verify runs through the READ-ONLY channel, which refuses `python3`
     # and command substitution (§17.1390), so it cannot be the parsed report. It is a
@@ -11269,7 +11286,7 @@ def rewrite_clear_stalled(node: Optional[dict], commands: list[str], verify: lis
     _series = next((m.group(1).strip() for m in re.finditer(r"""['"“‘]([A-Za-z0-9][\w .:&!,-]{2,60})['"”’]""", text)
                     if not re.search(r"(?i)\b(?:queue|stall|torrent|hash|metadata)\b", m.group(1))), "")
     payload = (f'python3 -c "{_CLEAR_STALLED_PY}" "<SONARR_API_KEY>"' + (f' "{_minh.group(1)}"' if _minh else "")
-               + (f' "--series={_series}"' if _series else ""))
+               + (" " + shell_data_arg("--series=" + _series) if _series else ""))      # §17.2363
     run = f"pct exec {gid} -- sh -c {_sq_payload(payload)}"
     check = (f'pct exec {gid} -- curl -s --fail-with-body -o /dev/null '
              f'-w "sonarr queue API HTTP %{{http_code}}" -H @- '
