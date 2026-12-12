@@ -33,7 +33,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import asyncpg
 import pytest
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
+from tests._admin_caller import admin_caller
 from fastapi.testclient import TestClient
 from sqlalchemy import event, text
 from sqlalchemy.exc import DBAPIError
@@ -234,13 +235,13 @@ def test_a_wrong_password_is_not_unavailable_and_stays_a_500(prod_client, captur
         with pytest.raises(DBAPIError) as ei:
             asyncio.run(_select_one())
     assert r.status_code == 500, r.text
-    assert r.json()["error"] == "DBAPIError"
+    assert r.json()["error"] == "internal_error"   # §17.2607 — no admin principal on this request: generic body
     assert not isinstance(ei.value, OSError)
     assert isinstance(ei.value.orig.__cause__, asyncpg.exceptions.InvalidPasswordError)
 
 
 def _app_raising(exc: BaseException) -> FastAPI:
-    app = FastAPI()
+    app = FastAPI(dependencies=[Depends(admin_caller)])   # §17.2607 — the operator reads what failed
     app.add_middleware(ErrorLoggingMiddleware)
 
     @app.get("/boom")
@@ -268,7 +269,7 @@ def test_the_same_asyncpg_class_raised_outside_the_connect_stays_a_500(exc, capt
 def test_an_unrelated_asyncpg_error_from_a_real_query_stays_a_500(captured):
     """A real query against the test database that Postgres rejects (42P01)
     goes through the production engine and its hook untouched."""
-    app = FastAPI()
+    app = FastAPI(dependencies=[Depends(admin_caller)])   # §17.2607 — the operator reads what failed
     app.add_middleware(ErrorLoggingMiddleware)
 
     @app.get("/bad-sql")

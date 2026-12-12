@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from app.config import settings
+from app.authz import ADMIN_PRINCIPAL
 from app.modules import supervised_runs as sr
 from app.modules import execution_agent as ea
 from app.modules import decision_pause as dp
@@ -228,7 +229,7 @@ async def test_resolve_decision_dispatches_a_run_pause_and_records_the_result():
     db.execute = AsyncMock(side_effect=[row, meta])
     with patch("app.modules.supervised_runs.resolve_run", new=AsyncMock(return_value={"outcome": "ran", "node_status": "done"})) as rr, \
          patch("app.modules.decision_pause.transition", new=AsyncMock(return_value=True)) as tr:
-        out = await dp.resolve_decision(db, "j", "ADD50", choice="run", note="go")
+        out = await dp.resolve_decision(db, "j", "ADD50", choice="run", note="go", principal=ADMIN_PRINCIPAL)
     assert rr.await_args.args[3] == "run" and out["outcome"] == "ran" and out["record"]["node_status"] == "done"
     assert json.loads(db.execute.await_args_list[1].args[1]["patch"])["decisions"]["ADD50"]["result"] == "ran"
     assert tr.await_args.kwargs["to"] == "executing"

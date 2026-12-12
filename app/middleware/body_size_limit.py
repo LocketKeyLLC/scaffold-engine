@@ -16,9 +16,15 @@ endpoint that reads ``request.body()`` itself gets it through the normal
 exception handler — either way the client sees 413 and the oversize body is
 never buffered whole.
 
-The PDF endpoint has its own larger cap (research_max_pdf_bytes, 20 MB by
-default) — this middleware skips /research/pdf so the upload flow keeps
-working.
+§17.2600 — /research/pdf is no longer exempt. It used to bypass this
+middleware and rely on its handler's own cap, but ``file: UploadFile`` makes
+Starlette parse the WHOLE multipart body into a spooled temp file (the
+container's /tmp, a RAM-backed tmpfs shared with the sandboxes) before the
+handler runs — a 1 GB chunked upload was spooled in full and only then
+rejected. The cap is now per path (``cap_for``): the PDF route gets
+``research_max_pdf_bytes`` plus multipart framing, counted here, so the stream
+is cut while it is being parsed. The handler's ``read_capped`` stays as the
+inner check on the file part itself.
 """
 from __future__ import annotations
 
@@ -29,8 +35,16 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from app.config import settings
 
 
-# Paths that legitimately accept larger bodies; bypass the global cap.
-_BYPASS_PREFIXES = ("/research/pdf",)
+#: §17.2600 — multipart framing around the file part (boundaries, part headers, the small form fields)
+MULTIPART_OVERHEAD_BYTES = 64 * 1024
+
+
+def cap_for(path: str) -> int:
+    """§17.2600 — the byte cap for a request to ``path``. Every path has one; a path that takes a larger body gets
+    a larger cap here, never a bypass."""
+    if path.startswith("/research/pdf"):
+        return settings.research_max_pdf_bytes + MULTIPART_OVERHEAD_BYTES
+    return settings.max_request_body_bytes
 
 
 def _too_large(cap: int) -> str:
@@ -38,17 +52,17 @@ def _too_large(cap: int) -> str:
 
 
 class BodySizeLimitMiddleware:
-    """Reject request bodies larger than ``settings.max_request_body_bytes``,
-    whether or not the client declared a ``Content-Length``."""
+    """Reject request bodies larger than the path's cap (``cap_for``: ``settings.max_request_body_bytes``, or
+    the PDF upload's own), whether or not the client declared a ``Content-Length``."""
 
     def __init__(self, app: ASGIApp) -> None:
         self.app = app
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] != "http" or scope.get("path", "").startswith(_BYPASS_PREFIXES):
+        if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
-        cap = settings.max_request_body_bytes
+        cap = cap_for(scope.get("path", ""))
         for name, value in scope.get("headers") or []:
             if name == b"content-length":
                 cl = value.decode("latin-1").strip()

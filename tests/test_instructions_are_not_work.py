@@ -24,6 +24,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from app.authz import ADMIN_PRINCIPAL
 from app.modules import supervised_runs as sr
 
 HOST_PROSE = """## What to do
@@ -221,7 +222,7 @@ async def test_a_successful_run_reports_what_it_executed():
            "verify": "$ pct exec 102 -- getent hosts github.com\n140.82.113.4"}
     with patch("app.modules.supervised_runs.resolve_run", new=AsyncMock(return_value=ran)), \
          patch.object(dp, "transition", new=AsyncMock(return_value=True)):
-        out = await dp.resolve_decision(db, "j", "ADD116", choice="run")
+        out = await dp.resolve_decision(db, "j", "ADD116", choice="run", principal=ADMIN_PRINCIPAL)
     assert out["outcome"] == "ran"
     assert len(out["executed"]) == 1, "the executed list must reach the caller"
     assert "140.82.113.4" in out["verify"]
@@ -251,7 +252,7 @@ async def test_a_failed_run_reports_its_reason_and_diagnosis():
               "diagnosis": "`--nameserver` takes one quoted space-separated list."}
     with patch("app.modules.supervised_runs.resolve_run", new=AsyncMock(return_value=failed)), \
          patch.object(dp, "transition", new=AsyncMock(return_value=True)):
-        out = await dp.resolve_decision(db, "j", "ADD116", choice="run")
+        out = await dp.resolve_decision(db, "j", "ADD116", choice="run", principal=ADMIN_PRINCIPAL)
     assert out["outcome"] == "failed"
     assert "400 too many arguments" in out["reason"]
     assert "one quoted space-separated list" in out["diagnosis"]

@@ -259,6 +259,27 @@ async def test_size_device_budget_exhausted_persists_row(monkeypatch):
     assert any("budget exhausted" in e for e in insert_kwargs["errors"])
 
 
+@pytest.mark.smoke
+async def test_an_unbounded_ask_runs_only_the_operators_ceiling(monkeypatch):
+    """§17.2598 — max_iterations=100000 was 100k LLM calls + simulator runs on one request; the sizer clamps to
+    settings.device_sizing_max_iterations whatever the caller asks."""
+    from app.config import settings
+    monkeypatch.setattr(settings, "device_sizing_max_iterations", 2)
+    _patch_topology_fetch(monkeypatch)
+    _patch_require_confirmed(monkeypatch, _spec_row())
+    _patch_chat(monkeypatch, [_llm_proposal({"R1": "10k", "C1": "10n"})] * 5)
+    _patch_ngspice(monkeypatch, [_ngspice_ok({"fc_3db": 5000.0})] * 5)
+    _patch_insert(monkeypatch)
+    result = await size_device(SEL_ID, db=make_mock_db(), max_iterations=100_000)
+    assert result.iterations == 2 and len(result.sim_run_ids) == 2
+
+
+def test_the_iteration_budget():
+    from app.sim.device_sizing import SIZING_ITERATIONS_HARD_CAP, iteration_budget
+    assert [iteration_budget(r, 3) for r in (None, 1, 2, 3, 4, 100_000, 0, -5)] == [3, 1, 2, 3, 3, 3, 1, 1]
+    assert iteration_budget(None, 50) == SIZING_ITERATIONS_HARD_CAP
+
+
 # ---------------------------------------------------------------------------
 # Failure paths — LLM proposal failure, ngspice failure
 # ---------------------------------------------------------------------------

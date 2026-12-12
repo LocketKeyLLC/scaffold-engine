@@ -174,6 +174,9 @@ async def _approve(job_id: str, node_key: str, frame_id: Optional[str], why: str
             if frame_id and decision_pause.frame_is_stale(frame_id, current):
                 logger.info("auto_run_frame_moved job=%s node=%s", job_id, node_key)
                 return
+            # §17.2594 — the policy acts for the admin: its level is set admin-only (POST /jobs/{id}/auto_run)
+            # or is the engine default the operator configured
+            from app.authz import ADMIN_PRINCIPAL
             # §17.2328 — the level is read AGAIN here: the operator may have switched the job to `off` (or lowered
             # it) while the parking run unwound; the approval must answer to the level now, not at park time
             md = (await db.execute(text("SELECT metadata FROM jobs WHERE id = :jid"), {"jid": job_id})).scalar()
@@ -185,7 +188,7 @@ async def _approve(job_id: str, node_key: str, frame_id: Optional[str], why: str
                 return
             out = await decision_pause.resolve_decision(
                 db, job_id, node_key, choice="run", by=POLICY,
-                note=f"Run without asking ({why}).")
+                note=f"Run without asking ({why}).", principal=ADMIN_PRINCIPAL)
     except Exception as exc:
         logger.error("auto_run_resolve_failed job=%s node=%s err=%r", job_id, node_key, exc)
         return

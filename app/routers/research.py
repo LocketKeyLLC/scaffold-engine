@@ -365,11 +365,10 @@ async def research_pdf_endpoint(
                 ),
             )
 
-    # §17.180: stream-read in 1 MiB chunks and abort mid-stream once we've read
-    # past the cap. Pre-§17.180 used ``await file.read()`` which buffered the
-    # entire payload before any size check — a hostile uploader could inflate
-    # orchestrator RSS by the full ``research_max_pdf_bytes`` before being
-    # rejected. Now the peak is cap + one chunk regardless of actual upload size.
+    # §17.180: stream-read the spooled file part in 1 MiB chunks and stop once past the cap, so the bytes held in
+    # memory here are at most cap + one chunk. §17.2600: this is the INNER check — by the time the handler runs,
+    # Starlette has already spooled the whole multipart body; what bounds the upload itself is
+    # BodySizeLimitMiddleware's per-path cap (research_max_pdf_bytes + multipart framing), counted as it arrives.
     pdf_bytes = await read_capped(
         file, settings.research_max_pdf_bytes, label="PDF",
     )
@@ -412,16 +411,12 @@ async def research_pdf_upload_page():
 async def list_research_sessions(
     status: str | None = None,
     q: str | None = None,
-    limit: Annotated[int, Query(ge=1, le=500)] = 25,
+    limit: Annotated[int, Query(ge=1, le=100)] = 25,     # §17.2606 — was le=500 with a 422 above 100
     offset: Annotated[int, Query(ge=0, le=1_000_000)] = 0,
     db: AsyncSession = Depends(get_db),
     principal: Principal = Depends(get_principal),
 ):
     """Paginated research session list with optional status + topic search."""
-    if limit < 1 or limit > 100:
-        raise HTTPException(status_code=422, detail="limit must be 1..100")
-    if offset < 0:
-        raise HTTPException(status_code=422, detail="offset must be >= 0")
 
     where_clauses = []
     params: dict = {}
