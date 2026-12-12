@@ -3651,6 +3651,7 @@ def _static_findings(g: _Gates, output: str, rows: list[dict], me: dict, node_ke
         fake_attrs_missing,
         fake_sessions,
         helpers_taken_as_fixtures,
+        hollowed_tests,
         import_bound_patches,
         internal_fakes,
         made_up_parent_ids,
@@ -3727,8 +3728,11 @@ def _static_findings(g: _Gates, output: str, rows: list[dict], me: dict, node_ke
     if prior is not None:
         found += g.run(dropped_tests, output, prior)
         # §17.1992 — and a step that edits a module in place keeps the tests that module's file already holds
-        found += g.run(dropped_module_tests, output, g.run(module_tests, rows, {**me, "tool_config": cfg}, default={}),
-                       {n for ns in prior.values() for n in ns})
+        _mt = g.run(module_tests, rows, {**me, "tool_config": cfg}, default={})
+        found += g.run(dropped_module_tests, output, _mt, {n for ns in prior.values() for n in ns})
+        # §17.2405 — and keeps every held test RUNNING: no skip / xfail mark, no skip call, its assertions kept
+        found += g.run(hollowed_tests, output, {n for ns in prior.values() for n in ns} | set(_mt.get("tests") or ()),
+                       files_of({"output_text": _mt["source"]}) if _mt.get("source") else None)
     fs = files_of({**me, "output_text": output})              # §17.2400 extracted once, a fresh copy per gate
     _cur = {m: c for m, (_p, c, _k) in g.run(current_sources, _others, default={}).items()}
     _own = _written_modules(output) | ({step_module(me)} - {""})

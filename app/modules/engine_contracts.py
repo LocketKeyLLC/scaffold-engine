@@ -1323,6 +1323,117 @@ def dropped_tests(output: str, prior: dict[str, list[str]] | None) -> list[str]:
     return found
 
 
+# ── §17.2405 a held test is kept RUNNING, not only by name ───────────────────────────────────────────────────
+
+_SKIP_MARK_RE = re.compile(r"\bmark\.(skip|skipif|xfail)\b")
+_SKIP_CALLS = frozenset({"skip", "xfail", "importorskip"})
+
+
+def _skip_calls(node: ast.AST) -> list[ast.Call]:
+    """`pytest.skip(…)` / `pytest.xfail(…)` / `pytest.importorskip(…)` calls under `node`."""
+    return [c for c in ast.walk(node) if isinstance(c, ast.Call) and isinstance(c.func, ast.Attribute)
+            and c.func.attr in _SKIP_CALLS and isinstance(c.func.value, ast.Name) and c.func.value.id == "pytest"]
+
+
+def _asserts(fn: ast.AST) -> bool:
+    """Whether a test checks anything: an `assert`, `pytest.raises`/`warns`, a mock's `assert_*`, `pytest.fail`."""
+    for n in ast.walk(fn):
+        if isinstance(n, ast.Assert):
+            return True
+        if isinstance(n, ast.Call):
+            name = n.func.attr if isinstance(n.func, ast.Attribute) else n.func.id if isinstance(n.func, ast.Name) else ""
+            if name.startswith("assert") or name in ("raises", "warns", "fail", "approx"):
+                return True
+    return False
+
+
+def _hollow(fn: ast.AST) -> bool:
+    """A body that does nothing: `pass`, `...`, a docstring, a bare `return`."""
+    body = fn.body                                            # type: ignore[attr-defined]
+    return all(isinstance(s, ast.Pass) or (isinstance(s, ast.Expr) and isinstance(s.value, ast.Constant))
+               or (isinstance(s, ast.Return) and s.value is None) for s in body)
+
+
+def _test_defs(tree: ast.Module) -> dict[str, ast.AST]:
+    out: dict[str, ast.AST] = {}
+    for n in tree.body:
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name.startswith("test"):
+            out[n.name] = n
+        elif isinstance(n, ast.ClassDef):
+            out[n.name] = n
+            for m in n.body:
+                if isinstance(m, (ast.FunctionDef, ast.AsyncFunctionDef)) and m.name.startswith("test"):
+                    out.setdefault(m.name, m)
+    return out
+
+
+def _marks(n: ast.AST) -> set[str]:
+    return {ast.unparse(d) for d in getattr(n, "decorator_list", []) if _SKIP_MARK_RE.search(ast.unparse(d))}
+
+
+def hollowed_tests(output: str, held: set[str] | frozenset[str], before: dict[str, str] | None = None) -> list[str]:
+    """§17.2405 — a test this step is held to (its earlier attempts' tests, §17.1864; the tests the module's file
+    already holds, §17.1992) that the draft keeps by NAME but no longer runs: a new `@pytest.mark.skip` / `skipif` /
+    `xfail`, a `pytest.skip()` / `xfail()` / `importorskip()` in its body or at the file's top (`pytestmark`
+    included), or a body that checks nothing (every assertion gone where the file's copy had one; `pass` where there
+    is no copy). Every name-based gate passed such a draft, and pytest exits 0 when every test is skipped -- the step
+    was recorded done with its own tests never run. `before`: path -> the test file as it stands (none: names only)."""
+    if not held:
+        return []
+    from app.sandbox.engine_tests import files_of
+    found: list[str] = []
+    for path, code in sorted(files_of({"output_text": output}).items()):
+        if not path.startswith("tests/"):
+            continue
+        try:
+            tree = ast.parse(code)
+        except SyntaxError:
+            continue
+        mine = {k: v for k, v in _test_defs(tree).items() if k in held}
+        if not mine:
+            continue
+        old_tree = None
+        if before and before.get(path):
+            try:
+                old_tree = ast.parse(before[path])
+            except SyntaxError:
+                old_tree = None
+        old = _test_defs(old_tree) if old_tree else {}
+        old_top = {ast.unparse(s) for s in old_tree.body} if old_tree else set()
+        names = ", ".join(f"`{k}`" for k in sorted(mine))
+        for s in tree.body:                                   # the whole file: `pytestmark`, a module-level skip
+            top = ast.unparse(s)
+            if top in old_top:
+                continue
+            if (isinstance(s, (ast.Assign, ast.AnnAssign)) and "pytestmark" in top and _SKIP_MARK_RE.search(top)) \
+                    or (isinstance(s, (ast.Expr, ast.Assign)) and _skip_calls(s)):
+                found.append(f"`{path}:{s.lineno}` skips the whole file (`{top[:100]}`), and with it the tests this "
+                             f"step is held to ({names}) -- remove it: a skipped test proves nothing, and the module "
+                             f"it would import must import")
+        for name, fn in sorted(mine.items(), key=lambda kv: kv[1].lineno):
+            prev = old.get(name)
+            added = _marks(fn) - (_marks(prev) if prev is not None else set())
+            if added:
+                found.append(f"`{path}:{fn.lineno}` marks `{name}`, a test this step is held to, "
+                             f"`@{sorted(added)[0]}` -- remove the mark and make it pass: a skipped or "
+                             f"expected-to-fail test proves nothing")
+                continue
+            if isinstance(fn, ast.ClassDef):
+                continue
+            prev_skips = {ast.unparse(c) for c in _skip_calls(prev)} if prev is not None else set()
+            new_skips = [c for c in _skip_calls(fn) if ast.unparse(c) not in prev_skips]
+            if new_skips:
+                found.append(f"`{path}:{new_skips[0].lineno}` calls `{ast.unparse(new_skips[0])[:80]}` in `{name}`, a "
+                             f"test this step is held to -- remove it and make the test pass: a skipped test proves "
+                             f"nothing")
+                continue
+            if (prev is not None and _asserts(prev) and not _asserts(fn)) or (prev is None and _hollow(fn)):
+                found.append(f"`{path}:{fn.lineno}` keeps `{name}`, a test this step is held to, but it no longer "
+                             f"checks anything (no `assert`, no `pytest.raises`, no `assert_*`) -- keep what it "
+                             f"asserted and make it pass")
+    return found
+
+
 def dropped_module_tests(output: str, mt: dict | None, skip: set[str] | frozenset[str] = frozenset()) -> list[str]:
     """§17.1992 — a step that edits a module in place and writes that module's test file keeps the tests the file
     already holds (`engine_source.module_tests`: another step's, or the engine tree's), by name, unless its own text
