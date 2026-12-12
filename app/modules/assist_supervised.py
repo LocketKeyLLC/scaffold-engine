@@ -248,12 +248,47 @@ def mask_quoted(cmd: str) -> str:
 # The channel.
 # ---------------------------------------------------------------------------
 
+_APPROVAL_SALT = b"scaffold-runner-approvals-v2"
+
+
+def _approval_signing_key(token: str):
+    """§17.2324 — the engine's Ed25519 key for ONE runner: HKDF of the engine's own secret (SCAFFOLD_SECRET_KEY, else
+    the API key) with the runner token as context. Deterministic, so nothing new is stored; the runner receives only
+    the PUBLIC half (`--approval-pubkey`), so the transport token — which a read could once print — mints nothing.
+    None when the engine has no secret to derive from."""
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+    from app.utils.secrets import _derivation_secret
+    secret = _derivation_secret()
+    if not secret or not token:
+        return None
+    seed = HKDF(algorithm=hashes.SHA256(), length=32, salt=_APPROVAL_SALT,
+                info=token.encode()).derive(secret.encode())
+    return Ed25519PrivateKey.from_private_bytes(seed)
+
+
+def approval_public_key(token: str) -> str:
+    """The hex public key a runner installed for ``token`` verifies approvals with ('' when none can be derived)."""
+    from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+    key = _approval_signing_key(token)
+    return key.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw).hex() if key else ""
+
+
 def mint_approval(command: str, token: str, *, ttl: int = APPROVAL_TTL, now: Optional[int] = None) -> dict:
-    """A single-use, short-lived approval of these exact bytes."""
+    """A single-use, short-lived approval of these exact bytes.
+
+    §17.2324 — carries BOTH signatures: ``sig2`` (Ed25519, what a runner installed with ``--approval-pubkey``
+    verifies) and the legacy token HMAC ``sig`` (what a runner installed before helper v27 verifies)."""
     now = int(time.time()) if now is None else now
     aid, nonce, exp = secrets.token_hex(6), secrets.token_hex(12), now + int(ttl)
-    sig = hmac.new(approval_key(token), approval_message(aid, nonce, exp, command), hashlib.sha256).hexdigest()
-    return {"id": aid, "nonce": nonce, "exp": exp, "sig": sig}
+    message = approval_message(aid, nonce, exp, command)
+    sig = hmac.new(approval_key(token), message, hashlib.sha256).hexdigest()
+    out = {"id": aid, "nonce": nonce, "exp": exp, "sig": sig}
+    key = _approval_signing_key(token)
+    if key is not None:
+        out["sig2"] = key.sign(message).hex()
+    return out
 
 
 def runner_token(spec) -> str:

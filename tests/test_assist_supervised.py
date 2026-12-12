@@ -116,7 +116,7 @@ async def test_run_block_signs_each_command_and_stops_at_the_first_failure():
     with patch("app.modules.mcp_client.call_tool", new=fake_call):
         done = await sw.run_block(spec, ["apt-get install -y x", "pct start 999", "pct start 111"])
     assert [c[0] for c in calls] == ["run_supervised", "run_supervised"]        # the third never ran
-    assert all(set(c[2]) == {"id", "nonce", "exp", "sig"} for c in calls)
+    assert all({"id", "nonce", "exp", "sig"} <= set(c[2]) <= {"id", "nonce", "exp", "sig", "sig2"} for c in calls)
     assert calls[0][2]["nonce"] != calls[1][2]["nonce"]
     assert [d["ok"] for d in done] == [True, False] and done[1]["exit"] == 1
     rec = sw.record_text("pve-runner", done)

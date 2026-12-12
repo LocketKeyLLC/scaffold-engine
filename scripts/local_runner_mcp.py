@@ -1739,13 +1739,65 @@ def write_file_allowed(path: str, dirs: list[str]) -> tuple[bool, str]:
 
 _SEEN_NONCES: dict[str, int] = {}
 APPROVAL_MAX_TTL = 900
+#: §17.2324 — where used nonces outlive a restart: systemd's StateDirectory= (the unit sets it). In memory only, a
+#: restart within APPROVAL_MAX_TTL made every unexpired approval replayable.
+NONCE_FILE_NAME = "nonces.json"
+
+
+def _nonce_path() -> str | None:
+    d = os.environ.get("STATE_DIRECTORY", "").split(":")[0]
+    return os.path.join(d, NONCE_FILE_NAME) if d else None
+
+
+def load_nonces(path: str | None) -> dict:
+    import json as _json
+    if not path:
+        return {}
+    try:
+        with open(path, encoding="utf-8") as fh:
+            data = _json.load(fh)
+        return {str(k): int(v) for k, v in data.items()} if isinstance(data, dict) else {}
+    except (OSError, ValueError, TypeError):
+        return {}
+
+
+def save_nonces(path: str | None, seen: dict) -> None:
+    import json as _json
+    if not path:
+        return
+    tmp = f"{path}.tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        _json.dump(seen, fh)
+    os.replace(tmp, path)
+
+
+def ed25519_verify(pubkey_hex: str, sig_hex: str, message: bytes) -> tuple[bool, str]:
+    """§17.2324 — True when ``sig_hex`` is the engine's Ed25519 signature of ``message``. The runner holds only the
+    PUBLIC key, so nothing it can be made to print (its token included) lets anyone mint an approval."""
+    try:
+        from cryptography.exceptions import InvalidSignature
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+    except ImportError:
+        return False, "this runner has no Ed25519 support (pip install cryptography) — approvals refused"
+    try:
+        Ed25519PublicKey.from_public_bytes(bytes.fromhex(pubkey_hex)).verify(bytes.fromhex(sig_hex or ""), message)
+    except (InvalidSignature, ValueError):
+        return False, "approval signature does not match this command"
+    return True, ""
 
 
 def verify_approval(command: str, approval: dict, token: str, *, now: int | None = None,
-                    seen: dict | None = None) -> tuple[bool, str]:
+                    seen: dict | None = None, pubkey: str | None = None,
+                    nonce_path: str | None = None) -> tuple[bool, str]:
     """``(ok, why)``: the signature covers these exact bytes, it is not
     expired (nor minted for longer than APPROVAL_MAX_TTL), and the nonce has
-    not been used on this runner before."""
+    not been used on this runner before.
+
+    §17.2324 — with ``pubkey`` (`--approval-pubkey`, written by an install from this version on) the signature is the
+    engine's Ed25519 ``sig2`` and the token-derived HMAC is ignored: the transport token, which a read could once
+    print, no longer mints approvals. Without it the legacy HMAC still verifies, so a runner installed earlier keeps
+    working until it is re-installed. Used nonces persist across a restart when the unit has a StateDirectory."""
     import hashlib
     now = int(time.time()) if now is None else now
     seen = _SEEN_NONCES if seen is None else seen
@@ -1753,21 +1805,33 @@ def verify_approval(command: str, approval: dict, token: str, *, now: int | None
         aid, nonce, exp, sig = str(approval["id"]), str(approval["nonce"]), int(approval["exp"]), str(approval["sig"])
     except (KeyError, TypeError, ValueError):
         return False, "malformed approval"
-    if not token:
+    if not token and not pubkey:
         return False, "no token on this runner — approvals cannot be verified"
     if exp <= now:
         return False, "approval expired"
     if exp - now > APPROVAL_MAX_TTL:
         return False, "approval lifetime too long"
-    want = hmac.new(approval_key(token), approval_message(aid, nonce, exp, command), hashlib.sha256).hexdigest()
-    if not hmac.compare_digest(want, sig):
-        return False, "approval signature does not match this command"
+    message = approval_message(aid, nonce, exp, command)
+    if pubkey:
+        ok, why = ed25519_verify(pubkey, str(approval.get("sig2") or ""), message)
+        if not ok:
+            return False, why
+    else:
+        want = hmac.new(approval_key(token), message, hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(want, sig):
+            return False, "approval signature does not match this command"
+    if nonce_path and not seen:
+        seen.update(load_nonces(nonce_path))
     for k, e in list(seen.items()):
         if e <= now:
             del seen[k]
     if nonce in seen:
         return False, "approval already used"
     seen[nonce] = exp
+    try:
+        save_nonces(nonce_path, seen)
+    except OSError as exc:
+        log.warning("could not persist used approval nonces to %s: %s", nonce_path, exc)
     return True, ""
 
 
@@ -2088,7 +2152,7 @@ async def run_capped(command: str, *, timeout_s: int, env: dict | None = None, f
 def build_server(token: str | None, sudo_allow: list[str] | None = None,
                  write_allow: list[str] | None = None, write_sudo: bool = False,
                  secrets: dict | None = None, secrets_file: str | None = None,
-                 write_file_allow: list[str] | None = None):
+                 write_file_allow: list[str] | None = None, approval_pubkey: str | None = None):
     from mcp.server import MCPServer
     mcp = MCPServer("scaffold-local-runner")
     allow = list(sudo_allow or [])
@@ -2107,8 +2171,10 @@ def build_server(token: str | None, sudo_allow: list[str] | None = None,
     # §17.1271 — where a written file may land. Defaults to /tmp so a step's
     # scratch script works out of the box; nothing outside is writable unless
     # the operator says so, and the write channel being on does not imply it.
+    # §17.2325 — and only when writes are ON: a read-only runner (no --write-allow) exposed a file-write tool into
+    # /tmp by default. An explicit --write-file-allow still turns it on by itself.
     write_file_dirs = [d.strip() for d in (write_file_allow if write_file_allow is not None
-                                           else DEFAULT_WRITE_FILE_DIRS) if d and d.strip()]
+                                           else (DEFAULT_WRITE_FILE_DIRS if writes else ())) if d and d.strip()]
 
     @mcp.tool(description=f"Run ONE read-only shell command on this machine and return its output. "
                           f"Refuses anything that writes. (helper v{HELPER_VERSION})")
@@ -2137,6 +2203,9 @@ def build_server(token: str | None, sudo_allow: list[str] | None = None,
         import json as _json
         return _json.dumps({"helper": HELPER_VERSION, "allow": writes, "sudo": bool(write_sudo and writes),
                             "max_ttl": APPROVAL_MAX_TTL,
+                            # §17.2324 — how approvals are verified here: the engine's Ed25519 key, or (a runner
+                            # installed before v27) the legacy HMAC derived from the transport token
+                            "approval": "ed25519" if approval_pubkey else "token-hmac",
                             # §17.1204 — the READ grant and the values file are part of
                             # this runner's setup too, and the installer REPLACES the lot.
                             # Reporting them is what lets the engine rebuild the install
@@ -2145,57 +2214,60 @@ def build_server(token: str | None, sudo_allow: list[str] | None = None,
                             "secrets_file": secrets_file or None,
                             # §17.1191 — the NAMES this runner can resolve. Never the values:
                             # the engine writes `$NAME` into a command and this runner expands it.
-                            "secrets": sorted(store)})
+                            "secrets": sorted(store),
+                            "write_file_dirs": list(write_file_dirs)})
 
-    @mcp.tool(description="§17.1271 — write ONE file on this machine from content the engine sends, with its "
-                          "signed approval of that exact path and content (the operator approved the block "
-                          f"first). Confined to {', '.join(write_file_dirs) or '(nothing — off)'}. No shell is "
-                          f"involved, so the content needs no quoting. (helper v{HELPER_VERSION})")
-    async def write_file(path: str, content: str, approval: dict) -> str:
-        if not write_file_dirs:
-            return ("(refused by the local runner: no --write-file-allow directory — "
-                    "writing files is off here)")
-        body = content if isinstance(content, str) else ""
-        size = len(body.encode())
-        if size > WRITE_FILE_MAX_BYTES:
-            log.warning("REFUSED write_file (%d bytes): %s", size, path)
-            return (f"(refused by the local runner: {size} bytes is past the "
-                    f"{WRITE_FILE_MAX_BYTES}-byte limit for a written file)")
-        ok, why = write_file_allowed(str(path or ""), write_file_dirs)
-        if not ok:
-            log.warning("REFUSED write_file (%s): %s", why, path)
-            return f"(refused by the local runner: {why})"
-        # The approval covers the path AND a digest of the content, so neither
-        # can be swapped after the operator approved the block.
-        ok, why = verify_approval(write_file_message(str(path), body), approval, token or "")
-        if not ok:
-            log.warning("REFUSED write_file (%s): %s", why, path)
-            return f"(refused by the local runner: {why})"
-        import tempfile
-        target = str(path)
-        parent = os.path.dirname(target) or "/"
-        aid = str(approval.get("id", "?"))
-        try:
-            # Written beside the target and renamed, so a reader never sees a
-            # half-written script, and created 0600 by mkstemp so the content is
-            # not world-readable even for the instant before the rename.
-            fd, tmp = tempfile.mkstemp(dir=parent, prefix=".scaffold-", suffix=".tmp")
+    if write_file_dirs:
+        @mcp.tool(description="§17.1271 — write ONE file on this machine from content the engine sends, with its "
+                              "signed approval of that exact path and content (the operator approved the block "
+                              f"first). Confined to {', '.join(write_file_dirs) or '(nothing — off)'}. No shell is "
+                              f"involved, so the content needs no quoting. (helper v{HELPER_VERSION})")
+        async def write_file(path: str, content: str, approval: dict) -> str:
+            if not write_file_dirs:
+                return ("(refused by the local runner: no --write-file-allow directory — "
+                        "writing files is off here)")
+            body = content if isinstance(content, str) else ""
+            size = len(body.encode())
+            if size > WRITE_FILE_MAX_BYTES:
+                log.warning("REFUSED write_file (%d bytes): %s", size, path)
+                return (f"(refused by the local runner: {size} bytes is past the "
+                        f"{WRITE_FILE_MAX_BYTES}-byte limit for a written file)")
+            ok, why = write_file_allowed(str(path or ""), write_file_dirs)
+            if not ok:
+                log.warning("REFUSED write_file (%s): %s", why, path)
+                return f"(refused by the local runner: {why})"
+            # The approval covers the path AND a digest of the content, so neither
+            # can be swapped after the operator approved the block.
+            ok, why = verify_approval(write_file_message(str(path), body), approval, token or "",
+                                      pubkey=approval_pubkey, nonce_path=_nonce_path())
+            if not ok:
+                log.warning("REFUSED write_file (%s): %s", why, path)
+                return f"(refused by the local runner: {why})"
+            import tempfile
+            target = str(path)
+            parent = os.path.dirname(target) or "/"
+            aid = str(approval.get("id", "?"))
             try:
-                with os.fdopen(fd, "w") as fh:
-                    fh.write(body)
-                os.replace(tmp, target)
-            except BaseException:
+                # Written beside the target and renamed, so a reader never sees a
+                # half-written script, and created 0600 by mkstemp so the content is
+                # not world-readable even for the instant before the rename.
+                fd, tmp = tempfile.mkstemp(dir=parent, prefix=".scaffold-", suffix=".tmp")
                 try:
-                    os.unlink(tmp)
-                except OSError:
-                    pass
-                raise
-        except OSError as exc:
-            log.warning("write_file FAILED id=%s %s: %s", aid, target, exc)
-            return f"(the local runner could not write {target}: {exc})"
-        lines = body.count("\n") + (0 if body.endswith("\n") or not body else 1)
-        log.warning("WRITE_FILE id=%s %s (%d bytes, %d lines)", aid, target, size, lines)
-        return f"wrote {target} ({size} bytes, {lines} lines)"
+                    with os.fdopen(fd, "w") as fh:
+                        fh.write(body)
+                    os.replace(tmp, target)
+                except BaseException:
+                    try:
+                        os.unlink(tmp)
+                    except OSError:
+                        pass
+                    raise
+            except OSError as exc:
+                log.warning("write_file FAILED id=%s %s: %s", aid, target, exc)
+                return f"(the local runner could not write {target}: {exc})"
+            lines = body.count("\n") + (0 if body.endswith("\n") or not body else 1)
+            log.warning("WRITE_FILE id=%s %s (%d bytes, %d lines)", aid, target, size, lines)
+            return f"wrote {target} ({size} bytes, {lines} lines)"
 
     @mcp.tool(description="§17.1185 — run ONE command that WRITES, with the engine's signed approval of these exact "
                           "bytes (the operator approved the block first). Refused unless its head is on this runner's "
@@ -2214,7 +2286,8 @@ def build_server(token: str | None, sudo_allow: list[str] | None = None,
         if not ok:
             log.warning("REFUSED supervised (%s): %s", why, command)
             return f"(refused by the local runner: {why})"
-        ok, why = verify_approval(command, approval, token or "")
+        ok, why = verify_approval(command, approval, token or "", pubkey=approval_pubkey,
+                                  nonce_path=_nonce_path())
         if not ok:
             log.warning("REFUSED supervised (%s): %s", why, command)
             return f"(refused by the local runner: {why})"
@@ -2285,7 +2358,7 @@ def build_server(token: str | None, sudo_allow: list[str] | None = None,
 
 INSTALL_DIR = "/opt/scaffold-runner"
 UNIT_NAME = "local-runner-mcp"
-DEPS = ('"mcp>=2.0"', "uvicorn", "starlette")
+DEPS = ('"mcp>=2.0"', "uvicorn", "starlette", "cryptography")   # §17.2324 — Ed25519 approvals
 # §17.1171 — the service account. The unit carried NO `User=`, so systemd ran
 # the helper as **root** — while this module's own docstring said "the runner
 # is unprivileged" and engine_setup's `runner_sudo` recipe walked the operator
@@ -2316,6 +2389,22 @@ def ensure_user(user: str = RUNNER_USER, *, run=None) -> tuple[bool, str]:
 #: lives in an EnvironmentFile mode 0600 owned by the service account, and the
 #: helper reads SCAFFOLD_RUNNER_TOKEN when --token is absent.
 ENV_FILE = "/etc/scaffold-runner.env"
+#: §17.2319 — the token now lives in a root:root 0600 file systemd hands the service through LoadCredential= (under
+#: $CREDENTIALS_DIRECTORY), not an EnvironmentFile chowned to the service account: an environment variable is
+#: inherited by every child (`printenv` through the read channel) and the old file was readable by the runner itself.
+TOKEN_FILE = "/etc/scaffold-runner/token"
+TOKEN_CREDENTIAL = "runner-token"
+
+
+def read_credential_token() -> str | None:
+    d = os.environ.get("CREDENTIALS_DIRECTORY")
+    if not d:
+        return None
+    try:
+        with open(os.path.join(d, TOKEN_CREDENTIAL), encoding="utf-8") as fh:
+            return fh.read().strip() or None
+    except OSError:
+        return None
 
 
 #: §17.1179 — a serve launch with no token binds the app with NO guard at all.
@@ -2349,14 +2438,12 @@ def refuse_unauthenticated(host: str, token: str | None, *, stdio: bool = False,
     return None
 
 
-def env_file_text(token: str) -> str:
-    return f"SCAFFOLD_RUNNER_TOKEN={token}\n"
-
-
 def unit_text(*, python: str, script: str, host: str, port: int, token: str | None,
               sudo_allow: list[str] | None = None, user: str = RUNNER_USER,
-              env_file: str | None = ENV_FILE, write_allow: list[str] | None = None,
-              write_sudo: bool = False, secrets_file: str | None = None) -> str:
+              token_file: str | None = TOKEN_FILE, write_allow: list[str] | None = None,
+              write_sudo: bool = False, secrets_file: str | None = None,
+              approval_pubkey: str | None = None, write_file_allow: list[str] | None = None,
+              tls_cert: str | None = None, tls_key: str | None = None) -> str:
     """The systemd unit, as text. Pure: tests read it without a root shell.
 
     §17.1171 — `User=`/`Group=` are REQUIRED, not decoration: without them
@@ -2366,7 +2453,7 @@ def unit_text(*, python: str, script: str, host: str, port: int, token: str | No
     transition and silently break the one feature that needs it.
     """
     cmd = [python, script, "--host", host, "--port", str(port)]
-    if token and not env_file:          # legacy shape, kept for a caller that asks
+    if token and not token_file:        # legacy shape, kept for a caller that asks
         cmd += ["--token", token]
     if sudo_allow:
         cmd += ["--sudo-allow", *sudo_allow]
@@ -2376,10 +2463,19 @@ def unit_text(*, python: str, script: str, host: str, port: int, token: str | No
             cmd += ["--write-sudo"]
     if secrets_file:                    # §17.1191 — values the runner resolves, never the engine
         cmd += ["--secrets-file", secrets_file]
+    if approval_pubkey:                 # §17.2324 — approvals verify against the engine's PUBLIC key
+        cmd += ["--approval-pubkey", approval_pubkey]
+    if write_file_allow is not None and write_allow:   # §17.2325 — the file-write grant is carried, never implied
+        cmd += ["--write-file-allow", *write_file_allow]
+    if tls_cert and tls_key:            # §17.2326 — TLS, the key handed over as a credential
+        cmd += ["--tls-cert", tls_cert, "--tls-key", "%d/tls-key"]
     exec_start = " ".join(shlex.quote(c) for c in cmd)
     hardening = "" if (sudo_allow or (write_allow and write_sudo)) else "NoNewPrivileges=yes\n"
-    if token and env_file:
-        hardening += f"EnvironmentFile={env_file}\n"
+    if token and token_file:
+        hardening += f"LoadCredential={TOKEN_CREDENTIAL}:{token_file}\n"
+    if tls_cert and tls_key:
+        hardening += f"LoadCredential=tls-key:{tls_key}\n"
+    hardening += "StateDirectory=scaffold-runner\nStateDirectoryMode=0700\n"   # §17.2324 — used approval nonces
     return (
         "[Unit]\n"
         "Description=scaffold-engine local runner (read-only MCP helper" + ("; supervised writes on" if write_allow else "") + ")\n"
@@ -2429,16 +2525,24 @@ def ensure_venv(venv: str, *, run=_run, apt: bool = True) -> tuple[bool, str]:
     return False, f"python3 -m venv failed:\n{out.strip()[-400:]}"
 
 
-def port_answers(host: str, port: int, token: str | None, *, timeout: float = 2.0) -> tuple[bool, str]:
+def port_answers(host: str, port: int, token: str | None, *, timeout: float = 2.0,
+                 tls: bool = False) -> tuple[bool, str]:
     """Does the runner answer on ``port``? ANY HTTP status is an answer (the
     MCP endpoint rejects a plain GET); a connection refusal is not. 401 means
     the running service has a DIFFERENT token."""
     import urllib.error
     import urllib.request
-    url = f"http://{'127.0.0.1' if host in ('0.0.0.0', '::') else host}:{port}/mcp/"
+    url = f"{'https' if tls else 'http'}://{'127.0.0.1' if host in ('0.0.0.0', '::') else host}:{port}/mcp/"
     req = urllib.request.Request(url, headers={"X-Runner-Token": token or "", "Accept": "application/json, text/event-stream"})
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        ctx = None
+        if tls:                       # the installer's own local check of its own self-signed certificate
+            import ssl
+            ctx = ssl.create_default_context()
+            ctx.check_hostname = False
+            ctx.verify_mode = ssl.CERT_NONE
+        kw = {"context": ctx} if ctx is not None else {}
+        with urllib.request.urlopen(req, timeout=timeout, **kw) as resp:
             return True, f"HTTP {resp.status}"
     except urllib.error.HTTPError as exc:
         if exc.code == 401:
@@ -2448,22 +2552,39 @@ def port_answers(host: str, port: int, token: str | None, *, timeout: float = 2.
         return False, str(exc)
 
 
-def _write_env_file(token: str, user: str, *, path: str = ENV_FILE) -> None:
-    """§17.1177 — 0600, owned by the service account, created before the unit
-    references it. Written with os.open so the secret is never briefly
-    world-readable between create and chmod."""
-    import pwd
+def _write_token_file(token: str, *, path: str = TOKEN_FILE) -> None:
+    """§17.2319 — root:root 0600 in a 0700 directory; systemd (PID 1) reads it for LoadCredential=, the service
+    account never can. Written with os.open so it is never briefly world-readable."""
+    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+    os.chmod(os.path.dirname(path), 0o700)
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     try:
-        os.write(fd, env_file_text(token).encode())
+        os.write(fd, (token + "\n").encode())
     finally:
         os.close(fd)
-    try:
-        ent = pwd.getpwnam(user)
-        os.chown(path, ent.pw_uid, ent.pw_gid)
-    except (KeyError, PermissionError, OSError) as exc:
-        log.warning("could not chown %s to %s: %s (root-owned 0600 still readable by the unit)",
-                    path, user, exc)
+    os.chmod(path, 0o600)
+    if os.path.exists(ENV_FILE):         # the old, service-readable copy goes
+        os.unlink(ENV_FILE)
+
+
+TLS_CERT = "/etc/scaffold-runner/tls.crt"
+TLS_KEY = "/etc/scaffold-runner/tls.key"
+
+
+def ensure_tls(*, run=None) -> tuple[bool, str]:
+    """§17.2326 — a self-signed P-256 certificate for this runner (kept across re-installs). Returns
+    ``(ok, sha256 fingerprint or why)``. The key is root:root 0600 and reaches the service through LoadCredential=."""
+    run = run or _run
+    os.makedirs(os.path.dirname(TLS_KEY), mode=0o700, exist_ok=True)
+    if not (os.path.exists(TLS_CERT) and os.path.exists(TLS_KEY)):
+        r = run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes",
+                 "-days", "3650", "-subj", "/CN=scaffold-runner", "-keyout", TLS_KEY, "-out", TLS_CERT])
+        if r.returncode != 0:
+            return False, f"openssl could not make a certificate:\n{(r.stdout or '')[-300:]}"
+    os.chmod(TLS_KEY, 0o600)
+    os.chmod(TLS_CERT, 0o644)
+    r = run(["openssl", "x509", "-in", TLS_CERT, "-noout", "-fingerprint", "-sha256"])
+    return (r.returncode == 0), (r.stdout or "").strip().split("=", 1)[-1]
 
 
 SUDOERS_WRITES = "/etc/sudoers.d/scaffold-runner-writes"
@@ -2562,10 +2683,21 @@ def install(args, *, run=_run) -> int:
     elif os.path.exists(SUDOERS_WRITES):
         os.unlink(SUDOERS_WRITES)          # writes switched off: the root grant goes with them
         print(f"[2b/4] supervised writes off — removed {SUDOERS_WRITES}")
+    tls_cert = tls_key = None
+    if getattr(args, "tls", False):
+        ok, fp = ensure_tls(run=run)
+        if not ok:
+            print(f"FAILED: {fp}")
+            return 1
+        tls_cert, tls_key = TLS_CERT, TLS_KEY
+        print(f"[2c/4] TLS on: certificate {TLS_CERT}, SHA-256 fingerprint {fp}")
     unit = unit_text(python=os.path.join(venv, "bin", "python"), script=script, host=args.host, port=args.port,
                      token=args.token, sudo_allow=args.sudo_allow, user=args.run_as,
                      write_allow=write_allow, write_sudo=write_sudo,
-                     secrets_file=getattr(args, "secrets_file", None))
+                     secrets_file=getattr(args, "secrets_file", None),
+                     approval_pubkey=getattr(args, "approval_pubkey", None),
+                     write_file_allow=getattr(args, "write_file_allow", None),
+                     tls_cert=tls_cert, tls_key=tls_key)
     detached = not shutil.which("systemctl")
     if detached:
         # no systemd (a container, a BSD): start it detached and say so plainly.
@@ -2589,7 +2721,7 @@ def install(args, *, run=_run) -> int:
             fh.write(str(proc.pid))
         print(f"[3/4] no systemd here — started the helper detached (pid {proc.pid}, log: {dest_dir}/runner.log); it will NOT survive a reboot")
     else:
-        _write_env_file(args.token, args.run_as, path=ENV_FILE)
+        _write_token_file(args.token, path=TOKEN_FILE)
         unit_path = f"/etc/systemd/system/{UNIT_NAME}.service"
         with open(unit_path, "w") as fh:
             fh.write(unit)
@@ -2602,7 +2734,7 @@ def install(args, *, run=_run) -> int:
     deadline = time.time() + 20
     ok, why = False, ""
     while time.time() < deadline:
-        ok, why = port_answers(args.host, args.port, args.token)
+        ok, why = port_answers(args.host, args.port, args.token, tls=bool(tls_cert))
         if ok or "401" in why:
             break
         time.sleep(1)
@@ -2658,9 +2790,17 @@ def main() -> int:
                     help="§17.1191 — a KEY=VALUE file (mode 0600) this runner reads. The engine learns only the "
                          "NAMES and writes $NAME into a command; the value is injected as an environment variable "
                          "here, so it never enters the engine, the transcript, the log line or the process table")
+    ap.add_argument("--approval-pubkey", default=None, metavar="HEX",
+                    help="§17.2324 — the engine's Ed25519 public key; approvals must carry its signature (the "
+                         "transport token then mints nothing). The engine's install line passes it.")
     ap.add_argument("--install", action="store_true",
                     help="§17.1147 — as root: copy to --install-dir, make a venv, install deps, write+start the systemd unit, check the port")
     ap.add_argument("--install-dir", default=INSTALL_DIR)
+    ap.add_argument("--tls", action="store_true",
+                    help="§17.2326 — with --install: generate a self-signed ECDSA certificate and serve HTTPS only "
+                         "(TLS 1.2+); the install prints its SHA-256 fingerprint for the engine to pin")
+    ap.add_argument("--tls-cert", default=None, metavar="PATH", help="serve HTTPS with this certificate")
+    ap.add_argument("--tls-key", default=None, metavar="PATH", help="…and this private key")
     ap.add_argument("--run-as", default=RUNNER_USER,
                     help=f"§17.1171 — the unprivileged system account the service runs as (default {RUNNER_USER}); "
                          "created by --install if missing, and the account any --sudo-allow sudoers rule must name")
@@ -2670,7 +2810,8 @@ def main() -> int:
     # §17.1177 — the systemd unit supplies the token through EnvironmentFile
     # rather than the command line, so it is not in `ps aux`.
     if not args.token:
-        args.token = os.environ.get("SCAFFOLD_RUNNER_TOKEN") or None
+        # §17.2319 — systemd's credential first (the installed shape), the environment for the detached/legacy one
+        args.token = read_credential_token() or os.environ.get("SCAFFOLD_RUNNER_TOKEN") or None
     if args.install:
         return install(args)
     why = refuse_unauthenticated(args.host, args.token, stdio=args.stdio,
@@ -2681,7 +2822,8 @@ def main() -> int:
     mcp = build_server(args.token, sudo_allow=args.sudo_allow, write_allow=args.write_allow,
                        write_file_allow=args.write_file_allow,
                        write_sudo=args.write_sudo, secrets=load_secrets(getattr(args, "secrets_file", None)),
-                       secrets_file=getattr(args, "secrets_file", None))
+                       secrets_file=getattr(args, "secrets_file", None),
+                       approval_pubkey=getattr(args, "approval_pubkey", None))
     if args.stdio:
         asyncio.run(mcp.run_stdio_async()); return 0
     import contextlib
@@ -2717,7 +2859,12 @@ def main() -> int:
         app = Starlette(routes=[Mount("/mcp", app=sub)], lifespan=lifespan)
     log.info("local runner listening on %s:%s/mcp/ (%s)", args.host, args.port,
              f"read-only + supervised writes for {len(args.write_allow)} prefix(es)" if args.write_allow else "read-only")
-    uvicorn.run(app, host=args.host, port=args.port, log_level="warning")
+    tls = {}
+    if args.tls_cert and args.tls_key:      # §17.2326 — TLS 1.2+ only
+        import ssl
+        tls = {"ssl_certfile": args.tls_cert, "ssl_keyfile": args.tls_key, "ssl_version": ssl.PROTOCOL_TLS_SERVER,
+               "ssl_ciphers": "ECDHE+AESGCM:ECDHE+CHACHA20"}
+    uvicorn.run(app, host=args.host, port=args.port, log_level="warning", **tls)
     return 0
 
 
