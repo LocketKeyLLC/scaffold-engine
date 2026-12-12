@@ -490,6 +490,12 @@ def ingress_notice(issues: list[dict[str, Any]], topology: dict) -> str:
             "if the operator's router lists devices by MAC, the MAC to find is the entry point's.")
 
 
+# §17.2483 — the footer headings this module writes; assist_evidence builds
+# its strip pattern from these, so a new or reworded footer cannot escape it.
+INGRESS_FOOTER_HEADING = "Wrong target"
+PREREQUISITE_FOOTER_HEADING = "Prerequisite not met"
+
+
 def ingress_footer(issues: list[dict[str, Any]], topology: dict) -> str:
     if not issues:
         return ""
@@ -499,7 +505,7 @@ def ingress_footer(issues: list[dict[str, Any]], topology: dict) -> str:
         (f"points a forward at {'VM' if (topology['machines'].get(i['id']) or {}).get('kind') == 'vm' else 'CT'} {i['id']} ({i.get('name') or '?'})" if i["kind"] == "wrong_machine"
          else f"forwards management port {i['port']}" if i["kind"] == "mgmt_port"
          else f"targets {i['ip']}") for i in issues))
-    return (f"\n\n---\n⚠️ **Wrong target** — this answer {what}. The plan's public entry point is "
+    return (f"\n\n---\n⚠️ **{INGRESS_FOOTER_HEADING}** — this answer {what}. The plan's public entry point is "
             f"{kind} {ing['entry_id']} ({ent.get('name') or '?'}) at {ing.get('entry_ip') or '?'}"
             + (f" (MAC {ent['macs'][0]})" if ent.get("macs") else "") + ", ports 80/443 only. Treat the forwarding steps above with suspicion.")
 
@@ -670,6 +676,6 @@ def prerequisite_footer(issues: list[dict[str, Any]]) -> str:
     if not issues:
         return ""
     i = issues[0]
-    return (f"\n\n---\n⚠️ **Prerequisite not met** — this answer edits files on CT {i['entry_id']} ({i.get('entry_name') or '?'}) "
+    return (f"\n\n---\n⚠️ **{PREREQUISITE_FOOTER_HEADING}** — this answer edits files on CT {i['entry_id']} ({i.get('entry_name') or '?'}) "
             "while the records say the router does not yet forward 80/443 to it; the HTTPS failure is expected until that is done"
             + (" and the configuration already validated" if i.get("config_validated") else "") + ". Treat the edits above with suspicion.")
