@@ -452,10 +452,21 @@ async def generate_dag_endpoint(
     return result
 
 
+def advance_key(job_id: str) -> str:
+    """§17.2605 — the run_broker key of a job's detached advance chain (research → plan → execute)."""
+    return f"advance:{job_id}"
+
+
+def _strip_event_id(frame: str) -> str:
+    """A frame re-published from the execute run carries that run's ``id:`` line; the advance run adds its own."""
+    return frame.split("\n", 1)[1] if frame.startswith("id: ") and "\n" in frame else frame
+
+
 @router.post("/jobs/{job_id}/advance", tags=["Workflow"])
 async def advance_job_endpoint(
     job_id: UuidPath,
     body: AdvanceInput,
+    request: Request,
     principal: Principal = Depends(get_principal),
 ):
     """§17.855 (audit F6) — server-side auto-chain, streamed as one SSE response:
@@ -469,6 +480,11 @@ async def advance_job_endpoint(
     Events: ``advance_phase`` {phase: research|planning} before each phase,
     ``error`` {phase, message} on a phase failure, then either the full
     ``/execute/all`` stream (execute=true) or a terminal ``advance_complete``.
+
+    §17.2605 — the chain is a DETACHED run (run_broker key ``advance:<job_id>``) and this response only
+    subscribes: a dropped connection detaches the subscriber instead of cancelling the job with
+    ``client_disconnect`` mid-research. Posting again re-attaches (``Last-Event-ID`` resumes);
+    POST /jobs/{id}/cancel stops it.
     """
     try:
         UUID(job_id)
@@ -515,15 +531,18 @@ async def advance_job_endpoint(
             # POST /jobs/{id}/cancel can stop it.
             run = run_broker.start_job(job_id, model_overrides=overrides)
             async for chunk in run_broker.subscribe(run):
-                yield chunk
+                yield _strip_event_id(chunk)
         else:
             yield _sse_event("advance_complete", {
                 "job_id": job_id, "status": "planned",
                 "node_count": node_count,
             })
 
+    # §17.2605 — detached: the chain runs to its end whoever is listening (idempotent: a live chain is attached to)
+    chain = run_broker.start(advance_key(job_id), _stream)
     return StreamingResponse(
-        _stream(), media_type="text/event-stream",
+        run_broker.subscribe(chain, last_event_id=request.headers.get("last-event-id")),
+        media_type="text/event-stream",
         headers={"X-Accel-Buffering": "no"},
     )
 

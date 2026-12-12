@@ -134,6 +134,41 @@ class TestAdvanceEndpoint:
         assert "pipeline_complete" in resp.text
         assert "advance_complete" not in resp.text  # execution replaces the terminal
 
+    def test_a_dropped_client_does_not_stop_the_chain(self, monkeypatch):
+        """§17.2605 — the chain is detached: the subscriber goes away mid-research and the chain still plans."""
+        import asyncio
+        from types import SimpleNamespace
+        from app.modules import run_broker
+        from app.routers import workflow as wf
+        planned = []
+        self._wire(monkeypatch, research={"ok": True}, dag={"task_count": 1}, persisted=1)
+
+        async def main():
+            release = asyncio.Event()
+
+            async def _research(job_id, db, **k):
+                await release.wait()
+                return {"ok": True}
+
+            async def _dag(job_id, db, **k):
+                planned.append(job_id)
+                return {"task_count": 1}
+            monkeypatch.setattr(wf, "research_and_compile", _research)
+            monkeypatch.setattr(wf, "_generate_dag", _dag)
+            req = SimpleNamespace(headers={})
+            resp = await wf.advance_job_endpoint(self._UUID, wf.AdvanceInput(execute=False), req,
+                                                 principal=SimpleNamespace(is_admin=True, identity="admin"))
+            body = resp.body_iterator
+            first = await body.__anext__()
+            assert '"phase": "research"' in first
+            await body.aclose()                        # the client drops while research runs
+            release.set()
+            run = run_broker.get_run(wf.advance_key(self._UUID))
+            if run is not None:
+                await asyncio.wait_for(run.done.wait(), 5)
+        asyncio.run(main())
+        assert planned == [self._UUID]
+
     def test_research_error_stops_the_chain(self, client, monkeypatch):
         self._wire(monkeypatch,
                    research={"error": "brief missing", "http_status": 409},

@@ -589,6 +589,9 @@ async def cancel_job_endpoint(
     # status; the DB flip below is then the authority for everything else
     # (and still correct when there is no in-flight task to cancel).
     try:
+        # §17.2605 — and the job's detached advance chain (research → plan) when one is running
+        from app.routers.workflow import advance_key
+        await run_broker.cancel(advance_key(str(parsed_id)))
         await run_broker.cancel(str(parsed_id))
     except Exception as exc:  # a cancel must never 500 on the broker
         logger.warning('event="run_broker_cancel_failed" job=%s error=%s', job_id, exc)
