@@ -9,6 +9,7 @@ OVERVIEW.md §9 ("Assist Mode") for the design.
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from typing import Literal, Optional
@@ -687,21 +688,37 @@ async def assist_run_block(
     node_key = body.node_key or sess.get("current_node_key")
     logger.warning("supervised_block_approved sid=%s node=%s commands=%d runner=%s", session_id, node_key,
                    len(runnable), spec.name)
-    # §17.2145 — refuse BEFORE anything runs: the block's output re-enters the
-    # loop as a turn, and a live turn means that turn could not start.
-    _live = await assist_turn.get_active_run(session_id)
-    if _live:
+    # §17.2521 — RESERVE the session's one turn BEFORE anything runs, and carry the record on that same run.
+    # Checking for a live turn and starting one only after the block (up to 24 commands × 180 s) let a
+    # concurrent /run pass the check and execute the writes twice, or made the post-run start 409 after the
+    # commands HAD run — the record was lost and the operator, told nothing ran, approved again.
+    from app.modules.assist_paste import block_hash as _block_hash
+    _bkey = f"{node_key}:{_block_hash(body.block)}"
+    _dup = assist_turn.duplicate_block_run(session_id, _bkey)
+    if _dup:
+        logger.warning("supervised_block_duplicate sid=%s run_id=%s (attached, not re-run)", session_id, _dup)
+        return {"session_id": session_id, "node_key": node_key, "run_id": _dup, "refused": [],
+                "executed": [], "duplicate": True,
+                "note": "That approval was already received — following the run it started."}
+    try:
+        run_id = await assist_turn.reserve_turn_run(session_id)
+    except assist_turn.TurnAlreadyRunning as exc:
         raise HTTPException(status_code=409, detail={
-            "error_code": "turn_already_running", "run_id": str(_live),
+            "error_code": "turn_already_running", "run_id": exc.run_id,
             "error": "A turn is still running for this session — nothing was run. "
-                     "Approve the block again once it has finished."})
-    executed = await _sw.run_block(spec, runnable)
+                     "Approve the block again once it has finished."}) from None
+    assist_turn.note_block_run(session_id, _bkey, run_id)
+    try:
+        executed = await _sw.run_block(spec, runnable)
+    except BaseException as exc:
+        await asyncio.shield(assist_turn.release_reserved_run(
+            run_id, f"The approved block did not finish running ({type(exc).__name__}) — check the machine "
+                    f"before approving it again."))
+        raise
     record = _sw.record_text(spec.name, executed)
-    # the transcript record + the turn loop: the same path a paste takes
-    run_id = await _start_turn_or_409(
-        session_id=session_id, message=record, command="message",
-        node_key=node_key, history=body.history,
-    )
+    # the transcript record + the turn loop: the same path a paste takes, on the reserved run
+    assist_turn.drive_reserved_run(run_id, session_id=session_id, message=record, command="message",
+                                   node_key=node_key, history=body.history)
     return {"session_id": session_id, "node_key": node_key, "run_id": run_id, "refused": [],
             "executed": [{k: e[k] for k in ("command", "exit", "ok", "approval_id", "refused")} for e in executed],
             "note": _sw.render_note(spec.name, executed, [])}
@@ -1001,6 +1018,14 @@ async def assist_list_turns(session_id: UuidPath, limit: int = Query(200, ge=1, 
 
 @router.post("/assist/{session_id}/submit")
 async def assist_submit(session_id: UuidPath, body: AssistSubmitInput, db=Depends(get_db)):
+    return await submit_impl(session_id, body, db=db)
+
+
+async def submit_impl(session_id: str, body: AssistSubmitInput, db, *, auto_handoff: bool = True):
+    """The /submit body. §17.2522 — ``auto_handoff=False`` for a caller whose skip must stay a skip
+    whatever the session's handoff_policy: PARK sets a step aside; under auto_on_skip /
+    auto_all_remaining the policy branch handed the step (or the whole plan) to the autonomous
+    executor while the park flow reported it parked."""
     # §17.2114 — mask credentials ONCE, before the paste reaches the transcript,
     # the shell-context capture, the verifier, the deliberation, the commit or
     # the reconcile. Every one below read body.output raw.
@@ -1028,7 +1053,7 @@ async def assist_submit(session_id: UuidPath, body: AssistSubmitInput, db=Depend
     # (mode=all_remaining). The node is still 'pending'/'presented' here (the
     # skip hasn't been committed), so handoff_step can claim it. Runs as a
     # background task (own session) so /submit still returns JSON immediately.
-    if body.action == "skip":
+    if body.action == "skip" and auto_handoff:
         _sess = await assist_agent.get_session(session_id=session_id, db=db)
         if _sess and _sess.get("status") == "active":
             _policy = _sess.get("handoff_policy", "manual")

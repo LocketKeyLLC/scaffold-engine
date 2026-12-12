@@ -23,6 +23,7 @@ of looping.
 """
 from __future__ import annotations
 
+import ipaddress
 import logging
 import re
 from typing import Any, Optional
@@ -141,6 +142,13 @@ def record_text(spec_name: str, executed: list[dict], pasted: str) -> str:
                       f"these commands ran ON THE TARGET MACHINE itself, in the runner's own shell there, not in a sandbox:"]
     sections = dict(re.findall(r"^== (L\d+) ==\n(.*?)(?=^== L\d+ ==\n|\Z)", pasted or "", re.S | re.M))
     for e in executed:
+        if e.get("why"):
+            # §17.2519 — run_probes writes NO section for a refused / timed-out / errored probe (§17.1204), so
+            # a missing section here used to read '(no output)' — which the ledger counts as an ANSWER ("it ran
+            # and matched nothing") and then told the next guide not to ask for it again. It never ran.
+            said = " ".join(str(e.get("output") or "").split())[:200]
+            out.append(f"$ {e['command']}\n{NOT_RUN_PREFIX}{e['why']}" + (f" — {said}" if said else "") + ")")
+            continue
         body = (sections.get(e["id"]) or "").rstrip()
         out.append(f"$ {e['command']}\n{body if body else '(no output)'}")
     return "\n".join(out)
@@ -152,7 +160,8 @@ def render_note(spec_name: str, executed: list[dict], pasted: str) -> str:
     body = record_text(spec_name, executed, pasted).split("\n", 1)[1] if executed else ""
     body = body if len(body) <= 6000 else body[:6000] + "\n… (truncated here; the full output is in the transcript)"
     hint = ""
-    if "refused by the local runner" in (pasted or ""):
+    # §17.2519 — read the refusal off the probe's own verdict: since §17.1204 `pasted` never carries it.
+    if any(str(e.get("output") or "").lstrip().startswith("(refused by the local runner") for e in executed):
         hint = ("\n\n_Your runner's helper is older than the engine's read-only rules — re-run the install line from "
                 "the local runner step (same token) to refresh it; until then it refuses some read-only forms._")
     return (f"🔁 Your local runner is connected, so I ran that look-up myself ({len(executed)} read-only "
@@ -231,11 +240,39 @@ def location_is_runner_host(where: Optional[str], *, host: Optional[str], ip: Op
     w = f" {where.lower()} "
     if any(k in w for k in _NOT_RUNNER_WORDS):
         return False
-    mm = re.findall(r"\b([a-z_][a-z0-9_-]*)@([a-z0-9][a-z0-9.-]*)", w)
-    if mm:
-        ok_hosts = {str(h).lower() for h in (host, ip) if h and not str(h).startswith("<")}
-        return any(h.lower() in ok_hosts or any(h.lower().startswith(o.split(".")[0]) for o in ok_hosts) for _u, h in mm)
+    # §17.2520 — EXACT identity, never a prefix: `root@192.168.1.120` matched a runner on .43 because both
+    # start with "192", and `pve-backup` matched `pve`. Every machine the line names must be the runner's own.
+    named = [h.rstrip(".") for _u, h in re.findall(r"\b([a-z_][a-z0-9_-]*)@([a-z0-9][a-z0-9.-]*)", w)]
+    named += [a for a in _IPV4_RE.findall(w) if a not in named]
+    if named:
+        return all(_is_runner_machine(h, host=host, ip=ip) for h in named)
     return True
+
+
+_IPV4_RE = re.compile(r"(?<![\w.])(\d{1,3}(?:\.\d{1,3}){3})(?![\w.])")
+
+
+def _is_runner_machine(name: str, *, host: Optional[str], ip: Optional[str]) -> bool:
+    """§17.2520 — ``name`` (an address or a hostname from a `📍 On:` line) IS the runner's machine: an address
+    equal to the runner's address (``ipaddress`` equality), or a hostname equal to the runner's hostname — or
+    whose first DNS label is (``pve.lan`` for ``pve``). Unknown runner identity → not the runner."""
+    known = [str(v).strip().lower().rstrip(".") for v in (host, ip) if v and not str(v).startswith("<")]
+    try:
+        addr = ipaddress.ip_address(name)
+    except ValueError:
+        addr = None
+    for k in known:
+        try:
+            kaddr = ipaddress.ip_address(k)
+        except ValueError:
+            kaddr = None
+        if addr is not None or kaddr is not None:
+            if addr is not None and kaddr is not None and addr == kaddr:
+                return True
+            continue
+        if name == k or name.split(".", 1)[0] == k.split(".", 1)[0] and "." in name + k:
+            return True
+    return False
 
 
 # ---------------------------------------------------------------------------
@@ -257,8 +294,10 @@ _LEDGER_LINE_RE = re.compile(r"^\$ (.+?)\n(.*?)(?=^\$ |\Z)", re.S | re.M)
 # gate then flagged the one CORRECT fix — "open the VM console and install the
 # agent" — as "asks you to re-run … whose answer the engine already has".
 # The gate argued against the only action that would have finished the step.
+#: §17.2519 — how `record_text` writes a look-up that did not run; `is_answer` rejects it.
+NOT_RUN_PREFIX = "(not run: "
 _NOT_AN_ANSWER_RE = re.compile(
-    r"^\((?:refused by the local runner|runner error|timed out after)\b", re.I)
+    r"^\((?:refused by the local runner|runner error|timed out after|not run:)", re.I)
 
 
 def is_answer(output: str) -> bool:

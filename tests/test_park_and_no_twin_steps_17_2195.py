@@ -325,3 +325,43 @@ async def test_a_park_turn_with_a_reason_keeps_it_without_asking_the_model():
         assert meta["parked"]["reason"] == "the ISP modem is locked"
     finally:
         await _drop(jid)
+
+
+# ── §17.2522 — park is a skip whatever the handoff policy ─────────────────────
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("policy", ["auto_on_skip", "auto_all_remaining"])
+async def test_a_park_under_an_auto_handoff_policy_hands_nothing_to_the_executor(policy):
+    """Through the REAL /submit body: the park flow's skip under auto_on_skip / auto_all_remaining used to
+    spawn the autonomous executor (single step / the rest of the plan) while the transcript said parked.
+    Control: the same skip from the plain /submit route still follows the policy."""
+    from unittest.mock import AsyncMock, MagicMock, patch
+    from app.modules import assist_agent, assist_turn
+    from app.routers import assist as ar
+    sess = {"status": "active", "handoff_policy": policy, "current_node_key": "T37"}
+    spawn = MagicMock()
+    submit_step = AsyncMock(return_value={"status": "skipped", "node_key": "T37", "committed": False})
+    db = AsyncMock()
+    db.execute = AsyncMock(return_value=MagicMock(rowcount=1))
+    with patch.object(assist_agent, "get_session", AsyncMock(return_value=sess)), \
+         patch.object(assist_agent, "ingest_turn", AsyncMock()), \
+         patch.object(assist_agent, "spawn_handoff_background", spawn), \
+         patch.object(assist_agent, "capture_execution_context", AsyncMock(return_value=None)), \
+         patch.object(assist_agent, "submit_step", submit_step), \
+         patch.object(assist_agent, "record_friction", AsyncMock()), \
+         patch.object(assist_turn, "_durable_note", _no_events), \
+         patch.object(assist_turn, "_claim_and_guide", _no_events):
+        ev = [e async for e in assist_turn._park_flow("s", "T37", [], db,
+                                                      request="park this — the ISP router can't forward ports")]
+        spawn.assert_not_called()
+        assert submit_step.await_args.kwargs["action"] == "skip"
+        assert ("assist_step_outcome", {"node_key": "T37", "status": "skipped"}) in ev
+        out = await ar.assist_submit("s", ar.AssistSubmitInput(node_key="T37", output="skip", action="skip"), db=db)
+    assert out["status"] == "auto_handoff"           # control: the route itself still honours the policy
+    spawn.assert_called_once()
+
+
+async def _no_events(*a, **k):
+    return
+    yield  # pragma: no cover
