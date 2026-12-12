@@ -327,6 +327,58 @@ async def _check_sidecar_cached(label: str) -> dict:
     return dict(await asyncio.shield(task))
 
 
+# §17.2603 — the Milvus probe runs on its OWN one-thread executor, and a new probe is not launched while one is
+# still running. It used to run on the default executor under wait_for(5 s): a timeout abandons the thread but
+# cannot stop it, so with Milvus hung every /health poll parked one more thread in the pool asyncio.to_thread
+# shares (the scrypt login verify, …) until it was exhausted.
+_MILVUS_PROBE_EXECUTOR = None
+_milvus_probe_inflight: dict = {"future": None}
+
+
+def _milvus_executor():
+    global _MILVUS_PROBE_EXECUTOR
+    if _MILVUS_PROBE_EXECUTOR is None:
+        from concurrent.futures import ThreadPoolExecutor
+        _MILVUS_PROBE_EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="health-milvus")
+    return _MILVUS_PROBE_EXECUTOR
+
+
+def milvus_probe_busy() -> bool:
+    """§17.2603 — a previous Milvus probe's thread has not returned yet (Milvus hung)."""
+    fut = _milvus_probe_inflight["future"]
+    return fut is not None and not fut.done()
+
+
+# §17.2603 — the composite /health result, shared for ``health_cache_ttl_s`` and computed once (single flight)
+# however many callers poll at the same moment. /health is unauthenticated, so without this every poll fanned
+# out to Postgres, Ollama and Milvus.
+_health_cache: dict = {"at": 0.0, "result": None, "inflight": None}
+
+
+def clear_health_cache() -> None:
+    _health_cache.update(at=0.0, result=None, inflight=None)
+
+
+async def cached_health_response(app, migration_state) -> dict:
+    """§17.2603 — ``build_health_response`` behind a short TTL cache with single flight."""
+    ttl = float(settings.health_cache_ttl_s)
+    now = time.monotonic()
+    if ttl > 0 and _health_cache["result"] is not None and now - _health_cache["at"] < ttl:
+        return _health_cache["result"]
+    task = _health_cache["inflight"]
+    if task is None or task.done() or task.get_loop() is not asyncio.get_running_loop():
+        task = asyncio.ensure_future(build_health_response(app, migration_state))
+        _health_cache["inflight"] = task
+
+        def _store(t, _task=task):
+            if _health_cache["inflight"] is _task:
+                _health_cache["inflight"] = None
+            if not t.cancelled() and t.exception() is None:
+                _health_cache.update(at=time.monotonic(), result=t.result())
+        task.add_done_callback(_store)
+    return await asyncio.shield(task)
+
+
 async def build_health_response(app, migration_state) -> dict:
     """Build the /health response dict. ``app`` supplies ``app.state``
     (reranker prewarm); ``migration_state`` is main.py's startup-migration
@@ -386,9 +438,12 @@ async def build_health_response(app, migration_state) -> dict:
                     stats = client.get_collection_stats("toon_v2")
                     entry_count = int(stats.get("row_count", 0))
                 return len(colls), entry_count
-            coll_count, entries = await asyncio.wait_for(
-                loop.run_in_executor(None, _sync), timeout=5.0
-            )
+            if milvus_probe_busy():
+                # §17.2603 — the last probe's thread is still stuck in Milvus: do not park another one
+                raise TimeoutError("previous milvus probe still running")
+            fut = loop.run_in_executor(_milvus_executor(), _sync)
+            _milvus_probe_inflight["future"] = fut
+            coll_count, entries = await asyncio.wait_for(asyncio.shield(fut), timeout=5.0)
             return {
                 "status": "up",
                 "latency_ms": round((time.monotonic() - t0) * 1000),

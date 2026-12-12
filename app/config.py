@@ -1194,6 +1194,9 @@ class Settings(BaseSettings):
     db_migration_lock_timeout_ms: int = Field(default=60_000, ge=0, le=3_600_000)
     # §17.2602 — how long a request waits for a pooled connection before failing (SQLAlchemy's default, explicit)
     db_pool_timeout_s: int = Field(default=30, ge=1, le=600)
+    # §17.2603 — GET /health (unauthenticated) serves one composite result for this long, computed once however
+    # many callers poll at the same moment. 0 = probe on every call (the pre-§17.2603 behaviour).
+    health_cache_ttl_s: float = Field(default=3.0, ge=0, le=60)
     # §17.93 — SSRF guard knob. Default False rejects any /research url:
     # or /research openapi: target whose hostname resolves to a private,
     # loopback, link-local, reserved, or multicast IP. Flip to True ONLY
