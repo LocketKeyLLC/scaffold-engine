@@ -365,6 +365,43 @@ async def _record_call(resp: ModelResponse) -> ModelResponse:
     return resp
 
 
+def _mask(text: Any) -> Any:
+    """§17.2557 — a credential-shaped value in a model request is masked HERE, the one place every request passes
+    (generate/chat/stream_chat/tool_call), before it is sent and before the trace snapshot is taken. Non-strings and
+    an empty string pass through; never raises."""
+    if not isinstance(text, str) or not text:
+        return text
+    try:
+        from app.modules.redaction import mask_secret_formats
+        out, kinds = mask_secret_formats(text)
+    except Exception:                                    # pragma: no cover - defensive
+        logger.warning("model_request_mask_failed", exc_info=True)
+        return text
+    if kinds:
+        logger.warning("model_request_secret_masked kinds=%s", sorted(set(kinds)))
+    return out
+
+
+def _mask_messages(messages: Any) -> Any:
+    """§17.2557 — a masked COPY of a chat message list (the caller's history is not rewritten); a content given
+    as a list of parts masks each text part."""
+    if not isinstance(messages, list):
+        return messages
+    out = []
+    for m in messages:
+        if not isinstance(m, dict):
+            out.append(m)
+            continue
+        c = m.get("content")
+        if isinstance(c, str):
+            m = {**m, "content": _mask(c)}
+        elif isinstance(c, list):
+            m = {**m, "content": [({**p, "text": _mask(p.get("text"))} if isinstance(p, dict) and "text" in p else p)
+                                  for p in c]}
+        out.append(m)
+    return out
+
+
 def _begin_trace(
     kind: str,
     *,
@@ -870,6 +907,7 @@ async def generate(
             policy_model=_model_for_policy(model, role, overrides),
         )
     _reject_role_model_collision(role, model)
+    prompt, system = _mask(prompt), _mask(system)          # §17.2557
     _begin_trace(
         "generate", prompt=prompt, system=system,
         temperature=temperature, max_tokens=max_tokens, role=role,
@@ -1056,6 +1094,7 @@ async def chat(
             policy_model=_model_for_policy(model, role, overrides),
         )
     _reject_role_model_collision(role, model)
+    messages = _mask_messages(messages)                    # §17.2557
     _begin_trace(
         "chat", messages=messages,
         temperature=temperature, max_tokens=max_tokens, role=role,
@@ -1121,6 +1160,7 @@ async def stream_chat(
     cost tracking use the non-stream ``chat`` fallback.
     """
     _reject_role_model_collision(role, model)
+    messages = _mask_messages(messages)                    # §17.2557
     if role:
         resolved_model, provider = _resolve_role(role, overrides)
     else:
@@ -1240,6 +1280,7 @@ async def tool_call(
     incomplete trailing list item is dropped, or the reply is refused (``success=False``) when the cut fell in a
     scalar. See ``app.utils.cut_reply``.
     """
+    messages = _mask_messages(messages)                    # §17.2557
     route = dict(model=model, role=role, overrides=overrides, temperature=temperature,
                  tool_choice=tool_choice, fallback=fallback, draws=draws,
                  require_nonempty=require_nonempty, think=think)
