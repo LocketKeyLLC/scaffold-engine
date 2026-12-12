@@ -5244,6 +5244,74 @@ def undefined_names(files: dict[str, str]) -> list[str]:
     return out
 
 
+#: §17.2394 — the standard-library modules `stdlib_attrs` may look into: plain libraries whose import runs no program
+#: (no `__main__`, no `antigravity`/`this`, no GUI). A draft names a module; the engine never imports what a draft names
+#: -- `from venv import __main__` ran venv's argument parser on the orchestrator's own argv and raised `SystemExit`
+#: out of every handler. A module not listed here is not judged (unknown, never a finding).
+STDLIB_INSPECTABLE = frozenset({
+    "abc", "argparse", "array", "ast", "asyncio", "base64", "binascii", "bisect", "bz2", "calendar", "cmath",
+    "codecs", "collections", "collections.abc", "colorsys", "concurrent", "concurrent.futures", "configparser",
+    "contextlib", "contextvars", "copy", "csv", "dataclasses", "datetime", "decimal", "difflib", "email",
+    "email.message", "email.mime", "email.mime.multipart", "email.mime.text", "email.utils", "enum", "errno",
+    "fnmatch", "fractions", "functools", "gc", "getpass", "gettext", "glob", "graphlib", "gzip", "hashlib", "heapq",
+    "hmac", "html", "html.parser", "http", "http.client", "http.cookies", "http.server", "importlib",
+    "importlib.metadata", "importlib.resources", "importlib.util", "inspect", "io", "ipaddress", "itertools", "json",
+    "keyword", "linecache", "locale", "logging", "logging.config", "logging.handlers", "lzma", "math", "mimetypes",
+    "numbers", "operator", "os", "os.path", "pathlib", "pickle", "platform", "pprint", "queue", "random", "re",
+    "reprlib", "sched", "secrets", "select", "selectors", "shlex", "shutil", "signal", "smtplib", "socket", "sqlite3",
+    "ssl", "stat", "statistics", "string", "struct", "subprocess", "sys", "tarfile", "tempfile", "textwrap",
+    "threading", "time", "timeit", "tokenize", "tomllib", "traceback", "types", "typing", "unicodedata", "unittest",
+    "unittest.mock", "urllib", "urllib.error", "urllib.parse", "urllib.request", "uuid", "warnings", "weakref", "xml",
+    "xml.dom", "xml.dom.minidom", "xml.etree", "xml.etree.ElementTree", "zipfile", "zlib", "zoneinfo",
+})
+
+_STDLIB_TABLE: dict[str, tuple[frozenset[str], frozenset[str]] | None] = {}
+
+
+def _stdlib_names(name: str) -> tuple[frozenset[str], frozenset[str]] | None:
+    """§17.2394 — (the names module `name` has, its submodules' names) for a module in `STDLIB_INSPECTABLE`; None for
+    any other (or one this Python lacks). Submodules are listed from the package's directory, never imported. Read once
+    per process: the table answers every later draft."""
+    if name in _STDLIB_TABLE:
+        return _STDLIB_TABLE[name]
+    if name not in STDLIB_INSPECTABLE:
+        return None
+    import importlib
+    import pkgutil
+    try:
+        mod = importlib.import_module(name)
+        subs = frozenset(i.name for i in pkgutil.iter_modules(getattr(mod, "__path__", None) or []))
+        entry: tuple[frozenset[str], frozenset[str]] | None = (frozenset(dir(mod)), subs)
+    except (KeyboardInterrupt, GeneratorExit):
+        raise
+    except BaseException as exc:                    # noqa: BLE001 — a listed module that will not load is unknown
+        if type(exc).__name__ == "CancelledError":
+            raise
+        entry = None
+    _STDLIB_TABLE[name] = entry
+    return entry
+
+
+def _stdlib_has(mod: str, attr: str) -> bool | None:
+    """§17.2394 — whether standard-library module `mod` has `attr` (an attribute or a submodule); None when unknown."""
+    if attr.startswith("__"):
+        return True                                 # a dunder (`__main__`, `__version__`): never judged
+    t = _stdlib_names(mod)
+    if t is None:
+        return None
+    return attr in t[0] or attr in t[1]
+
+
+def _stdlib_member_has(mod: str, member: str, attr: str) -> bool:
+    """§17.2394 — `mod.member` (a class or submodule of a listed standard-library module) has `attr`: read from the
+    already-loaded module (`datetime.time.min`), never by importing anything new."""
+    if _stdlib_names(mod) is None or member.startswith("__") or attr.startswith("__"):
+        return False
+    import sys
+    obj = getattr(sys.modules.get(mod), member, None)
+    return obj is not None and attr in dir(obj)
+
+
 def stdlib_attrs(files: dict[str, str]) -> list[str]:
     """§17.1897 — each `m.attr` read in a file where `m` is a standard-library module the file imports and the module
     has no such attribute (`import time` then `time.min`: `AttributeError: module 'time' has no attribute 'min'`), and
@@ -5251,8 +5319,8 @@ def stdlib_attrs(files: dict[str, str]) -> list[str]:
     runs the same Python. A name the file binds twice (two imports, or an assignment) is left alone. When another
     module the file imports from holds a `m` with that attribute (`datetime.time.min`), it is named.
     Live (5b4880c0 T5 a3, 2026-11-03 23:03 UTC): `datetime.combine(trading_day, time.min, …)` under `import time`,
-    one of the attempt's two failures."""
-    import importlib
+    one of the attempt's two failures.
+    §17.2394 — the module is read from `STDLIB_INSPECTABLE`'s table, never imported because a draft names it."""
     import sys
     found: list[str] = []
     for path, code in files.items():
@@ -5284,34 +5352,19 @@ def stdlib_attrs(files: dict[str, str]) -> list[str]:
                 for a in n.args.args + n.args.kwonlyargs + n.args.posonlyargs if not isinstance(n, ast.ClassDef) else []:
                     bound.setdefault(a.arg, []).append(("", n.lineno))
         aliases = {k: v[0] for k, v in bound.items() if len(v) == 1 and v[0][0]}
-        mods: dict[str, object] = {}
-
-        def load(name: str):
-            if name not in mods:
-                try:
-                    mods[name] = importlib.import_module(name)
-                except Exception:
-                    mods[name] = None
-            return mods[name]
-
         for mod, names in sorted(froms.items()):
-            m = load(mod)
-            if m is None:
-                continue
             for name in sorted(names):
-                if name != "*" and not hasattr(m, name) and load(f"{mod}.{name}") is None:
+                if name != "*" and _stdlib_has(mod, name) is False:
                     msg = f"`{path}` imports `{name}` from `{mod}`, which has no such name -- `ImportError` before any test runs"
                     if msg not in found:
                         found.append(msg)
         for n in sorted((x for x in ast.walk(tree) if isinstance(x, ast.Attribute) and isinstance(x.value, ast.Name)
                          and x.value.id in aliases), key=lambda x: x.lineno):
             modname, line = aliases[n.value.id]
-            m = load(modname)
-            if m is None or hasattr(m, n.attr) or load(f"{modname}.{n.attr}") is not None:
+            if _stdlib_has(modname, n.attr) is not False:
                 continue
             other = next((f"`{fm}.{n.value.id}` has `.{n.attr}`: `from {fm} import {n.value.id}`"
-                          for fm in sorted(froms) if (fmod := load(fm)) is not None
-                          and hasattr(getattr(fmod, n.value.id, None), n.attr)), "")
+                          for fm in sorted(froms) if _stdlib_member_has(fm, n.value.id, n.attr)), "")
             msg = (f"`{path}:{n.lineno}` reads `{n.value.id}.{n.attr}`, but the `{modname}` module (`import {modname}`, "
                    f"line {line}) has no `{n.attr}` -- `AttributeError` the instant it runs" + (f"; {other}" if other else ""))
             if msg not in found:
