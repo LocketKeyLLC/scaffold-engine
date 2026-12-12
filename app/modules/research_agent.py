@@ -327,6 +327,11 @@ def _extract_text_and_date(html: str) -> tuple[str, str]:
     return text_out or "", date
 
 
+def _url_mode_text(html: str) -> str:
+    """§17.2642 — URL mode's page text, through the same extraction as topic mode."""
+    return _extract_text_and_date(html)[0]
+
+
 def _ingest_lost(stats: dict) -> int:
     """§17.2636 — entries ``ingest_entries`` dropped (no embedding, or the write raised)."""
     return int(stats.get("embed_failed", 0) or 0) + int(stats.get("upsert_failed", 0) or 0)
@@ -2985,16 +2990,15 @@ async def _run_research_url_mode(
             f"Failed to fetch {url} ({detail or reason})"
         )
 
-    from app.utils.html_extract import extract_text  # §17.1442
     if gh_page is not None:
         text_content = gh_page["text"]                                 # §17.2217 the API's content
     elif is_pdf_text(html or ""):
         text_content = html                                            # §17.2029 a PDF, already its text
     else:
-        text_content = await asyncio.to_thread(
-            extract_text, html,
-            output_format="txt", with_metadata=False,
-        )
+        # §17.2642 — the one extraction path topic mode uses (`_extract_text_and_date`): a JSON / XML / plain-text
+        # URL reads through `_non_html_text`, an API reference page gains its embedded OpenAPI text. URL mode ran
+        # trafilatura alone, so a JSON URL failed "No extractable content" while topic mode read it.
+        text_content = await asyncio.to_thread(_url_mode_text, html or "")
     if not text_content or len(text_content) < 100:
         raise RuntimeError(
             f"No extractable content at {url} "
