@@ -27,7 +27,7 @@ from typing import Iterable, Optional
 
 __all__ = [
     "Raw", "q", "words", "script", "glob", "safe_path", "safe_name", "guest_prefix", "in_guest", "in_guest_sh",
-    "sh_c", "ssh", "heredoc_delimiter",
+    "sh_c", "ssh", "heredoc_delimiter", "REMOTE_HEREDOC_RE",
 ]
 
 #: an absolute path made only of characters no shell gives a meaning to
@@ -62,7 +62,12 @@ def words(*argv) -> str:
 def script(*parts) -> str:
     """Shell text from parts: a ``Raw`` part is engine-written syntax and kept as is, anything else is one quoted
     word. ``script("ls", "-1d", path, Raw("2>/dev/null"))``."""
-    return " ".join(str(p) if isinstance(p, Raw) else q(p) for p in parts)
+    out = ""
+    for p in parts:
+        w = str(p) if isinstance(p, Raw) else q(p)
+        # a separator reads as it is written: `umask 077; mkdir …`, not `umask 077 ; mkdir …`
+        out = (out + w) if (out and isinstance(p, Raw) and w.startswith(";")) else (f"{out} {w}" if out else w)
+    return out
 
 
 def glob(base: str, suffix: str) -> Raw:
@@ -123,12 +128,25 @@ def ssh(target: str, text: str, options: Iterable[str] = ("-o", "BatchMode=yes")
     return f"ssh {words(*options)} {t} {q(text)}" if options else f"ssh {t} {q(text)}"
 
 
-def heredoc_delimiter(stem: str = "SCAFFOLD", body: Optional[str] = None) -> str:
-    """A here-document delimiter no line of ``body`` can equal: a fixed delimiter (`REMOTE`) ends early when the
-    body has that line, and everything after it runs in the OUTER shell. Random per render, and re-drawn in the
-    (astronomically unlikely) case the body holds it."""
-    lines = set(str(body or "").split("\n"))
+def heredoc_delimiter(stem: str = "REMOTE", body: Optional[str] = None) -> str:
+    """§17.2356 — a here-document delimiter no line of ``body`` equals.
+
+    A fixed delimiter (`<<'REMOTE'` … `REMOTE`) ends at the FIRST line that is only the delimiter: a model line
+    `REMOTE` (a heredoc of its own, with the name the engine's runbooks taught it) closed the guest script early and
+    every later model line ran in the host script, as root. ``stem`` itself is kept when no body line could close
+    it -- the shape every reader and gate already knows; otherwise a random suffix nobody can predict at drafting
+    time (`REMOTE_9F3A…`, 16 hex digits), re-drawn if the body somehow holds it. Readers match either form with
+    ``REMOTE_HEREDOC_RE``, whose back-reference closes on the SAME delimiter."""
+    lines = {ln.strip() for ln in str(body or "").split("\n")}
+    if stem not in lines:
+        return stem
     while True:
         d = f"{stem}_{secrets.token_hex(8).upper()}"
-        if d not in lines and d.strip() not in {ln.strip() for ln in lines}:
+        if d not in lines:
             return d
+
+
+#: §17.2356 — the guest script a template carries: `<<'REMOTE'` (or a §17.2356 suffixed delimiter) … the SAME
+#: delimiter. One copy, used by every reader that judges the body (supervised_runs, prints_a_secret, guest_tools,
+#: machine_values), so a gate never judges a body cut at a line the shell would not stop at.
+REMOTE_HEREDOC_RE = re.compile(r"<<'(?P<delim>REMOTE(?:_[0-9A-F]{16})?)'\n(?P<body>.*?)\n(?P=delim)(?=\n|$)", re.S)

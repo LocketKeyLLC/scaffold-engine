@@ -1293,6 +1293,19 @@ def _sq_word(s: str) -> str:
     return "'" + str(s).replace("'", "'\\''") + "'"
 
 
+def port_owners(services) -> dict:
+    """§17.2358 — ``{port: [service, …]}``, one service per GUEST, in measurement order. A port two guests both
+    listen on (qBittorrent and a panel on 8080, Caddy and Pi-hole on 80) has two owners; `setdefault` kept the first
+    one read, and a loopback call was moved into whichever guest that happened to be."""
+    out: dict = {}
+    for s in services or []:
+        for p in (getattr(s, "ports", ()) or ()):
+            lst = out.setdefault(str(p), [])
+            if str(getattr(s, "guest", "") or "") not in {str(getattr(o, "guest", "") or "") for o in lst}:
+                lst.append(s)
+    return out
+
+
 def send_loopback_into_its_guest(
         commands: list[str], verify: list[str], services: list,
 ) -> tuple[list[str], list[str], list[dict]]:
@@ -1314,11 +1327,8 @@ def send_loopback_into_its_guest(
     in a variable) is left to the §17.1368 refusal."""
     if not services:
         return list(commands or []), list(verify or []), []
-    by_port: dict = {}
-    for s in services:
-        for p in (getattr(s, "ports", ()) or ()):
-            by_port.setdefault(str(p), s)
-    if not by_port:
+    owners = port_owners(services)                  # §17.2358 — EVERY service on a port, not the first one read
+    if not owners:
         return list(commands or []), list(verify or []), []
 
     moved: set = set()
@@ -1333,15 +1343,15 @@ def send_loopback_into_its_guest(
                 out.append(c)                   # multi-line, or already reaches a guest
                 continue
             ports = {m.group(1) for m in _LOOPBACK_LITERAL_PORT_RE.finditer(line)}
-            guest_ports = [p for p in ports if p in by_port]
+            guest_ports = [p for p in ports if p in owners]
             if not guest_ports:
                 out.append(c)
                 continue
-            guests = {getattr(by_port[p], "guest", "") for p in guest_ports}
+            guests = {str(getattr(o, "guest", "") or "") for p in guest_ports for o in owners[p]}
             if len(guests) != 1 or not next(iter(guests)):
                 out.append(c)                   # ambiguous or no guest id: leave it to the refusal
                 continue
-            svc = by_port[guest_ports[0]]
+            svc = owners[guest_ports[0]][0]
             prefix = in_guest(getattr(svc, "guest", ""), bool(getattr(svc, "vm", False)))
             out.append(f"{prefix} sh -c {_sq_word(line)}")
             n += 1
@@ -1400,10 +1410,8 @@ def loopback_on_the_host(commands: list[str], files: Optional[list[dict]],
     """
     if not services:
         return []
-    by_port: dict = {}
-    for s in services:
-        for p in (getattr(s, "ports", ()) or ()):
-            by_port.setdefault(str(p), s)
+    owners = port_owners(services)                  # §17.2358 — every guest that holds a port is named
+    by_port = {p: o[0] for p, o in owners.items()}
     if not by_port:
         return []
     texts = [str(c) for c in commands or []] + \
@@ -1430,7 +1438,8 @@ def loopback_on_the_host(commands: list[str], files: Optional[list[dict]],
                 for m in _LOOPBACK_PORT_RE.finditer(ln):
                     port = m.group("port") or m.group("p2") or ""
                     svc = by_port.get(port)
-                    if not svc or port in seen or str(getattr(svc, "guest", "")) in ("", gid):
+                    if (not svc or port in seen
+                            or {str(getattr(o, "guest", "") or "") for o in owners[port]} & {"", gid}):
                         continue
                     seen.add(port)
                     out.append({"command": ln.strip()[:200], "why": (
@@ -1466,10 +1475,13 @@ def loopback_on_the_host(commands: list[str], files: Optional[list[dict]],
                     seen.add(cand)
                     port = cand
                     where = getattr(svc, "address", "") or ""
+                    _also = "".join(
+                        f"; it is ALSO held by {getattr(o, 'name', 'a service')} in guest {getattr(o, 'guest', '?')}"
+                        for o in owners[port][1:])                  # §17.2358 — every owner, in the refusal
                     out.append({"command": s_line[:200], "why": (
                         f"this line runs on the HOST and reaches port {port} on loopback, and {port} belongs "
                         f"to {getattr(svc, 'name', 'a service')} in guest {getattr(svc, 'guest', '?')} "
-                        f"(measured: " + (svc.says() if hasattr(svc, "says") else "") + f"). The host does not "
+                        f"(measured: " + (svc.says() if hasattr(svc, "says") else "") + f"){_also}. The host does not "
                         f"listen on it -- live (§17.1368), `host->127.0.0.1:{port}` answered `000` and the "
                         f"host's own `ss -tlnp` has nothing on that port. "
                         + (f"Reach it at {where}:{port}, which is guest "
@@ -1671,7 +1683,9 @@ def with_constants(text: str) -> str:
     """`${NAME}` / `$NAME` replaced by the string constant the same text assigns to NAME."""
     out = str(text or "")
     for name, val in dict(_CONST_RE.findall(out)).items():
-        out = re.sub(r"\$\{" + name + r"\}|\$" + name + r"\b", val, out)
+        # §17.2357 — the value is TEXT, not a replacement template: `"^\d+ lines"` raised `bad escape \d` and the
+        # four service gates that call this were dropped for the whole draft; `\1` was silently rewritten
+        out = re.sub(r"\$\{" + re.escape(name) + r"\}|\$" + re.escape(name) + r"\b", lambda _m, v=val: v, out)
     return out
 
 

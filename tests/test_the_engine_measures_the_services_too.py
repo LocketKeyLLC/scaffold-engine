@@ -165,8 +165,9 @@ def test_the_frame_runs_both_gates_and_redrafts_on_them():
     import inspect
     from app.modules import supervised_runs as sr
     src = inspect.getsource(sr.frame_run)
-    assert "values_from_another_guest(cmds, files, services)" in src
-    assert "edits_a_config_the_service_rewrites(cmds, files, services)" in src
+    assert '("values_from_another_guest", _st.values_from_another_guest)' in src      # §17.2357
+    assert '("edits_a_config_the_service_rewrites", _st.edits_a_config_the_service_rewrites)' in src
+    assert "), cmds, files, services)" in src
     assert "_svc_refused" in src.split("refused = list(refused)")[1][:200]
     for mark in ("the call can only fail", "rewrites the whole file when it stops"):
         assert mark in sr._SHAPE_REFUSALS, mark

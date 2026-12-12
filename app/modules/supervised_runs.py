@@ -312,7 +312,9 @@ _SHAPE_REFUSALS = ("substitution/heredoc", "redirect", "empty", "cannot report a
                    "which does not hold one",                       # §17.1383
                    "is spliced into `pct exec`'s command line",      # §17.1733
                    "has not been confirmed as one of this lab's machines",   # §17.1741
-                   "is a value the engine READS",                   # §17.1384
+                   "could not judge this block",                    # §17.2357 — a gate that raised: redraw, refuse again
+                   "OUTSIDE the file it edits",                     # §17.2359 — sed w/r/e
+                   "is a value the engine READS",                  # §17.1384
                    "nothing can give it the key",                   # §17.1385
                    "type-checked this program before offering it",  # §17.1380
                    "has no check at all",                           # §17.1345
@@ -472,6 +474,8 @@ _WHOSE_GAP: dict[str, str] = {
     "which does not hold one": "engine",          # §17.1383
     "is spliced into `pct exec`'s command line": "drafter",   # §17.1733 — only a redraft moves it to stdin
     "has not been confirmed as one of this lab's machines": "drafter",   # §17.1741 — identify without logging in
+    "could not judge this block": "drafter",      # §17.2357 — a different draft may be judgeable; it never runs unjudged
+    "OUTSIDE the file it edits": "drafter",       # §17.2359 — write the other file explicitly
     "the verify channel will refuse this check": "drafter",   # §17.1390 — write a read the channel takes
     "a credential into the block as a literal value": "drafter",   # §17.1391 — write the read
     "is fed input here without `--pass-stdin 1`": "drafter",       # §17.1397
@@ -3018,7 +3022,7 @@ _PROGRAM_CHANGE_RE = re.compile(
     r"method\s*=\s*['\"](?:POST|PUT|PATCH|DELETE)['\"]|['\"](?:POST|PUT|PATCH|DELETE)['\"]|\b(?:Request|urlopen)\([^)]*\bdata\s*=\s*(?!None\b)"
     r"|\bopen\([^)]*,\s*['\"][wax+]|\bsubprocess\b|\bos\.(?:system|remove|unlink|rename|replace|popen|makedirs|rmdir)\b"
     r"|\bshutil\.|\b(?:INSERT|UPDATE|DELETE|DROP|ALTER|CREATE)\s|\.write\(|\.write_text\(|\.unlink\(", re.I)
-_REMOTE_BODY_RE = re.compile(r"<<'REMOTE'\n(?P<body>.*?)\nREMOTE\n", re.S)
+from app.modules.remote_cmd import REMOTE_HEREDOC_RE as _REMOTE_BODY_RE  # §17.2356 — one copy, suffixed delimiters too
 
 
 #: §17.1694d — `pct exec N -- python3 - <<'TAG'` … `TAG`: the program travels on stdin into the guest
@@ -4050,7 +4054,7 @@ def pve_config_written_inside_a_guest(commands: list[str]) -> list[dict]:
 #: §17.1473 — what exists only on the Proxmox host: its cluster filesystem and its own tools.
 _HOST_ONLY_RE = re.compile(r"(?<![\w.-])(/etc/pve/[^\s'\"|;&)]*|\b(?:pvesh|pvesm|pve-firewall|pveversion|pvecm|qm|pct)\s+[a-z])")
 _IN_GUEST_SCRIPT_RE = re.compile(r"/tmp/in_(ct|vm)_(\d{3,5})(?:_agent)?\.sh$")
-_REMOTE_BLOCK_RE = re.compile(r"<<'REMOTE'\n([\s\S]*?)\nREMOTE\b")
+from app.modules.remote_cmd import REMOTE_HEREDOC_RE as _REMOTE_BLOCK_RE  # §17.2356 — one copy, suffixed delimiters too
 
 
 def host_only_inside_a_guest(commands: list[str], files: Optional[list[dict]] = None) -> list[dict]:
@@ -4066,7 +4070,7 @@ def host_only_inside_a_guest(commands: list[str], files: Optional[list[dict]] = 
         body = _REMOTE_BLOCK_RE.search(str((f or {}).get("content") or ""))
         if not body:
             continue
-        for ln in body.group(1).splitlines():
+        for ln in body.group("body").splitlines():
             if ln.lstrip().startswith("#"):
                 continue
             h = _HOST_ONLY_RE.search(ln)
@@ -5413,6 +5417,27 @@ def a_command_that_does_not_parse(commands: list[str]) -> list[dict]:
     return out
 
 
+def _compile_sed(flags: list[str], progs: list[str]):
+    """§17.2359 — compile a DRAFTED sed program, and do nothing else. GNU sed opens every `w FILE` (and `s///w FILE`)
+    output when it PARSES the script, even with no input: `sed -n -e 's/a/b/w /tmp/v' </dev/null` truncated
+    `/tmp/v` in the orchestrator at frame time, before anyone approved anything. `--sandbox` makes sed refuse
+    `e`/`r`/`w` instead; the run is also in a fresh empty directory with an empty environment, so a relative name
+    lands nowhere. ``None`` when sed could not be asked."""
+    import shutil
+    import subprocess
+    import tempfile
+    sed = shutil.which("sed")
+    if not sed:
+        return None
+    try:
+        with tempfile.TemporaryDirectory(prefix="sedprobe-") as d:
+            return subprocess.run([sed, "--sandbox", "-n", *flags, *sum((["-e", p] for p in progs), [])],
+                                  input="", text=True, capture_output=True, timeout=5, cwd=d,
+                                  env={"LC_ALL": "C"})
+    except Exception:
+        return None
+
+
 def a_sed_program_that_does_not_compile(commands: list[str]) -> list[dict]:
     """§17.1617 — a `sed` program that sed itself rejects. Each one is compiled against empty input (`sed -n -e PROG
     </dev/null`: no file, nothing edited) and refused when sed says it is invalid.
@@ -5421,7 +5446,6 @@ def a_sed_program_that_does_not_compile(commands: list[str]) -> list[dict]:
     runs to the end of the line, so the block's `}` can never come: "sed: -e expression #1, char 0: unmatched `{'".
     Run, it would have failed and opened nothing."""
     import shlex
-    import subprocess
     out: list[dict] = []
     for c in commands or []:
         c = str(c or "")
@@ -5450,11 +5474,17 @@ def a_sed_program_that_does_not_compile(commands: list[str]) -> list[dict]:
             if not progs:
                 continue
             flags = ["-E"] if any(a in ("-E", "-r", "--regexp-extended") for a in args) else []
-            try:
-                r = subprocess.run(["sed", "-n", *flags, *sum((["-e", p] for p in progs), [])],
-                                   input="", text=True, capture_output=True, timeout=5)
-            except Exception:
+            r = _compile_sed(flags, progs)
+            if r is None:
                 continue
+            if r.returncode != 0 and "sandbox mode" in r.stderr:
+                # §17.2359 — a `w FILE` / `r FILE` / `e CMD` (or `s///w FILE`) reaches OUTSIDE the edited file
+                out.append({"command": c[:200], "why": (
+                    "this sed program writes, reads or runs something OUTSIDE the file it edits (a `w`/`W`/`r`/`R`/`e` "
+                    "command, or the `w`/`e` flag of `s///`), which an in-place edit never needs and which sed does "
+                    "the moment it parses the program. Write the other file explicitly (`tee`, `cat >`), or drop the "
+                    "flag.")})
+                break
             if r.returncode != 0 and "sed:" in r.stderr:
                 out.append({"command": c[:200], "why": (
                     f"sed rejects this program (`{r.stderr.strip().splitlines()[-1][:160]}`), so the edit would fail and "
@@ -5512,14 +5542,22 @@ _GUEST_EXEC_LINE_RE = re.compile(r"^\s*(?:pct\s+exec|qm\s+guest\s+exec)\s+(\d{3,
 
 
 _GUEST_SHELL_RE = re.compile(r"\b(?:ba|da)?sh\s+-c\s")
+#: §17.2360 — the argv a guest-exec hands the guest: everything after `pct exec N … --` / `qm guest exec N … --`
+_GUEST_EXEC_ARGV_RE = re.compile(r"\b(?:pct\s+exec|qm\s+guest\s+exec)\s+\d{3,5}\b[^\n]*?\s--\s")
 
 
 def _host_expanded_refs(line: str) -> list[str]:
     """The `$NAME`s the HOST shell expands INTO a guest shell script on this line (`… sh -c '…'`): outside single
     quotes, after the `sh -c`, and not the here-string after `<<<` (that is the value going on stdin -- the remedy).
     A value handed over as `env NAME="$S" prog` is not judged here (§17.1746 moved the engine's own qBittorrent reads,
-    which used it, to a here-string)."""
+    which used it, to a here-string).
+
+    §17.2360 — with or without `sh -c`: `pct exec 104 -- curl -H "X-Api-Key: $SONARR_API_KEY" …` puts the value into
+    `pct exec`'s and curl's argv exactly the same way, and seven of the engine's own capability checks emitted that
+    shape. Everything after the guest-exec `--` is judged."""
     g = _GUEST_SHELL_RE.search(line)
+    if not g:
+        g = _GUEST_EXEC_ARGV_RE.search(line)
     if not g:
         return []
     after = g.end()
@@ -5622,10 +5660,65 @@ def known_machine_addresses(env: Optional[dict], services: Optional[list] = None
     return {a for a in out if a}
 
 
+def secret_command_line_refusals(cmds: list[str], verify: list[str], files: Optional[list[dict]],
+                                 policy: Optional[dict], env: Optional[dict] = None, services: Optional[list] = None,
+                                 inventory: Optional[dict] = None, *, targets: bool = True) -> list[dict]:
+    """§17.2361 — the secret-in-a-command-line gates, as ONE set: frame_run runs it on the drafted shape and
+    resolve_run runs it again on what will actually run.
+
+    Live class (review 2026-12-12, runs-4): a secret the operator TYPES at approval is a `<NAME>` placeholder in the
+    frame, which none of these match; resolve_run then rewrote it to `$NAME` (`secret_ref_rewrite`) and re-ran only
+    `gate_block` -- so `pct exec 101 -- sh -c "…<JELLYFIN_ADMIN_PASSWORD>…"` reached the runner with the password in
+    `pct exec`'s argv. ``targets=False`` leaves out the known-machine check, which needs the pause's ledger (its
+    placeholders are judged at frame time instead).
+
+    Its refusals are its members' (registered in `_SHAPE_REFUSALS`): "is spliced into `pct exec`'s command line",
+    "has not been confirmed as one of this lab's machines", and the ssh one's "is inside an ssh command line"."""
+    out = (secret_in_an_ssh_command_line(cmds, files)
+           + secret_in_a_guest_exec_command_line(list(cmds) + list(verify or []), policy))     # §17.2360 — and checks
+    if targets:
+        out += a_secret_sent_to_an_unconfirmed_machine(list(cmds) + list(verify or []), policy, env, services,
+                                                       inventory, files=files)
+    return out
+
+
+def known_machine_names(env: Optional[dict], inventory: Optional[dict] = None) -> set[str]:
+    """§17.2362 — the hostnames this lab is KNOWN to have (lower-case): the system map's names and hostnames and the
+    inventory's guest names. Like the addresses, never an earlier step's output."""
+    out: set[str] = set()
+    for v in ((env or {}).get("system_state") or {}).values():
+        attrs = (v or {}).get("attrs") or {} if isinstance(v, dict) else {}
+        out |= {str(attrs.get(k) or "").lower() for k in ("hostname", "name", "host")}
+    out |= {str(n or "").lower() for n in ((inventory or {}).get("names") or {}).values()}
+    return {n for n in out if n}
+
+
+#: §17.2362 — `IP=192.168.1.50` / `HOST="laptop3"`: a literal a later `$IP` stands for
+_LITERAL_ASSIGN_RE = re.compile(r"""(?m)(?:^|[\s;])([A-Za-z_]\w*)=["']?([A-Za-z0-9][A-Za-z0-9.-]*)["']?(?=[\s;]|$)""")
+#: an ssh-family program, and the `[user@]host` word it logs into
+_LOGIN_TOOL_RE = re.compile(r"(?<![\w./-])(?:sshpass|ssh-copy-id|ssh|scp|rsync)(?![\w.-])")
+_LOGIN_TARGET_RE = re.compile(r"""(?<![\w.-])["']?[A-Za-z0-9_.${}-]*@["']?(\$\{?[A-Za-z_]\w*\}?|[A-Za-z0-9][A-Za-z0-9.-]*)""")
+
+
+def _login_targets(line: str) -> list[str]:
+    """§17.2362 — the hosts an ssh-family program on this line logs into (`user@host`, `"$U@$IP"`)."""
+    m = _LOGIN_TOOL_RE.search(line)
+    if not m:
+        return []
+    return [t.group(1).rstrip(".:") for t in _LOGIN_TARGET_RE.finditer(line[m.end():])]
+
+
 def a_secret_sent_to_an_unconfirmed_machine(commands: list[str], policy: Optional[dict], env: Optional[dict],
                                             services: Optional[list] = None,
-                                            inventory: Optional[dict] = None) -> list[dict]:
+                                            inventory: Optional[dict] = None,
+                                            files: Optional[list[dict]] = None) -> list[dict]:
     """§17.1741 — a stored secret goes only to a machine the engine knows.
+
+    §17.2362 — judged over the FILES too, and on login targets that are NAMES: CHANNEL_RULES teaches the script
+    shape (`MASS_PASSWORD="$MASS_PASSWORD" bash /tmp/x.sh`), so the §17.1741 incident drafted the recommended way
+    -- the `sshpass … @<ip>` lines inside the written script -- passed, as did `ssh user@laptop3`. An ssh-family
+    target (`ssh`/`sshpass`/`scp`/`ssh-copy-id`/`rsync`) must be a known address or a hostname the engine holds;
+    a target held in a variable that the same text assigns a literal is judged as that literal.
 
     Live (job f9ca3ee1 T2 "Identify laptop candidates", 2026-10-21): the step after a LAN scan, and BEFORE the
     operator confirms which devices are the laptops (T3), drafted `SSHPASS="$MASS_PASSWORD" sshpass -e ssh … @<ip>` to
@@ -5635,17 +5728,31 @@ def a_secret_sent_to_an_unconfirmed_machine(commands: list[str], policy: Optiona
     from app.modules.runbook_inputs import secret_name
     held = {str(x) for x in ((policy or {}).get("secrets") or [])} | {str(x) for x in ((policy or {}).get("held") or [])}
     known = known_machine_addresses(env, services, inventory)
+    known_names = known_machine_names(env, inventory)
+    texts = [("", str(c or "")) for c in commands or []] + \
+            [(str((f or {}).get("path") or "file") + ": ", str((f or {}).get("content") or "")) for f in files or []]
     out: list[dict] = []
-    for cmd in commands or []:
-        for line in str(cmd or "").splitlines():
-            names = [n for n in _ENV_REF_RE.findall(line) if n in held or secret_name(n)]
+    for where, body in texts:
+        assigned = dict(_LITERAL_ASSIGN_RE.findall(body))
+        for line in body.splitlines():
+            # §17.2361 — and a secret the operator will TYPE at approval (`<NAME>`), judged here where the ledger is
+            names = [n for n in _ENV_REF_RE.findall(line) + re.findall(r"<([A-Z][A-Z0-9_]{1,60})>", line)
+                     if n in held or secret_name(n)]
             if not names:
                 continue
             unknown = [ip for ip in dict.fromkeys(_TARGET_IP_RE.findall(line))
                        if not ip.startswith("127.") and ip not in ("0.0.0.0",) and ip not in known]
+            for t in _login_targets(line):
+                t = assigned.get(t[1:].strip("{}"), t) if t.startswith("$") else t
+                if t.startswith("$") or _TARGET_IP_RE.fullmatch(t):
+                    if _TARGET_IP_RE.fullmatch(t) and not t.startswith("127.") and t not in known and t not in unknown:
+                        unknown.append(t)
+                    continue                 # a run-time address (a measured guest's MAC → IP) is not judged here
+                if t.lower() not in known_names and t.lower() not in ("localhost",) and t not in unknown:
+                    unknown.append(t)
             if not unknown:
                 continue
-            out.append({"command": line.strip()[:200], "why": (
+            out.append({"command": (where + line.strip())[:200], "why": (
                 f"`${names[0]}` would be sent to {', '.join(unknown[:4])}, which has not been confirmed as one of this "
                 f"lab's machines: no fact, pin or measured service names it, only an earlier step's output (a scan lists "
                 f"whatever answered). A stored secret goes only to a machine the engine knows (§17.1741). Identify a "
@@ -6020,11 +6127,11 @@ def secret_inside_a_guest_script(files: Optional[list[dict]], secret_names: set[
         if not body:
             continue
         for name in sorted(secret_names or ()):
-            if re.search(rf"\$\{{?{re.escape(name)}\b|<{re.escape(name)}>", body.group(1)):   # §17.1589 — or its placeholder
+            if re.search(rf"\$\{{?{re.escape(name)}\b|<{re.escape(name)}>", body.group("body")):   # §17.1589 — or its placeholder
                 gid, vm = m.group(2), m.group(1) == "vm"
                 into = (f"qm guest exec {gid} --pass-stdin 1 -- sh -c 'umask 077; cat > <PATH>'" if vm else
                         f"pct exec {gid} -- sh -c 'umask 077; cat > <PATH>'")
-                if not secret_is_file_content(body.group(1), name):
+                if not secret_is_file_content(body.group("body"), name):
                     # §17.1494 — a password for a login is not a file to write: the call itself runs from the host
                     run = (f"qm guest exec {gid} --pass-stdin 1 -- sh -c '…'" if vm else f"pct exec {gid} -- sh -c '…'")
                     out.append({"command": f"(inside {'VM' if vm else 'CT'} {gid}) ${name}", "why": (
@@ -7853,6 +7960,28 @@ def _rewritten_for_display(runbook: str, cmds: list[str], verify: list[str], fil
     return head + "\n\n---\n\n## The model's draft, replaced by the block above\n\n" + _runbook_for_display(runbook, cmds)
 
 
+def judge_each_gate(gates, *args) -> list[dict]:
+    """§17.2357 — run each refusal gate on its own, and fail CLOSED: a gate that cannot judge the block refuses it.
+
+    The four service gates were one expression in one ``try``: `with_constants` raised `re.error` on a drafted
+    constant (`"^\\d+ lines"`), the ``except Exception`` logged it, and all four refusals were dropped for that draft
+    -- a block nothing judged, offered to run. Now one gate's error costs only that gate's verdict, and the verdict
+    it could not give is a refusal the operator sees (the block parks), never a silent pass. A ``TypeError`` is still
+    raised (§17.1359): a signature that no longer matches is a defect in this file, not a condition to park."""
+    out: list[dict] = []
+    for name, gate in gates:
+        try:
+            out += list(gate(*args) or [])
+        except TypeError:
+            raise
+        except Exception as exc:
+            logger.warning("gate_could_not_judge gate=%s err=%r", name, exc)
+            out.append({"command": "", "why": (
+                f"the engine's `{name}` check could not judge this block ({type(exc).__name__}: {str(exc)[:160]}), "
+                "so it is not offered to run unjudged — redraft it, or tell the engine what to change (§17.2357).")})
+    return out
+
+
 def frame_run(node: dict, runbook: str, spec, policy: dict, env: Optional[dict] = None,
               preconditions: Optional[list[dict]] = None, upstream: str = "",
               units: Optional[list[str]] = None, inventory: Optional[dict] = None,
@@ -8239,21 +8368,15 @@ def frame_run(node: dict, runbook: str, spec, policy: dict, env: Optional[dict] 
     # config the service rewrites itself.
     _svc_refused: list[dict] = []
     if services:
-        try:
-            from app.modules import service_truth as _st
-            _svc_refused = (_st.values_from_another_guest(cmds, files, services)
-                            + _st.edits_a_config_the_service_rewrites(cmds, files, services)
-                            # §17.1368 — and the same mistake from the host side
-                            + _st.loopback_on_the_host(cmds, files, services)
-                            # §17.1405 — and a write to a measured config that sudo does not cover
-                            + _st.a_redirect_sudo_does_not_cover(cmds, files, services))
-        except TypeError:
-            # §17.1359 — a swallowed TypeError here once disabled ~15 gates for a
-            # day. A signature that no longer matches is a defect in this file,
-            # not a condition to log past.
-            raise
-        except Exception as exc:
-            logger.warning("service_truth_gates_failed err=%r", exc)
+        from app.modules import service_truth as _st
+        _svc_refused = judge_each_gate((
+            ("values_from_another_guest", _st.values_from_another_guest),
+            ("edits_a_config_the_service_rewrites", _st.edits_a_config_the_service_rewrites),
+            # §17.1368 — and the same mistake from the host side
+            ("loopback_on_the_host", _st.loopback_on_the_host),
+            # §17.1405 — and a write to a measured config that sudo does not cover
+            ("a_redirect_sudo_does_not_cover", _st.a_redirect_sudo_does_not_cover),
+        ), cmds, files, services)
     # §17.1348 — a variable nothing sets expands to nothing, and the command runs
     # with an empty value rather than failing loudly.
     _empty_vars = variables_nothing_sets(cmds, files, policy)
@@ -8370,9 +8493,8 @@ def frame_run(node: dict, runbook: str, spec, policy: dict, env: Optional[dict] 
                                                           _develop.acceptance_checks(node))
     # §17.1367 — a value read from a machine, pasted into a shell word.
     refused = refused + a_machine_value_in_a_shell_word(cmds, shape_files)
-    refused = refused + secret_in_an_ssh_command_line(cmds, shape_files)
-    refused = refused + secret_in_a_guest_exec_command_line(cmds, policy)       # §17.1733
-    refused = refused + a_secret_sent_to_an_unconfirmed_machine(cmds, policy, env, services, inventory)   # §17.1741
+    # §17.1288b, §17.1733, §17.1741 — one set, which resolve_run runs again on the FINAL text (§17.2361)
+    refused = refused + secret_command_line_refusals(cmds, verify, shape_files, policy, env, services, inventory)
     refused = refused + a_command_that_does_not_parse(cmds)               # §17.1616
     from app.modules.arr_api_shapes import wrong_fields as _wrong_fields
     refused = refused + _wrong_fields(cmds, shape_files)                  # §17.1694
@@ -8449,13 +8571,9 @@ def frame_run(node: dict, runbook: str, spec, policy: dict, env: Optional[dict] 
     # can give it there: the one position the earlier refusals left with no answer.
     refused = refused + _mv.a_host_program_needs_a_key_only_the_guest_can_read(
         cmds, shape_files, policy)
-    try:
-        from app.modules import service_truth as _st2
-        refused = refused + _st2.a_file_read_on_another_machine(cmds, shape_files)
-    except TypeError:
-        raise
-    except Exception as exc:                   # pragma: no cover - defensive
-        logger.warning("file_machine_gate_failed err=%r", exc)
+    from app.modules import service_truth as _st2
+    refused = refused + judge_each_gate(                                # §17.2357 — fail closed, like the rest
+        (("a_file_read_on_another_machine", _st2.a_file_read_on_another_machine),), cmds, shape_files)
     # §17.1319 — a template's run is a LIST of phases; a refusal earned by the file they
     # all run repeats once per phase (live: nine identical lines for one finding). The
     # first command keeps it; the same words are not said again.
@@ -8828,6 +8946,14 @@ async def resolve_run(db: AsyncSession, job_id: str, node_key: str, choice: str,
     runnable, refused = _sw.gate_block(commands, policy.get("allow") or [])
     if refused:                                   # the policy changed since the frame was drawn, or a value broke the shape
         return {"outcome": "not_runnable", "refused": [{"command": mask_secrets(r["command"], values, need), "why": r["why"]} for r in refused]}
+    # §17.2361 — and the secret gates frame_run ran, on the FINAL text: a secret typed at approval is `$NAME` only now
+    _sec = secret_command_line_refusals(commands, verify_cmds,
+                                        [f for f in (waiting.get("files") or []) if isinstance(f, dict)],
+                                        {**policy, "held": list(policy.get("held") or [])
+                                         + [i["name"] for i in secrets_asked]}, targets=False)
+    if _sec:
+        return {"outcome": "not_runnable",
+                "refused": [{"command": mask_secrets(r["command"], values, need), "why": r["why"]} for r in _sec]}
     # §17.1457 — the last look before anything runs: the machine may have moved since the frame was drawn
     from app.modules.rewrite_guard import destructive_rewrites
     _lost = await destructive_rewrites(runnable, spec, [f for f in (waiting.get("files") or []) if (f or {}).get("path")])
@@ -10947,8 +11073,8 @@ def rewrite_completeness_check(node: Optional[dict], commands: list[str], verify
     # up and a valid key), and the RUN's own output carries the per-season verdict. The
     # stored key `${keyname}` is host-expanded (run_verify injects it); no `$( … )`.
     check = (f'pct exec {gid} -- curl -s --fail-with-body -o /dev/null '
-             f'-w "{app} library HTTP %{{http_code}}" -H "X-Api-Key: ${keyname}" '
-             f'"http://127.0.0.1:{port}/api/v3/series"')
+             f'-w "{app} library HTTP %{{http_code}}" -H @- '
+             f'"http://127.0.0.1:{port}/api/v3/series" <<< "X-Api-Key: ${keyname}"')
     note = [{"why": (
         f"drafted the completeness check from the engine's own shape (§17.1504): it reads {app}'s library "
         f"`/series` inside guest {gid} and prints each season's `have X of Y` with a COMPLETE / MISSING verdict "
@@ -11033,8 +11159,8 @@ def rewrite_queue_missing(node: Optional[dict], commands: list[str], verify: lis
     run = f"pct exec {gid} -- sh -c {_sq_payload(payload)}"
     # read-only-safe verify (§17.1505): the command endpoint answers for an authenticated read.
     check = (f'pct exec {gid} -- curl -s --fail-with-body -o /dev/null '
-             f'-w "{app} command API HTTP %{{http_code}}" -H "X-Api-Key: ${keyname}" '
-             f'"http://127.0.0.1:{port}/api/v3/command"')
+             f'-w "{app} command API HTTP %{{http_code}}" -H @- '
+             f'"http://127.0.0.1:{port}/api/v3/command" <<< "X-Api-Key: ${keyname}"')
     note = [{"why": (
         f"drafted the queue from the engine's own shape (§17.1508): it reads {app}'s library inside guest {gid} "
         f"and, for each show with missing monitored episodes, triggers a per-series search (SeriesSearch → "
@@ -11146,8 +11272,8 @@ def rewrite_clear_stalled(node: Optional[dict], commands: list[str], verify: lis
                + (f' "--series={_series}"' if _series else ""))
     run = f"pct exec {gid} -- sh -c {_sq_payload(payload)}"
     check = (f'pct exec {gid} -- curl -s --fail-with-body -o /dev/null '
-             f'-w "sonarr queue API HTTP %{{http_code}}" -H "X-Api-Key: $SONARR_API_KEY" '
-             f'"http://127.0.0.1:8989/api/v3/queue?pageSize=1"')
+             f'-w "sonarr queue API HTTP %{{http_code}}" -H @- '
+             f'"http://127.0.0.1:8989/api/v3/queue?pageSize=1" <<< "X-Api-Key: $SONARR_API_KEY"')
     note = [{"why": (
         f"drafted the clear-stalled from the engine's own shape (§17.1515): inside guest {gid} it reads the "
         f"Sonarr queue, bulk-removes every stalled/errored item -- and every magnet that never fetched its metadata "
@@ -11282,8 +11408,8 @@ def rewrite_inventory_prowlarr_indexers(node: Optional[dict], commands: list[str
     # authenticated read of the same endpoint, witnessing that Prowlarr is up and the key
     # is valid. The RUN's own output carries the table; this only proves the read answers.
     check = (f'pct exec {gid} -- curl -s --fail-with-body -o /dev/null '
-             f'-w "prowlarr indexer API HTTP %{{http_code}}" -H "X-Api-Key: $PROWLARR_API_KEY" '
-             f'"http://127.0.0.1:{_PROWLARR_PORT}/api/v1/indexer"')
+             f'-w "prowlarr indexer API HTTP %{{http_code}}" -H @- '
+             f'"http://127.0.0.1:{_PROWLARR_PORT}/api/v1/indexer" <<< "X-Api-Key: $PROWLARR_API_KEY"')
     note = [{"why": (
         f"drafted the Prowlarr indexer inventory from the engine's own shape (§17.1523): inside guest {gid}, "
         f"WITHOUT stopping prowlarr.service (it is a read), it GETs /api/v1/indexer and /api/v1/indexerstatus and "
@@ -11357,8 +11483,8 @@ def rewrite_disable_failing_indexers(node: Optional[dict], commands: list[str], 
     payload = f'python3 -c "{_PROWLARR_DISABLE_FAILING_PY}" "<PROWLARR_API_KEY>"'
     run = f"pct exec {gid} -- sh -c {_sq_payload(payload)}"
     check = (f'pct exec {gid} -- curl -s --fail-with-body -o /dev/null '
-             f'-w "prowlarr indexer API HTTP %{{http_code}}" -H "X-Api-Key: $PROWLARR_API_KEY" '
-             f'"http://127.0.0.1:{_PROWLARR_PORT}/api/v1/indexer"')
+             f'-w "prowlarr indexer API HTTP %{{http_code}}" -H @- '
+             f'"http://127.0.0.1:{_PROWLARR_PORT}/api/v1/indexer" <<< "X-Api-Key: $PROWLARR_API_KEY"')
     note = [{"why": (
         f"drafted the disable-failing from the engine's own shape (§17.1524): inside guest {gid} it finds the "
         f"indexers Prowlarr auto-disabled after repeated failures and PUTs each one's OWN full object back with "
@@ -11542,8 +11668,8 @@ def rewrite_add_general_tv_indexers(node: Optional[dict], commands: list[str], v
     payload = f'python3 -c "{_PROWLARR_ADD_INDEXERS_PY}" "<PROWLARR_API_KEY>"'
     run = f"pct exec {gid} -- sh -c {_sq_payload(payload)}"
     check = (f'pct exec {gid} -- curl -s --fail-with-body -o /dev/null '
-             f'-w "prowlarr indexer API HTTP %{{http_code}}" -H "X-Api-Key: $PROWLARR_API_KEY" '
-             f'"http://127.0.0.1:{_PROWLARR_PORT}/api/v1/indexer"')
+             f'-w "prowlarr indexer API HTTP %{{http_code}}" -H @- '
+             f'"http://127.0.0.1:{_PROWLARR_PORT}/api/v1/indexer" <<< "X-Api-Key: $PROWLARR_API_KEY"')
     note = [{"why": (
         f"drafted the add-indexers from the engine's own shape (§17.1526/1528/1534): inside guest {gid} it makes "
         f"Prowlarr prefer IPv4 and restarts it via its OWN API so FlareSolverr's IPv4 clearance applies (Prowlarr "
@@ -12079,8 +12205,8 @@ def rewrite_sonarr_rename_files(node: Optional[dict], commands: list[str], verif
     # §17.1505 — the verify is a plain authenticated READ of the setting the run changes (the stored
     # key `$SONARR_API_KEY` is host-expanded by run_verify; no `$( )`, no interpreter): it prints
     # Sonarr's naming config, so `renameEpisodes` is witnessed as a value, not inferred from exit 0.
-    check = (f'pct exec {gid} -- curl -s --fail-with-body -H "X-Api-Key: $SONARR_API_KEY" '
-             f'"http://127.0.0.1:8989/api/v3/config/naming"')
+    check = (f'pct exec {gid} -- curl -s --fail-with-body -H @- '
+             f'"http://127.0.0.1:8989/api/v3/config/naming" <<< "X-Api-Key: $SONARR_API_KEY"')
     note = [{"why": (
         f"drafted the rename from the engine's own shape (§17.1552): inside guest {gid} it turns on Sonarr's "
         f"episode renaming (keeping the configured formats), sets season folders on every series, and issues ONE "
@@ -13561,7 +13687,7 @@ def the_work_is_an_act(node: Optional[dict], frame: Optional[dict]) -> str:
     for f in (frame or {}).get("files") or []:
         body = str((f or {}).get("content") or "")
         remote = _REMOTE_HEREDOC_RE.search(body)
-        texts.append(remote.group(1) if remote else ("" if _SCAFFOLD_PATH_RE.fullmatch(str((f or {}).get("path") or ""))
+        texts.append(remote.group("body") if remote else ("" if _SCAFFOLD_PATH_RE.fullmatch(str((f or {}).get("path") or ""))
                                                      else body))
     for t in texts:
         m = _ACT_RE.search(t)
@@ -13716,7 +13842,7 @@ async def _goal_confirmed(title: str, verify_cmds: list[str], pasted: str) -> bo
     return ok
 
 
-_REMOTE_HEREDOC_RE = re.compile(r"<<'REMOTE'\n(.*?)\nREMOTE\n", re.S)
+from app.modules.remote_cmd import REMOTE_HEREDOC_RE as _REMOTE_HEREDOC_RE  # §17.2356 — one copy, suffixed delimiters too
 
 
 def _frame_runbook(waiting: dict, commands: list[str], verify_cmds: list[str]) -> str:
@@ -13743,7 +13869,7 @@ def _frame_runbook(waiting: dict, commands: list[str], verify_cmds: list[str]) -
     for f in (w.get("files") or []):
         m = _REMOTE_HEREDOC_RE.search(str((f or {}).get("content") or ""))
         if m:
-            inside += [ln for ln in m.group(1).splitlines()
+            inside += [ln for ln in m.group("body").splitlines()
                        if ln.strip() and not ln.startswith(("set ", "export DEBIAN_FRONTEND"))
                        and not ln.startswith((SECTION_OPEN, SECTION_CLOSE))]          # §17.2060 — the template's own
     if inside:
