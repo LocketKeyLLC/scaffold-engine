@@ -365,11 +365,10 @@ async def research_pdf_endpoint(
                 ),
             )
 
-    # §17.180: stream-read in 1 MiB chunks and abort mid-stream once we've read
-    # past the cap. Pre-§17.180 used ``await file.read()`` which buffered the
-    # entire payload before any size check — a hostile uploader could inflate
-    # orchestrator RSS by the full ``research_max_pdf_bytes`` before being
-    # rejected. Now the peak is cap + one chunk regardless of actual upload size.
+    # §17.180: stream-read the spooled file part in 1 MiB chunks and stop once past the cap, so the bytes held in
+    # memory here are at most cap + one chunk. §17.2600: this is the INNER check — by the time the handler runs,
+    # Starlette has already spooled the whole multipart body; what bounds the upload itself is
+    # BodySizeLimitMiddleware's per-path cap (research_max_pdf_bytes + multipart framing), counted as it arrives.
     pdf_bytes = await read_capped(
         file, settings.research_max_pdf_bytes, label="PDF",
     )

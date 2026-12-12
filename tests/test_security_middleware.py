@@ -6,15 +6,15 @@ Coverage:
     /metrics — CSP has no meaning for non-HTML).
   - BodySize rejects requests whose Content-Length exceeds
     settings.max_request_body_bytes with 413; passes legitimate
-    bodies through; bypasses /research/pdf which has its own larger
-    cap.
+    bodies through; /research/pdf has its own larger cap, counted here
+    too (§17.2600).
 """
 from __future__ import annotations
 
 from unittest.mock import patch
 
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, File, UploadFile
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.testclient import TestClient
 
@@ -180,19 +180,52 @@ class TestBodySizeLimit:
             r = client.get("/health")
         assert r.status_code == 200
 
-    def test_research_pdf_bypasses_global_cap(self, client):
-        """PDF uploads can be larger than the global cap; the middleware
-        skips /research/pdf so the endpoint's own cap (research_max_pdf_
-        bytes) governs."""
+    def test_research_pdf_has_its_own_larger_cap(self, client):
+        """PDF uploads can be larger than the global cap: /research/pdf is
+        capped at research_max_pdf_bytes + multipart framing (§17.2600)."""
         from app.middleware import body_size_limit as bsl
-        with patch.object(bsl.settings, "max_request_body_bytes", 50):
-            # Body > 50 bytes; would 413 elsewhere, but PDF bypass lets
-            # the request reach the endpoint.
-            payload = "x" * 200
-            r = client.post(
-                "/research/pdf",
-                content=payload,
-                headers={"Content-Type": "application/octet-stream"},
-            )
-        # Endpoint returned ok (no 413 from the middleware).
-        assert r.status_code == 200
+        with patch.object(bsl.settings, "max_request_body_bytes", 50), \
+             patch.object(bsl.settings, "research_max_pdf_bytes", 1024):
+            # Body > 50 bytes; would 413 elsewhere, but is under the PDF cap.
+            r = client.post("/research/pdf", content="x" * 200,
+                            headers={"Content-Type": "application/octet-stream"})
+            assert r.status_code == 200
+            over = 1024 + bsl.MULTIPART_OVERHEAD_BYTES + 1
+            r = client.post("/research/pdf", content="x" * over,
+                            headers={"Content-Type": "application/octet-stream"})
+            assert r.status_code == 413
+
+    def test_a_chunked_pdf_upload_is_cut_before_multipart_parsing_finishes(self):
+        """§17.2600 — no Content-Length (chunked): the counting cap cuts the
+        multipart stream while Starlette parses it, so the handler never runs
+        and the upload is never spooled whole."""
+        from app.middleware import body_size_limit as bsl
+        app = FastAPI()
+        app.add_middleware(BodySizeLimitMiddleware)
+        ran = []
+
+        @app.post("/research/pdf")
+        async def pdf_upload(file: UploadFile = File(...)):
+            ran.append(file.filename)
+            return {"ok": True}
+
+        sent = []
+        boundary = "b0undary1212"
+
+        def body(n_chunks: int):
+            yield (f"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.pdf\"\r\n"
+                   "Content-Type: application/pdf\r\n\r\n").encode()
+            for _ in range(n_chunks):
+                sent.append(1)
+                yield b"%" * 4096
+            yield f"\r\n--{boundary}--\r\n".encode()
+
+        headers = {"Content-Type": f"multipart/form-data; boundary={boundary}"}
+        with patch.object(bsl.settings, "research_max_pdf_bytes", 8192):
+            with TestClient(app) as c:
+                ok = c.post("/research/pdf", content=body(1), headers=headers)
+                assert ok.status_code == 200 and ran == ["a.pdf"]
+                ran.clear()
+                big = c.post("/research/pdf", content=body(200), headers=headers)   # ~800 KiB, chunked
+        assert big.status_code == 413
+        assert ran == []                               # the handler never ran
