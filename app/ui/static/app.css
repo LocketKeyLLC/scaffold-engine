@@ -2011,3 +2011,10 @@ a.stage:hover { text-decoration: none; background: var(--bg-elev-2); color: var(
   .pulse-sub { display: none; }
 }
 .output-doc-h { margin: 0; }
+
+/* §17.2307 — the Run tab's "run without asking" level. */
+.auto-run-box { gap: 8px; align-items: center; }
+.auto-run-box.hidden { display: none; }
+.auto-run-select { width: auto; margin: 0; }
+.auto-run-note { font-size: var(--fs-xs); }
+.auto-run-help { font-size: var(--fs-xs); margin: -4px 0 10px; }

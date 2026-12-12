@@ -344,3 +344,58 @@ async def test_auto_mode_asks_then_runs(job):
     assert r.status_code == 200 and r.json()["outcome"] == "runbook", r.text
     h2 = await _node(jid, "H2")
     assert h2["status"] == "done" and "systemctl restart" in (h2["output_text"] or ""), h2
+
+
+# ── §17.2307 — a job set to "allowlisted" runs a cleared write WITHOUT a decide call ─────────────────
+
+AUTO_NODES = [
+    ("A1", "task", f"Create the auto-run staging directory under {MARKER_DIR}",
+     f"On the host, create the staging directory.\n\n"
+     f"Run this:\n\n```bash\nmkdir -p {MARKER_DIR}/auto1\n```\n\n"
+     f"Done when `ls -ld {MARKER_DIR}/auto1` prints the directory.", []),
+    ("A2", "task", "Restart the media server service so it picks up the new mount",
+     "On the host, restart the media service.\n\n"
+     "Run this:\n\n```bash\nsystemctl restart scaffold-itest-media.service\n```\n\n"
+     "Done when `systemctl is-active scaffold-itest-media.service` reports active.", ["A1"]),
+]
+
+
+@pytest_asyncio.fixture
+async def auto_job(engine, runner_row, tracked_jobs):
+    jid = str(uuid.uuid4())
+    tracked_jobs.append(jid)
+    async with async_session() as db:
+        await db.execute(text(
+            "INSERT INTO jobs (id, title, status, input_text, job_type, refined_brief, metadata) "
+            "VALUES (:j, '§17.2307 auto-run level', 'executing', :i, 'legacy', CAST(:b AS jsonb), "
+            "CAST(:m AS jsonb))"),
+            {"j": jid, "i": "auto run", "m": json.dumps({"auto_run": "allowlisted"}), "b": json.dumps(
+                {"description": f"A small build whose writes all land under {MARKER_DIR}."})})
+        for i, (k, kind, title, desc, deps) in enumerate(AUTO_NODES):
+            await db.execute(text(
+                "INSERT INTO dag_nodes (job_id, node_key, title, description, node_type, status, depends_on, "
+                "execution_order, tool, prompt_template) "
+                "VALUES (:j, :k, :t, :d, :nt, 'pending', :deps, :o, 'LLM', :d)"),
+                {"j": jid, "k": k, "t": title, "d": desc, "nt": kind, "deps": deps, "o": i})
+        await db.commit()
+    return jid
+
+
+async def test_auto_run_level_runs_a_cleared_write_and_still_asks_for_the_rest(auto_job):
+    jid = auto_job
+    await _start_run(jid)
+    # A1 is parked, then approved by the policy — nobody calls /decide — and the run carries on to A2
+    ask2 = await _await_pause(jid, "A2")
+    a1 = await _node(jid, "A1")
+    assert a1["status"] == "done", a1
+    assert os.path.isdir(f"{MARKER_DIR}/auto1"), "the policy-approved command did not actually run"
+    md = (await _job(jid))["metadata"]
+    rec = md["decisions"]["A1"]
+    assert rec["by"] == "policy" and rec["choice"] == "run" and rec["result"] == "ran", rec
+    assert "allow-list" in rec["note"], rec["note"]
+    # A2 is outside the allow-list: the widest level still stops and asks
+    assert ask2.get("kind") == "run" and ask2.get("refused"), ask2
+    assert "A2" not in md.get("decisions", {}), md.get("decisions")
+    async with httpx.AsyncClient(timeout=20.0) as c:
+        st = (await c.get(f"{BASE}/jobs/{jid}/auto_run", headers=AUTH)).json()
+    assert st == {"job_id": jid, "level": "allowlisted", "job_level": "allowlisted", "auto_approved": 1}, st

@@ -860,6 +860,56 @@
         "title": "AssistTurnInput",
         "type": "object"
       },
+      "AutoRunInput": {
+        "description": "§17.2307 — body for POST /jobs/{job_id}/auto_run: how much this job may\nrun without asking. ``default`` clears the job's own level (the engine\nsetting ``auto_run_safe_steps`` applies).",
+        "properties": {
+          "level": {
+            "pattern": "^(off|reads|allowlisted|default)$",
+            "title": "Level",
+            "type": "string"
+          }
+        },
+        "required": [
+          "level"
+        ],
+        "title": "AutoRunInput",
+        "type": "object"
+      },
+      "AutoRunResult": {
+        "description": "§17.2307 — the job's auto-run level after the change, and how many of its\nsteps the engine has approved on the operator's behalf so far.",
+        "properties": {
+          "auto_approved": {
+            "default": 0,
+            "title": "Auto Approved",
+            "type": "integer"
+          },
+          "job_id": {
+            "title": "Job Id",
+            "type": "string"
+          },
+          "job_level": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Job Level"
+          },
+          "level": {
+            "title": "Level",
+            "type": "string"
+          }
+        },
+        "required": [
+          "job_id",
+          "level"
+        ],
+        "title": "AutoRunResult",
+        "type": "object"
+      },
       "Body_research_pdf_endpoint_research_pdf_post": {
         "properties": {
           "file": {
@@ -9888,6 +9938,118 @@
           }
         ],
         "summary": "List Job Artifacts"
+      }
+    },
+    "/jobs/{job_id}/auto_run": {
+      "get": {
+        "description": "§17.2307 — how much this job runs without asking (`off` | `reads` | `allowlisted`) and how many steps the\nengine has approved on the operator's behalf (decisions recorded `by: \"policy\"`).",
+        "operationId": "get_auto_run_jobs__job_id__auto_run_get",
+        "parameters": [
+          {
+            "description": "UUID (8-4-4-4-12 hex)",
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "description": "UUID (8-4-4-4-12 hex)",
+              "format": "uuid",
+              "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+              "title": "Job Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AutoRunResult"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Get Auto Run",
+        "tags": [
+          "Management"
+        ]
+      },
+      "post": {
+        "description": "§17.2307 — set this job's auto-run level. `off` asks before every hands-on step; `reads` runs steps whose\nevery command only reads; `allowlisted` also runs writes the runner's allow-list permits. A question, a\nrefusal, a corrected command, a needed value or a step that failed before is ALWAYS asked. `default` clears\nthe job's level. When the job is parked on a step the new level allows, it is approved now.",
+        "operationId": "set_auto_run_jobs__job_id__auto_run_post",
+        "parameters": [
+          {
+            "description": "UUID (8-4-4-4-12 hex)",
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "description": "UUID (8-4-4-4-12 hex)",
+              "format": "uuid",
+              "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+              "title": "Job Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AutoRunInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AutoRunResult"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Set Auto Run",
+        "tags": [
+          "Management"
+        ]
       }
     },
     "/jobs/{job_id}/brief": {

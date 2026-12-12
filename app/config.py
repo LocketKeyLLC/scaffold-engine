@@ -2392,6 +2392,13 @@ class Settings(BaseSettings):
     # the operator's approval (run / do it myself / skip) instead of writing
     # a runbook and calling the step done. Off → §17.1183 behaviour.
     execution_supervised_runs_enabled: bool = Field(default=True)
+    # §17.2307 — the engine may approve a parked hands-on step on the
+    # operator's behalf when the step's own commands prove it safe
+    # (app/modules/auto_run.py). "off" asks every time (the default),
+    # "reads" runs steps whose every command only reads, "allowlisted" also
+    # runs writes the runner's allow-list already permits. A job's own
+    # `metadata.auto_run` (POST /jobs/{id}/auto_run) overrides this.
+    auto_run_safe_steps: str = Field(default="off", pattern="^(off|reads|allowlisted)$")
 
     # Manual prompt-edit cap (POST /prompts/{job_id}/{node_key}). Both
     # the orchestrator-side update_prompt() and the OWUI prompt_inspector
