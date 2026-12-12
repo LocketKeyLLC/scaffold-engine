@@ -11954,8 +11954,16 @@ def rewrite_set_container_nameserver(node: Optional[dict], commands: list[str], 
         return list(commands or []), list(verify or []), []
     if re.search(r"\bVM\s*#?\s*\d{2,4}\b", title):
         return list(commands or []), list(verify or []), []            # a VM's resolver is not `pct set`
-    m = _NS_CT_RE.search(title) or _NS_CT_RE.search(text)
-    gid = m.group(1) if m else None
+    # §17.2365 — the id is the TITLE's (or the guest of the app the title names), never one the description merely
+    # mentions: "Give the media container a working nameserver" whose body cited `pct exec 111 …` set the resolver
+    # on, and rebooted, CT 111. A description that names a different id than the title leaves the draft alone.
+    m = _NS_CT_RE.search(title)
+    gid = m.group(1) if m else (step_guest({"title": title}, services, inventory)[1] or None)
+    _others = {x for x in _NS_CT_RE.findall(text)} - ({gid} if gid else set())
+    if gid and _others:
+        return list(commands or []), list(verify or []), []
+    if not gid and _others:
+        return list(commands or []), list(verify or []), []
     if not gid and inventory:
         # fall back to the step's subject guest when the title names no id
         subj = (node or {}).get("subject") or (node or {}).get("guest")
@@ -11970,17 +11978,22 @@ def rewrite_set_container_nameserver(node: Optional[dict], commands: list[str], 
     _known = {str(k) for k in ((inventory or {}).get("cts") or {})} | {str(k) for k in ((inventory or {}).get("vms") or {})}
     if inventory and _known and str(gid) not in _known:
         return list(commands or []), list(verify or []), []     # measured: no such guest to repair
-    run = [
-        f"sh -c 'pct set {gid} --nameserver \"192.168.1.1 1.1.1.1\"; "
+    if not str(gid).isdigit():
+        return list(commands or []), list(verify or []), []
+    # §17.2365 — the gateway is the HOST's measured default route, read where the command runs, not a literal
+    from app.modules.remote_cmd import sh_c
+    run = [sh_c(
+        f"gw=\"$(ip -4 route show default | sed -n '1s/.* via \\([0-9.]*\\).*/\\1/p')\"; "
+        f"[ -n \"$gw\" ] || {{ echo \"FAILED: the host has no default route to take a gateway from\"; exit 1; }}; "
+        f"pct set {gid} --nameserver \"$gw 1.1.1.1\"; "
         f"pct status {gid} | grep -q running && pct reboot {gid}; "
         f"n=0; while [ $n -lt 24 ]; do pct status {gid} | grep -q running && break; n=$((n+1)); sleep 5; done; "
-        f"sleep 8; echo \"CT {gid} nameserver set to 192.168.1.1 1.1.1.1 and rebooted\"'"
-    ]
+        f"sleep 8; echo \"CT {gid} nameserver set to $gw 1.1.1.1 and rebooted\"")]
     check = [f"pct exec {gid} -- getent hosts deb.debian.org"]
     note = [{"why": (
         f"drafted the nameserver fix from the engine's own shape (§17.1519): the drafter put the fix inside "
         f"guest {gid}, where DNS is exactly what is broken. On the HOST it sets the container's resolver to "
-        f"192.168.1.1 1.1.1.1 (the gateway the working media containers use, plus a Cloudflare fallback) and "
+        f"the host's own default gateway (read off its route table when it runs) plus a Cloudflare fallback, and "
         f"reboots it so resolv.conf regenerates. Verify resolves a public name inside the guest.")}]
     return run, check, note
 
@@ -12647,7 +12660,7 @@ def rewrite_prefer_ipv4_in_guest(node: Optional[dict], commands: list[str], veri
     # §17.1563b — any guest the step names: a known app, a MEASURED service (name + unit), an inventory name,
     # or "container N" with the unit measured on that guest (111 control-panel, 120 caddy, 130 pihole are not
     # *arr apps and the same dead IPv6 route hit them). §17.1570c — read off the step's OWN words.
-    app, gid, unit = _named_guest(_own_step_text(node), services, inventory)
+    app, gid, unit = step_guest(node, services, inventory)            # §17.2364 — title first
     if not gid:
         return list(commands or []), list(verify or []), []
     if not unit:
@@ -12679,9 +12692,8 @@ def _own_step_text(node: Optional[dict]) -> str:
     return re.sub(r"\[as in T\d+(?:v\d+)?: .*?\]", " ", _node_text(node), flags=re.S)
 
 
-def _named_guest(text: str, services: Optional[list], inventory: Optional[dict]) -> tuple[str, str, str]:
-    """§17.1570 — the guest a step names, as ``(name, gid, unit)``: a known app, a MEASURED service
-    (name + unit), an inventory name, or "container N". ``unit`` is "" when none was measured."""
+def _named_guest_by_name(text: str, services: Optional[list], inventory: Optional[dict]) -> tuple[str, str, str]:
+    """The guest of a known app or MEASURED service the text names (no ids)."""
     for a in _PREFER_IPV4_APPS:
         if re.search(rf"\b{a}\b", text, re.I):
             gid = _arr_guest(a, services, inventory)
@@ -12691,11 +12703,43 @@ def _named_guest(text: str, services: Optional[list], inventory: Optional[dict])
         nm = str(getattr(s, "name", "") or "").lower()
         if nm and re.search(rf"\b{re.escape(nm)}\b", text, re.I) and getattr(s, "guest", ""):
             return nm, str(getattr(s, "guest")), str(getattr(s, "unit", "") or "")
-    names = (inventory or {}).get("names") or {}
+    return "", "", ""
+
+
+def step_guest(node: Optional[dict], services: Optional[list], inventory: Optional[dict]) -> tuple[str, str, str]:
+    """§17.2364 — the guest a step is ABOUT, title first: its title's own words (an explicit id, then an app or
+    service or inventory name), and only when the title names none, the step's own text. Shared by every
+    capability that picks a guest from prose (disable-IPv6, prefer-IPv4, route inventory, endpoint probe,
+    nameserver), so all of them follow one rule."""
+    t = _named_guest(str((node or {}).get("title") or ""), services, inventory)
+    if t[1] or re.search(r"\b(?:container|ct|lxc)\s*\d{3}\b", str((node or {}).get("title") or ""), re.I):
+        return t
+    return _named_guest(_own_step_text(node), services, inventory)
+
+
+def _named_guest(text: str, services: Optional[list], inventory: Optional[dict]) -> tuple[str, str, str]:
+    """§17.1570 — the guest a step names, as ``(name, gid, unit)``: a known app, a MEASURED service
+    (name + unit), an inventory name, or "container N". ``unit`` is "" when none was measured.
+
+    §17.2364 — an explicit "container N" is the step's own word for WHICH guest and is never outvoted by an app
+    the text merely mentions: "Disable IPv6 on container 104 (sonarr)" whose description says the fix helps
+    Jellyfin was rewritten into Jellyfin's guest. When the explicit id and the named app's guest disagree, nothing
+    is named (the rewrite leaves the draft; the gates and the operator decide)."""
     m_ct = re.search(r"\b(?:container|ct|lxc)\s*(\d{3})\b", text, re.I)
+    named = _named_guest_by_name(text, services, inventory)
+    if m_ct:
+        gid = m_ct.group(1)
+        if named[1] and named[1] != gid:
+            return "", "", ""
+        if named[1] == gid:
+            return named
+    elif named[1]:
+        return named
+    names = (inventory or {}).get("names") or {}
     for g, nm in names.items():
         nm_s = str(nm or "")
-        if (nm_s and re.search(rf"\b{re.escape(nm_s)}\b", text, re.I)) or (m_ct and str(g) == m_ct.group(1)):
+        # §17.2364 — with an explicit id, only that id's own entry (another guest's name in the text does not win)
+        if (str(g) == m_ct.group(1)) if m_ct else bool(nm_s and re.search(rf"\b{re.escape(nm_s)}\b", text, re.I)):
             unit = next((str(getattr(s, "unit", "") or "") for s in services or []
                          if str(getattr(s, "guest", "")) == str(g) and getattr(s, "unit", "")), "")
             return nm_s.lower() or f"guest {g}", str(g), unit
@@ -12752,7 +12796,7 @@ def rewrite_verify_ipv6_disabled(node: Optional[dict], commands: list[str], veri
     if re.search(r"\bloopback\b|\blo\b", title, re.I) and not re.search(r"\beth\d|\bens\d", text):
         return list(commands or []), list(verify or []), []          # the loopback-intact check is its own step
     own = _own_step_text(node)
-    name, gid, _unit = _named_guest(own, services, inventory)
+    name, gid, _unit = step_guest(node, services, inventory)
     if not gid:
         return list(commands or []), list(verify or []), []
     m_if = re.search(r"\b(eth\d+|ens\d+|enp\w+|net\d+)\b", own) or re.search(r"\b(eth\d+|ens\d+|enp\w+|net\d+)\b", text)
@@ -12784,7 +12828,7 @@ def rewrite_disable_ipv6_in_guest(node: Optional[dict], commands: list[str], ver
     if _JF_OBSERVE_TITLE_RE.search(str((node or {}).get("title") or "")):
         return list(commands or []), list(verify or []), []
     own = _own_step_text(node)                       # §17.1570c — the guest is the step's own, never an inherited one
-    name, gid, _unit = _named_guest(own, services, inventory)
+    name, gid, _unit = step_guest(node, services, inventory)
     if not gid:
         return list(commands or []), list(verify or []), []
     m_if = re.search(r"\b(eth\d+|ens\d+|enp\w+|net\d+)\b", own) or re.search(r"\b(eth\d+|ens\d+|enp\w+|net\d+)\b", text)
@@ -13041,7 +13085,7 @@ def rewrite_inventory_service_routes(node: Optional[dict], commands: list[str], 
     if _m and re.match(r"read\b", _m.group(0), re.I) and not _ROUTE_SERVICE_RE.search(text):
         return list(commands or []), list(verify or []), []
     own = _own_step_text(node)
-    name, gid, _unit = _named_guest(own, services, inventory)
+    name, gid, _unit = step_guest(node, services, inventory)
     if not gid:
         name, gid, _unit = _guest_by_name_fragment(own, services, inventory)    # "the panel backend" → control-panel
     if not gid:
@@ -13091,7 +13135,7 @@ def rewrite_probe_service_endpoints(node: Optional[dict], commands: list[str], v
     if title_changes_something(node) or not (_PROBE_ENDPOINTS_RE.search(text) and _AUTHENTICATED_RE.search(text)):
         return list(commands or []), list(verify or []), []   # §17.1602 — a change is not a probe
     own = _own_step_text(node)
-    name, gid, _unit = _named_guest(own, services, inventory)
+    name, gid, _unit = step_guest(node, services, inventory)
     if not gid:
         name, gid, _unit = _guest_by_name_fragment(own, services, inventory)
     if not gid or not logins:

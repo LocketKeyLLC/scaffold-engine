@@ -22,14 +22,14 @@ NODE = {"title": "Give container 107 a working nameserver",
 def test_it_fires_and_extracts_the_container_id():
     cmds, verify, notes = rewrite_set_container_nameserver(NODE, ["<model>"], ["chk"])
     assert notes and "§17.1519" in notes[0]["why"]
-    assert cmds[0].startswith("sh -c 'pct set 107 --nameserver")
+    assert cmds[0].startswith("sh -c 'gw=") and "pct set 107 --nameserver" in cmds[0]
 
 
 def test_the_fix_is_host_side_and_reboots_no_pct_exec():
     cmds, _, _ = rewrite_set_container_nameserver(NODE, ["x"], ["y"])
     cmd = cmds[0]
     assert "pct exec" not in cmd, "the fix must not run inside the guest, where DNS is broken"
-    assert '--nameserver "192.168.1.1 1.1.1.1"' in cmd and "pct reboot 107" in cmd
+    assert '--nameserver "$gw 1.1.1.1"' in cmd and "pct reboot 107" in cmd    # §17.2365 — the host's own gateway
 
 
 def test_the_verify_resolves_a_public_name_and_is_read_only_safe():
