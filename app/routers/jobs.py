@@ -98,7 +98,9 @@ async def resume_job_endpoint(
     job_id: UuidPath,
     body: ResumeJobInput,
     request: Request,
-    db: AsyncSession = Depends(get_db),
+    # §17.2599 — function scope: the session closes when this handler returns, not when the SSE stream ends
+    # (10-25+ min). The stream only subscribes to the detached run; it never reads this session.
+    db: AsyncSession = Depends(get_db, scope="function"),
     principal: Principal = Depends(get_principal),
 ):
     """Resume a cancelled job and stream its execution.

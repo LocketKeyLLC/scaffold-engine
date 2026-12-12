@@ -383,6 +383,53 @@ def test_a_streaming_route_releases_its_session_before_the_stream(path, method):
     assert _db_scope(route.endpoint) == "function", path
 
 
+#: §17.2599 — streaming routes whose stream legitimately reads the request session (it is handed `db`), so the
+#: session must live as long as the stream. Every other streaming route closes its session first.
+STREAM_HOLDS_THE_SESSION = {
+    ("design.py", "post_advance"): "advance_design_stage(job_id, stage, db=db) runs the stage on this session",
+    ("assist.py", "assist_handoff"): "assist_agent.handoff_step(..., db=db) streams on this session",
+}
+
+
+def _streaming_routes():
+    import ast
+    import pathlib
+    routers = pathlib.Path(__file__).resolve().parents[1] / "app" / "routers"
+    for p in sorted(routers.glob("*.py")):
+        for fn in ast.parse(p.read_text(encoding="utf-8")).body:
+            if isinstance(fn, (ast.AsyncFunctionDef, ast.FunctionDef)) and any(
+                    isinstance(c, ast.Call) and ast.unparse(c.func).endswith("StreamingResponse")
+                    for c in ast.walk(fn)):
+                yield p.name, fn
+
+
+def _db_default(fn) -> str | None:
+    import ast
+    args = fn.args.args
+    for a, d in zip(args[len(args) - len(fn.args.defaults):], fn.args.defaults, strict=True):
+        if a.arg == "db":
+            return ast.unparse(d)
+    for a, d in zip(fn.args.kwonlyargs, fn.args.kw_defaults, strict=True):
+        if a.arg == "db" and d is not None:
+            return ast.unparse(d)
+    return None
+
+
+def test_every_streaming_route_releases_its_session_or_says_why_not():
+    """§17.2599 — the §17.2127 rule for EVERY StreamingResponse route, not only the three assist ones: POST
+    /jobs/{id}/resume held a pooled connection idle in transaction for the whole re-attached run."""
+    found, bad = set(), []
+    for name, fn in _streaming_routes():
+        found.add((name, fn.name))
+        dflt = _db_default(fn)
+        if dflt is None or "scope='function'" in dflt or (name, fn.name) in STREAM_HOLDS_THE_SESSION:
+            continue
+        bad.append(f"{name}:{fn.name} db={dflt}")
+    assert ("jobs.py", "resume_job_endpoint") in found and len(found) >= 10      # the scan sees the routes
+    assert bad == []
+    assert set(STREAM_HOLDS_THE_SESSION) <= found                                  # no stale exemption
+
+
 # ── §17.2126 — a turn run is tailed only through its own session ────────────
 async def test_the_tail_query_is_keyed_on_the_session_too():
     from app.modules import assist_turn
