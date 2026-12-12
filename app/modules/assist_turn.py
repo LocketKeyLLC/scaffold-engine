@@ -378,6 +378,18 @@ async def _drive_turn_run(
                 if _note_tasks:   # §17.2201
                     await asyncio.gather(*list(_note_tasks), return_exceptions=True)
                 await _append_frames(run_id, buf, db, stamps=stamps)
+    except asyncio.CancelledError:
+        # §17.2526 — CancelledError is a BaseException: it skipped `except Exception`, so a turn cut by a
+        # shutdown was finalized 'done' with no terminal frame — the startup zombie sweep skipped it, a tail
+        # ended on nothing, and the wait medians counted the truncated run. It is an error, said honestly.
+        status = "error"
+        logger.warning("turn_run_cancelled run_id=%s (engine stopping mid-turn)", run_id)
+        try:
+            await asyncio.shield(_append_dead_frames(
+                run_id, "The engine restarted mid-turn — please resend your message.", "cancelled"))
+        except BaseException:
+            pass
+        raise
     except Exception as exc:
         status = "error"
         logger.exception("turn_run_failed run_id=%s", run_id)
@@ -397,15 +409,27 @@ async def _drive_turn_run(
         logger.info("assist_turn_timing: run_id=%s session_id=%s status=%s %s",
                     run_id, session_id, status, timer.summary_line(timings))
         try:
-            async with async_session() as db:
-                await db.execute(
-                    _sqltext("UPDATE assist_turn_runs SET status = :st, finished_at = now(), "
-                             "timings = CAST(:tm AS jsonb) WHERE id = :rid"),
-                    {"rid": run_id, "st": status, "tm": _json.dumps(timings)},
-                )
-                await db.commit()
-        except Exception:
+            await asyncio.shield(_finalize_run(run_id, status, timings))
+        except BaseException:
             logger.exception("turn_run_finalize_failed run_id=%s", run_id)
+
+
+async def _finalize_run(run_id: str, status: str, timings) -> None:
+    from app.database import async_session
+    async with async_session() as db:
+        await db.execute(
+            _sqltext("UPDATE assist_turn_runs SET status = :st, finished_at = now(), "
+                     "timings = CAST(:tm AS jsonb) WHERE id = :rid"),
+            {"rid": run_id, "st": status, "tm": _json.dumps(timings)},
+        )
+        await db.commit()
+
+
+async def _append_dead_frames(run_id: str, detail: str, handled: str) -> None:
+    """§17.2526 — the error + terminal done frame a run that will never finish gets (own session)."""
+    from app.database import async_session
+    async with async_session() as db:
+        await _append_frames(run_id, [("error", {"detail": detail}), (ASSIST_TURN_DONE, {"handled": handled})], db)
 
 
 async def tail_turn_run(run_id: str, *, session_id: str) -> AsyncIterator[_Event]:
@@ -425,25 +449,32 @@ async def tail_turn_run(run_id: str, *, session_id: str) -> AsyncIterator[_Event
     last_pulse = started
     stage = _PulseStage()   # §17.2201
     while True:
+        # §17.2530 — read only the frames this tail has not sent (the database slices the array): the
+        # whole JSONB was re-read every 0.6 s per open tail, O(n²) bytes over a long streamed guide.
         async with async_session() as db:
             row = (await db.execute(
-                _sqltext("SELECT status, frames, "
+                _sqltext("SELECT status, jsonb_array_length(COALESCE(frames, '[]'::jsonb)) AS n, "
+                         "COALESCE((SELECT jsonb_agg(t.e ORDER BY t.i) "
+                         "            FROM jsonb_array_elements(COALESCE(frames, '[]'::jsonb)) "
+                         "                 WITH ORDINALITY AS t(e, i) WHERE t.i > :sent), '[]'::jsonb) AS fresh, "
                          "CAST(EXTRACT(EPOCH FROM (now() - created_at)) * 1000 AS bigint) AS age_ms "
                          "FROM assist_turn_runs "
                          "WHERE id = :rid AND session_id = :sid"),
-                {"rid": run_id, "sid": session_id},
+                {"rid": run_id, "sid": session_id, "sent": sent},
             )).mappings().first()
         if not row:
             yield _ev("error", {"detail": f"turn run not found: {run_id}"})
             return
-        frames = row["frames"] or []
-        if len(frames) > sent:
+        fresh = row["fresh"] or []
+        if isinstance(fresh, str):
+            fresh = _json.loads(fresh)
+        if fresh:
             last_growth = asyncio.get_event_loop().time()
         _polled = asyncio.get_event_loop().time()
-        for f in frames[sent:]:
+        for f in fresh:
             stage.see(f, _polled)
             yield _ev(f.get("e") or "error", f.get("d") or {})
-        sent = len(frames)
+        sent += len(fresh)
         if row["status"] != "running":
             return
         # §17.1082 — liveness pulse: the row is still 'running' and nothing
