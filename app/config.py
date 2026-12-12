@@ -1197,6 +1197,11 @@ class Settings(BaseSettings):
     # §17.2603 — GET /health (unauthenticated) serves one composite result for this long, computed once however
     # many callers poll at the same moment. 0 = probe on every call (the pre-§17.2603 behaviour).
     health_cache_ttl_s: float = Field(default=3.0, ge=0, le=60)
+    # §17.2604 — per-key limits on the model-calling routes (app/middleware/rate_limit.py). Admin keys are
+    # exempt; 0 turns a limit off.
+    rate_limit_expensive_per_minute: int = Field(default=30, ge=0, le=10_000)
+    rate_limit_expensive_concurrent_per_key: int = Field(default=4, ge=0, le=1000)
+    rate_limit_active_jobs_per_owner: int = Field(default=5, ge=0, le=1000)
     # §17.93 — SSRF guard knob. Default False rejects any /research url:
     # or /research openapi: target whose hostname resolves to a private,
     # loopback, link-local, reserved, or multicast IP. Flip to True ONLY

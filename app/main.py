@@ -48,6 +48,7 @@ from app.utils.exc_text import describe_exc  # §17.2084
 from app.database import engine, async_session
 from app.logging_config import setup_logging
 from app.middleware.body_size_limit import BodySizeLimitMiddleware
+from app.middleware.rate_limit import limit_expensive
 from app.middleware.error_logging import ErrorLoggingMiddleware
 from app.middleware.performance import PerformanceMiddleware
 from app.middleware.request_id import RequestIdMiddleware
@@ -806,7 +807,8 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(
-    dependencies=[Depends(require_api_key)],
+    # §17.2604 — limit_expensive runs after require_api_key has attached the principal
+    dependencies=[Depends(require_api_key), Depends(limit_expensive)],
     title="Scaffold Engine",
     description="Self-hosted RAG-powered workflow orchestrator",
     # §17.174 — bumped v1.1.0 → v1.2.0 to capture pre-existing OpenAPI
