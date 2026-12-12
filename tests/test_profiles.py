@@ -101,7 +101,8 @@ def test_merge_quick_overrides_caller_wins():
 
 @pytest.mark.smoke
 def test_merge_quick_overrides_none():
-    assert pf.merge_quick_overrides(None) == pf.quick_model_map()
+    # §17.2566 — the quick tags carry the provider that serves them
+    assert pf.merge_quick_overrides(None) == pf.pinned_models(pf.quick_model_map())
 
 
 @pytest.mark.smoke
@@ -269,11 +270,12 @@ async def test_apply_profile_persists_snapshot_before_overrides(monkeypatch):
             await pf.apply_profile("quick", db)
         # The snapshot upsert ran + committed before the override blew up.
         assert db.commit.await_count >= 1
-        first = db.execute.await_args_list[0]
+        first = next(c for c in db.execute.await_args_list
+                     if len(c.args) > 1 and isinstance(c.args[1], dict) and "applied" in c.args[1])
         params = first.args[1]
         assert params["name"] == "quick"
         applied = json.loads(params["applied"])
-        assert set(applied) == {"models", "knobs"}
+        assert set(applied) == {"models", "knobs", "prior"}          # §17.2567 — with the pre-image
         assert applied["knobs"]["max_retries"] == 1
         assert applied["models"]  # full intended model map is persisted
     finally:
