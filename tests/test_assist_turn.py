@@ -744,3 +744,20 @@ async def test_a_note_that_changes_nothing_here_does_not_re_guide():
          patch("app.routers.assist.assist_note", new=AsyncMock(return_value={"recorded": True})):
         ev = await _collect(message="the router is in the hallway closet", node_key="ADD128")
     assert "assist_guide_done" not in _names(ev)
+
+
+async def test_explain_plan_renders_the_session_steps():
+    """§17.2517 — 'show me the plan' lists every step (title + status, current marked); it rendered
+    the bare header because it read the inputs checklist under keys it never had."""
+    steps = [{"node_key": "T1", "title": "Create the container", "step_status": "committed"},
+             {"node_key": "T2", "title": "Install Caddy", "step_status": "presented"},
+             {"node_key": "T3", "title": "Open the firewall port", "step_status": "pending"}]
+    with patch("app.modules.assist_agent.ingest_turn", new=AsyncMock()), \
+         patch("app.modules.assist_decide.decide_turn",
+               new=AsyncMock(return_value={"action": "explain_plan", "confidence": "high"})), \
+         patch("app.modules.assist_agent.list_steps", new=AsyncMock(return_value=steps)):
+        ev = await _collect(message="show me the whole plan", node_key="T2")
+    ans = next(d for n, d in ev if n == "assist_answer")["text"]
+    assert "✅ T1: Create the container" in ans and "👉 T2: Install Caddy" in ans
+    assert "· T3: Open the firewall port" in ans and "(1 of 3 done)" in ans
+    assert ev[-1][1]["handled"] == "explain_plan"

@@ -1407,12 +1407,13 @@ async def _run_turn_inner(
         handled["v"] = "handoff"
         return
     if confident and action == "explain_plan":
-        from app.routers.assist import assist_get_checklist
+        # §17.2517 — the plan is the session's STEPS (list_steps: title + status, plan order). This read
+        # the inputs checklist under keys it never had ('steps'/'checklist' — it returns 'items', and only
+        # decision/gather rows), so the answer was always the bare header.
+        from app.modules import assist_agent as _aa_plan
         try:
-            cl = await assist_get_checklist(session_id, db=db)
-            items = (cl or {}).get("steps") or (cl or {}).get("checklist") or []
-            lines = [f"- {'✅' if (i.get('status') in ('committed','skipped')) else '👉' if i.get('node_key')==nk else '·'} {i.get('node_key')}: {(i.get('title') or '')[:70]}" for i in items[:30]]
-            yield _ev(ASSIST_ANSWER, {"kind": "ask", "text": "**The plan so far:**\n" + "\n".join(lines)})
+            steps = await _aa_plan.list_steps(session_id=session_id, db=db)
+            yield _ev(ASSIST_ANSWER, {"kind": "ask", "text": render_plan(steps, nk)})
         except Exception as exc:
             yield _ev(ASSIST_TURN_STATUS, {"text": f"Couldn't render the plan ({exc})."})
         handled["v"] = "explain_plan"
@@ -1564,6 +1565,23 @@ async def _run_turn_inner(
     async for e in _track_then_continue(session_id, text_, nk, history, db):
         yield e
     handled["v"] = "fallback"
+
+
+_PLAN_DONE = {"committed": "✅", "skipped": "⏭", "handed_off": "🤝"}
+
+
+def render_plan(steps: list[dict], current: str | None, *, limit: int = 40) -> str:
+    """§17.2517 — the 'show me the plan' answer: every step in plan order, its title, done/current marks."""
+    if not steps:
+        return "**The plan so far:** no steps yet."
+    lines = []
+    for st in steps[:limit]:
+        k = st.get("node_key")
+        mark = "👉" if k == current else _PLAN_DONE.get(str(st.get("step_status") or ""), "·")
+        lines.append(f"- {mark} {k}: {(st.get('title') or '')[:70]}")
+    done = sum(1 for st in steps if st.get("step_status") in _PLAN_DONE)
+    more = f"\n…and {len(steps) - limit} more" if len(steps) > limit else ""
+    return f"**The plan so far** ({done} of {len(steps)} done):\n" + "\n".join(lines) + more
 
 
 def _resets_current(out: dict, nk) -> bool:
