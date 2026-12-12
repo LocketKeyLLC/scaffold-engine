@@ -1106,6 +1106,12 @@ async def apply_selective_replan(
                 "these were executing when the replan applied and were left alone",
                 session_id, job_id, skipped_in_flight,
             )
+    # §17.2524 — the assist_steps reset must leave the SAME in-flight nodes alone the dag_nodes reset did:
+    # it used `affected` and so wiped a handed-off step (evidence, guidance, status → pending) whose node the
+    # executor was still running — the mirror invariant broken and the step claimable twice. Not
+    # `reset_keys` alone: a node already 'pending' with a presented step still needs its stale walkthrough
+    # cleared (its prompt_template was just regenerated). The NOT EXISTS re-asserts it at write time.
+    step_keys = [k for k in affected if k not in set(skipped_in_flight)]
     await db.execute(
         text("""
             UPDATE assist_steps
@@ -1128,8 +1134,11 @@ async def apply_selective_replan(
              WHERE session_id = :sid
                AND node_key = ANY(:keys)
                AND status <> 'skipped'
+               AND NOT EXISTS (SELECT 1 FROM dag_nodes n
+                                WHERE n.job_id = :jid AND n.node_key = assist_steps.node_key
+                                  AND n.status = 'running')
         """),
-        {"sid": session_id, "keys": affected},
+        {"sid": session_id, "keys": step_keys, "jid": job_id},
     )
     await store_preimages(db=db, session_id=session_id, preimages=_pre)
     await db.commit()

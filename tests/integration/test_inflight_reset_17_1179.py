@@ -217,3 +217,49 @@ async def test_a_retry_retracts_every_compile_artifact_not_just_the_text(insert_
     assert "grounding" not in md, "a stale grounding score survives into the quality rollup"
     assert "compile_evidence" not in md, "stale compile evidence survives"
     assert md.get("keep") == "me", "unrelated job metadata must not be collateral"
+
+
+async def test_the_selective_replan_leaves_a_handed_off_step_on_a_running_node_alone(tracked_jobs):
+    """§17.2524 — the dag_nodes reset skipped the running node but the assist_steps reset used every
+    affected key: the handed-off step went back to pending with its evidence and guidance wiped while
+    the executor still ran its node. Beside it, a pending node with a presented step IS reset (its
+    walkthrough is stale) — the fix must not narrow the reset to the dag_nodes RETURNING set."""
+    import uuid
+    from unittest.mock import AsyncMock, patch
+    from app.modules import assist_agent
+    from app.modules.assist_replan import apply_selective_replan
+    jid = str(uuid.uuid4())
+    tracked_jobs.append(jid)
+    async with async_session() as db:
+        await db.execute(text("INSERT INTO jobs (id, title, status, input_text, job_type) "
+                              "VALUES (:j, '§17.2524 in-flight step', 'awaiting_assist', 'x', 'legacy')"), {"j": jid})
+        for i, (k, st, deps) in enumerate((("R", "done", []), ("D1", "pending", ["R"]), ("D2", "pending", ["R"]))):
+            await db.execute(text(
+                "INSERT INTO dag_nodes (job_id,node_key,title,description,node_type,status,depends_on,"
+                "execution_order,tool,prompt_template) VALUES (:j,:k,:k,:k,'task',:st,:deps,:o,'LLM',:k)"),
+                {"j": jid, "k": k, "st": st, "deps": deps, "o": i})
+        await db.commit()
+        sess = await assist_agent.start_assist_session(job_id=jid, db=db)
+        sid = str(sess.get("session_id") or sess.get("id"))
+        for k, st, g in (("D1", "presented", "old walkthrough D1"), ("D2", "handed_off", "walkthrough D2")):
+            await db.execute(text(
+                "INSERT INTO assist_steps (session_id, job_id, node_key, status, guidance, evidence) "
+                "VALUES (:s,:j,:k,:st,:g,:e) ON CONFLICT (session_id, node_key) DO UPDATE "
+                "SET status = EXCLUDED.status, guidance = EXCLUDED.guidance, evidence = EXCLUDED.evidence"),
+                {"s": sid, "j": jid, "k": k, "st": st, "g": g, "e": f"evidence {k}"})
+        await db.execute(text("UPDATE dag_nodes SET status='running', output_text=:o WHERE job_id=:j AND node_key='D2'"),
+                         {"j": jid, "o": IN_FLIGHT_OUTPUT})
+        await db.commit()
+    with patch("app.modules.dag_generator.regenerate_subgraph", new=AsyncMock(return_value={"regenerated": 0})):
+        async with async_session() as db:
+            out = await apply_selective_replan(
+                db=db, session_id=sid, job_id=jid, root_node_key="R", root_evidence="new root",
+                divergence={"severity": "major", "reason": "x"}, affected_override=["D1", "D2"])
+    assert out["skipped_in_flight"] == ["D2"]
+    async with async_session() as db:
+        steps = {r["node_key"]: dict(r) for r in (await db.execute(text(
+            "SELECT node_key, status, guidance, evidence FROM assist_steps WHERE session_id=:s"), {"s": sid})).mappings()}
+    assert (steps["D2"]["status"], steps["D2"]["guidance"], steps["D2"]["evidence"]) == \
+        ("handed_off", "walkthrough D2", "evidence D2"), steps["D2"]
+    assert steps["D1"]["status"] == "pending" and steps["D1"]["guidance"] is None
+    assert (await _node(jid, "D2")) == {"status": "running", "output_text": IN_FLIGHT_OUTPUT}
