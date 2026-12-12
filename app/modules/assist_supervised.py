@@ -75,11 +75,89 @@ _CATASTROPHIC = (
 )
 
 
-def catastrophic(cmd: str) -> str:
-    """The reason this command is refused even with an approval, or ''."""
+#: §17.2330 — the same floor judged per command on its argv: `rm -rf /;`, `bash -c 'rm -rf /'`, `rm -rf /etc/`,
+#: `sudo rm -r -f /var/*`, `rm -rf "/"` and `echo y|mkfs.ext4 /dev/sdb` all slipped the flat-line regexes above.
+_CATASTROPHIC_DIRS = frozenset({"/", "/etc", "/boot", "/usr", "/bin", "/sbin", "/lib", "/lib64", "/var", "/home",
+                                "/root", "/dev", "/proc", "/sys", "/opt", "/srv"})
+_DISK_DESTROYERS = frozenset({"wipefs", "blkdiscard", "sgdisk", "sfdisk", "parted", "fdisk"})
+_CATASTROPHIC_PEEL = {"sudo": "ugpCDhRTU", "doas": "uC", "env": "uCS", "nohup": "", "nice": "n", "ionice": "cnp",
+                      "stdbuf": "ioe", "timeout": "sk", "setsid": "", "command": "", "exec": "a", "time": "fo",
+                      "xargs": "ILndaEsP"}
+
+
+def _catastrophic_argv(argv: list, depth: int = 0) -> str:
+    """The floor's reason for ONE simple command (wrappers peeled, `sh -c` scripts recursed), or ''."""
+    import posixpath
+    while argv:
+        head = argv[0].rsplit("/", 1)[-1]
+        if head not in _CATASTROPHIC_PEEL:
+            break
+        valued, i = _CATASTROPHIC_PEEL[head], 1
+        while i < len(argv) and (argv[i].startswith("-") or (head == "env" and "=" in argv[i])):
+            i += 2 if (argv[i].startswith("-") and len(argv[i]) == 2 and argv[i][1] in valued) else 1
+        if head == "timeout" and i < len(argv):
+            i += 1
+        argv = argv[i:]
+    if not argv:
+        return ""
+    head = argv[0].rsplit("/", 1)[-1]
+    args = argv[1:]
+    if head in ("sh", "bash", "dash", "zsh", "ksh", "ash") and depth < 3:
+        for k, a in enumerate(args):
+            if re.match(r"^-[A-Za-z]*c$", a) and k + 1 < len(args):
+                return catastrophic(args[k + 1], _depth=depth + 1)
+        return ""
+    flags = "".join(a[1:] for a in args if a.startswith("-") and not a.startswith("--"))
+    longs = [a for a in args if a.startswith("--")]
+    operands = [a for a in args if not a.startswith("-")]
+
+    def system_dir(p: str) -> bool:
+        if not p.startswith("/"):
+            return False
+        while p.endswith(("/*", "/.")):
+            p = p[:-2]
+        return posixpath.normpath(p or "/") in _CATASTROPHIC_DIRS
+
+    if head == "rm" and ("r" in flags.lower() or "--recursive" in longs) and any(system_dir(o) for o in operands):
+        return "recursive delete of a system directory"
+    if head.startswith("mkfs") or head in _DISK_DESTROYERS:
+        return "disk or filesystem destroyer"
+    if head == "dd" and any(re.match(r"^of=/dev/(?!null$|zero$)", a) for a in args):
+        return "dd onto a device"
+    if head in ("shutdown", "poweroff", "halt", "reboot") or (head == "init" and operands[:1] in (["0"], ["6"])) or (
+            head == "systemctl" and operands[:1] and operands[0] in ("poweroff", "halt", "reboot", "kexec")):
+        return "host power — do that by hand"
+    if head in ("iptables", "ip6tables") and ("F" in flags or "--flush" in longs):
+        return "firewall flush"
+    if head == "nft" and operands[:2] == ["flush", "ruleset"]:
+        return "firewall flush"
+    if (head == "systemctl" and operands[:1] and operands[0] in ("stop", "disable", "mask")
+            and any(o.startswith("local-runner-mcp") for o in operands[1:])) or (
+            head == "userdel" and "scaffold-runner" in operands) or (
+            head == "rm" and any("scaffold-runner" in o for o in operands)):
+        return "the runner's own service"
+    if head in ("chmod", "chown") and ("R" in flags or "--recursive" in longs) and any(
+            posixpath.normpath(o) == "/" for o in operands if o.startswith("/")):
+        return "recursive mode/owner change of /"
+    return ""
+
+
+def catastrophic(cmd: str, _depth: int = 0) -> str:
+    """The reason this command is refused even with an approval, or ''.
+
+    §17.2330 — the flat-line patterns run first (fork bomb, a redirect onto a device), then every command of the
+    line is judged on its own argv (`_catastrophic_argv`). A segment that cannot be split is judged flat only."""
     flat = " ".join((cmd or "").split())
     for rx, why in _CATASTROPHIC:
         if rx.search(flat):
+            return why
+    for seg in split_segments(cmd or ""):
+        try:
+            argv = shlex.split(seg)
+        except ValueError:
+            continue
+        why = _catastrophic_argv(argv, _depth)
+        if why:
             return why
     return ""
 
