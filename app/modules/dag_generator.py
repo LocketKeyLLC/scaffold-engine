@@ -2203,8 +2203,7 @@ async def generate_dag(
     # inferred from what is missing.
     try:
         from app.modules.plan_coverage import uncovered as _uncovered
-        for _g in _uncovered([{"node_key": n.get("node_key"), "title": n.get("title")}
-                              for n in normalized]):
+        for _g in _uncovered(normalized):                 # §17.2571 — the tasks as they are (id/name)
             warnings.append(
                 f"{_g['node_key']} installs {_g['subject']} and no step configures it — "
                 f"the operator will have to set it up themselves")
