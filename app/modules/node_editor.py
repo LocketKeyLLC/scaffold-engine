@@ -62,7 +62,7 @@ async def _load_nodes(db: AsyncSession, job_id: str) -> list[dict]:
     rows = (await db.execute(
         text(
             "SELECT node_key, status, depends_on, execution_order, "
-            "       edit_version, is_deliverable "
+            "       edit_version, is_deliverable, node_type "
             "FROM dag_nodes WHERE job_id = :j ORDER BY execution_order, node_key"
         ),
         {"j": job_id},
