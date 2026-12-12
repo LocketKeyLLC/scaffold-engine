@@ -57,8 +57,10 @@ BRIEF = {
 
 @pytest.mark.parametrize("a", [
     "unsure", "Unsure", "I am unsure", "i'm not sure", "not sure", "no idea",
-    "don't know", "dont know", "I do not know", "idk", "dunno", "?", "n/a",
-    "none", "tbd", "whatever", "up to you", "you decide", "", "   ",
+    "don't know", "dont know", "I do not know", "idk", "dunno", "?",
+    "tbd", "", "   ",
+    # §17.2371 — "n/a"/"none" are answers and "whatever"/"up to you"/"you decide" are delegations:
+    # tests/test_a_real_answer_is_not_unsure_17_2371.py
 ])
 def test_the_ways_people_say_they_do_not_know(a):
     assert ua.is_non_answer(a) is True, a
