@@ -105,6 +105,7 @@ class _Reader:
     def __init__(self, modules: dict[str, str]):
         self.parsed = {m: d for m, c in modules.items() if (d := _defs(c))}
         self.origins: set[str] = set()                       # the modules whose dict literals were reached
+        self._open: set[tuple[int, str, int | None]] = set()  # §17.2395 the names being read right now
 
     def returns(self, mod: str, fname: str, depth: int = 0) -> frozenset[str] | None:
         if depth > _MAX_DEPTH or mod not in self.parsed:
@@ -183,6 +184,18 @@ class _Reader:
         return None
 
     def _name(self, mod: str, fn: ast.AST, name: str, depth: int, index: int | None = None) -> frozenset[str] | None:
+        """§17.2395 — a name being read already (`signals = [s for s in signals if …]`, `x = x`, `a = b` / `b = a`)
+        is unknown: it recursed without end, and the RecursionError skipped every gate of the attempt."""
+        key = (id(fn), name, index)
+        if key in self._open:
+            return None
+        self._open.add(key)
+        try:
+            return self._name_values(mod, fn, name, depth, index)
+        finally:
+            self._open.discard(key)
+
+    def _name_values(self, mod: str, fn: ast.AST, name: str, depth: int, index: int | None) -> frozenset[str] | None:
         vals, stored, appended = self._assigned(fn, name)
         if not vals and not appended:
             return None                                      # a parameter, a global: not readable
@@ -1733,13 +1746,22 @@ class _Fakes:
             for d, name in zip(reversed(decos), params[len(params) - len(decos):], strict=False):
                 self.bound.setdefault(name, []).append((fn.lineno, d))        # type: ignore[attr-defined]
 
+    @staticmethod
+    def _latest(hits: list[tuple[int, ast.AST]], before: int) -> ast.AST | None:
+        """§17.2397 — the binding on the latest line at or before `before` (a tie: the one recorded last). A scope
+        built breadth-first (`ast.walk`) records a nested earlier binding AFTER a later top-level one, and the last
+        recorded was taken: `if flag: c = MagicMock()` (line 7) beat `c = AsyncMock()` (line 8)."""
+        best, best_ln = None, -1
+        for ln, v in hits:
+            if best_ln <= ln <= before:
+                best, best_ln = v, ln
+        return best
+
     def last(self, name: str, before: int) -> ast.AST | None:
-        hits = [v for ln, v in self.bound.get(name, []) if ln <= before]
-        return hits[-1] if hits else None
+        return self._latest(self.bound.get(name, []), before)
 
     def chain(self, key: tuple[str, ...], before: int) -> ast.AST | None:
-        hits = [v for ln, v in self.chains.get(key, []) if ln <= before]
-        return hits[-1] if hits else None
+        return self._latest(self.chains.get(key, []), before)
 
 
 class _Val:
@@ -2346,9 +2368,11 @@ def _set_on(val: _Val, fakes: _Fakes) -> set[str]:
     return out
 
 
-def _result_uses(code: str, matches, local_of=None) -> dict | None:
+def _result_uses(code: str, matches, local_of=None, _expanding: frozenset[tuple[str, str]] = frozenset()) -> dict | None:
     """What a module does with what a call returns, over every `x = [await] <call>` whose call `matches`: a `called`
-    use, or None when the module never binds such a result."""
+    use, or None when the module never binds such a result. §17.2396 — `_expanding`: the (class, `self.x`) being
+    followed already; a method returning `self._client` while another assigns `self._client = self._ensure()` looped
+    without end (RecursionError, every gate of the attempt skipped)."""
     from app.modules.engine_source import _local_functions, _merge_uses, _new_use, _uses
     try:
         tree = ast.parse(code)
@@ -2367,6 +2391,8 @@ def _result_uses(code: str, matches, local_of=None) -> dict | None:
             # §17.1869 — `self._client = httpx.AsyncClient(…)`: what every method does with `self._client`, and what
             # the callers of a method that returns it do with that (live: `_ensure_client` returns it to `_request`)
             c = klass[id(fn)]
+            if (c.name, name) in _expanding:
+                return                                       # §17.2396 already being followed, further up
             methods = {m.name: m for m in c.body if isinstance(m, (ast.FunctionDef, ast.AsyncFunctionDef))}
             sub = _new_use()
             for m in methods.values():
@@ -2376,7 +2402,7 @@ def _result_uses(code: str, matches, local_of=None) -> dict | None:
                 if returns_it:
                     outer = _result_uses(code, lambda cl, mn=m.name: isinstance(cl.func, ast.Attribute)
                                          and cl.func.attr == mn and isinstance(cl.func.value, ast.Name)
-                                         and cl.func.value.id == "self")
+                                         and cl.func.value.id == "self", _expanding=_expanding | {(c.name, name)})
                     res = outer["called"]["then"] if outer else None
                 _merge_uses(sub, _uses(m, name, methods, res))
         else:
@@ -3246,6 +3272,9 @@ def undefined_test_names(files: dict[str, str], modules: dict[str, str]) -> list
 
 _SESSION_CALLS = frozenset({"execute", "commit", "rollback", "flush", "refresh", "scalar", "scalars", "close", "delete",
                             "merge", "get", "begin", "run_sync"})
+#: §17.2399 — names a plain `requests.Session` / `sqlite3` connection has too (sync there): claimed only of a name
+#: bound to an `AsyncSession` (`async with async_session() as x`, a parameter annotated `AsyncSession`)
+_SESSION_AMBIGUOUS = frozenset({"get", "close"})
 
 
 def unawaited_session_calls(files: dict[str, str]) -> list[str]:
@@ -3263,22 +3292,35 @@ def unawaited_session_calls(files: dict[str, str]) -> list[str]:
             continue
         parents = {id(c): p for p in ast.walk(tree) for c in ast.iter_child_nodes(p)}
         sessions: set[str] = set(_SESSION_PARAMS)
+        surely: set[str] = set()                         # §17.2399 names bound to an AsyncSession for certain
         for n in ast.walk(tree):
             if isinstance(n, (ast.With, ast.AsyncWith)):
                 for item in n.items:
                     if (isinstance(item.optional_vars, ast.Name) and isinstance(item.context_expr, ast.Call)
                             and _call_name(item.context_expr) == "async_session"):
                         sessions.add(item.optional_vars.id)
+                        surely.add(item.optional_vars.id)
+            elif isinstance(n, ast.arg) and n.annotation is not None and "AsyncSession" in ast.unparse(n.annotation):
+                sessions.add(n.arg)
+                surely.add(n.arg)
         for n in sorted((x for x in ast.walk(tree) if isinstance(x, ast.Call) and isinstance(x.func, ast.Attribute)
                          and isinstance(x.func.value, ast.Name) and x.func.value.id in sessions
                          and x.func.attr in _SESSION_CALLS), key=lambda x: x.lineno):
-            if isinstance(parents.get(id(n)), ast.Await):
+            if isinstance(parents.get(id(n)), (ast.Await, ast.withitem)):
+                continue                                 # §17.2399 `async with db.begin():` enters it, no coroutine
+            if n.func.attr in _SESSION_AMBIGUOUS and n.func.value.id not in surely:
                 continue
             # the enclosing function: a plain `def` cannot await -- the helper itself must become `async def`
             cur: ast.AST | None = n
             while cur is not None and not isinstance(cur, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 cur = parents.get(id(cur))
             in_sync_def = isinstance(cur, ast.FunctionDef)
+            if n.func.attr == "begin":                   # §17.2399 a transaction, not a coroutine
+                found.append(f"`{path}:{n.lineno}` calls `{n.func.value.id}.begin()` and neither enters nor awaits it: "
+                             f"on an `AsyncSession` it starts nothing until it is entered -- enter it with `async with "
+                             f"{n.func.value.id}.begin():` (or `await` it)"
+                             + (f", and make `{cur.name}` an `async def` the test awaits" if in_sync_def and cur is not None else ""))
+                continue
             found.append(f"`{path}:{n.lineno}` calls `{n.func.value.id}.{n.func.attr}(…)` without `await`: the session is "
                          f"an `AsyncSession`, and `{n.func.attr}` returns a coroutine (`'coroutine' object has no "
                          f"attribute 'scalar_one'`) -- `await {n.func.value.id}.{n.func.attr}(…)`"
@@ -6063,6 +6105,7 @@ def fake_attrs_missing(files: dict[str, str]) -> list[str]:
                     and attrs.get(e.func.id) is not None else None)
 
         fixtures: dict[str, str] = {}
+        fixture_sets: dict[str, set[str]] = {}          # §17.2398 what a fixture sets on its fake before handing it
         for f in tree.body:
             if isinstance(f, (ast.FunctionDef, ast.AsyncFunctionDef)) and \
                     any("fixture" in ast.unparse(d) for d in f.decorator_list):
@@ -6072,12 +6115,20 @@ def fake_attrs_missing(files: dict[str, str]) -> list[str]:
                 kinds = {(_made(g) or (local.get(g.id) if isinstance(g, ast.Name) else None)) for g in gives}
                 if len(kinds) == 1 and (k := kinds.pop()):
                     fixtures[f.name] = k
+                    given = {g.id for g in gives if isinstance(g, ast.Name)}
+                    fixture_sets[f.name] = {
+                        x.attr for x in ast.walk(f) if isinstance(x, ast.Attribute) and isinstance(x.ctx, ast.Store)
+                        and isinstance(x.value, ast.Name) and x.value.id in given} | {
+                        x.args[1].value for x in ast.walk(f) if isinstance(x, ast.Call)
+                        and isinstance(x.func, ast.Name) and x.func.id == "setattr" and len(x.args) >= 2
+                        and isinstance(x.args[0], ast.Name) and x.args[0].id in given
+                        and isinstance(x.args[1], ast.Constant) and isinstance(x.args[1].value, str)}
         funcs = [f for f in ast.walk(tree) if isinstance(f, (ast.FunctionDef, ast.AsyncFunctionDef))
                  and not any(f in c.body for c in classes.values())]
         for fn in funcs:
             bound: dict[str, str] = {a.arg: fixtures[a.arg] for a in fn.args.args + fn.args.kwonlyargs
                                      if a.arg in fixtures}
-            set_here: dict[str, set[str]] = {}
+            set_here: dict[str, set[str]] = {a: set(fixture_sets.get(a, ())) for a in bound}
             for n in sorted((x for x in ast.walk(fn) if isinstance(x, (ast.Assign, ast.Attribute))),
                             key=lambda x: (getattr(x, "lineno", 0), getattr(x, "col_offset", 0))):
                 if isinstance(n, ast.Assign):
