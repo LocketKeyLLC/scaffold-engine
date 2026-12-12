@@ -2018,3 +2018,18 @@ a.stage:hover { text-decoration: none; background: var(--bg-elev-2); color: var(
 .auto-run-select { width: auto; margin: 0; }
 .auto-run-note { font-size: var(--fs-xs); }
 .auto-run-help { font-size: var(--fs-xs); margin: -4px 0 10px; }
+/* §17.2309 — Your systems. */
+.sys-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 12px; }
+.sys-guest { display: flex; flex-direction: column; gap: 8px; }
+.sys-guest.st-stopped { opacity: 0.7; }
+.sys-guest-head { gap: 8px; align-items: center; }
+.sys-guest-name { font-weight: var(--fw-semi); font-size: var(--fs-md); }
+.sys-ip { font-size: var(--fs-sm); color: var(--text-dim); }
+.sys-svcs { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 3px; font-size: var(--fs-sm); }
+.sys-svc a { color: var(--accent); }
+.sys-none { font-size: var(--fs-sm); }
+.sys-logins, .sys-other-logins { display: flex; flex-direction: column; gap: 6px; }
+.sys-login { gap: 8px; font-size: var(--fs-sm); }
+.sys-jobs { font-size: var(--fs-xs); }
+.sys-jobs a { color: var(--text-dim); }
+.sys-other-logins { margin-top: 14px; }

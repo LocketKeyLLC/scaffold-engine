@@ -1,9 +1,11 @@
 // The navigation model — the single source for the rail AND the command
 // palette (which once kept its own drifting copy).
 //
-// UX overhaul (2026-09-27): three PLACES instead of nineteen destinations.
+// UX overhaul (2026-09-27): three PLACES instead of nineteen destinations
+// (§17.2309 added a fourth, Systems).
 //   ◈ Home       — your jobs as next actions (was Dashboard + Jobs + Assistant
 //                  + Approvals + Compare picker)
+//   ▣ Systems    — what the engine built, read off the host
 //   ◉ Knowledge  — the corpus: search, research runs, library, schedules
 //   ⚙ Settings   — models, capabilities, status, costs, traces, alerts, config
 // Everything else is a STAGE of a job (#/job/:id/<stage>) or a tab inside a
@@ -19,6 +21,8 @@ export const NAV_GROUPS = [
     label: "Places",
     items: [
       { id: "home", path: "/", label: "Home", icon: "◈" },
+      // §17.2309 — what the engine built, read off the host: guests, addresses, services, logins
+      { id: "systems", path: "/systems", label: "Systems", icon: "▣" },
       { id: "knowledge", path: "/knowledge", label: "Knowledge", icon: "◉" },
       { id: "settings", path: "/settings", label: "Settings", icon: "⚙" },
     ],
@@ -53,6 +57,7 @@ export const PAGES = [
 export const PLACE_OF = {
   "": "home", home: "home", new: "home", chat: "home", job: "home", jobs: "home",
   approvals: "home", assist: "home", compare: "home",
+  systems: "systems",
   knowledge: "knowledge", research: "knowledge", rag: "knowledge", library: "knowledge", schedules: "knowledge",
   settings: "settings", models: "settings", costs: "settings", traces: "settings", alerts: "settings",
   capabilities: "settings", setup: "settings", config: "settings",
