@@ -2614,11 +2614,26 @@ async def _execute_iteration_loop(
             # On the sentinel, reuse this iteration's queries for one more pass
             # (max_iterations bounds the loop). A real no-gaps result still breaks.
             if gaps.get("reason") == "gap_analysis_failed":
-                logger.info(
-                    "gap_analysis_failed_retry: reusing queries for another pass "
-                    "(iter=%s/%s)", state.iteration, state.max_iterations,
-                )
-                continue
+                # §17.2641 — "reuse this iteration's queries" searched nothing: every one is already in
+                # state.search_history, which _search_queries skips, so the next pass found no results and
+                # the run ended `no_results`. Derive NEW queries from the facets not yet covered; with none
+                # left, stop and say the gap analysis failed.
+                _retry_facets = _gap_followup_facets(gaps, state.outline_facets, state.covered_facets)
+                _retry_queries = _gap_followup_queries(topic, _retry_facets, state.search_history)
+                if _retry_queries:
+                    logger.info(
+                        "gap_analysis_failed_retry: %d new facet queries for another pass "
+                        "(iter=%s/%s)", len(_retry_queries), state.iteration, state.max_iterations,
+                    )
+                    queries = _retry_queries
+                    continue
+                _tel["stop_reason"] = "gap_analysis_failed"
+                yield _sse("convergence", {
+                    "reason": "gap_analysis_failed",
+                    "coverage_pct": coverage,
+                    "message": "Gap analysis failed and every uncovered facet was already searched.",
+                })
+                break
             # §17.2219 — the analyzer named no further query: the run stops
             # here (live 2026-10-18/19: ce31a443 deep stopped at iteration 2/6
             # on 55% coverage, 5f3aeb19 medium at 2/3 on 65%). It stopped SILENTLY — no
