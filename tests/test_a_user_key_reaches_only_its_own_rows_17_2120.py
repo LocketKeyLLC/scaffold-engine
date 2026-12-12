@@ -464,6 +464,31 @@ async def test_a_user_key_sees_whether_a_runner_exists_but_not_where():
     assert admin["endpoint"] == spec.endpoint and admin["writes"]["allow"] == ["qm set"]
 
 
+async def test_a_user_key_sees_the_recipes_but_not_the_machine_behind_them():
+    """§17.2597 — GET /setup/recipes carried the runner's name, endpoint and secret names in status_detail and the
+    admin's walkthrough job id; a user key now gets the catalog and the status word only."""
+    from app.routers import setup
+    live = [
+        {"id": "local_runner", "title": "Local runner", "summary": "s", "why_off": "w", "effort": "e",
+         "requires": [], "status": "in_progress",
+         "status_detail": "a walkthrough is open (job 0a1b2c3d…, running). registered by the assist as "
+                          "'lab-runner' at http://10.99.0.7:8765/mcp", "job_id": JOB, "job_status": "running"},
+        {"id": "runner_secrets", "title": "Secrets", "summary": "s2", "why_off": "w2", "effort": "e2",
+         "requires": ["local_runner"], "status": "on", "status_detail": "the runner can supply $LAB_TOKEN",
+         "job_id": None, "job_status": None, "new_field": "x"},
+    ]
+    with patch("app.modules.engine_setup.list_recipes", AsyncMock(return_value=live)):
+        user = (await setup.list_setup_recipes(db=MagicMock(), principal=ALICE))["recipes"]
+        admin = (await setup.list_setup_recipes(db=MagicMock(), principal=ADMIN_PRINCIPAL))["recipes"]
+    assert admin == live
+    assert [r["status"] for r in user] == ["in_progress", "on"]
+    for r in user:
+        assert r["status_detail"] == "" and r["job_id"] is None and r["job_status"] is None
+        assert "new_field" not in r                       # allow-list: a new field is admin-only until listed
+    blob = repr(user)
+    assert "10.99.0.7" not in blob and "lab-runner" not in blob and "LAB_TOKEN" not in blob and JOB not in blob
+
+
 async def test_write_prefixes_reads_only_the_callers_plan():
     from app.routers import setup
     with patch("app.modules.supervised_runs.write_prefixes_for_job", AsyncMock(return_value=[])) as wp:

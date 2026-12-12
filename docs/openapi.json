@@ -14870,7 +14870,7 @@
     },
     "/setup/recipes": {
       "get": {
-        "description": "Every optional capability with its live status (on / off / blocked /\nin_progress / manual), the plain-words reason it ships off, and the job\ncarrying its walkthrough when one is open.",
+        "description": "Every optional capability with its live status (on / off / blocked /\nin_progress / manual), the plain-words reason it ships off, and the job\ncarrying its walkthrough when one is open.\n\n§17.2597 — a non-admin key gets the catalog and the status word only (``status_detail`` blank, no job ids):\nthe detail describes the operator's machine, as on /setup/runner (§17.2129).",
         "operationId": "list_setup_recipes_setup_recipes_get",
         "responses": {
           "200": {
