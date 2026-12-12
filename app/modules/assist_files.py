@@ -313,6 +313,10 @@ def merge_file_writes(current: dict | None,
     for path, rec in (written or {}).items():
         # A fresh write supersedes the previous expectation AND everything
         # observed about the old one: the file being checked has changed.
+        # §17.2477 — and it is the NEWEST entry: pop before re-inserting, or a
+        # rewritten early file keeps its old dict position and loses its fresh
+        # body to the `_MAX_BODIES` trim in this same merge.
+        merged.pop(path, None)
         merged[path] = {"expected": rec.get("expected"),
                         "lines": rec.get("lines"),
                         "sha": rec.get("sha"),
@@ -322,11 +326,11 @@ def merge_file_writes(current: dict | None,
                         "node_key": node_key,            # §17.2048
                         "observed_node_key": None}
     for path, size in (observed or {}).items():
-        merged.setdefault(path, {"expected": None, "lines": None, "sha": None})
+        merged[path] = merged.pop(path, None) or {"expected": None, "lines": None, "sha": None}
         merged[path]["observed"] = int(size)
         merged[path]["observed_node_key"] = node_key     # §17.2048
     for path, body in (contents or {}).items():
-        merged.setdefault(path, {"expected": None, "lines": None, "sha": None})
+        merged[path] = merged.pop(path, None) or {"expected": None, "lines": None, "sha": None}
         merged[path]["observed_sha"] = content_fingerprint(body)
         merged[path]["observed_lines"] = len(normalize_content(body).splitlines())
         merged[path]["observed_node_key"] = node_key     # §17.2048

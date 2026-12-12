@@ -362,3 +362,20 @@ def test_the_directive_accepts_both_mismatch_shapes():
     assert "bytes but measures" in apply_file_mismatch("", mismatches=size)
     assert "does NOT match" in apply_file_mismatch("", mismatches=content)
     assert "Do NOT debug the application" in apply_file_mismatch("", mismatches=content)
+
+
+def test_a_rewritten_early_file_keeps_its_fresh_body():
+    """§17.2477 — server.js written first, seven files later, then server.js
+    rewritten: the rewrite is the newest entry and keeps its body."""
+    from app.modules.assist_files import merge_file_writes
+
+    def w(body):
+        return {"expected": len(body), "lines": 1, "sha": "x", "body": body}
+
+    led = merge_file_writes({}, {"/opt/a/server.js": w("old server")})
+    for i in range(7):
+        led = merge_file_writes(led, {f"/opt/a/f{i}.js": w(f"file {i}")})
+    led = merge_file_writes(led, {"/opt/a/server.js": w("new server")})
+    assert list(led)[-1] == "/opt/a/server.js"
+    assert led["/opt/a/server.js"]["body"] == "new server"
+    assert "body" not in led["/opt/a/f0.js"]
