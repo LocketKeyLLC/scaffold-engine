@@ -749,23 +749,53 @@ async def apply_pending_replan(
     pipeline renders back to the operator.
     """
 
+    # §17.2525 — CLAIM the proposal atomically before acting on it: the row is locked, the key removed and
+    # the claim committed, so a second 'Apply' (double click, SPA retry, a second client) waits on the lock
+    # and then finds nothing pending. Read-apply-then-clear ran apply_note_replan twice: every 'revise'
+    # appended its '[Plan update …]' label twice and a repair proposal added its step twice.
     sess = (await db.execute(
-        text("SELECT job_id, metadata FROM assist_sessions WHERE id = :sid"),
+        text("SELECT job_id, metadata FROM assist_sessions WHERE id = :sid FOR UPDATE"),
         {"sid": session_id},
     )).mappings().first()
     if not sess:
         raise ValueError(f"assist session not found: {session_id}")
     pending = _pending_replan_from_metadata(sess.get("metadata"))
     if not pending:
+        await db.rollback()      # release the row lock
         return {"applied": False, "reason": "no_pending"}
+    await db.execute(
+        text("""
+            UPDATE assist_sessions
+               SET metadata = COALESCE(metadata, '{}'::jsonb) - 'pending_replan',
+                   updated_at = NOW()
+             WHERE id = :sid
+        """),
+        {"sid": session_id},
+    )
+    await db.commit()
 
     summary: dict
     if decision == "apply":
-        result = await assist_replan.apply_note_replan(
-            db=db, session_id=session_id, job_id=str(sess["job_id"]),
-            proposals=pending.get("proposals") or [],
-            source={k: pending.get(k) for k in ("note_kind", "note_text", "ts")},   # §17.1485
-        )
+        try:
+            result = await assist_replan.apply_note_replan(
+                db=db, session_id=session_id, job_id=str(sess["job_id"]),
+                proposals=pending.get("proposals") or [],
+                source={k: pending.get(k) for k in ("note_kind", "note_text", "ts")},   # §17.1485
+            )
+        except Exception:
+            # the claim must not lose a proposal the apply refused: put it back (unless a newer one was
+            # staged meanwhile) so the card stays and Discard can still clear it
+            await db.rollback()
+            await db.execute(
+                text("""
+                    UPDATE assist_sessions
+                       SET metadata = COALESCE(metadata, '{}'::jsonb) || CAST(:patch AS jsonb)
+                     WHERE id = :sid AND (metadata -> 'pending_replan') IS NULL
+                """),
+                {"sid": session_id, "patch": json.dumps({"pending_replan": pending})},
+            )
+            await db.commit()
+            raise
         # §17.747 — a reopened node's prior output is nulled on dag_nodes, but the
         # operator's original submission is real history worth keeping. Preserve
         # it on the step's friction trail (also recoverable from assist_turns) so
@@ -825,17 +855,7 @@ async def apply_pending_replan(
                  "patch": json.dumps({"discarded_replans": discarded})},
             )
 
-    # Clear the pending proposal regardless of outcome (apply commits inside
-    # apply_note_replan; the key-removal is a separate committed statement).
-    await db.execute(
-        text("""
-            UPDATE assist_sessions
-               SET metadata = COALESCE(metadata, '{}'::jsonb) - 'pending_replan',
-                   updated_at = NOW()
-             WHERE id = :sid
-        """),
-        {"sid": session_id},
-    )
+    # (the pending proposal was claimed — removed and committed — before acting on it, §17.2525)
     await db.commit()
     return summary
 
