@@ -234,6 +234,13 @@ def build_system_map(environment: dict | None) -> dict[str, Any]:
 
     for rid in gone:
         machines.pop(rid, None)
+    # §17.2479 — a conflict about a machine the facts say was destroyed is
+    # moot, and rendering it read `machines[c['id']]` after the pop above:
+    # KeyError, and run_gate's default '' dropped the WHOLE map from every prompt.
+    conflicts = [c for c in conflicts if c.get("id") not in gone]
+    for c in conflicts:
+        if c.get("resolutions"):
+            c["resolutions"] = [r for r in c["resolutions"] if r.get("id") not in gone]
     return {
         "machines": {k: {**v, "macs": sorted(v["macs"]), "ports": sorted(v["ports"], key=int), "sources": sorted(v["sources"])}
                      for k, v in sorted(machines.items(), key=lambda kv: int(kv[0]))},
@@ -257,6 +264,11 @@ def render_system_map(environment: dict | None) -> str:
     machines = sm["machines"]
     if not machines and not sm["host"]["ips"]:
         return ""
+    def _kw(rid: str) -> str:
+        # §17.2479 — never index: an id missing from the map reads as "machine".
+        k = (machines.get(rid) or {}).get("kind")
+        return "VM" if k == "vm" else "CT" if k == "ct" else "machine"
+
     lines = ["### SYSTEM MAP (joined from the operator's own records — use THESE names, ids, addresses and MACs; "
              "never a generic example like 'container 101' or '192.168.1.50' when the real one is here)"]
     if sm["host"]["ips"]:
@@ -306,19 +318,19 @@ def render_system_map(environment: dict | None) -> str:
         lines.append("CONFLICTS in the records (settle before acting on either value; do not silently pick one):")
         for c in sm["conflicts"]:
             if c["kind"] == "ip":
-                lines.append(f"- {('VM' if machines[c['id']]['kind'] == 'vm' else 'CT')} {c['id']} ({c['name'] or '?'}) has two IPs on record: "
+                lines.append(f"- {_kw(c['id'])} {c['id']} ({c['name'] or '?'}) has two IPs on record: "
                              + " vs ".join(f"{ip} (from: {src})" for ip, src in c["values"].items()) + f" → settle with `{c['settle']}`")
             elif c["kind"] == "host_ip":
                 lines.append("- the Proxmox host is recorded at " + " AND ".join(f"{ip} (from: {src})" for ip, src in c["values"].items())
                              + f" → settle with `{c['settle']}`")
                 for res in c.get("resolutions", []):
-                    lines.append(f"  · the MAC fragment {res['fragment']} in that fact belongs to {'VM' if machines[res['id']]['kind'] == 'vm' else 'CT'} "
+                    lines.append(f"  · the MAC fragment {res['fragment']} in that fact belongs to {_kw(res['id'])} "
                                  f"{res['id']} ({res['name'] or '?'}), not to the host — the address is probably that machine's")
             elif c["kind"] == "pin_vs_observed":
                 lines.append(f"- pinned value says {c['name']} is {c['pinned']} but its own `ip addr` output says {c['observed']} — "
                              "the observed address is what the machine has NOW; fix the pin or re-check the machine, do not use both")
             elif c["kind"] == "mac_owner":
-                lines.append(f"- MAC {c['fragment']} belongs to {'VM' if machines[c['id']]['kind'] == 'vm' else 'CT'} {c['id']} ({c['name'] or '?'}) "
+                lines.append(f"- MAC {c['fragment']} belongs to {_kw(c['id'])} {c['id']} ({c['name'] or '?'}) "
                              f"per its config — a fact assigns it elsewhere: \"{c['fact']}\"")
     return "\n".join(lines)
 
