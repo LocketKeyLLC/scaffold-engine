@@ -90,151 +90,180 @@ async def handoff_step(
         "mode": mode,
     })
 
-    # Defer import to avoid a heavy module-level dep on execution_agent.
     from app.modules import run_broker
-    from app.modules.execution_agent import execute_next_node
 
-    try:
-        if mode == "single":
-            # §17.594 — single handoff must run EXACTLY the one node, not the
-            # whole remaining DAG. Previously this called the unscoped
-            # execute_all_nodes(job_id), which autonomously drained every other
-            # 'pending' node — the opposite of "delegate this one step". Claim
-            # the target node atomically (pending -> running) and drive it
-            # through the per-node autonomous executor via `preclaimed_node`,
-            # which skips execute_next_node's own claim. That executor
-            # auto-completes the job only if this node was the last remaining
-            # one; otherwise the other pending nodes are left untouched and
-            # control returns to assist via the restore below. The presented
-            # step handed off here is dep-satisfied by assist's DAG walk.
-            async with async_session() as dbc:
-                claimed = (await dbc.execute(
-                    text("""
-                        UPDATE dag_nodes
-                           SET status = 'running', started_at = NOW()
-                         WHERE job_id = :jid AND node_key = :nk
-                           AND status = 'pending'
-                        RETURNING id, node_key, title, node_type, depends_on,
-                                  assigned_model, prompt_template, execution_order,
-                                  tool, domain, retry_count, last_verification_reason
-                    """),
-                    {"jid": job_id, "nk": node_key},
-                )).mappings().first()
-                await dbc.commit()
-
-            if claimed is None:
-                # Node already ran or isn't pending — nothing to hand off.
-                yield _sse("assist_handoff_noop", {
-                    "session_id": session_id,
-                    "node_key": node_key,
-                    "reason": "node not pending",
-                })
-            else:
-                yield _sse("node_start", {
-                    "node_key": node_key,
-                    "title": claimed.get("title"),
-                })
-                result = await execute_next_node(
-                    job_id, preclaimed_node=dict(claimed),
-                )
-                if result.get("status") in ("done", "skipped"):
-                    yield _sse("node_done", {
-                        "node_key": node_key,
-                        "title": result.get("title"),
-                        "verified": result.get("verified", True),
-                        "job_complete": result.get("job_complete", False),
-                    })
-                else:
-                    yield _sse("node_failed", {
-                        "node_key": node_key,
-                        "title": result.get("title"),
-                        "error": result.get("error") or result.get("message"),
-                        "reason": result.get("reason"),
-                    })
-        else:
+    if mode == "single":
+        # §17.2493 — the node runs as a DETACHED run_broker task (as
+        # all_remaining has since §17.2130); this stream only subscribes. Inline,
+        # a closed tab cancelled execute_next_node mid-node: the node sat
+        # 'running' until the reaper, the step was already 'handed_off'
+        # (terminal), so neither assist nor the executor ever picked it up again.
+        # The run's own finally restores assist mode, finalizes the session, and
+        # gives the node back if it did not finish.
+        run = run_broker.start(
+            handoff_run_key(job_id),
+            lambda: _single_node_run(session_id=session_id, job_id=job_id, node_key=node_key))
+        async for ev in run_broker.subscribe(run):
+            yield ev
+    else:
+        try:
             # §17.2130 — the run is detached (run_broker); this stream only
             # subscribes, so a closed tab no longer cancels it.
             run = run_broker.start_job(job_id)
             async for ev in run_broker.subscribe(run):
                 yield ev
-    finally:
-        # On return, restore assist mode unless all_remaining took over.
-        if mode == "single":
-            # §17.410 — shield the restore so a client disconnect mid-handoff
-            # can't abort it. The bare awaits here used to run unprotected: a
-            # CancelledError (SSE disconnect while the handed-off node executes)
-            # interrupted the restore, leaving the job stuck in 'executing'
-            # instead of 'assisted_executing' until the reaper. Mirrors the
-            # cancel-safe finalize in research_state._run_with_session_lifecycle.
-            async def _restore_assist_mode() -> None:
-                async with async_session() as db3:
-                    # Only restore if the session is still active.
-                    still = (await db3.execute(
-                        text("SELECT status FROM assist_sessions WHERE id = :sid"),
-                        {"sid": session_id},
-                    )).scalar()
-                    if still == "active":
-                        await db3.execute(
-                            # §17.2108 — a live status carries no stale error_summary
-                            text("UPDATE jobs SET status = 'assisted_executing', error_summary = NULL, "
-                                 "updated_at = NOW() "
-                                 "WHERE id = :jid AND status NOT IN ('completed', 'failed', 'cancelled')"),
-                            {"jid": job_id},
-                        )
-                        await db3.commit()
-
+        finally:
             try:
-                await asyncio.shield(_restore_assist_mode())
+                await asyncio.shield(_finalize_session_if_job_done(session_id, job_id))
             except asyncio.CancelledError:
-                # Caller-side cancellation hit while the shielded restore runs;
-                # the UPDATE continues on the loop. Re-raise to preserve
-                # asyncio cancellation semantics.
                 logger.warning(
-                    "assist_handoff_restore_cancel_propagated_but_shielded: "
-                    "session_id=%s job_id=%s — UPDATE continues on loop",
-                    session_id, job_id,
+                    "assist_handoff_finalize_cancel_propagated_but_shielded: "
+                    "session_id=%s job_id=%s", session_id, job_id,
                 )
                 raise
-
-        # §17.599 — if the handoff drove the job to terminal 'completed',
-        # finalize the assist session so /assist/_chatmap stops auto-routing
-        # plain chat into a done session and the idle reaper doesn't mislabel
-        # it 'abandoned'. Covers both modes: single-mode auto-completes only on
-        # the last node (§17.594), all_remaining completes when the DAG
-        # finishes. Deliberately does NOT re-compile (the executor already set
-        # compiled_output) — this only settles the session row. Shielded so a
-        # client disconnect can't strand the session 'active'.
-        async def _finalize_session_if_job_done() -> None:
-            async with async_session() as db4:
-                jstatus = (await db4.execute(
-                    text("SELECT status FROM jobs WHERE id = :jid"),
-                    {"jid": job_id},
-                )).scalar()
-                if jstatus == "completed":
-                    await db4.execute(
-                        text(
-                            "UPDATE assist_sessions SET status = 'completed', "
-                            "completed_at = NOW(), updated_at = NOW() "
-                            "WHERE id = :sid AND status IN ('active', 'paused')"
-                        ),
-                        {"sid": session_id},
-                    )
-                    await db4.commit()
-
-        try:
-            await asyncio.shield(_finalize_session_if_job_done())
-        except asyncio.CancelledError:
-            logger.warning(
-                "assist_handoff_finalize_cancel_propagated_but_shielded: "
-                "session_id=%s job_id=%s", session_id, job_id,
-            )
-            raise
 
     yield _sse("assist_handoff_done", {
         "session_id": session_id,
         "node_key": node_key,
         "mode": mode,
     })
+
+
+def handoff_run_key(job_id: str) -> str:
+    """§17.2493 — the run_broker key of a single-step handoff (distinct from the job's own DAG run)."""
+    return f"assist_handoff:{job_id}"
+
+
+async def _restore_assist_mode(session_id: str, job_id: str) -> None:
+    async with async_session() as db3:
+        # Only restore if the session is still active.
+        still = (await db3.execute(
+            text("SELECT status FROM assist_sessions WHERE id = :sid"),
+            {"sid": session_id},
+        )).scalar()
+        if still == "active":
+            await db3.execute(
+                # §17.2108 — a live status carries no stale error_summary
+                text("UPDATE jobs SET status = 'assisted_executing', error_summary = NULL, "
+                     "updated_at = NOW() "
+                     "WHERE id = :jid AND status NOT IN ('completed', 'failed', 'cancelled')"),
+                {"jid": job_id},
+            )
+            await db3.commit()
+
+
+async def _finalize_session_if_job_done(session_id: str, job_id: str) -> None:
+    """§17.599 — if the handoff drove the job to terminal 'completed', finalize
+    the assist session so /assist/_chatmap stops auto-routing plain chat into a
+    done session and the idle reaper doesn't mislabel it 'abandoned'.
+    Deliberately does NOT re-compile (the executor already set compiled_output)."""
+    async with async_session() as db4:
+        jstatus = (await db4.execute(
+            text("SELECT status FROM jobs WHERE id = :jid"),
+            {"jid": job_id},
+        )).scalar()
+        if jstatus == "completed":
+            await db4.execute(
+                text(
+                    "UPDATE assist_sessions SET status = 'completed', "
+                    "completed_at = NOW(), updated_at = NOW() "
+                    "WHERE id = :sid AND status IN ('active', 'paused')"
+                ),
+                {"sid": session_id},
+            )
+            await db4.commit()
+
+
+async def _give_back_unfinished(session_id: str, job_id: str, node_key: str) -> None:
+    """§17.2493 — a handed-off node whose run ended without finishing (cancelled,
+    or the executor raised) goes back to the operator: node 'running' → 'pending'
+    and its step 'handed_off' → 'pending', so assist can claim it again (the
+    mirror invariant: a pending step beside a pending node)."""
+    async with async_session() as db5:
+        back = (await db5.execute(
+            text("UPDATE dag_nodes SET status = 'pending', started_at = NULL, updated_at = NOW() "
+                 "WHERE job_id = :jid AND node_key = :nk AND status = 'running' RETURNING node_key"),
+            {"jid": job_id, "nk": node_key},
+        )).scalar()
+        if back:
+            await db5.execute(
+                text("UPDATE assist_steps SET status = 'pending', updated_at = NOW() "
+                     "WHERE session_id = :sid AND node_key = :nk AND status = 'handed_off'"),
+                {"sid": session_id, "nk": node_key},
+            )
+            logger.warning("assist_handoff_gave_back_unfinished_node session_id=%s job_id=%s node=%s",
+                           session_id, job_id, node_key)
+        await db5.commit()
+
+
+async def _single_node_run(*, session_id: str, job_id: str, node_key: str) -> AsyncGenerator[str, None]:
+    """The detached single-step handoff (§17.594 / §17.2493) — run_broker owns it."""
+    # Defer import to avoid a heavy module-level dep on execution_agent.
+    from app.modules.execution_agent import execute_next_node
+
+    finished = False
+    try:
+        # §17.594 — single handoff must run EXACTLY the one node, not the
+        # whole remaining DAG: claim the target node atomically (pending ->
+        # running) and drive it through the per-node autonomous executor via
+        # `preclaimed_node`. The executor auto-completes the job only if this
+        # node was the last remaining one.
+        async with async_session() as dbc:
+            claimed = (await dbc.execute(
+                text("""
+                    UPDATE dag_nodes
+                       SET status = 'running', started_at = NOW()
+                     WHERE job_id = :jid AND node_key = :nk
+                       AND status = 'pending'
+                    RETURNING id, node_key, title, node_type, depends_on,
+                              assigned_model, prompt_template, execution_order,
+                              tool, domain, retry_count, last_verification_reason
+                """),
+                {"jid": job_id, "nk": node_key},
+            )).mappings().first()
+            await dbc.commit()
+
+        if claimed is None:
+            finished = True          # nothing of ours is running
+            yield _sse("assist_handoff_noop", {
+                "session_id": session_id,
+                "node_key": node_key,
+                "reason": "node not pending",
+            })
+            return
+        yield _sse("node_start", {"node_key": node_key, "title": claimed.get("title")})
+        result = await execute_next_node(job_id, preclaimed_node=dict(claimed))
+        finished = result.get("status") in ("done", "skipped", "failed")
+        if result.get("status") in ("done", "skipped"):
+            yield _sse("node_done", {
+                "node_key": node_key,
+                "title": result.get("title"),
+                "verified": result.get("verified", True),
+                "job_complete": result.get("job_complete", False),
+            })
+        else:
+            yield _sse("node_failed", {
+                "node_key": node_key,
+                "title": result.get("title"),
+                "error": result.get("error") or result.get("message"),
+                "reason": result.get("reason"),
+            })
+    finally:
+        # §17.410 — shielded: a cancellation must not abort the restore.
+        async def _settle() -> None:
+            if not finished:
+                await _give_back_unfinished(session_id, job_id, node_key)
+            await _restore_assist_mode(session_id, job_id)
+            await _finalize_session_if_job_done(session_id, job_id)
+        try:
+            await asyncio.shield(_settle())
+        except asyncio.CancelledError:
+            logger.warning(
+                "assist_handoff_restore_cancel_propagated_but_shielded: "
+                "session_id=%s job_id=%s — the restore continues on the loop",
+                session_id, job_id,
+            )
+            raise
 
 
 # §17.621 (audit #20) — strong refs to fire-and-forget auto-handoff tasks so
