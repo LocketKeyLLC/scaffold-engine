@@ -687,6 +687,12 @@ else
             warn "$unit.timer is not installed — nothing runs it. Install: bash $installer"
         fi
     done
+    # §17.2854 — a database dump readable by anyone but the owner (made before the backup scripts set umask 077)
+    loose=$(find "$REPO_ROOT/.backups" \( -name '*.dump' -o -name '*.dump.gz' -o -name '*.jsonl.gz' \) \
+                -perm /077 2>/dev/null | wc -l | tr -d ' ')
+    if [[ "${loose:-0}" -gt 0 ]]; then
+        warn "$loose backup file(s) under .backups/ are group/world-readable. Fix: chmod -R go-rwx $REPO_ROOT/.backups"
+    fi
     # §17.2855 — the OOM watchers are system units (they read docker events / the kernel log)
     for unit in scaffold-oom-watcher scaffold-host-oom-watcher; do
         if systemctl is-active --quiet "$unit" 2>/dev/null; then

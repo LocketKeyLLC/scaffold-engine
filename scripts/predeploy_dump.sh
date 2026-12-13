@@ -10,6 +10,9 @@
 #
 # Usage: scripts/predeploy_dump.sh      (from `make build`)
 set -euo pipefail
+# §17.2854 — database dumps hold every secret the engine stores: owner-only from the moment they are created (the
+# host umask 0002 made them -rw-rw-r--; a checkout under /opt on the server guest is world-traversable).
+umask 077
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO_ROOT"
@@ -27,6 +30,7 @@ PGUSER="$(grep -E '^POSTGRES_USER=' .env 2>/dev/null | cut -d= -f2- || true)"
 PGUSER="${PGUSER:-scaffold}"
 DIR=".backups/predeploy"
 mkdir -p "$DIR"
+chmod 700 .backups "$DIR"   # §17.2854 — directories made before the umask was set, too
 OUT="$DIR/$(date -u +%Y%m%d_%H%M%SZ)_$(git rev-parse --short HEAD 2>/dev/null || echo nogit).dump"
 
 if ! docker exec scaffold-postgres pg_dump -U "$PGUSER" -Fc scaffold_engine > "$OUT.part"; then
