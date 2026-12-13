@@ -1616,104 +1616,105 @@ async def _fix_failure_streak(
     ``(streak, failed_commands_text)``. Fail-soft → (0, "")."""
     import re as _re
     try:
-        # §17.886 (audit #6) — the streak is NODE-scoped, NOT claim-scoped.
-        # The previous `created_at >= presented_at` filter was zeroed every
-        # time a §17.878/880 claim-repair re-stamped presented_at mid-marathon,
-        # silently disarming the whole §17.881-883 enforcement stack. The
-        # node_key scope already isolates the step's troubleshooting history;
-        # re-claims of the same node are the same problem context.
-        rows = (await db.execute(
-            text("""
-                SELECT id, role, kind, content FROM assist_turns
-                 WHERE session_id = :sid AND node_key = :nk
-                   AND (role = 'operator' OR (role = 'assistant' AND kind = 'fix'))
-                 ORDER BY created_at ASC, id ASC
-            """),
-            {"sid": session_id, "nk": node_key},
-        )).mappings().all()
+        async with savepoint(db):  # §17.2494 — a failed read leaves the caller's session usable
+            # §17.886 (audit #6) — the streak is NODE-scoped, NOT claim-scoped.
+            # The previous `created_at >= presented_at` filter was zeroed every
+            # time a §17.878/880 claim-repair re-stamped presented_at mid-marathon,
+            # silently disarming the whole §17.881-883 enforcement stack. The
+            # node_key scope already isolates the step's troubleshooting history;
+            # re-claims of the same node are the same problem context.
+            rows = (await db.execute(
+                text("""
+                    SELECT id, role, kind, content FROM assist_turns
+                     WHERE session_id = :sid AND node_key = :nk
+                       AND (role = 'operator' OR (role = 'assistant' AND kind = 'fix'))
+                     ORDER BY created_at ASC, id ASC
+                """),
+                {"sid": session_id, "nk": node_key},
+            )).mappings().all()
 
-        # §17.916 — "already TRIED" must mean the OPERATOR RAN IT, not that the
-        # engine said it. The old query read prescriptions only, so a command
-        # the operator never executed counted as an exhausted remedy: it blocked
-        # legitimate re-prescription and stapled a false "repeats something
-        # already tried" banner above fixes whose content was correct. Proven
-        # live — driving the /fix endpoint to verify §17.914 wrote prescriptions
-        # the operator never saw, and the very next fix was flagged for them.
-        #
-        # Evidence of execution, in order of strength:
-        #   (a) the operator's paste ECHOES the command (`root@pve:~# qm …`);
-        #   (b) the operator's NEXT turn carries a shell ERROR — they ran what
-        #       was just handed to them and the shell complained, without
-        #       echoing it back.
-        # A prescription with neither is not a repeat; the streak still counts
-        # it, because burning fixes is itself the escalation signal.
-        # §17.1180 — import from where it LIVES. This went through
-        # assist_decide, which only re-exports it, and that hop is the
-        # sole reason assist_decide had to keep `_SHELL_ERROR_RE` and
-        # `_SHELL_PROMPT_LINE_RE` imported-but-unused (pyflakes flagged
-        # both). §17.1057's contract wanted the leaf direction; this is
-        # the last caller that took the long way round.
-        from app.modules.assist_policy import _compute_signals
+            # §17.916 — "already TRIED" must mean the OPERATOR RAN IT, not that the
+            # engine said it. The old query read prescriptions only, so a command
+            # the operator never executed counted as an exhausted remedy: it blocked
+            # legitimate re-prescription and stapled a false "repeats something
+            # already tried" banner above fixes whose content was correct. Proven
+            # live — driving the /fix endpoint to verify §17.914 wrote prescriptions
+            # the operator never saw, and the very next fix was flagged for them.
+            #
+            # Evidence of execution, in order of strength:
+            #   (a) the operator's paste ECHOES the command (`root@pve:~# qm …`);
+            #   (b) the operator's NEXT turn carries a shell ERROR — they ran what
+            #       was just handed to them and the shell complained, without
+            #       echoing it back.
+            # A prescription with neither is not a repeat; the streak still counts
+            # it, because burning fixes is itself the escalation signal.
+            # §17.1180 — import from where it LIVES. This went through
+            # assist_decide, which only re-exports it, and that hop is the
+            # sole reason assist_decide had to keep `_SHELL_ERROR_RE` and
+            # `_SHELL_PROMPT_LINE_RE` imported-but-unused (pyflakes flagged
+            # both). §17.1057's contract wanted the leaf direction; this is
+            # the last caller that took the long way round.
+            from app.modules.assist_policy import _compute_signals
 
-        prescriptions: list[tuple[int, list[str]]] = []
-        operator_turns: list[tuple[int, str, bool]] = []
-        streak = 0
-        for r in rows:
-            content = r.get("content") or ""
-            if r.get("role") == "assistant":
-                streak += 1
-                lines: list[str] = []
-                for block in _re.findall(r"```[a-z]*\n(.*?)```", content, _re.S):
-                    for ln in block.splitlines():
-                        norm = " ".join(ln.split())
-                        if norm and not norm.startswith("#"):
-                            lines.append(norm)
-                if lines:
-                    prescriptions.append((int(r["id"]), lines))
-            else:
-                try:
-                    err = bool(_compute_signals(content, None)["shell_error"])
-                except Exception:
-                    err = False
-                operator_turns.append(
-                    (int(r["id"]), " ".join(content.split()), err))
+            prescriptions: list[tuple[int, list[str]]] = []
+            operator_turns: list[tuple[int, str, bool]] = []
+            streak = 0
+            for r in rows:
+                content = r.get("content") or ""
+                if r.get("role") == "assistant":
+                    streak += 1
+                    lines: list[str] = []
+                    for block in _re.findall(r"```[a-z]*\n(.*?)```", content, _re.S):
+                        for ln in block.splitlines():
+                            norm = " ".join(ln.split())
+                            if norm and not norm.startswith("#"):
+                                lines.append(norm)
+                    if lines:
+                        prescriptions.append((int(r["id"]), lines))
+                else:
+                    try:
+                        err = bool(_compute_signals(content, None)["shell_error"])
+                    except Exception:
+                        err = False
+                    operator_turns.append(
+                        (int(r["id"]), " ".join(content.split()), err))
 
-        cmds: list[str] = []
-        for pid, lines in prescriptions:
-            later = [o for o in operator_turns if o[0] > pid]
-            if not later:
-                continue
-            echoed = {ln for ln in lines if any(ln in o[1] for o in later)}
-            # (b) only the IMMEDIATELY following operator turn, and only when
-            # the shell itself reported an error — a vague complaint is not
-            # proof they ran anything.
-            if not echoed and later[0][2]:
-                echoed = set(lines)
-            # (c) §17.917 — the operator saying the problem PERSISTS retires the
-            # prescription regardless of execution. §17.916 correctly stopped
-            # counting un-run commands as tried, and thereby licensed this:
-            # live turn 1446 "You still have not fixed the ubuntu server install
-            # and it getting hung up on the install" → turn 1447 re-issued the
-            # same `qm set 106 --boot order=scsi0 && qm set 106 --ide2 none &&
-            # qm start` it had just given. Whether or not they ran it, they have
-            # told us it did not resolve the step; re-offering it is the §17.906
-            # loop by another route.
-            # §17.930 — scan EVERY later operator turn, not just the
-            # immediately-following one. The §17.917 cut read `later[0]` only,
-            # so a failure report separated from the prescription by anything
-            # at all — a clarifying question, a `note` double-record, an
-            # intervening ask — never retired it. That is exactly the live T26
-            # shape: the fix landed 23:35, a `note` was recorded 23:36, and the
-            # operator's "neither … worked" arrived at 00:07 as later[1]. The
-            # prescription stayed "untried" and came back three more times.
-            if not echoed and any(_looks_like_still_broken(o[1]) for o in later):
-                echoed = set(lines)
-            for ln in lines:
-                if ln in echoed and ln not in cmds:
-                    cmds.append(ln)
-        # §17.906 — the caller truncates to [:3000] for the PROMPT; the gate
-        # reads the full string, so a wide cap here costs no tokens.
-        return streak, "\n\n".join(cmds[:40])
+            cmds: list[str] = []
+            for pid, lines in prescriptions:
+                later = [o for o in operator_turns if o[0] > pid]
+                if not later:
+                    continue
+                echoed = {ln for ln in lines if any(ln in o[1] for o in later)}
+                # (b) only the IMMEDIATELY following operator turn, and only when
+                # the shell itself reported an error — a vague complaint is not
+                # proof they ran anything.
+                if not echoed and later[0][2]:
+                    echoed = set(lines)
+                # (c) §17.917 — the operator saying the problem PERSISTS retires the
+                # prescription regardless of execution. §17.916 correctly stopped
+                # counting un-run commands as tried, and thereby licensed this:
+                # live turn 1446 "You still have not fixed the ubuntu server install
+                # and it getting hung up on the install" → turn 1447 re-issued the
+                # same `qm set 106 --boot order=scsi0 && qm set 106 --ide2 none &&
+                # qm start` it had just given. Whether or not they ran it, they have
+                # told us it did not resolve the step; re-offering it is the §17.906
+                # loop by another route.
+                # §17.930 — scan EVERY later operator turn, not just the
+                # immediately-following one. The §17.917 cut read `later[0]` only,
+                # so a failure report separated from the prescription by anything
+                # at all — a clarifying question, a `note` double-record, an
+                # intervening ask — never retired it. That is exactly the live T26
+                # shape: the fix landed 23:35, a `note` was recorded 23:36, and the
+                # operator's "neither … worked" arrived at 00:07 as later[1]. The
+                # prescription stayed "untried" and came back three more times.
+                if not echoed and any(_looks_like_still_broken(o[1]) for o in later):
+                    echoed = set(lines)
+                for ln in lines:
+                    if ln in echoed and ln not in cmds:
+                        cmds.append(ln)
+            # §17.906 — the caller truncates to [:3000] for the PROMPT; the gate
+            # reads the full string, so a wide cap here costs no tokens.
+            return streak, "\n\n".join(cmds[:40])
     except Exception as e:
         # §17.882b — WARNING, not debug: a swallowed error here silently
         # disables the whole no-repeat enforcement stack (lived it).
@@ -1866,41 +1867,42 @@ async def list_steps(*, session_id: str, db) -> list[dict]:
     sort after `T35`.
     """
     try:
-        rows = (await db.execute(
-            text("""
-                SELECT s.node_key,
-                       n.title,
-                       s.status              AS step_status,
-                       n.status              AS node_status,
-                       n.execution_order,
-                       n.depends_on,
-                       (COALESCE(s.guidance, '') <> '') AS has_guidance,
-                       s.presented_at        -- §17.1434: the page's auto-guide counts only this pass's turns
-                  FROM assist_steps s
-                  JOIN dag_nodes n
-                    ON n.job_id = s.job_id AND n.node_key = s.node_key
-                 WHERE s.session_id = :sid
-                 ORDER BY n.execution_order NULLS LAST,
-                          length(s.node_key), s.node_key
-            """),
-            {"sid": session_id},
-        )).mappings().all()
-        steps = [dict(r) for r in rows]
-        # §17.1007 — annotate each step with its phase, so a 41-step session
-        # has a gradient the operator can feel instead of one flat counter.
-        # Compute-on-read (§17.811 precedent) and fail-soft: a picker must
-        # never break the view, so a phase failure just leaves the plain
-        # totals the client already knows how to render.
-        try:
-            from app.modules.dag_phases import compute_phases
-            for key, info in compute_phases(steps).items():
-                for st in steps:
-                    if st["node_key"] == key:
-                        st.update(info)
-                        break
-        except Exception as e:
-            logger.warning("assist_phase_annotate_failed session_id=%s err=%r", session_id, e)
-        return steps
+        async with savepoint(db):  # §17.2494 — a failed read leaves the caller's session usable
+            rows = (await db.execute(
+                text("""
+                    SELECT s.node_key,
+                           n.title,
+                           s.status              AS step_status,
+                           n.status              AS node_status,
+                           n.execution_order,
+                           n.depends_on,
+                           (COALESCE(s.guidance, '') <> '') AS has_guidance,
+                           s.presented_at        -- §17.1434: the page's auto-guide counts only this pass's turns
+                      FROM assist_steps s
+                      JOIN dag_nodes n
+                        ON n.job_id = s.job_id AND n.node_key = s.node_key
+                     WHERE s.session_id = :sid
+                     ORDER BY n.execution_order NULLS LAST,
+                              length(s.node_key), s.node_key
+                """),
+                {"sid": session_id},
+            )).mappings().all()
+            steps = [dict(r) for r in rows]
+            # §17.1007 — annotate each step with its phase, so a 41-step session
+            # has a gradient the operator can feel instead of one flat counter.
+            # Compute-on-read (§17.811 precedent) and fail-soft: a picker must
+            # never break the view, so a phase failure just leaves the plain
+            # totals the client already knows how to render.
+            try:
+                from app.modules.dag_phases import compute_phases
+                for key, info in compute_phases(steps).items():
+                    for st in steps:
+                        if st["node_key"] == key:
+                            st.update(info)
+                            break
+            except Exception as e:
+                logger.warning("assist_phase_annotate_failed session_id=%s err=%r", session_id, e)
+            return steps
     except Exception as e:
         logger.warning("assist_list_steps_failed session_id=%s err=%r", session_id, e)
         return []
@@ -2284,43 +2286,44 @@ async def _prescribed_commands(*, session_id: str, node_key: str, db) -> str:
     """
     import re as _re
     try:
-        rows = (await db.execute(
-            text("""
-                SELECT kind, content FROM assist_turns
-                 WHERE session_id = :sid AND node_key = :nk AND role = 'assistant'
-                 ORDER BY created_at DESC, id DESC LIMIT 40
-            """),
-            {"sid": session_id, "nk": node_key},
-        )).mappings().all()
-        # §17.908 — SEPARATE budgets. A single shared cap let commands from the
-        # newest turns crowd out prose from older ones: on the live step the
-        # contradicted recommendation sat 14 turns back, well inside the row
-        # window, but every slot was already spent on commands before the loop
-        # reached it. (Third instance of this shape today — see §17.906's
-        # cmds[:10] and the LIMIT 12 row window.)
-        cmds: list[str] = []
-        directives: list[str] = []
-        seen: set[str] = set()
-        for r in rows:
-            kind = r.get("kind") or "reply"
-            content = r.get("content") or ""
-            for block in _re.findall(r"```[a-z]*\n(.*?)```", content, _re.S):
-                b = block.strip()
-                if b and b not in seen:
-                    seen.add(b)
-                    cmds.append(f"[{kind}] {b}")
-            # §17.908 — PROSE prescriptions, not just commands. Live T23: turn
-            # 1362 said **Select "Ubuntu Server" (the full version), NOT the
-            # minimized version.**; turn 1382 said **Select "Ubuntu Server
-            # (minimized)"** — a straight reversal, unacknowledged, because only
-            # fenced COMMANDS were ever fed back and the advice was prose. An
-            # installer choice is a prescription exactly like a command is.
-            for bold in _BOLD_DIRECTIVE_RE.findall(content):
-                d = " ".join(bold.split())
-                if len(d) >= _MIN_DIRECTIVE_CHARS and d not in seen:
-                    seen.add(d)
-                    directives.append(f"[{kind} · told the operator] {d}")
-        return "\n\n".join(cmds[:14] + directives[:10])
+        async with savepoint(db):  # §17.2494 — a failed read leaves the caller's session usable
+            rows = (await db.execute(
+                text("""
+                    SELECT kind, content FROM assist_turns
+                     WHERE session_id = :sid AND node_key = :nk AND role = 'assistant'
+                     ORDER BY created_at DESC, id DESC LIMIT 40
+                """),
+                {"sid": session_id, "nk": node_key},
+            )).mappings().all()
+            # §17.908 — SEPARATE budgets. A single shared cap let commands from the
+            # newest turns crowd out prose from older ones: on the live step the
+            # contradicted recommendation sat 14 turns back, well inside the row
+            # window, but every slot was already spent on commands before the loop
+            # reached it. (Third instance of this shape today — see §17.906's
+            # cmds[:10] and the LIMIT 12 row window.)
+            cmds: list[str] = []
+            directives: list[str] = []
+            seen: set[str] = set()
+            for r in rows:
+                kind = r.get("kind") or "reply"
+                content = r.get("content") or ""
+                for block in _re.findall(r"```[a-z]*\n(.*?)```", content, _re.S):
+                    b = block.strip()
+                    if b and b not in seen:
+                        seen.add(b)
+                        cmds.append(f"[{kind}] {b}")
+                # §17.908 — PROSE prescriptions, not just commands. Live T23: turn
+                # 1362 said **Select "Ubuntu Server" (the full version), NOT the
+                # minimized version.**; turn 1382 said **Select "Ubuntu Server
+                # (minimized)"** — a straight reversal, unacknowledged, because only
+                # fenced COMMANDS were ever fed back and the advice was prose. An
+                # installer choice is a prescription exactly like a command is.
+                for bold in _BOLD_DIRECTIVE_RE.findall(content):
+                    d = " ".join(bold.split())
+                    if len(d) >= _MIN_DIRECTIVE_CHARS and d not in seen:
+                        seen.add(d)
+                        directives.append(f"[{kind} · told the operator] {d}")
+            return "\n\n".join(cmds[:14] + directives[:10])
     except Exception as e:
         logger.warning("assist_prescribed_commands_failed session_id=%s err=%r",
                        session_id, e)
@@ -3208,39 +3211,40 @@ async def build_reconnect_orientation(*, session_id: str, db) -> dict | None:
     if not settings.assist_reconnect_orientation_enabled:
         return None
     try:
-        sess = (await db.execute(
-            text("SELECT job_id, current_node_key FROM assist_sessions WHERE id = :sid"),
-            {"sid": session_id},
-        )).mappings().first()
-        if not sess:
-            return None
-        job_id = str(sess["job_id"])
-        job = (await db.execute(
-            text("SELECT title, project_recap FROM jobs WHERE id = :jid"),
-            {"jid": job_id},
-        )).mappings().first()
-        nodes = (await db.execute(
-            text("SELECT node_key, title, status FROM dag_nodes WHERE job_id = :jid "
-                 "ORDER BY execution_order NULLS LAST, node_key"),
-            {"jid": job_id},
-        )).mappings().all()
-        if not nodes:
-            return None
-        cur_key = sess["current_node_key"]
-        done = [n for n in nodes if n["status"] in ("done", "skipped")]
-        pending = [n for n in nodes if n["status"] == "pending"]
-        cur = next((n for n in nodes if n["node_key"] == cur_key), None)
-        upcoming = [n["title"] for n in pending if n["node_key"] != cur_key][:3]
-        return {
-            "job_title": (job or {}).get("title") or "this build",
-            "done_n": len(done),
-            "total_n": len(nodes),
-            "current_title": (cur or {}).get("title"),
-            "current_key": cur_key,
-            "done_recent": [n["title"] for n in done][-3:],
-            "upcoming": upcoming,
-            "project_recap": ((job or {}).get("project_recap") or "").strip() or None,
-        }
+        async with savepoint(db):  # §17.2494 — a failed read leaves the caller's session usable
+            sess = (await db.execute(
+                text("SELECT job_id, current_node_key FROM assist_sessions WHERE id = :sid"),
+                {"sid": session_id},
+            )).mappings().first()
+            if not sess:
+                return None
+            job_id = str(sess["job_id"])
+            job = (await db.execute(
+                text("SELECT title, project_recap FROM jobs WHERE id = :jid"),
+                {"jid": job_id},
+            )).mappings().first()
+            nodes = (await db.execute(
+                text("SELECT node_key, title, status FROM dag_nodes WHERE job_id = :jid "
+                     "ORDER BY execution_order NULLS LAST, node_key"),
+                {"jid": job_id},
+            )).mappings().all()
+            if not nodes:
+                return None
+            cur_key = sess["current_node_key"]
+            done = [n for n in nodes if n["status"] in ("done", "skipped")]
+            pending = [n for n in nodes if n["status"] == "pending"]
+            cur = next((n for n in nodes if n["node_key"] == cur_key), None)
+            upcoming = [n["title"] for n in pending if n["node_key"] != cur_key][:3]
+            return {
+                "job_title": (job or {}).get("title") or "this build",
+                "done_n": len(done),
+                "total_n": len(nodes),
+                "current_title": (cur or {}).get("title"),
+                "current_key": cur_key,
+                "done_recent": [n["title"] for n in done][-3:],
+                "upcoming": upcoming,
+                "project_recap": ((job or {}).get("project_recap") or "").strip() or None,
+            }
     except Exception as e:
         logger.debug("build_reconnect_orientation_failed session_id=%s err=%r", session_id, e)
         return None
@@ -4086,30 +4090,31 @@ async def promote_learned_constraints(*, session_id: str, node_key: str, db) -> 
     plan…?"). On commit, the recap's CONSTRAINTS become session facts ("Learned on ADD4: …"), which every later
     draft, walkthrough and plan reconcile reads. Fail-soft: never breaks the commit it follows."""
     try:
-        row = (await db.execute(text(
-            "SELECT progress_recap FROM assist_steps WHERE session_id = :sid AND node_key = :nk"),
-            {"sid": session_id, "nk": node_key})).mappings().first()
-        recap = str((row or {}).get("progress_recap") or "")
-        lines: list[str] = []
-        cur = None
-        for ln in recap.splitlines():
-            st = ln.strip()
-            head = st.split(":", 1)[0].strip().upper() if ":" in st else ""
-            if head in ("GOAL", "DONE", "OPEN", "CONSTRAINTS", "NEXT", "CONTEXT"):
-                cur = head
-                rest = st.split(":", 1)[1].strip()
-                if cur == "CONSTRAINTS" and rest:
-                    lines.append(rest)
-                continue
-            if cur == "CONSTRAINTS" and st.startswith(("-", "•", "*")):
-                item = st.lstrip("-•* ").strip()
-                if item:
-                    lines.append(item)
-        facts = [f"Learned on {node_key}: {ln[:280]}" for ln in lines[:_LEARNED_MAX]]
-        if facts:
-            await set_environment(session_id=session_id, facts=facts, db=db)
-            logger.info("assist_learned_constraints_promoted sid=%s nk=%s n=%d", session_id, node_key, len(facts))
-        return facts
+        async with savepoint(db):  # §17.2494 — a failed read leaves the caller's session usable
+            row = (await db.execute(text(
+                "SELECT progress_recap FROM assist_steps WHERE session_id = :sid AND node_key = :nk"),
+                {"sid": session_id, "nk": node_key})).mappings().first()
+            recap = str((row or {}).get("progress_recap") or "")
+            lines: list[str] = []
+            cur = None
+            for ln in recap.splitlines():
+                st = ln.strip()
+                head = st.split(":", 1)[0].strip().upper() if ":" in st else ""
+                if head in ("GOAL", "DONE", "OPEN", "CONSTRAINTS", "NEXT", "CONTEXT"):
+                    cur = head
+                    rest = st.split(":", 1)[1].strip()
+                    if cur == "CONSTRAINTS" and rest:
+                        lines.append(rest)
+                    continue
+                if cur == "CONSTRAINTS" and st.startswith(("-", "•", "*")):
+                    item = st.lstrip("-•* ").strip()
+                    if item:
+                        lines.append(item)
+            facts = [f"Learned on {node_key}: {ln[:280]}" for ln in lines[:_LEARNED_MAX]]
+            if facts:
+                await set_environment(session_id=session_id, facts=facts, db=db)
+                logger.info("assist_learned_constraints_promoted sid=%s nk=%s n=%d", session_id, node_key, len(facts))
+            return facts
     except Exception as exc:
         logger.warning("assist_learned_constraints_failed sid=%s nk=%s err=%r", session_id, node_key, exc)
         return []

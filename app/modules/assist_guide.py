@@ -5279,61 +5279,62 @@ async def cached_guidance_is_stale(
     if not generated_at or not settings.assist_guide_stale_cache_refresh:
         return False
     try:
-        row = (await db.execute(
-            text("""
-                SELECT
-                  (SELECT count(*) FROM assist_turns t
-                    WHERE t.session_id = :sid AND t.node_key = :nk
-                      AND t.role = 'operator' AND t.created_at > :gen
-                      -- §17.908: a CONTENTLESS turn must not invalidate a
-                      -- walkthrough. A submit/note is always a real event; a
-                      -- bare message counts only if it carries something,
-                      -- using the SAME predicate derive_turn_memory already
-                      -- applies to decide a message is worth reading.
-                      AND (t.kind IN ('submit', 'note')
-                           OR (COALESCE(array_length(
-                                 regexp_split_to_array(btrim(t.content),
-                                                       '[[:space:]]+'), 1), 0) >= 2
-                               AND lower(btrim(t.content)) <> ALL(:trivial))))
-                    AS operator_turns,
-                  (SELECT count(*) FROM dag_nodes n
-                    WHERE n.job_id = s.job_id AND n.node_key <> :nk
-                      AND n.node_key <> :after
-                      AND n.status IN ('done', 'skipped')
-                      AND COALESCE(n.completed_at, n.updated_at) > :gen)
-                    AS advanced,
-                  (SELECT count(*) FROM dag_nodes n
-                    WHERE n.job_id = s.job_id AND n.updated_at > :gen
-                      AND (n.node_key = :nk
-                           OR n.node_key = ANY(
-                                COALESCE(cur.depends_on, ARRAY[]::text[]))))
-                    AS replanned
-                  FROM assist_sessions s
-                  LEFT JOIN dag_nodes cur
-                    ON cur.job_id = s.job_id AND cur.node_key = :nk
-                 WHERE s.id = :sid
-            """),
-            {"sid": session_id, "nk": node_key, "gen": generated_at, "after": prefetched_after or "",
-             "trivial": sorted(_trivial_turns())},
-        )).mappings().first()
-        if not row:
-            return False
-        on_advance = settings.assist_guide_stale_on_advance
-        if row["operator_turns"]:
-            reason = "operator_turns"
-        elif on_advance and row["advanced"]:
-            reason = "project_advanced"
-        elif on_advance and row["replanned"]:
-            reason = "plan_changed"
-        else:
-            return False
-        logger.info(
-            "assist_guide_cache_stale node_key=%s reason=%s "
-            "operator_turns=%s advanced=%s replanned=%s",
-            node_key, reason,
-            row["operator_turns"], row["advanced"], row["replanned"],
-        )
-        return True
+        async with savepoint(db):  # §17.2494 — a failed read leaves the caller's session usable
+            row = (await db.execute(
+                text("""
+                    SELECT
+                      (SELECT count(*) FROM assist_turns t
+                        WHERE t.session_id = :sid AND t.node_key = :nk
+                          AND t.role = 'operator' AND t.created_at > :gen
+                          -- §17.908: a CONTENTLESS turn must not invalidate a
+                          -- walkthrough. A submit/note is always a real event; a
+                          -- bare message counts only if it carries something,
+                          -- using the SAME predicate derive_turn_memory already
+                          -- applies to decide a message is worth reading.
+                          AND (t.kind IN ('submit', 'note')
+                               OR (COALESCE(array_length(
+                                     regexp_split_to_array(btrim(t.content),
+                                                           '[[:space:]]+'), 1), 0) >= 2
+                                   AND lower(btrim(t.content)) <> ALL(:trivial))))
+                        AS operator_turns,
+                      (SELECT count(*) FROM dag_nodes n
+                        WHERE n.job_id = s.job_id AND n.node_key <> :nk
+                          AND n.node_key <> :after
+                          AND n.status IN ('done', 'skipped')
+                          AND COALESCE(n.completed_at, n.updated_at) > :gen)
+                        AS advanced,
+                      (SELECT count(*) FROM dag_nodes n
+                        WHERE n.job_id = s.job_id AND n.updated_at > :gen
+                          AND (n.node_key = :nk
+                               OR n.node_key = ANY(
+                                    COALESCE(cur.depends_on, ARRAY[]::text[]))))
+                        AS replanned
+                      FROM assist_sessions s
+                      LEFT JOIN dag_nodes cur
+                        ON cur.job_id = s.job_id AND cur.node_key = :nk
+                     WHERE s.id = :sid
+                """),
+                {"sid": session_id, "nk": node_key, "gen": generated_at, "after": prefetched_after or "",
+                 "trivial": sorted(_trivial_turns())},
+            )).mappings().first()
+            if not row:
+                return False
+            on_advance = settings.assist_guide_stale_on_advance
+            if row["operator_turns"]:
+                reason = "operator_turns"
+            elif on_advance and row["advanced"]:
+                reason = "project_advanced"
+            elif on_advance and row["replanned"]:
+                reason = "plan_changed"
+            else:
+                return False
+            logger.info(
+                "assist_guide_cache_stale node_key=%s reason=%s "
+                "operator_turns=%s advanced=%s replanned=%s",
+                node_key, reason,
+                row["operator_turns"], row["advanced"], row["replanned"],
+            )
+            return True
     except Exception as exc:
         logger.warning("assist_guide_staleness_check_failed node_key=%s: %s", node_key, exc)
         return False
@@ -5368,25 +5369,26 @@ def false_plan_claim_banner(title: str) -> str:
 async def _next_claimable_step(*, db, job_id: str, exclude: str) -> Optional[dict]:
     """The step the operator would move to next — named so the offer is concrete."""
     try:
-        row = (await db.execute(
-            text("""
-                SELECT n.node_key, n.title
-                  FROM dag_nodes n
-                 WHERE n.job_id = :jid
-                   AND n.node_key <> :nk
-                   AND n.status NOT IN ('done', 'skipped', 'failed')
-                   AND NOT EXISTS (
-                       SELECT 1 FROM unnest(COALESCE(n.depends_on, ARRAY[]::text[])) d
-                        JOIN dag_nodes p
-                          ON p.job_id = n.job_id AND p.node_key = d
-                       WHERE p.status NOT IN ('done', 'skipped')
-                   )
-                 ORDER BY n.execution_order NULLS LAST, n.node_key
-                 LIMIT 1
-            """),
-            {"jid": job_id, "nk": exclude},
-        )).mappings().first()
-        return dict(row) if row else None
+        async with savepoint(db):  # §17.2494 — a failed read leaves the caller's session usable
+            row = (await db.execute(
+                text("""
+                    SELECT n.node_key, n.title
+                      FROM dag_nodes n
+                     WHERE n.job_id = :jid
+                       AND n.node_key <> :nk
+                       AND n.status NOT IN ('done', 'skipped', 'failed')
+                       AND NOT EXISTS (
+                           SELECT 1 FROM unnest(COALESCE(n.depends_on, ARRAY[]::text[])) d
+                            JOIN dag_nodes p
+                              ON p.job_id = n.job_id AND p.node_key = d
+                           WHERE p.status NOT IN ('done', 'skipped')
+                       )
+                     ORDER BY n.execution_order NULLS LAST, n.node_key
+                     LIMIT 1
+                """),
+                {"jid": job_id, "nk": exclude},
+            )).mappings().first()
+            return dict(row) if row else None
     except Exception as exc:
         logger.warning("assist_next_claimable_failed: %s", exc)
         return None
@@ -5466,11 +5468,12 @@ async def how_to_check_block(*, session_id: str, node_key: str, db) -> str:
     the caller falls through to the existing offer unchanged.
     """
     try:
-        row = (await db.execute(
-            text("SELECT guidance FROM assist_steps "
-                 "WHERE session_id = :sid AND node_key = :nk"),
-            {"sid": session_id, "nk": node_key},
-        )).mappings().first()
+        async with savepoint(db):  # §17.2494 — a failed read leaves the caller's session usable
+            row = (await db.execute(
+                text("SELECT guidance FROM assist_steps "
+                     "WHERE session_id = :sid AND node_key = :nk"),
+                {"sid": session_id, "nk": node_key},
+            )).mappings().first()
     except Exception as exc:
         logger.warning("assist_how_to_check_failed: %s", exc)
         return ""

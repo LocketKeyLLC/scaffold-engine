@@ -197,7 +197,8 @@ def test_a_failed_reconcile_rolls_back_to_its_savepoint_and_never_commits(monkey
         db=db, session_id="00000000-0000-4000-8000-000000000001", job_id="00000000-0000-4000-8000-000000000002",
         changes=[{"id": "120", "label": "CT 120 (caddy-proxy)", "old": "192.168.1.26", "new": "192.168.1.127"}]))
     assert rec is None
-    assert db.log == ["savepoint", "error", "rollback_to_savepoint"], db.log
+    assert db.log[:3] == ["savepoint", "error", "rollback_to_savepoint"], db.log
+    assert "commit" not in db.log, db.log            # (§17.2578 also rolls back in the handler — harmless)
 
 
 def test_a_failed_propagation_hands_back_a_usable_session():
