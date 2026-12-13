@@ -12,6 +12,7 @@ import { isAssist, startAssistFor, onExecModeChange } from "../exec_mode.js";
 import { toast } from "../components.js";
 import * as notify from "../notify.js";
 import { takeAutorun } from "../storage.js";
+import { postDecide, frameMoved, FRAME_MOVED_MSG } from "../decide.js";
 
 // §17.1113 (ledger U-3) — reconnect policy for a dropped run stream. Exported
 // for the node tests. A dropped stream is not a finished run: the run is
@@ -1044,8 +1045,7 @@ export function renderTheater(container, jobId, ctx = {}) {
       for (const [n, f] of fields) if (f.value.trim()) values[n] = f.value.trim();
       try {
         // §17.1681 — the approval names the frame on screen; a frame re-drawn since answers 409
-        const res = await api.post(`/jobs/${jobId}/decide`, { node_key: nodeKey, choice, note: note.value.trim() || null,
-          inputs: choice === "run" && inputs.length ? values : null, frame_id: d.frame_id || null });
+        const res = await postDecide(jobId, d, { choice, note: note.value, inputs: choice === "run" && inputs.length ? values : null });
         summaryEl.classList.add("hidden");
         const st = res.node_status || (choice === "skip" ? "skipped" : "done");
         ensureNode(nodeKey, { status: st });
@@ -1065,6 +1065,8 @@ export function renderTheater(container, jobId, ctx = {}) {
         if (res.run_started && !running) attachRun();
         else await loadInitial();
       } catch (e) {
+        // §17.2720 — a frame re-drawn since this card rendered: show the current one, never retry the old answer
+        if (frameMoved(e)) { toast(FRAME_MOVED_MSG, "warn"); await loadInitial(); return; }
         // §17.2185 — e.detail is the readable string; e.data the structured detail.
         const dt = (e && e.data && typeof e.data === "object") ? e.data : {};
         const probs = Array.isArray(dt.problems) ? dt.problems.map((p) => `<${p.name}>: ${p.why}`).join("; ") : "";
@@ -1202,13 +1204,14 @@ export function renderTheater(container, jobId, ctx = {}) {
       const prev = doneBtn.textContent;
       if (choice === "done") doneBtn.textContent = verify.length ? "Checking the machine…" : "Recording…";
       try {
-        const res = await api.post(`/jobs/${jobId}/decide`, { node_key: nodeKey, choice });
+        const res = await postDecide(jobId, d, { choice });   // §17.2720 — names the frame it answers
         summaryEl.classList.add("hidden");
         ensureNode(nodeKey, { status: res.node_status || (choice === "skip" ? "skipped" : "done") });
         renderNodes();
         toast(choice === "skip" ? `${nodeKey} skipped — continuing.` : `${nodeKey} confirmed on the machine — continuing.`, "ok");
         if (res.run_started && !running) attachRun(); else await loadInitial();
       } catch (e) {
+        if (frameMoved(e)) { toast(FRAME_MOVED_MSG, "warn"); await loadInitial(); return; }
         const dt = (e && e.data && typeof e.data === "object") ? e.data : {};  // §17.2185
         if (dt.error === "the machine does not show it done yet") {
           mount(result, el("div", { class: "decision-fix" },
@@ -1279,7 +1282,7 @@ export function renderTheater(container, jobId, ctx = {}) {
       decideBtn.disabled = engineBtn.disabled = true;
       decideBtn.textContent = label;
       try {
-        const res = await api.post(`/jobs/${jobId}/decide`, { node_key: nodeKey, ...body });
+        const res = await postDecide(jobId, d, body);   // §17.2720 — names the frame it answers
         summaryEl.classList.add("hidden");
         toast(res.resolved === "engine" ? `${nodeKey} handed to the engine — continuing.` : `${nodeKey} decided — continuing.`, "ok");
         ensureNode(nodeKey, { status: res.resolved === "engine" ? "pending" : "done" });
@@ -1287,6 +1290,7 @@ export function renderTheater(container, jobId, ctx = {}) {
         if (res.run_started && !running) attachRun();
         else await loadInitial();
       } catch (e) {
+        if (frameMoved(e)) { toast(FRAME_MOVED_MSG, "warn"); await loadInitial(); return; }
         toast(`Could not record the decision: ${errText(e)}`, "err");
         decideBtn.disabled = engineBtn.disabled = false;
         decideBtn.textContent = "Decide and continue";

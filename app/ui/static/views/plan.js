@@ -10,6 +10,7 @@ import { statusBadge, loading, errorPanel, toast, openDialog, askConfirm, makeCl
 import { createGraphCanvas } from "./dag_render.js";
 import { startControl } from "./job_hub.js";
 import { handOffAutorun } from "../storage.js";
+import { postDecide, frameMoved, FRAME_MOVED_MSG } from "../decide.js";
 
 // §17.815 — edit attribution is SERVER-derived from the API key (audit-trail
 // integrity); the client no longer sends a spoofable label.
@@ -441,14 +442,13 @@ export function renderPlan(container, jobId, opts = {}) {
   // §17.1514 — decide right on the node: POST /jobs/{id}/decide, then re-poll so the
   // node flips and the parked marker moves. Mirrors the run stage's decide verbs
   // (run / myself / skip / redraft for a hands-on step; the options for a decision node).
-  async function sendDecide(nodeKey, choice, label, { note, inputs, btns } = {}) {
+  // §17.2720 (review-1212 clients3-1) — the answer names the frame the drawer SHOWS (frame.frame_id):
+  // a redraft parked since the drawer opened answers 409/428, and the drawer re-reads and shows it.
+  async function sendDecide(frame, choice, label, { note, inputs, btns } = {}) {
+    const nodeKey = frame.node_key;
     (btns || []).forEach((b) => { if (b) b.disabled = true; });
     try {
-      const res = await api.post(`/jobs/${jobId}/decide`, {
-        node_key: nodeKey, choice,
-        note: (note && note.trim()) || null,
-        inputs: inputs && Object.keys(inputs).length ? inputs : null,
-      });
+      const res = await postDecide(jobId, frame, { choice, note, inputs });
       const why = String(res.reason || "").split("\n").find((l) => l.trim()) || "";
       toast(res.outcome === "ran" ? `${nodeKey} ran — continuing.`
           : res.outcome === "already_met" ? `${nodeKey} was already done — its own checks, read after your approval, show it met; nothing ran.`
@@ -460,6 +460,12 @@ export function renderPlan(container, jobId, opts = {}) {
       closeDrawer();
       await load();
     } catch (e) {
+      if (frameMoved(e)) {
+        toast(FRAME_MOVED_MSG, "warn");
+        await load();
+        if (!disposed && byKey[nodeKey]) openEditDrawer(byKey[nodeKey]);
+        return;
+      }
       // §17.2185 — e.detail is the readable string; e.data the structured detail.
       const dt = (e && e.data && typeof e.data === "object") ? e.data : {};
       const probs = Array.isArray(dt.problems) ? " — " + dt.problems.map((p) => `<${p.name}>: ${p.why}`).join("; ") : "";
@@ -472,7 +478,7 @@ export function renderPlan(container, jobId, opts = {}) {
     // §17.1513/1514 — when the engine is parked on this node, show what it is about to do
     // AND let the operator decide here, without leaving the graph.
     if (!parked || parked.node_key !== node.node_key) return null;
-    const nodeKey = parked.node_key;
+    const frame = parked;   // §17.2720 — the frame this panel shows; a poll replaces `parked`, never this
     const cmds = (parked.commands || []).map((c) => (typeof c === "string" ? c : c.command)).filter(Boolean);
     const refused = (parked.refused || []).map((r) => (r && r.why) || "").filter(Boolean);
     const options = Array.isArray(parked.options) ? parked.options : [];
@@ -505,19 +511,19 @@ export function renderPlan(container, jobId, opts = {}) {
       const gate = () => { runBtn.disabled = !canRun || missingInputs().length > 0; };
       inputFields.length && fields.forEach((f) => f.addEventListener("input", gate));
       gate();
-      runBtn.onclick = () => { if (missingInputs().length) { toast(`Fill ${missingInputs().map((i) => "<" + i.name + ">").join(", ")} first.`, "warn"); return; } sendDecide(nodeKey, "run", "ran", { note: note.value, inputs: collectInputs(), btns }); };
-      selfBtn.onclick = () => sendDecide(nodeKey, "myself", "kept as a runbook", { note: note.value, btns });
-      skipBtn.onclick = () => sendDecide(nodeKey, "skip", "skipped", { note: note.value, btns });
-      redraftBtn.onclick = () => { if (!note.value.trim()) { toast("Write what is wrong in the note first.", "warn"); note.focus(); return; } sendDecide(nodeKey, "redraft", "redrafting", { note: note.value, btns }); };
+      runBtn.onclick = () => { if (missingInputs().length) { toast(`Fill ${missingInputs().map((i) => "<" + i.name + ">").join(", ")} first.`, "warn"); return; } sendDecide(frame, "run", "ran", { note: note.value, inputs: collectInputs(), btns }); };
+      selfBtn.onclick = () => sendDecide(frame, "myself", "kept as a runbook", { note: note.value, btns });
+      skipBtn.onclick = () => sendDecide(frame, "skip", "skipped", { note: note.value, btns });
+      redraftBtn.onclick = () => { if (!note.value.trim()) { toast("Write what is wrong in the note first.", "warn"); note.focus(); return; } sendDecide(frame, "redraft", "redrafting", { note: note.value, btns }); };
       actionRow = el("div", { class: "row row-wrap decision-actions" }, runBtn, selfBtn, skipBtn, redraftBtn);
     } else {
       // A decision node: each option is a choice; a free-text answer is also allowed.
       const answerBtn = el("button", { class: "btn btn-sm", text: "Answer in my own words" });
-      answerBtn.onclick = () => { if (!note.value.trim()) { toast("Type your answer in the box first.", "warn"); note.focus(); return; } sendDecide(nodeKey, note.value.trim(), "decided", { btns: [answerBtn] }); };
+      answerBtn.onclick = () => { if (!note.value.trim()) { toast("Type your answer in the box first.", "warn"); note.focus(); return; } sendDecide(frame, note.value.trim(), "decided", { btns: [answerBtn] }); };
       const optBtns = options.map((o) => {
         const label = (o && (o.label || o.id)) || "";
         const b = el("button", { class: "btn btn-sm btn-primary", text: label, title: (o && o.tradeoff) || "" });
-        b.onclick = () => sendDecide(nodeKey, (o && o.id) || label, "decided", { note: note.value, btns: [b] });
+        b.onclick = () => sendDecide(frame, (o && o.id) || label, "decided", { note: note.value, btns: [b] });
         return b;
       });
       actionRow = el("div", { class: "row row-wrap decision-actions" }, ...optBtns, answerBtn);
