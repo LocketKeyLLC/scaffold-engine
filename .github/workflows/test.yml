@@ -349,6 +349,7 @@ jobs:
             -v "$PWD/requirements-torch.lock:/code/requirements-torch.lock:ro" \
             -v "$PWD/requirements-dev.lock:/code/requirements-dev.lock:ro" \
             -v "$PWD/requirements-ci.lock:/code/requirements-ci.lock:ro" \
+            -v "$PWD/.dockerignore:/code/.dockerignore:ro" \
             -e SCAFFOLD_CI=1 \
             scaffold-orchestrator:ci \
             pytest tests/ --timeout=30 -v \

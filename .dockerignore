@@ -1,7 +1,6 @@
 .git
 __pycache__
 *.pyc
-.env
 postgres-data
 *.egg-info
 .pytest_cache
@@ -11,3 +10,21 @@ postgres-data
 # context fails the whole build (`error checking context: no permission to read
 # from '.hypothesis/unicode_data/...'`) before a single layer is evaluated.
 .hypothesis
+# §17.2844 — secrets, dumps and local state never enter a build context. Every COPY today is explicit, but a
+# future `COPY . .` (or the legacy builder, which sends the whole context) would have shipped the .env backups
+# (.env.bak.*), the pg dumps in .backups/ (incl. predeploy/), the 1.4 GB .claude/ worktrees and the caches.
+# tests/test_dockerignore_keeps_secrets_out_17_2844.py holds this list. The dev stage COPYs .env.example, hence
+# the negation (it must come AFTER .env*).
+.env*
+!.env.example
+.backups/
+.claude/
+.cache/
+.profiles/
+internal/
+mutants/
+*.dump
+*.dump.*
+*.sql.gz
+**/__pycache__
+**/*.pyc
