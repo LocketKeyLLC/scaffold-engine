@@ -305,6 +305,40 @@ def _block_live_engine_writes(request):
         )
 
 
+# ---------------------------------------------------------------------------
+# §17.2835 — in CI a skip for a missing repo file fails the run (tests/_lane_skips.py).
+# ---------------------------------------------------------------------------
+_missing_file_skips: list[str] = []
+
+
+def _note_missing_file_skip(report) -> None:
+    from tests import _lane_skips
+
+    if report.skipped:
+        reason = _lane_skips.skip_reason(report)
+        if _lane_skips.is_missing_file_skip(reason):
+            _missing_file_skips.append(f"{report.nodeid}: {reason}")
+
+
+def pytest_runtest_logreport(report):
+    _note_missing_file_skip(report)
+
+
+def pytest_collectreport(report):
+    _note_missing_file_skip(report)
+
+
+def pytest_sessionfinish(session, exitstatus):
+    from tests import _lane_skips
+
+    if _missing_file_skips and _lane_skips.enforced():
+        print("\n§17.2835: these tests skipped because a repo file is missing from this lane — mount it "
+              "(Makefile _TEST_MOUNTS and .github/workflows/test.yml):")
+        for line in _missing_file_skips:
+            print("  " + line)
+        session.exitstatus = 1
+
+
 @pytest.fixture
 def realistic_settings():
     """§17.854 (audit H4) — a REAL, isolated Settings object for patching a

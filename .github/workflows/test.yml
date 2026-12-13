@@ -289,6 +289,9 @@ jobs:
           # pipelines/ dir is owned by the runner uid; make it group/other
           # writable so the valve bootstrap can create valves.json.
           chmod -R a+w pipelines || true
+          # §17.2835 — docker/, Dockerfile, requirements*.txt and pyrightconfig.json are mounted (the sandbox,
+          # sidecar and pin tests skipped in every lane without them), and SCAFFOLD_CI=1 makes tests/conftest.py
+          # fail the run when a test still skips because a repo file is missing from the lane.
           # §17.2248 — this shard's coverage data + pytest output, combined by unit-coverage.
           mkdir -p covdata && chmod 777 covdata
           # §17.827 (plan 7.3) — the three §17.589 --ignore'd modules
@@ -326,6 +329,13 @@ jobs:
             -v "$PWD/docker-compose.yml:/code/docker-compose.yml:ro" \
             -v "$PWD/docker-compose.lan.yml:/code/docker-compose.lan.yml:ro" \
             -v "$PWD/Makefile:/code/Makefile:ro" \
+            -v "$PWD/docker:/code/docker:ro" \
+            -v "$PWD/Dockerfile:/code/Dockerfile:ro" \
+            -v "$PWD/pyrightconfig.json:/code/pyrightconfig.json:ro" \
+            -v "$PWD/requirements.txt:/code/requirements.txt:ro" \
+            -v "$PWD/requirements-dev.txt:/code/requirements-dev.txt:ro" \
+            -v "$PWD/requirements-ci.txt:/code/requirements-ci.txt:ro" \
+            -e SCAFFOLD_CI=1 \
             scaffold-orchestrator:ci \
             pytest tests/ --timeout=30 -v \
               -m "not integration" \
@@ -476,6 +486,36 @@ jobs:
 
   # §17.2248 — the coverage gate over ALL shards (a shard alone covers a quarter of app/), and the skip count
   # over the whole run. Pulls the prebuilt image for its `coverage` (the same one the shards ran).
+  # §17.2835 — the coderunner sandbox isolation tests (§17.2176) need ROOT with the compose service's caps: the
+  # unit shards run as uid 1000, so their root half skipped in every lane. Here they run in the coderunner image
+  # itself, as the compose service runs it (root, cap_drop ALL + SETUID/SETGID/CHOWN, read-only rootfs, exec
+  # /tmp), and once more unprivileged for the fallback half. No conftest: the test file and docker/ only.
+  coderunner-isolation:
+    name: Coderunner isolation (root + compose caps)
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build the coderunner image
+        run: docker build -t scaffold-coderunner:ci docker/coderunner
+      - name: Run the isolation tests as root and unprivileged
+        run: |
+          set -euo pipefail
+          for user in 0:0 10004:10004; do
+            docker run --rm --user "$user" --init --network none \
+              --cap-drop ALL --cap-add SETUID --cap-add SETGID --cap-add CHOWN \
+              --security-opt no-new-privileges:true --read-only \
+              --tmpfs /tmp:rw,nosuid,nodev,exec,size=256m,mode=1777 \
+              -e PYTHONDONTWRITEBYTECODE=1 \
+              -v "$PWD/docker:/w/docker:ro" \
+              -v "$PWD/tests/test_a_coderun_ends_with_every_process_it_started_17_2176.py:/w/test_coderun_isolation.py:ro" \
+              -w /w scaffold-coderunner:ci \
+              python -m pytest -p no:cacheprovider -v -rs test_coderun_isolation.py
+          done
+
   unit-coverage:
     name: Unit coverage gate (all shards)
     needs: unit-tests

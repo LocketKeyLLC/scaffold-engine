@@ -20,7 +20,7 @@ DOCKERFILE = ROOT / "docker" / "verilator" / "Dockerfile"
 
 def test_the_dockerfile_declares_the_arg_in_both_scopes_and_uses_it():
     if not DOCKERFILE.exists():
-        pytest.skip("docker/ is not mounted in this lane (CI's unit container); checked by make test on the host")
+        pytest.skip("docker/ is not mounted in this lane (both lanes mount it since §17.2835)")
     src = DOCKERFILE.read_text(encoding="utf-8")
     assert re.search(r"^ARG MAKE_JOBS=$", src, re.M), "global ARG with an empty default (= nproc)"
     builder = src[src.index("AS builder"):src.index("# Stage 2")]

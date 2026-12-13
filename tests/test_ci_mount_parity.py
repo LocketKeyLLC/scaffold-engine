@@ -138,3 +138,17 @@ def test_dot_github_is_mounted_into_both_test_lanes():
         "a lane that runs tests/test_infra_scaffolding.py without .github skips "
         "every assertion about these workflows"
     )
+
+
+# §17.2835 — the files the sandbox / sidecar / pin tests read. Without them ~17 tests (the coderunner isolation
+# tests among them) skipped in every automated lane, one with a message claiming the host lane ran it.
+_SKIPPED_WITHOUT = ("docker", "Dockerfile", "pyrightconfig.json",
+                    "requirements.txt", "requirements-dev.txt", "requirements-ci.txt")
+
+
+@pytest.mark.parametrize("path", _SKIPPED_WITHOUT)
+def test_both_lanes_mount_what_the_sandbox_and_pin_tests_read(path):
+    mk = (_ROOT / "Makefile").read_text()
+    block = re.search(r"^_TEST_MOUNTS\s*=(.*?)(?=^_TEST_RUN_PRE)", mk, re.M | re.S)
+    assert block and f"$(CURDIR)/{path}:/code/{path}:ro" in block.group(1), f"make test does not mount {path}"
+    assert f"/code/{path}" in _ci_workflow_paths(), f"the CI unit lane does not mount {path}"
