@@ -7,7 +7,7 @@ import * as api from "../api.js";
 import { el, mount, remountKeepingFocus, timeAgo } from "../util.js";
 import { storage } from "../storage.js";
 import { statusBadge, loading, errorPanel, nextActionChips, makeClickable, assistSessionFromActions } from "../components.js";
-import { bucketOf, nextStep } from "../vocab.js";
+import { bucketOf, nextStep, reachInfo } from "../vocab.js";
 
 // First-run onboarding: shown once when the install has zero jobs, then
 // suppressed via this localStorage flag (survives navigation + reloads).
@@ -95,13 +95,14 @@ export function pulseModel({ jobs = [], health = null, machines = null, llm = nu
     // Connected for a week while the runner refused every request with a 401.
     const name = machines.runner && machines.runner.name;
     const reach = machines.reach || {};
-    const value = !name ? "Not set up" : machines.paused ? "Paused"
-      : reach.state === "ok" ? "Connected" : reach.state === "token_rejected" ? "Refused"
-      : reach.state === "unreachable" ? "Unreachable" : reach.state === "error" ? "Not answering" : "Checking…";
+    // §17.2767 — the words and colour come from vocab.REACH_STATES (one map for every surface).
+    const info = name && !machines.paused ? reachInfo(reach) : null;
+    const value = !name ? "Not set up" : machines.paused ? "Paused" : info ? info.tile : "Checking…";
     const sub = !name ? "commands run by hand"
-      : reach.state === "token_rejected" ? "wrong token — fix in Machines" : name;
+      : reach.state === "token_rejected" ? "wrong token — fix in Machines"
+      : reach.state === "stale_helper" ? "older helper — re-install in Machines" : name;
     tiles.push({ key: "runner", label: "Runner", value, sub,
-      accent: value === "Connected" ? "ok" : value === "Not set up" || value === "Checking…" ? "" : value === "Paused" ? "warn" : "err",
+      accent: !name || (!info && !machines.paused) ? "" : machines.paused ? "warn" : info.accent,
       href: "#/settings/machines" });
   }
   if (llm && llm.total_calls != null) {

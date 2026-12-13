@@ -12,6 +12,7 @@
 import * as api from "../api.js";
 import { el, mount } from "../util.js";
 import { errorPanel, loading, toast, askConfirm } from "../components.js";
+import { reachInfo } from "../vocab.js";
 
 const CLASS_TEXT = {
   ok: "answering",
@@ -46,7 +47,16 @@ export function reachLine(d, now = Date.now()) {
       return { text: `${at} refused the engine's token${asked}: nothing can run there until the token matches. Paste the runner's token below.`, warn: true };
     case "unreachable": return { text: `${at} is not answering${asked}: ${reach.detail || ""}`.replace(/: $/, ""), warn: true };
     case "error": return { text: `${at} did not answer properly${asked}: ${reach.detail || ""}`.replace(/: $/, ""), warn: true };
-    default: return { text: `${at} — checking whether it answers…`, warn: false };
+    default: {
+      // §17.2767 (review-1212 clients3-25) — any other state the server names (stale_helper, not_runner, …)
+      // keeps its diagnosis after a reload: the probe's words from the shared map, then its own detail.
+      const info = reachInfo(reach);
+      if (info) {
+        const lead = info.answered ? `${at} answered${asked}, but ${CLASS_TEXT[reach.state] || info.problem}` : `${at}${asked}: ${CLASS_TEXT[reach.state] || info.problem}`;
+        return { text: `${lead}${reach.detail ? ` — ${reach.detail}` : ""}`, warn: true };
+      }
+      return { text: `${at} — checking whether it answers…`, warn: false };
+    }
   }
 }
 
