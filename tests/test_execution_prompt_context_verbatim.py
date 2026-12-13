@@ -26,14 +26,15 @@ def _session(db):
     return f
 
 
-async def _run(optimize_enabled: bool, retry: dict | None = None):
+async def _run(optimize_enabled: bool, retry: dict | None = None, *, task: str = "Write the analysis from T1's findings.",
+               preserved: bool = True, min_words: int = 0):
     from app.modules import execution_agent as xa
     db = AsyncMock(); db.execute = AsyncMock(); db.commit = AsyncMock()
     job = AsyncMock(return_value={"id": "job-1", "status": "running",
                                   "refined_brief": {"description": "Project P", "goals": ["G"]}})
     node = AsyncMock(return_value={
         "id": "node-2", "node_key": "T2", "title": "Write the analysis", "tool": "LLM",  # not a format step: §17.1567 skips the optimizer for those
-        "prompt_template": "Write the analysis from T1's findings.", "domain": None,
+        "prompt_template": task, "domain": None,
         "depends_on": ["T1"], "assigned_model": None, "retry_count": 0,
         "last_verification_reason": None, **(retry or {})})
     captured = {}
@@ -42,9 +43,11 @@ async def _run(optimize_enabled: bool, retry: dict | None = None):
         captured["prompt"] = messages[-1]["content"]
         raise RuntimeError("stop after assembly")
     opt = AsyncMock(return_value=SimpleNamespace(
-        optimized_prompt="OPTIMIZED-TASK-BODY", token_count_before=50, token_count_after=5))
+        optimized_prompt="OPTIMIZED-TASK-BODY", token_count_before=50, token_count_after=5,
+        intent_preserved=preserved))
     set_status = AsyncMock()
     with patch.object(xa.settings, "execution_optimize_enabled", optimize_enabled), \
+         patch.object(xa, "OPTIMIZE_MIN_WORDS", min_words), \
          patch.object(xa.settings, "best_of_n_enabled", False), \
          patch.object(xa.settings, "node_token_streaming_enabled", False), \
          patch("app.modules.execution_agent.async_session", _session(db)), \
@@ -94,3 +97,27 @@ async def test_a_retrys_refusal_reaches_the_model_verbatim_and_never_the_optimiz
     assert "Write the analysis from T1's findings." in sent
     assert f"The previous attempt was rejected by the verifier. Reason:\n  {why}" in prompt
     assert prompt.index("Reviewer feedback") < prompt.index("OPTIMIZED-TASK-BODY")
+
+
+# ── §17.2581 — the rewrite is verified; constraints stay verbatim; a short task is not rewritten ──
+
+async def test_the_rewrite_is_verified_and_a_failed_verification_sends_the_raw_task():
+    prompt, opt, _ = await _run(optimize_enabled=True, preserved=False)
+    assert opt.call_args.kwargs["skip_verify"] is False          # execute's own skip_verify (default off) reaches it
+    assert "OPTIMIZED-TASK-BODY" not in prompt and "Write the analysis from T1's findings." in prompt
+
+
+async def test_constraint_lines_stay_verbatim_and_never_reach_the_rewrite():
+    task = ("Write the analysis from T1's findings.\nNever issue DELETE against the signal table.\n"
+            "Only read the files under data/.\nExplain the three trends in depth.")
+    prompt, opt, _ = await _run(optimize_enabled=True, task=task)
+    sent = opt.call_args.kwargs["prompt"]
+    assert "Never issue DELETE" not in sent and "Only read the files" not in sent
+    assert "Explain the three trends" in sent
+    assert "Never issue DELETE against the signal table.\nOnly read the files under data/." in prompt
+    assert prompt.index("Never issue DELETE") < prompt.index("OPTIMIZED-TASK-BODY")
+
+
+async def test_a_short_task_is_sent_as_written():
+    prompt, opt, _ = await _run(optimize_enabled=True, min_words=40)
+    assert not opt.called and "Write the analysis from T1's findings." in prompt

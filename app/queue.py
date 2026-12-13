@@ -45,19 +45,9 @@ async def cleanup_sweep(timestamp: int) -> dict:
     """The §17.422 reaper + TTL staleness sweep, as a queue task: one at a
     time (lock), two retries on failure, every run recorded in the
     procrastinate_jobs table with its outcome."""
-    from app.database import async_session
-    from app.modules.cleanup import reap_stale_jobs, sweep_expired
-    async with async_session() as db:
-        reaped = await reap_stale_jobs(db)
-    try:
-        swept = await sweep_expired()
-    except Exception:
-        logger.warning("staleness_sweep_failed", exc_info=True)
-        swept = {"error": True}
-    # §17.2076 — the in-process loop's sibling pass (self-throttled, fail-soft).
-    from app.modules.flywheel import sweep_orphan_exemplars
-    orphans = await sweep_orphan_exemplars()
-    out = {"reaped": reaped, "swept": swept, "exemplar_orphans": orphans, "ts": timestamp}
+    # §17.2577 — the in-process loop's own pass list, not a copy of it (the copy dropped two passes).
+    from app.modules.cleanup import _run_once
+    out = {**(await _run_once()), "ts": timestamp}
     logger.info("queue_cleanup_sweep: %s", out)
     return out
 

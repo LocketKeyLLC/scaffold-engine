@@ -178,3 +178,42 @@ def redact_operator_text(content: str, *, where: str, session_id: str | None = N
         logger.warning("assist_secret_redacted where=%s session_id=%s node_key=%s kinds=%s",
                        where, session_id, node_key, sorted(set(kinds)))
     return out
+
+
+# ── §17.2557 — the model-request chokepoint ──────────────────────────────────
+#
+# `redact_operator_text` masks what an operator PASTED, where it is stored. The turn loop then sent the raw paste on
+# to the decide/fix/research models, to llm_traces and into web-search queries. Every model request now passes
+# `mask_secret_formats` in `model_router` (and the search query before it leaves). It is not `redact_secrets`:
+# measured over the engine's own source (8.9 MB, the text CodeGen prompts carry) that took 2.7 s per 100 KB and
+# rewrote 38 ordinary code lines (`token = m.group(2)`, `api_key=api_key`) -- a corrupted prompt for every code
+# step. This reads only shapes that are a credential wherever they appear (a vendor key prefix, a key block, an
+# auth header or URL credential with a literal value), regex-only, and leaves code identifiers alone.
+_FORMATS: list[tuple[str, re.Pattern[str]]] = [
+    ("Private key", re.compile(
+        r"-----BEGIN (?P<h>[A-Z0-9 ]*PRIVATE KEY)-----(?P<v>[\s\S]+?)-----END (?P=h)-----")),
+    ("Anthropic key", re.compile(r"\b(?P<v>sk-ant-[A-Za-z0-9_-]{20,})")),
+    ("OpenAI-style key", re.compile(r"\b(?P<v>sk-(?:proj-|live-|test-|svcacct-)?[A-Za-z0-9_-]{20,})")),
+    ("Stripe key", re.compile(r"\b(?P<v>[rsp]k_(?:live|test)_[A-Za-z0-9]{16,})")),
+    ("GitHub token", re.compile(r"\b(?P<v>gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{40,})")),
+    ("GitLab token", re.compile(r"\b(?P<v>glpat-[A-Za-z0-9_-]{20,})")),
+    ("AWS access key", re.compile(r"\b(?P<v>(?:AKIA|ASIA)[A-Z0-9]{16})\b")),
+    ("Slack token", re.compile(r"\b(?P<v>xox[abposr]-[A-Za-z0-9-]{10,})")),
+    ("Google API key", re.compile(r"\b(?P<v>AIza[0-9A-Za-z_-]{35})")),
+    ("Hugging Face token", re.compile(r"\b(?P<v>hf_[A-Za-z0-9]{30,})")),
+    ("JWT", re.compile(r"\b(?P<v>eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})")),
+] + [(k, rx) for k, rx in _HOUSE if k in (
+    "API key header", "Bearer token", "Authorization header", "*arr API key", "WireGuard key", "URL credential",
+)]
+
+
+def mask_secret_formats(text: str) -> tuple[str, list[str]]:
+    """``(masked_text, kinds)`` — every credential-shaped VALUE replaced by ``[REDACTED:<kind>]`` (§17.2557).
+    Idempotent (a mask is never re-masked); never raises on str input."""
+    if not text or not isinstance(text, str):
+        return text, []
+    kinds: list[str] = []
+    out = text
+    for kind, rx in _FORMATS:
+        out = rx.sub(_house_sub(kind, kinds), out)
+    return out, kinds

@@ -62,7 +62,7 @@ async def _load_nodes(db: AsyncSession, job_id: str) -> list[dict]:
     rows = (await db.execute(
         text(
             "SELECT node_key, status, depends_on, execution_order, "
-            "       edit_version, is_deliverable "
+            "       edit_version, is_deliverable, node_type "
             "FROM dag_nodes WHERE job_id = :j ORDER BY execution_order, node_key"
         ),
         {"j": job_id},
@@ -449,8 +449,17 @@ async def edit_node(
     if not node:
         return {"error": f"node {node_key} not found", "http_status": 404}
 
+    # §17.2568 — the version is checked against the LOCKED row, not the unlocked read above: two edits carrying
+    # the same expected_version both passed the check and both wrote (a lost update, the version ending +2). The
+    # row lock holds to this transaction's end, so the second edit waits, reads the bumped version and gets 409.
+    _locked = (await db.execute(text(
+        "SELECT edit_version FROM dag_nodes WHERE job_id = :j AND node_key = :nk FOR UPDATE"),
+        {"j": job_id, "nk": node_key})).scalar()
+    if isinstance(_locked, int):
+        node = {**node, "edit_version": _locked}
     conflict = _version_conflict(node, expected_version)
     if conflict:
+        await db.rollback()
         return conflict
 
     updates = {k: v for k, v in fields.items() if k in EDITABLE_FIELDS}

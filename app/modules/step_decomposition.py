@@ -483,6 +483,21 @@ async def propose_split(node: dict, brief, environment: Optional[dict], upstream
     return out[:MAX_CHILDREN]
 
 
+async def _remove_children(job_id: str, key: str, made: list[str]) -> None:
+    from app.database import async_session
+    from app.modules import node_editor
+    for child in reversed(made):
+        try:
+            async with async_session() as db:
+                res = await node_editor.delete_node(job_id, child, db=db, edited_by=f"engine:split of {key} undone")
+            if res.get("error"):
+                logger.error("step_split_undo_refused node=%s child=%s res=%r", key, child, res)
+        except Exception as exc:
+            logger.error("step_split_undo_failed node=%s child=%s err=%r", key, child, exc)
+    if made:
+        logger.warning("step_split_undone node=%s removed=%s", key, made)
+
+
 async def split_step(job_id: str, node: dict, plan: Optional[list[dict]], brief, environment: Optional[dict],
                      upstream: str = "", reason: str = "", machine: str = "") -> list[str]:
     """Split the step in place: insert the children, chain them, make this step wait
@@ -514,17 +529,23 @@ async def split_step(job_id: str, node: dict, plan: Optional[list[dict]], brief,
     from app.database import async_session
     from app.modules import node_editor
     made: list[str] = []
+    failed = False
     for spec in specs:
         try:
             async with async_session() as db:
                 res = await node_editor.insert_node(job_id, spec, db=db, edited_by=f"engine:split of {key} — {reason[:100]}")
             if res.get("status") == "ok":
                 made.append(spec["node_key"])
-            else:
-                logger.warning("step_split_insert_refused node=%s child=%s res=%r", key, spec["node_key"], res)
+                continue
+            logger.warning("step_split_insert_refused node=%s child=%s res=%r", key, spec["node_key"], res)
         except Exception as exc:
             logger.warning("step_split_insert_failed node=%s child=%s err=%r", key, spec["node_key"], exc)
-    if len(made) < MIN_CHILDREN:
+        failed = True
+        break                      # §17.2574 — the next child chains to this one: it would be refused too
+    if failed or len(made) < MIN_CHILDREN:
+        # §17.2574 — all or nothing: a half-split left committed, stamped children that `already_split` then
+        # reported, so the step could never be split again. What was inserted is removed (last first).
+        await _remove_children(job_id, key, made)
         return []
     try:
         async with async_session() as db:

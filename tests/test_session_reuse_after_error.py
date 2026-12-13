@@ -68,8 +68,16 @@ def _calls_savepoint(node):
     return any(isinstance(n, ast.Call) and getattr(n.func, "id", "") == "savepoint" for n in ast.walk(node))
 
 
-def _reraises(handler):
-    return any(isinstance(n, (ast.Raise, ast.Return)) for n in ast.walk(handler))
+def _raises(handler):
+    return any(isinstance(n, ast.Raise) for n in ast.walk(handler))
+
+
+def _returns(handler):
+    return any(isinstance(n, ast.Return) for n in ast.walk(handler))
+
+
+def _params(fn):
+    return {a.arg for a in fn.args.args + fn.args.kwonlyargs + fn.args.posonlyargs}
 
 
 def find_swallow_then_reuse(root: Path = ROOT):
@@ -94,8 +102,16 @@ def find_swallow_then_reuse(root: Path = ROOT):
                         name = _db_call_on(body, names)
                         if not name or _has(body, "begin_nested") or _calls_savepoint(body):
                             continue
-                        swallowing = [h for h in stmt.handlers if not _has(h, "rollback") and not _reraises(h)]
+                        swallowing = [h for h in stmt.handlers if not _has(h, "rollback") and not _raises(h)]
                         if not swallowing:
+                            continue
+                        # §17.2578 — a handler that RETURNS a fail-open value on the CALLER's session (a parameter)
+                        # hands the caller an aborted transaction: the reuse is in the caller, out of this view.
+                        # A return is an exit only for a session this function opened itself.
+                        if name in _params(fn) and any(_returns(h) for h in swallowing):
+                            hits.append(f"{f.relative_to(root)}:{stmt.lineno} {fn.name}")
+                            continue
+                        if all(_returns(h) for h in swallowing):
                             continue
                         # reuse means the SAME session name later in this statement list — a
                         # block that opened its own short-lived session is not the shape
@@ -105,8 +121,56 @@ def find_swallow_then_reuse(root: Path = ROOT):
     return hits
 
 
+#: §17.2578 — a RATCHET, not an exemption list to grow: the fail-open-on-the-caller's-session sites the extended scan
+#: found on 2026-12-12 outside the execution/plan/cost area (which was fixed in the same change). Each owner removes
+#: its line when it wraps the statement in `savepoint(db)`; a NEW site fails, and a listed site that no longer
+#: matches fails too (the list cannot rot).
+_CALLER_SESSION_DEBT = frozenset("""
+app/modules/assist_agent.py _fix_failure_streak
+app/modules/assist_agent.py list_steps
+app/modules/assist_agent.py _prescribed_commands
+app/modules/assist_agent.py build_reconnect_orientation
+app/modules/assist_agent.py promote_learned_constraints
+app/modules/assist_guide.py cached_guidance_is_stale
+app/modules/assist_guide.py _next_claimable_step
+app/modules/assist_guide.py how_to_check_block
+app/modules/assist_memory.py _sibling_facts
+app/modules/assist_memory.py sweep_superseded_facts
+app/modules/assist_premise.py check_step_premise
+app/modules/assist_replan.py capture_preimages
+app/modules/assist_runner_lookup.py recent_lookups
+app/modules/assist_state_check.py get_pending_state_check
+app/modules/assist_state_check.py state_check_done_on_step
+app/modules/assist_tracker.py assess_progress
+app/modules/assist_turn.py _current_node_key
+app/modules/assist_turn.py _stuck_signal
+app/modules/assist_turn.py _park_flow
+app/modules/assist_turns.py history_from_turns
+app/modules/engine_setup.py _open_jobs_by_recipe
+app/modules/engine_setup.py _wanted_from_open_pause
+app/modules/engine_setup.py job_is_prescriptive
+app/modules/engine_setup.py plan_has_recipe
+app/modules/engine_setup.py successor_anchor
+app/modules/engine_setup.py verify_recipe_submit
+app/modules/engine_setup.py open_repair_step
+app/modules/engine_setup.py prepare_recipe_step
+app/modules/engine_setup.py repoint_after_repair
+app/modules/runbook_inputs.py _job_environment_ledger
+app/modules/supervised_runs.py inherit_referenced_step_text
+app/modules/supervised_runs.py recover_prior_attempt
+app/observability/alerts.py _is_in_cooldown
+app/observability/calibration_watchdog.py _saw_calibration_today
+app/utils/cost_tracking.py _lookup_rate_exact
+app/utils/embedder_drift.py check_embedder_drift
+""".split("\n")) - {""}
+
+
 def test_no_swallowed_db_error_is_followed_by_session_reuse():
-    hits = find_swallow_then_reuse()
+    raw = find_swallow_then_reuse()
+    found = {h.split(":")[0] + " " + h.split(" ")[1] for h in raw}
+    stale = sorted(_CALLER_SESSION_DEBT - found)
+    assert not stale, "fixed -- remove from _CALLER_SESSION_DEBT:\n" + "\n".join(stale)
+    hits = [h for h in raw if h.split(":")[0] + " " + h.split(" ")[1] not in _CALLER_SESSION_DEBT]
     assert not hits, (
         "a swallowed DB error followed by more statements on the same session — "
         "wrap the optional statements in `async with savepoint(db):` (app.utils.savepoint) (or "
@@ -133,9 +197,19 @@ def test_the_scanner_recognises_the_shape(tmp_path):
         "async def own(db):\n"
         "    try:\n        async with async_session() as s2:\n            await s2.execute('x')\n"
         "    except Exception:\n        pass\n    await db.execute('y')\n"
+        # §17.2578 — a fail-open return on the caller's session is the shape; on a local session it is not
+        "async def fo(db):\n"
+        "    try:\n        await db.execute('x')\n    except Exception:\n        return None\n"
+        "async def fo_ok(db):\n"
+        "    try:\n        async with savepoint(db):\n            await db.execute('x')\n"
+        "    except Exception:\n        return None\n"
+        "async def fo_local():\n"
+        "    async with async_session() as db:\n"
+        "        try:\n            await db.execute('x')\n        except Exception:\n            return None\n"
     )
     hits = find_swallow_then_reuse(tmp_path)
-    assert [h.split(" ")[1] for h in hits] == ["f", "k"], hits  # g: savepoint · h: rollback · own: its own session
+    # g: savepoint · h: rollback · own: its own session · fo_ok: savepoint · fo_local: its own session
+    assert [h.split(" ")[1] for h in hits] == ["f", "k", "fo"], hits
 
 
 @pytest.mark.asyncio

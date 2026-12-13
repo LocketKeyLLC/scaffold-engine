@@ -151,7 +151,7 @@ export default function models(container, params, opts = {}) {
 
     saveBtn.addEventListener("click", () =>
       act(saveBtn, async () => {
-        const body = { enabled: true };
+        const body = {};   // §17.2560 — a Save keeps the provider's on/off switch
         // Omit api_key entirely when untouched so the server keeps the stored
         // one (the field is a password input; echoing it back would be worse).
         if (c.requires_key && keyInput.value) body.api_key = keyInput.value;

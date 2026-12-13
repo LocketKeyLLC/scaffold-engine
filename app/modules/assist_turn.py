@@ -496,6 +496,14 @@ async def get_active_run(session_id: str) -> str | None:
         )).scalar()
 
 
+def _mask_operator_text(text_: str | None, *, session_id: str) -> str | None:
+    """§17.2557 — the operator-paste funnel (``redact_operator_text``) on the text the turn itself works on."""
+    if not text_ or not isinstance(text_, str):
+        return text_
+    from app.modules.redaction import redact_operator_text
+    return redact_operator_text(text_, where="run_turn", session_id=session_id)
+
+
 async def run_turn(
     *, session_id: str, message: str | None, command: str,
     node_key: str | None, history: list[dict], db,
@@ -516,6 +524,12 @@ async def run_turn(
     # runner, the output re-enters the loop as the paste would have, and the
     # turn continues — at most MAX_AUTO_ROUNDS times per operator turn.
     from app.modules import assist_runner_lookup as _rl
+    # §17.2557 — the turn works on the MASKED paste. ingest_turn masked only the stored copy; the raw text went on
+    # to the decide/fix/research models, llm_traces and the search query. The client-sent history is masked too
+    # (model_router masks every request again, by shape, as the backstop).
+    message = _mask_operator_text(message, session_id=session_id)
+    history = [({**h, "content": _mask_operator_text(h.get("content"), session_id=session_id)}
+                if isinstance(h, dict) and isinstance(h.get("content"), str) else h) for h in (history or [])]
     msg, cmd, rounds = message, command, 0
     capture_nk: str | None = None      # §17.1166 — set only on a runner re-entry
     ran: set = set()      # §17.1152 — a look-up already run this turn is not run again (the model repeating itself ends the loop)
@@ -548,6 +562,7 @@ async def run_turn(
         _asked = tail.text()
         if _asked:
             history = [*(history or []), {"role": "assistant", "kind": tail.kind(), "content": _asked}]
+        record = _mask_operator_text(record, session_id=session_id)                     # §17.2557
         msg, cmd, rounds = record, "message", rounds + 1
         # §17.1166 — ROUTING still resolves from the pointer (a repair commit
         # re-points, §17.1152), but the look-up turn must still be FILED

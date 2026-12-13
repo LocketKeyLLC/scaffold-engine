@@ -610,6 +610,15 @@ async def call_tool(
 
     try:
         out = await asyncio.wait_for(_do(), timeout=settings.mcp_call_timeout + 10.0)
+    except asyncio.CancelledError:
+        # §17.2576 — CancelledError is a BaseException: none of the handlers below saw it, `finished` never ran and
+        # the runner read "N running now" for good. The cancelled call is closed (no result to record), then re-raised.
+        if _act is not None:
+            try:
+                _act[0].finished(_act[1])
+            except Exception:                               # never mask the cancel
+                pass
+        raise
     except asyncio.TimeoutError as exc:
         _note_failure(_act, spec, tool_name, args, exc)
         raise McpError(

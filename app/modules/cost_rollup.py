@@ -112,8 +112,9 @@ async def get_job_cost_totals(job_id: str, db) -> dict[str, Any]:
     ``"error"`` so callers can tell the two apart.
     """
     try:
-        row = await db.execute(text(_TOTALS_SQL), {"jid": str(job_id)})
-        rec = row.mappings().first()
+        async with savepoint(db):   # §17.2578 — a failure here leaves the session usable
+            row = await db.execute(text(_TOTALS_SQL), {"jid": str(job_id)})
+            rec = row.mappings().first()
     except Exception as exc:
         logger.debug(
             "get_job_cost_totals_failed: job=%s error=%s "

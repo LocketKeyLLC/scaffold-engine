@@ -257,6 +257,23 @@ QUOTA_PREFIX = "the model account's usage limit is reached"
 _LAST_QUOTA_HIT: float = 0.0
 
 
+def _note_quota_refusal(resp: ModelResponse, model: str, fallback: str | None) -> ModelResponse:
+    """§17.1889/§17.2190 — the account's usage limit refused a call: no retry clears it, and a CPU fallback drawing
+    in a cloud model's place is a silent, week-long degradation. Say it once, where the run and the operator look,
+    and arm ``quota_hit_recently``. §17.2562 — shared by BOTH retry paths: the provider path (every tool_call and
+    every hosted provider) returned on a quota 429 without arming the gate or naming the limit."""
+    global _LAST_QUOTA_HIT
+    if not (resp.error or "").startswith(QUOTA_PREFIX):
+        resp.error = (f"{QUOTA_PREFIX} ({model}): {resp.error} -- the run stops rather than falling back to "
+                      f"{fallback or 'nothing'}; add credits or wait for the limit to reset, then press Run again")
+    logger.error("model_quota_exhausted model=%s fallback_skipped=%s", model, fallback)
+    _LAST_QUOTA_HIT = time.monotonic()   # §17.2190
+    from app.utils.progress import turn_note
+    turn_note(f"The model call to {model} was refused: {QUOTA_PREFIX}. Nothing is being drawn on the local "
+              f"model in its place.")
+    return resp
+
+
 def quota_hit_recently(window_s: float) -> bool:
     """§17.2190 — whether a model call was refused for the account's usage limit in the last ``window_s``."""
     return bool(_LAST_QUOTA_HIT) and (time.monotonic() - _LAST_QUOTA_HIT) < window_s
@@ -319,33 +336,125 @@ async def _sleep_for_attempt(attempt: int) -> None:
     await asyncio.sleep(_backoff_seconds(attempt))
 
 
-async def _record_call(resp: ModelResponse) -> ModelResponse:
-    """Sprint J.3.a — fire-and-forget cost/latency telemetry hook.
+def _strip_nul(resp: ModelResponse) -> ModelResponse:
+    """§17.2563 — a NUL byte in a model reply is removed here, where every reply passes. Postgres rejects it in a
+    text or jsonb column, so the Phase-3 terminal write of a step whose draft carried one raised, leaving the step
+    `running` and failing the run (§17.598 named a NUL in CodeGen output as a real trigger)."""
+    try:
+        if isinstance(resp.text, str) and "\x00" in resp.text:
+            resp.text = resp.text.replace("\x00", "")
+            logger.warning("model_reply_nul_stripped model=%s", resp.model)
+        for tc in getattr(resp, "tool_calls", None) or []:
+            args = getattr(tc, "arguments", None)
+            if isinstance(args, dict):
+                tc.arguments = _strip_nul_obj(args)
+    except Exception:                                    # pragma: no cover - defensive
+        logger.debug("strip_nul_escape", exc_info=True)
+    return resp
 
-    Imports the recorder lazily and never lets a failure break the LLM
-    call path. Returns the input untouched so callers can inline this as
-    ``return await _record_call(resp)``. The recorder reads job/node
-    ContextVars set by ``execute_next_node`` and writes one
-    ``llm_call_logs`` row.
 
-    §17.163 — ``record_llm_call`` promises not to raise (three internal
-    try/except layers around the import, the DB write, and the metrics
-    emit). Under normal operation neither except path here fires; if
-    one does, that's a contract bug in cost_tracking worth
-    investigating, not silent telemetry loss. The two failure modes
-    are split + logged so the journal distinguishes "deployment
-    missing cost_tracking" from "cost_tracking raised despite its
-    contract."
-    """
+def _strip_nul_obj(v: Any) -> Any:
+    if isinstance(v, str):
+        return v.replace("\x00", "")
+    if isinstance(v, dict):
+        return {k: _strip_nul_obj(x) for k, x in v.items()}
+    if isinstance(v, list):
+        return [_strip_nul_obj(x) for x in v]
+    return v
+
+
+#: §17.2564 — the telemetry writer. Every LLM call awaited two Postgres inserts (llm_call_logs + llm_traces), each
+#: on its own pooled session, before it returned -- "fire-and-forget" in the docstrings, inline in fact. The call
+#: path now enqueues (put_nowait, in a copy of the caller's context so job/node/call-kind/trace ContextVars are the
+#: caller's) and ONE long-lived task writes; a full queue drops the row and counts it, never blocks.
+TELEMETRY_QUEUE_MAX = 2000
+_telemetry_q: "asyncio.Queue | None" = None
+_telemetry_task: "asyncio.Task | None" = None
+telemetry_dropped = 0
+
+
+async def _write_telemetry(resp: ModelResponse) -> None:
     try:
         from app.utils.cost_tracking import record_llm_call
     except ImportError:
         logger.warning("record_call_import_failed: cost_tracking unavailable")
-        return resp
+    else:
+        try:
+            await record_llm_call(resp, accrue=False)
+        except Exception:
+            logger.exception("record_call_unexpected_escape")
+    # §17.786 — capture the full request/response CONTENT into llm_traces (no-op unless trace capture is on).
     try:
-        await record_llm_call(resp)
+        from app.utils.trace_capture import record_trace
+        await record_trace(resp)
     except Exception:
-        logger.exception("record_call_unexpected_escape")
+        logger.debug("record_trace_escape", exc_info=True)
+
+
+async def _telemetry_writer() -> None:
+    q = _telemetry_q
+    assert q is not None
+    while True:
+        ctx, resp = await q.get()
+        try:
+            await asyncio.create_task(_write_telemetry(resp), context=ctx)
+        except asyncio.CancelledError:
+            raise
+        except Exception:                                # pragma: no cover - _write_telemetry swallows
+            logger.debug("telemetry_writer_escape", exc_info=True)
+        finally:
+            q.task_done()
+
+
+def _enqueue_telemetry(resp: ModelResponse) -> bool:
+    """Hand one call's telemetry to the writer. False (and counted) when it was dropped."""
+    import contextvars
+    global _telemetry_q, _telemetry_task, telemetry_dropped
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return False
+    # one writer per event loop (tests run a fresh loop each; a writer bound to a closed loop is replaced)
+    if _telemetry_q is None or _telemetry_task is None or _telemetry_task.done() \
+            or _telemetry_task.get_loop() is not loop:
+        _telemetry_q = asyncio.Queue(maxsize=TELEMETRY_QUEUE_MAX)
+        _telemetry_task = loop.create_task(_telemetry_writer(), name="llm-telemetry-writer")
+    try:
+        _telemetry_q.put_nowait((contextvars.copy_context(), resp))
+        return True
+    except asyncio.QueueFull:
+        telemetry_dropped += 1
+        if telemetry_dropped == 1 or telemetry_dropped % 100 == 0:
+            logger.warning("llm_telemetry_dropped total=%d (writer queue full at %d)",
+                           telemetry_dropped, TELEMETRY_QUEUE_MAX)
+        return False
+
+
+async def drain_telemetry(timeout: float = 10.0) -> None:
+    """Wait until every queued telemetry row is written (shutdown, and tests that read the rows back)."""
+    q = _telemetry_q
+    if q is None or _telemetry_task is None or _telemetry_task.done():
+        return
+    try:
+        await asyncio.wait_for(q.join(), timeout=timeout)
+    except asyncio.TimeoutError:
+        logger.warning("llm_telemetry_drain_timeout pending=%d", q.qsize())
+
+
+async def _record_call(resp: ModelResponse) -> ModelResponse:
+    """Sprint J.3.a — cost/latency telemetry hook, now really fire-and-forget (§17.2564).
+
+    The per-turn latency accrual and the OTel span happen inline (they are in-memory and the turn reads them);
+    the two DB rows (``llm_call_logs`` via ``record_llm_call``, ``llm_traces`` via ``record_trace``) go to the
+    bounded writer. Returns the input so callers can inline ``return await _record_call(resp)``. §17.2563 — the
+    reply's NUL bytes are stripped here first.
+    """
+    _strip_nul(resp)
+    try:
+        from app.utils import turn_timing
+        turn_timing.note_llm_call(int(getattr(resp, "total_duration_ms", 0) or 0))
+    except Exception:
+        pass
     # §17.435 — emit a gen_ai.* OTel span for LLM observability (Phoenix).
     # No-op unless OTel is initialized; guarded so it never breaks the call.
     try:
@@ -353,16 +462,45 @@ async def _record_call(resp: ModelResponse) -> ModelResponse:
         record_llm_span(resp)
     except Exception:
         logger.debug("record_llm_span_escape", exc_info=True)
-    # §17.786 — capture the full request/response CONTENT into llm_traces.
-    # No-op unless settings.trace_capture_enabled is on; reads the request
-    # snapshot set by _begin_trace at the public entry point. Guarded so a
-    # trace-write failure never breaks the LLM call path.
-    try:
-        from app.utils.trace_capture import record_trace
-        await record_trace(resp)
-    except Exception:
-        logger.debug("record_trace_escape", exc_info=True)
+    _enqueue_telemetry(resp)
     return resp
+
+
+def _mask(text: Any) -> Any:
+    """§17.2557 — a credential-shaped value in a model request is masked HERE, the one place every request passes
+    (generate/chat/stream_chat/tool_call), before it is sent and before the trace snapshot is taken. Non-strings and
+    an empty string pass through; never raises."""
+    if not isinstance(text, str) or not text:
+        return text
+    try:
+        from app.modules.redaction import mask_secret_formats
+        out, kinds = mask_secret_formats(text)
+    except Exception:                                    # pragma: no cover - defensive
+        logger.warning("model_request_mask_failed", exc_info=True)
+        return text
+    if kinds:
+        logger.warning("model_request_secret_masked kinds=%s", sorted(set(kinds)))
+    return out
+
+
+def _mask_messages(messages: Any) -> Any:
+    """§17.2557 — a masked COPY of a chat message list (the caller's history is not rewritten); a content given
+    as a list of parts masks each text part."""
+    if not isinstance(messages, list):
+        return messages
+    out = []
+    for m in messages:
+        if not isinstance(m, dict):
+            out.append(m)
+            continue
+        c = m.get("content")
+        if isinstance(c, str):
+            m = {**m, "content": _mask(c)}
+        elif isinstance(c, list):
+            m = {**m, "content": [({**p, "text": _mask(p.get("text"))} if isinstance(p, dict) and "text" in p else p)
+                                  for p in c]}
+        out.append(m)
+    return out
 
 
 def _begin_trace(
@@ -456,18 +594,8 @@ async def _dispatch_with_retry(
                     return last_resp
             break
         if classification == "quota":
-            # §17.1889 — the account's limit: no retry clears it, and a CPU fallback drawing in a cloud model's
-            # place is a silent, week-long degradation. Say it once, where the run and the operator look.
-            last_resp.error = f"{QUOTA_PREFIX} ({model}): {last_resp.error} -- the run stops rather than falling " \
-                              f"back to {fallback or 'nothing'}; add credits or wait for the limit to reset, then press Run again"
             last_resp.retries = attempts_used
-            logger.error("model_quota_exhausted model=%s fallback_skipped=%s", model, fallback)
-            global _LAST_QUOTA_HIT
-            _LAST_QUOTA_HIT = time.monotonic()   # §17.2190
-            from app.utils.progress import turn_note
-            turn_note(f"The model call to {model} was refused: {QUOTA_PREFIX}. Nothing is being drawn on the local "
-                      f"model in its place.")
-            return last_resp
+            return _note_quota_refusal(last_resp, model, fallback)
         # §17.1082 — the operator's screen went quiet for 105 s while two
         # 500s from the cloud were retried in silence; say so where they look.
         if attempt + 1 < retries:
@@ -548,6 +676,8 @@ async def _retry_provider_call(
         # moment: no retry clears it, so it stops here like a deterministic 4xx.
         if classification in ("fail_fast", "quota"):
             last_resp.retries = attempt
+            if classification == "quota":
+                return _note_quota_refusal(last_resp, model, None)            # §17.2562
             return last_resp
         if attempt + 1 < retries:
             await _sleep_for_attempt(attempt)
@@ -870,6 +1000,7 @@ async def generate(
             policy_model=_model_for_policy(model, role, overrides),
         )
     _reject_role_model_collision(role, model)
+    prompt, system = _mask(prompt), _mask(system)          # §17.2557
     _begin_trace(
         "generate", prompt=prompt, system=system,
         temperature=temperature, max_tokens=max_tokens, role=role,
@@ -1056,6 +1187,7 @@ async def chat(
             policy_model=_model_for_policy(model, role, overrides),
         )
     _reject_role_model_collision(role, model)
+    messages = _mask_messages(messages)                    # §17.2557
     _begin_trace(
         "chat", messages=messages,
         temperature=temperature, max_tokens=max_tokens, role=role,
@@ -1121,6 +1253,7 @@ async def stream_chat(
     cost tracking use the non-stream ``chat`` fallback.
     """
     _reject_role_model_collision(role, model)
+    messages = _mask_messages(messages)                    # §17.2557
     if role:
         resolved_model, provider = _resolve_role(role, overrides)
     else:
@@ -1240,6 +1373,7 @@ async def tool_call(
     incomplete trailing list item is dropped, or the reply is refused (``success=False``) when the cut fell in a
     scalar. See ``app.utils.cut_reply``.
     """
+    messages = _mask_messages(messages)                    # §17.2557
     route = dict(model=model, role=role, overrides=overrides, temperature=temperature,
                  tool_choice=tool_choice, fallback=fallback, draws=draws,
                  require_nonempty=require_nonempty, think=think)
@@ -1742,7 +1876,7 @@ async def list_models() -> list[str]:
     """Return list of available Ollama models."""
     try:
         client = _get_client()
-        resp = await client.get(f"{settings.ollama_base_url}/api/tags")
+        resp = await client.get(f"{settings.ollama_base_url}/api/tags", timeout=10.0)   # §17.2561
         return [m["name"] for m in resp.json().get("models", [])]
     except Exception as e:
         logger.error("Failed to list models: %s", describe_exc(e))
