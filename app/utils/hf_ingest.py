@@ -32,6 +32,7 @@ from typing import Any
 import httpx
 
 from app.config import settings
+from app.utils.api_path import FILE_SEGMENT, checked, multi_segment, segment
 from app.utils.fetch_cache import get_fetch_cache
 from app.utils.http_clients import get_huggingface_client
 
@@ -70,12 +71,18 @@ async def _fetch_raw_file_cached(
     ``raw_bytes`` is the body bytes — used by callers to compute
     ``raw_upstream_hash`` (§17.126) when ingesting at a pinned revision.
     """
+    # §17.2634 — the shared segment validator: no dot segment reaches the
+    # token-authenticated client (checked before the cache key is built).
+    url = checked(
+        f"/{segment(repo_kind)}/{multi_segment(id_)}/raw/{segment(revision)}/"
+        f"{multi_segment(path, pattern=FILE_SEGMENT)}",
+        f"/{repo_kind}/",
+    )
     cache = get_fetch_cache()
     cached = await cache.get("hf", revision, f"{repo_kind}/{id_}/{path}")
     if cached:
         return cached.decode("utf-8", errors="replace"), cached
 
-    url = f"/{repo_kind}/{id_}/raw/{revision}/{path}"
     r = await client.get(url)
     if r.status_code == 404:
         return "", b""
@@ -116,7 +123,7 @@ async def _fetch_api_json_cached(
         cached = await cache.get("hf", cache_ref, f"api{endpoint}")
         if cached:
             return json.loads(cached)
-    r = await client.get(endpoint)
+    r = await client.get(checked(endpoint, "/api/"))
     _check_response(r, f"api {endpoint}")
     data = r.json()
     if cache_ref is not None and cache_ttl is not None:
@@ -147,7 +154,7 @@ async def fetch_hf_model(id_: str) -> list[dict[str, Any]]:
     if settings.hf_max_files <= 0:
         return []
     client = get_huggingface_client()
-    meta = await _fetch_api_json_cached(client, f"/api/models/{id_}")
+    meta = await _fetch_api_json_cached(client, f"/api/models/{multi_segment(id_)}")
     revision = meta.get("sha") or "main"
     if revision == "main":
         logger.warning("hf_model_unrevisioned: %s — sha missing, falling back to main", id_)
@@ -234,7 +241,7 @@ async def fetch_hf_dataset(id_: str) -> list[dict[str, Any]]:
     if settings.hf_max_files <= 0:
         return []
     client = get_huggingface_client()
-    meta = await _fetch_api_json_cached(client, f"/api/datasets/{id_}")
+    meta = await _fetch_api_json_cached(client, f"/api/datasets/{multi_segment(id_)}")
     revision = meta.get("sha") or "main"
     if revision == "main":
         logger.warning("hf_dataset_unrevisioned: %s — sha missing", id_)
@@ -301,7 +308,7 @@ async def fetch_hf_paper(arxiv_id: str) -> list[dict[str, Any]]:
     client = get_huggingface_client()
     meta = await _fetch_api_json_cached(
         client,
-        f"/api/papers/{arxiv_id}",
+        f"/api/papers/{multi_segment(arxiv_id)}",
         cache_ref=arxiv_id,
         cache_ttl=settings.fetch_cache_ttl_immutable_seconds,
     )
@@ -354,7 +361,7 @@ async def fetch_hf_space(id_: str) -> list[dict[str, Any]]:
     if settings.hf_max_files <= 0:
         return []
     client = get_huggingface_client()
-    meta = await _fetch_api_json_cached(client, f"/api/spaces/{id_}")
+    meta = await _fetch_api_json_cached(client, f"/api/spaces/{multi_segment(id_)}")
     revision = meta.get("sha") or "main"
 
     out: list[dict[str, Any]] = []
