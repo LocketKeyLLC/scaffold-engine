@@ -99,6 +99,26 @@ export function fillPreview(cmd, valueOf, secretNames) {
   });
 }
 
+/** §17.2723 (review-1212 clients3-24): cancel the run, and only when the server ACCEPTED it drop this
+ *  tab's subscriber (abort the stream). A failed cancel leaves the stream open: the run is still going. */
+export async function cancelThenDetach(cancel, abortCtl) {
+  try { await cancel(); } catch (error) { return { ok: false, error }; }
+  if (abortCtl) abortCtl.abort();
+  return { ok: true };
+}
+
+/** Pure (§17.2724): the idle run button for an /exec/status payload. `label` is runLabel() (mode-aware). */
+export function runButtonState(data, label) {
+  const d = data || {};
+  const counts = d.counts || {};
+  let text = label;
+  if (d.job_status === "cancelled") text = "▶ Resume";
+  // §17.2297 — with nothing pending, running or failed there is nothing for the run button to do;
+  // "▶ Re-run pending" over 0 pending steps was the loudest control on a finished job. Failed steps keep it.
+  if (!counts.pending && !counts.running && counts.failed) text = "▶ Re-run pending";
+  return { text, hidden: !counts.pending && !counts.running && !counts.failed };
+}
+
 // ── Theater for one job ──────────────────────────────────────────────
 // §17.859 — embedded as the job hub's Run tab (the picker + standalone
 // route died with the hub). `ctx.setNavGuard(msg|null)` tells the hub to
@@ -567,16 +587,7 @@ export function renderTheater(container, jobId, ctx = {}) {
       if (takeAutorun(jobId)) {   // §17.2186 — storage.js, never throws
         if (!running) toggleRun();
       }
-      // Adjust the run button for cancelled jobs
-      if (data.job_status === "cancelled") runBtn.textContent = "▶ Resume";
-      // §17.2297 — with nothing pending, running or failed there is nothing
-      // for the run button to do; "▶ Re-run pending" over 0 pending steps was
-      // the loudest control on a finished job. Failed steps keep it.
-      const counts = data.counts || {};
-      runBtn.classList.toggle("hidden", !running && !counts.pending && !counts.running && !counts.failed);
-      if (!counts.pending && !counts.running && counts.failed) {
-        runBtn.textContent = "▶ Re-run pending";
-      }
+      applyRunButton(data);
     } catch (e) {
       if (!disposed) mount(nodeListEl, errorPanel(e, () => loadInitial()));
     }
@@ -591,14 +602,19 @@ export function renderTheater(container, jobId, ctx = {}) {
       runBtn.disabled = true;
       runBtn.textContent = "Stopping…";
       stopping = true;   // §17.2134 — the stream closing now is the stop, not a drop
-      try {
-        await api.post(`/jobs/${jobId}/cancel`, {});
-        toast("Run stopped.", "ok");
-      } catch (e) {
-        toast(`Could not stop the run: ${e.detail || e.message}`, "err");
-      } finally {
-        runBtn.disabled = false;
-        if (abort) abort.abort(); // drop our subscriber; the run is already cancelled
+      // §17.2723 (review-1212 clients3-24) — drop the subscriber only once the cancel is ACCEPTED. A failed
+      // cancel used to abort anyway: the log said "Stopped by operator." and the button went idle while the
+      // detached run kept changing the operator's machines. Now the page keeps streaming and says so.
+      const res = await cancelThenDetach(() => api.post(`/jobs/${jobId}/cancel`, {}), abort);
+      runBtn.disabled = false;
+      if (res.ok) toast("Run stopped.", "ok");
+      else {
+        toast(`Could not stop the run: ${errText(res.error)}`, "err");
+        stopping = false;                           // the stream closing now would be a drop again
+        runBtn.textContent = "■ Stop";
+        runBtn.classList.add("btn-danger");
+        runBtn.classList.remove("btn-primary");
+        log("warning", "Could not stop the run — it is still going. Press ■ Stop to try again.", "warn");
       }
       return;
     }
@@ -707,11 +723,21 @@ export function renderTheater(container, jobId, ctx = {}) {
     return false;
   }
 
+  // §17.2724 (review-1212 clients3-27) — ONE derivation of the idle run button (label + hidden), used at
+  // load AND when a run ends. finishRun hard-coded "▶ Run all": wrong in assist mode (§17.1206), on a
+  // cancelled job (Resume) and on a finished one with nothing left (§17.2297 hides it).
+  function applyRunButton(data) {
+    if (running) { runBtn.classList.remove("hidden"); return; }   // a live run always shows ■ Stop
+    const st = runButtonState(data, runLabel());
+    runBtn.textContent = st.text;
+    runBtn.classList.toggle("hidden", st.hidden);
+  }
+
   function finishRun() {
     running = false;
     abort = null;
     currentKey = null;
-    runBtn.textContent = "▶ Run all";
+    runBtn.textContent = runLabel();
     runBtn.classList.add("btn-primary");
     runBtn.classList.remove("btn-danger");
     renderNodes();
@@ -722,6 +748,7 @@ export function renderTheater(container, jobId, ctx = {}) {
     api.get(`/exec/status/${jobId}`).then((d) => {
       if (disposed) return;
       setStatusPill(d.job_status, d.next_actions);
+      applyRunButton(d);
       window.dispatchEvent(new CustomEvent("scaffold:job-status", { detail: { jobId, status: d.job_status } }));
     }).catch(() => {});
     // §17.1007 — and the flow guide with it: it was rendered once at mount, so
