@@ -1,17 +1,18 @@
 # §17.161 — host-side OOM event watcher for scaffold-engine.
 #
-# Install:
-#   sudo cp scripts/scaffold-oom-watcher.service /etc/systemd/system/
-#   sudo systemctl daemon-reload
-#   sudo systemctl enable --now scaffold-oom-watcher
+# Install (§17.2855 — one command; it fills in YOUR user and checkout, so nothing is hand-edited):
+#   sed "s#youruser#$USER#g; s#/home/$USER/scaffold-engine#$PWD#g" scripts/scaffold-oom-watcher.service \
+#     | sudo tee /etc/systemd/system/scaffold-oom-watcher.service >/dev/null
+#   sudo systemctl daemon-reload && sudo systemctl enable --now scaffold-oom-watcher
+# `bash scripts/bootstrap-host.sh check` prints exactly this when the unit is not active; `make doctor` warns.
 #
 # Verify:
 #   systemctl status scaffold-oom-watcher
 #   journalctl -u scaffold-oom-watcher -f
 #
-# Set User= / WorkingDirectory= / ExecStart= to match your deploy: the
-# operator user that owns the repo and your scaffold-engine checkout path.
-# The placeholder below assumes a user named "youruser".
+# The placeholders assume a user named "youruser" with the repo at /home/youruser/scaffold-engine (the install
+# command above substitutes both). §17.2855 — this hard-coded the external-SSD checkout retired
+# at §17.214, so a copied unit started a watcher that could not find its script.
 
 [Unit]
 Description=Scaffold Engine OOM event watcher
@@ -26,8 +27,8 @@ Requires=docker.service
 Type=simple
 User=youruser
 Group=docker
-WorkingDirectory=/mnt/adamssd/scaffold-engine
-ExecStart=/usr/bin/python3 /mnt/adamssd/scaffold-engine/scripts/oom_watcher.py
+WorkingDirectory=/home/youruser/scaffold-engine
+ExecStart=/usr/bin/python3 /home/youruser/scaffold-engine/scripts/oom_watcher.py
 Restart=always
 RestartSec=5s
 StandardOutput=journal

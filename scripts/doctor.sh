@@ -687,6 +687,14 @@ else
             warn "$unit.timer is not installed — nothing runs it. Install: bash $installer"
         fi
     done
+    # §17.2855 — the OOM watchers are system units (they read docker events / the kernel log)
+    for unit in scaffold-oom-watcher scaffold-host-oom-watcher; do
+        if systemctl is-active --quiet "$unit" 2>/dev/null; then
+            pass "$unit active"
+        else
+            warn "$unit is not active — OOM kills go unreported. Install: bash scripts/bootstrap-host.sh check (prints the command)"
+        fi
+    done
 fi
 
 # ---- summary ---------------------------------------------------------
