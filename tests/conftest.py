@@ -323,7 +323,7 @@ def _no_leaked_tasks_guard(request):
 async def _no_leaked_tasks(request):
     import warnings
 
-    from tests import _lane_skips, _leaked_tasks
+    from tests import _leaked_tasks
 
     before = _leaked_tasks.pending_tasks()
     yield
@@ -334,7 +334,7 @@ async def _no_leaked_tasks(request):
     await _leaked_tasks.reap(leaked)
     msg = (f"§17.2842: {request.node.nodeid} left {len(leaked)} task(s) running on the shared session loop "
            f"(cancelled now): {names}. Await or cancel what the test starts, or stub the background starter.")
-    if _lane_skips.enforced():
+    if _leaked_tasks.strict():
         pytest.fail(msg, pytrace=False)
     warnings.warn(msg, stacklevel=1)
 

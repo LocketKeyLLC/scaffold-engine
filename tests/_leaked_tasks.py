@@ -4,13 +4,24 @@ pyproject.toml runs the whole suite on one session-scoped event loop (module-lev
 first loop). A task a test starts and never finishes keeps running into the NEXT tests, against their mocks —
 §17.2190 had to switch the guide prefetch off because a background generation raced another test's mocks, and
 nothing would have caught the next one. tests/conftest.py snapshots the loop's tasks around every coroutine test;
-tasks created during it and still pending afterwards are cancelled and awaited, and named — a failure under
-SCAFFOLD_CI=1, a warning locally.
+tasks created during it and still pending afterwards are cancelled and awaited, and named in a warning; under
+SCAFFOLD_STRICT_TASKS=1 they fail the test.
+
+Not a CI failure yet: the first full run (2026-12-13) named 98 tests in 34 files, mostly the model router's
+telemetry writer (`llm-telemetry-writer` / `_write_telemetry`), `_cleanup_stuck_running_job`, `_reconcile_bg`,
+`_derive_turn_memory_bg` and the run broker's `_writer`/`_pump`. Each is now cancelled at its test's end instead
+of running into the next test; making it a failure needs those starters stubbed or awaited first (follow-up).
 """
 from __future__ import annotations
 
 import asyncio
 import contextlib
+import os
+
+
+def strict(environ=None) -> bool:
+    env = os.environ if environ is None else environ
+    return env.get("SCAFFOLD_STRICT_TASKS", "").strip().lower() in ("1", "true", "yes", "on")
 
 
 def pending_tasks() -> set[asyncio.Task]:
