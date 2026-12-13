@@ -28,6 +28,7 @@ from typing import Any, Awaitable, Callable, Optional
 from sqlalchemy import text
 
 from app.modules.job_state import TERMINAL_JOB_STATUSES
+from app.utils.savepoint import savepoint
 
 logger = logging.getLogger("scaffold")
 
@@ -820,11 +821,12 @@ async def _open_jobs_by_recipe(db) -> dict[str, dict]:
     console can link 'in progress' to the walkthrough and 'off' to the last
     attempt."""
     try:
-        rows = (await db.execute(text("""
-            SELECT DISTINCT ON (metadata->>'setup_recipe') metadata->>'setup_recipe' AS rid, id::text AS job_id, status
-              FROM jobs WHERE metadata ? 'setup_recipe'
-             ORDER BY metadata->>'setup_recipe', created_at DESC
-        """))).mappings().all()
+        async with savepoint(db):  # §17.2452 — a failed read never aborts the caller's session
+            rows = (await db.execute(text("""
+                SELECT DISTINCT ON (metadata->>'setup_recipe') metadata->>'setup_recipe' AS rid, id::text AS job_id, status
+                  FROM jobs WHERE metadata ? 'setup_recipe'
+                 ORDER BY metadata->>'setup_recipe', created_at DESC
+            """))).mappings().all()
     except Exception as exc:
         logger.warning("engine_setup_jobs_lookup_failed err=%r", exc)
         return {}
@@ -948,10 +950,11 @@ async def _wanted_from_open_pause(db, job_id: str) -> list[str]:
     """§17.1195 — prefixes the pause currently on screen was refused for."""
     from app.modules import supervised_runs as _sr
     try:
-        row = (await db.execute(text("SELECT metadata->'awaiting_decision' FROM jobs WHERE id = :j"),
-                                {"j": job_id})).scalar()
-        frame = row if isinstance(row, dict) else (json.loads(row) if isinstance(row, str) else {})
-        return _sr.wanted_prefixes_in(frame or {})
+        async with savepoint(db):  # §17.2452 — a failed read never aborts the caller's session
+            row = (await db.execute(text("SELECT metadata->'awaiting_decision' FROM jobs WHERE id = :j"),
+                                    {"j": job_id})).scalar()
+            frame = row if isinstance(row, dict) else (json.loads(row) if isinstance(row, str) else {})
+            return _sr.wanted_prefixes_in(frame or {})
     except Exception as exc:
         logger.warning("wanted_from_open_pause_failed job=%s err=%r", job_id, exc)
         return []
@@ -1221,10 +1224,11 @@ async def job_is_prescriptive(db, job_id: str) -> bool:
     service definition' for a service that already exists. Stamped in
     jobs.metadata by `start_recipe`; any caller may set it."""
     try:
-        meta = (await db.execute(text("SELECT metadata FROM jobs WHERE id = :jid"), {"jid": job_id})).scalar()
-        if isinstance(meta, str):
-            meta = json.loads(meta)
-        return bool(isinstance(meta, dict) and meta.get("prescriptive"))
+        async with savepoint(db):  # §17.2452 — a failed read never aborts the caller's session
+            meta = (await db.execute(text("SELECT metadata FROM jobs WHERE id = :jid"), {"jid": job_id})).scalar()
+            if isinstance(meta, str):
+                meta = json.loads(meta)
+            return bool(isinstance(meta, dict) and meta.get("prescriptive"))
     except Exception as exc:
         logger.warning("prescriptive_lookup_failed job=%s err=%r", job_id, exc)
         return False
@@ -1581,23 +1585,24 @@ async def plan_has_recipe(db, session_id: str, recipe_id: str) -> Optional[dict]
     """The first still-open step of this recipe already in the session's plan
     (``{node_key, title, status}``), or None. Fail-soft."""
     try:
-        rows = (await db.execute(text("""
-            SELECT d.node_key, d.title, s.status, d.description
-              FROM assist_steps s JOIN dag_nodes d ON d.job_id = s.job_id AND d.node_key = s.node_key
-             WHERE s.session_id = :sid AND (d.description LIKE :mark_v OR d.description LIKE :mark_old)
-             ORDER BY d.node_key
-        """), {"sid": session_id, "mark_v": f"%{RECIPE_STEP_MARK} {recipe_id} v%",
-               "mark_old": f"%{RECIPE_STEP_MARK} {recipe_id}_%"})).mappings().all()
-        opened = [dict(r) for r in rows if r["status"] not in ("committed", "skipped", "handed_off")]
-        if not opened:
-            return None
-        # §17.1146 — steps stamped by an OLDER version of the recipe (or by the
-        # unversioned first cut) are stale: offer to replace, never guide them.
-        want = f"{RECIPE_STEP_MARK} {recipe_id} v{recipe_version(BY_ID[recipe_id])}"
-        first = {k: v for k, v in opened[0].items() if k != "description"}
-        first["stale"] = any(want not in (r.get("description") or "") for r in opened)
-        first["open_keys"] = [r["node_key"] for r in opened]
-        return first
+        async with savepoint(db):  # §17.2452 — a failed read never aborts the caller's session
+            rows = (await db.execute(text("""
+                SELECT d.node_key, d.title, s.status, d.description
+                  FROM assist_steps s JOIN dag_nodes d ON d.job_id = s.job_id AND d.node_key = s.node_key
+                 WHERE s.session_id = :sid AND (d.description LIKE :mark_v OR d.description LIKE :mark_old)
+                 ORDER BY d.node_key
+            """), {"sid": session_id, "mark_v": f"%{RECIPE_STEP_MARK} {recipe_id} v%",
+                   "mark_old": f"%{RECIPE_STEP_MARK} {recipe_id}_%"})).mappings().all()
+            opened = [dict(r) for r in rows if r["status"] not in ("committed", "skipped", "handed_off")]
+            if not opened:
+                return None
+            # §17.1146 — steps stamped by an OLDER version of the recipe (or by the
+            # unversioned first cut) are stale: offer to replace, never guide them.
+            want = f"{RECIPE_STEP_MARK} {recipe_id} v{recipe_version(BY_ID[recipe_id])}"
+            first = {k: v for k, v in opened[0].items() if k != "description"}
+            first["stale"] = any(want not in (r.get("description") or "") for r in opened)
+            first["open_keys"] = [r["node_key"] for r in opened]
+            return first
     except Exception as exc:
         logger.warning("plan_has_recipe_failed sid=%s recipe=%s err=%r", session_id, recipe_id, exc)
         return None
@@ -1746,12 +1751,13 @@ async def successor_anchor(db, session_id: str, retired: list[str]) -> Optional[
     if not retired:
         return None
     try:
-        rows = (await db.execute(text("""
-            SELECT d.node_key FROM dag_nodes d JOIN assist_steps s ON s.job_id = d.job_id AND s.node_key = d.node_key
-             WHERE s.session_id = :sid AND d.depends_on && CAST(:keys AS text[])
-               AND d.description NOT LIKE :mark AND s.status NOT IN ('committed', 'skipped', 'handed_off')
-             ORDER BY d.execution_order NULLS LAST, d.node_key
-        """), {"sid": session_id, "keys": list(retired), "mark": f"%{RECIPE_STEP_MARK}%"})).mappings().all()
+        async with savepoint(db):  # §17.2452 — a failed read never aborts the caller's session
+            rows = (await db.execute(text("""
+                SELECT d.node_key FROM dag_nodes d JOIN assist_steps s ON s.job_id = d.job_id AND s.node_key = d.node_key
+                 WHERE s.session_id = :sid AND d.depends_on && CAST(:keys AS text[])
+                   AND d.description NOT LIKE :mark AND s.status NOT IN ('committed', 'skipped', 'handed_off')
+                 ORDER BY d.execution_order NULLS LAST, d.node_key
+            """), {"sid": session_id, "keys": list(retired), "mark": f"%{RECIPE_STEP_MARK}%"})).mappings().all()
     except Exception as exc:
         logger.warning("successor_anchor_failed sid=%s err=%r", session_id, exc)
         return None
@@ -1910,10 +1916,11 @@ async def verify_recipe_submit(*, db, session_id: str, node_key: str, evidence: 
     failed, ``reason``, ``summary``) plus ``recipe``; None when the step is not
     a current recipe step or the recipe has nothing to say."""
     try:
-        desc = (await db.execute(text("""
-            SELECT d.description FROM assist_steps s JOIN dag_nodes d ON d.job_id = s.job_id AND d.node_key = s.node_key
-             WHERE s.session_id = :sid AND s.node_key = :nk
-        """), {"sid": session_id, "nk": node_key})).scalar()
+        async with savepoint(db):  # §17.2452 — a failed read never aborts the caller's session
+            desc = (await db.execute(text("""
+                SELECT d.description FROM assist_steps s JOIN dag_nodes d ON d.job_id = s.job_id AND d.node_key = s.node_key
+                 WHERE s.session_id = :sid AND s.node_key = :nk
+            """), {"sid": session_id, "nk": node_key})).scalar()
     except Exception as exc:
         logger.warning("verify_recipe_submit_lookup_failed sid=%s nk=%s err=%r", session_id, node_key, exc)
         return None
@@ -2070,13 +2077,14 @@ def repair_step(recipe: Recipe, pr: dict) -> Optional[dict]:
 async def open_repair_step(db, session_id: str, recipe_id: str) -> Optional[str]:
     """The node_key of this recipe's still-open repair step in the session, or None."""
     try:
-        row = (await db.execute(text("""
-            SELECT d.node_key FROM assist_steps s JOIN dag_nodes d ON d.job_id = s.job_id AND d.node_key = s.node_key
-             WHERE s.session_id = :sid AND d.description LIKE :mark
-               AND s.status NOT IN ('committed', 'skipped', 'handed_off')
-             ORDER BY d.node_key LIMIT 1
-        """), {"sid": session_id, "mark": f"%{REPAIR_MARK} {recipe_id} %"})).mappings().first()
-        return row["node_key"] if row else None
+        async with savepoint(db):  # §17.2452 — a failed read never aborts the caller's session
+            row = (await db.execute(text("""
+                SELECT d.node_key FROM assist_steps s JOIN dag_nodes d ON d.job_id = s.job_id AND d.node_key = s.node_key
+                 WHERE s.session_id = :sid AND d.description LIKE :mark
+                   AND s.status NOT IN ('committed', 'skipped', 'handed_off')
+                 ORDER BY d.node_key LIMIT 1
+            """), {"sid": session_id, "mark": f"%{REPAIR_MARK} {recipe_id} %"})).mappings().first()
+            return row["node_key"] if row else None
     except Exception as exc:
         logger.warning("open_repair_step_lookup_failed sid=%s err=%r", session_id, exc)
         return None
@@ -2089,10 +2097,11 @@ async def prepare_recipe_step(db, session_id: str, node_key: str) -> Optional[di
     ``{"node_key", "title", "note", "existing", "class"}`` so the caller guides
     THAT step. None when there is nothing to divert to."""
     try:
-        desc = (await db.execute(text("""
-            SELECT d.description FROM assist_steps s JOIN dag_nodes d ON d.job_id = s.job_id AND d.node_key = s.node_key
-             WHERE s.session_id = :sid AND s.node_key = :nk
-        """), {"sid": session_id, "nk": node_key})).scalar()
+        async with savepoint(db):  # §17.2452 — a failed read never aborts the caller's session
+            desc = (await db.execute(text("""
+                SELECT d.description FROM assist_steps s JOIN dag_nodes d ON d.job_id = s.job_id AND d.node_key = s.node_key
+                 WHERE s.session_id = :sid AND s.node_key = :nk
+            """), {"sid": session_id, "nk": node_key})).scalar()
     except Exception as exc:
         logger.warning("prepare_recipe_step_lookup_failed sid=%s nk=%s err=%r", session_id, node_key, exc)
         return None
@@ -2192,13 +2201,14 @@ async def repoint_after_repair(db, session_id: str, node_key: str) -> Optional[s
     another repair is never the target (§17.1153 — the end-to-end test caught
     the recipe exclusion)."""
     try:
-        row = (await db.execute(text("""
-            SELECT d.node_key FROM dag_nodes d JOIN assist_steps s ON s.job_id = d.job_id AND s.node_key = d.node_key
-             WHERE s.session_id = :sid AND :nk = ANY(d.depends_on)
-               AND d.description NOT LIKE :m2 AND d.description NOT LIKE :m3
-               AND s.status IN ('pending', 'presented')
-             ORDER BY d.execution_order NULLS LAST, d.node_key LIMIT 1
-        """), {"sid": session_id, "nk": node_key, "m2": f"%{REPAIR_MARK}%", "m3": "%Engine guest check:%"})).mappings().first()
+        async with savepoint(db):  # §17.2452 — a failed read never aborts the caller's session
+            row = (await db.execute(text("""
+                SELECT d.node_key FROM dag_nodes d JOIN assist_steps s ON s.job_id = d.job_id AND s.node_key = d.node_key
+                 WHERE s.session_id = :sid AND :nk = ANY(d.depends_on)
+                   AND d.description NOT LIKE :m2 AND d.description NOT LIKE :m3
+                   AND s.status IN ('pending', 'presented')
+                 ORDER BY d.execution_order NULLS LAST, d.node_key LIMIT 1
+            """), {"sid": session_id, "nk": node_key, "m2": f"%{REPAIR_MARK}%", "m3": "%Engine guest check:%"})).mappings().first()
     except Exception as exc:
         logger.warning("repoint_after_repair_lookup_failed sid=%s nk=%s err=%r", session_id, node_key, exc)
         return None

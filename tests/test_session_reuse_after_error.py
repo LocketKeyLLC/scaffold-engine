@@ -146,15 +146,6 @@ app/modules/assist_turn.py _current_node_key
 app/modules/assist_turn.py _stuck_signal
 app/modules/assist_turn.py _park_flow
 app/modules/assist_turns.py history_from_turns
-app/modules/engine_setup.py _open_jobs_by_recipe
-app/modules/engine_setup.py _wanted_from_open_pause
-app/modules/engine_setup.py job_is_prescriptive
-app/modules/engine_setup.py plan_has_recipe
-app/modules/engine_setup.py successor_anchor
-app/modules/engine_setup.py verify_recipe_submit
-app/modules/engine_setup.py open_repair_step
-app/modules/engine_setup.py prepare_recipe_step
-app/modules/engine_setup.py repoint_after_repair
 app/modules/runbook_inputs.py _job_environment_ledger
 app/modules/supervised_runs.py inherit_referenced_step_text
 app/modules/supervised_runs.py recover_prior_attempt
