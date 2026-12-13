@@ -4099,7 +4099,6 @@ async def _pause_for_decision(job_id: str, _depth: int = 0) -> dict | None:
         _plan_rows: list[dict] = []
         try:
             from app.modules.runbook_preconditions import read_inventory, unmet
-            from app.utils.savepoint import savepoint
             async with async_session() as db:
                 async with savepoint(db):            # §17.1132 — optional read, swallowed on failure
                     # §17.1334 — `description` and the ORDER are part of this read, not
@@ -4661,7 +4660,6 @@ async def _pause_for_decision(job_id: str, _depth: int = 0) -> dict | None:
             run_node["description"] = _before.rstrip() + "\n\n" + _corr
             try:
                 from app.modules import node_editor
-                from app.utils.savepoint import savepoint
                 async with async_session() as db:
                     async with savepoint(db):            # §17.1132 — optional work, its own SAVEPOINT
                         _ed = await node_editor.edit_node(job_id, str(run_node.get("node_key") or ""),
