@@ -5,94 +5,12 @@
 // / assist_guide_done). Message composer persists via /assist/{id}/turn.
 import * as api from "../api.js";
 import { el, mount, shortId, timeAgo, fmtDate, mdToHtml, stickyScroll, selectionWithin, sentinelFor, errText, errWithHint } from "../util.js";
-import { statusBadge, loading, errorPanel, toast, emptyState, openDialog, askChoice, askConfirm, askText } from "../components.js";
+import { statusBadge, loading, errorPanel, toast, openDialog, askChoice, askConfirm, askText } from "../components.js";
 import { briefPanel } from "./brief_panel.js";
 
 import { storage } from "../storage.js";
 import { registerPaletteActions } from "../palette_actions.js";
 import { statusLabel } from "../vocab.js";
-
-// ── Picker ────────────────────────────────────────────────────────────
-function renderPicker(container) {
-  let disposed = false;
-  const outlet = el("div", { class: "picker-outlet" }, loading("Loading assist sessions…"));
-  mount(
-    container,
-    el("div", { class: "view-header" }, el("div", {}, el("h1", { text: "Assistant" }), el("div", { class: "sub", text: "Human-in-the-loop assist sessions" }))),
-    outlet
-  );
-  (async () => {
-    try {
-      const [work, cand] = await Promise.all([api.get("/work"), api.get("/assist/candidates").catch(() => ({ candidates: [] }))]);
-      if (disposed) return;
-      const sessions = work.assist_sessions || [];
-      const startable = (cand.candidates || []).filter((c) => c.status === "awaiting_assist");
-      const blocks = [];
-      if (sessions.length) {
-        blocks.push(el("div", { class: "section-head" }, el("h2", { text: "Active sessions" }), el("span", { class: "count-pill", text: String(sessions.length) })));
-        blocks.push(
-          el(
-            "div",
-            { class: "grid grid-3" },
-            ...sessions.map((s) =>
-              el(
-                "a",
-                { class: "card card-pad picker-card", href: `#/assist/${s.session_id}` },
-                el("div", { class: "row row-wrap" }, statusBadge(s.status), el("span", { class: "spacer" }), s.current_node_key ? el("span", { class: "tag", text: s.current_node_key }) : null),
-                el("div", { class: "work-title", text: s.job_title || "(untitled)" }),
-                el("div", { class: "faint", text: s.last_activity_at ? timeAgo(s.last_activity_at) : "no activity yet" })
-              )
-            )
-          )
-        );
-      }
-      if (startable.length) {
-        blocks.push(el("div", { class: "section-head assist-startable" }, el("h2", { text: "Awaiting assist" }), el("span", { class: "count-pill", text: String(startable.length) })));
-        blocks.push(
-          el(
-            "div",
-            { class: "grid grid-3" },
-            ...startable.map((c) => {
-              const card = el(
-                "div",
-                { class: "card card-pad picker-card startable" },
-                el("div", { class: "row row-wrap" }, statusBadge(c.status), el("span", { class: "spacer" }), el("span", { class: "faint mono", text: `${c.node_count} nodes` })),
-                el("div", { class: "work-title", text: c.title || "(untitled)" }),
-                el("button", { class: "btn btn-sm btn-primary", text: "Start assist", onClick: () => startAssist(c.job_id) })
-              );
-              return card;
-            })
-          )
-        );
-      }
-      if (!blocks.length) {
-        mount(outlet, emptyState({
-          icon: "✦",
-          title: "No assist sessions",
-          body: "Park a job as a plan (status: awaiting_assist) to drive it step-by-step here with the assistant.",
-          action: { label: "＋ New idea", href: "#/new" },
-        }));
-        return;
-      }
-      mount(outlet, ...blocks);
-    } catch (e) {
-      if (!disposed) mount(outlet, errorPanel(e));
-    }
-  })();
-
-  async function startAssist(jobId) {
-    try {
-      const s = await api.post("/assist/start", { job_id: jobId });
-      const sid = s.id || s.session_id;
-      if (sid) location.hash = `#/assist/${sid}`;
-      else toast("Started, but no session id returned.", "err");
-    } catch (e) {
-      toast(`Start failed: ${e.detail || e.message}`, "err");
-    }
-  }
-
-  return () => (disposed = true);
-}
 
 // ── Chat for one session ─────────────────────────────────────────────
 
@@ -2673,19 +2591,30 @@ export default function assist(container, params) {
   // which owns the compact chrome: folded sidebar, one-line header, no tab
   // strip. Rendering the layout here too left the full sidebar and the old
   // "Assistant" header around it — "in no way like the new one".
-  if (params && params.sessionId) {
-    mount(container, loading("Opening the walkthrough…"));
-    (async () => {
-      try {
-        const s = await api.get(`/assist/${params.sessionId}`);
-        if (s && s.job_id) { location.hash = `#/job/${s.job_id}/run`; return; }
-      } catch (e) {
-        mount(container, errorPanel(e));
-        return;
-      }
-      mount(container, errorPanel({ message: "This session has no job to open." }));
-    })();
+  // §17.2729 (review-1212 clients3-29) — the session picker + its own /assist/start copy that lived
+  // here were unreachable (#/assist routes to Home; this route always carries a session id) and drifted
+  // from exec_mode.startAssistFor. Deleted; this export is the forwarder only.
+  // §17.2730 (review-1212 clients3-30) — the forwarder is cancellable: leaving before GET /assist/{id}
+  // answers aborts it, and it never moves the hash or mounts into an outlet another view now owns.
+  const ctl = new AbortController();
+  let disposed = false;
+  const sid = params && params.sessionId;
+  if (!sid) {
+    mount(container, errorPanel({ message: "No walkthrough session in this link." }));
     return () => {};
   }
-  return renderPicker(container);
+  mount(container, loading("Opening the walkthrough…"));
+  (async () => {
+    let s = null;
+    try {
+      s = await api.get(`/assist/${encodeURIComponent(sid)}`, { signal: ctl.signal });
+    } catch (e) {
+      if (!disposed && e && e.name !== "AbortError") mount(container, errorPanel(e));
+      return;
+    }
+    if (disposed) return;
+    if (s && s.job_id) { location.hash = `#/job/${s.job_id}/run`; return; }
+    mount(container, errorPanel({ message: "This session has no job to open." }));
+  })();
+  return () => { disposed = true; ctl.abort(); };
 }
