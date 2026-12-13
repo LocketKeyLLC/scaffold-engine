@@ -313,9 +313,9 @@ async def _post_message(sid, message, *, start, command="message"):
     from app.routers import assist as assist_router
     tailed = {}
 
-    async def _tail(run_id, *, session_id):
+    async def _tail(run_id, *, session_id, after=0):   # §17.2735 — the route tails with frame ids
         tailed["run_id"] = run_id
-        yield ("assist_turn_done", {"handled": "x"})
+        yield (f"{run_id}:1", "assist_turn_done", {"handled": "x"})
 
     req = MagicMock()
     req.base_url = "http://engine.test/"
@@ -323,7 +323,7 @@ async def _post_message(sid, message, *, start, command="message"):
     with patch.object(assist_agent, "get_session", AsyncMock(return_value={"status": "active"})), \
          patch("app.modules.engine_setup.remember_engine_url", AsyncMock()), \
          patch.object(assist_turn, "start_turn_run", start), \
-         patch.object(assist_turn, "tail_turn_run", _tail):
+         patch.object(assist_turn, "tail_turn_run_ids", _tail):
         resp = await assist_router.assist_message(
             sid, assist_router.AssistMessageInput(message=message, command=command), req, db=MagicMock())
         chunks = [c if isinstance(c, str) else c.decode() async for c in resp.body_iterator]
