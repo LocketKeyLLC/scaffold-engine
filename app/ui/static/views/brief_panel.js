@@ -48,7 +48,7 @@ export function briefPanel(jobId) {
             el("button", {
               class: "btn btn-ghost btn-sm bp-remove",
               text: "✕",
-              "aria-label": "Close",
+              "aria-label": `Remove “${text}”`,
               title: "Remove",
               onClick: () => { items.splice(i, 1); markDirty(); renderItems(); },
             })
@@ -57,7 +57,7 @@ export function briefPanel(jobId) {
       );
     };
     renderItems();
-    const addInput = el("input", { class: "input input-sm bp-add", placeholder: `Add to ${label.toLowerCase()}…` });
+    const addInput = el("input", { class: "input input-sm bp-add", placeholder: `Add to ${label.toLowerCase()}…`, "aria-label": `Add to ${label.toLowerCase()}` });
     const add = () => {
       const v = addInput.value.trim();
       if (!v) return;
@@ -80,6 +80,7 @@ export function briefPanel(jobId) {
     SECTIONS.forEach(([k]) => { lists[k] = [...(brief[k] || [])]; });
     descBox = el("textarea", {
       class: "input bp-desc",
+      "aria-label": "Description",
       rows: "3",
       onInput: markDirty,
     });

@@ -36,7 +36,11 @@ def test_the_label_has_one_source(src):
 def test_no_prose_hardcodes_the_play_symbol(src):
     """The regression in one line: any sentence that spells ▶ itself is a
     sentence that lies whenever the mode is assist."""
-    bad = [ln.strip() for ln in src.splitlines()
+    # §17.2724 — runButtonState() is the run button's own label derivation (Resume / Re-run pending)
+    fn = src[src.index("export function runButtonState("):]
+    fn = fn[:fn.index("\n}\n") + 3]
+    rest = src.replace(fn, "")
+    bad = [ln.strip() for ln in rest.splitlines()
            if "▶" in ln and "runLabel" not in ln and not ln.strip().startswith("//")
            and "node_start:" not in ln]
     # the remaining ▶ uses are button labels set directly on runBtn, which IS the button

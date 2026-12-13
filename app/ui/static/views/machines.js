@@ -98,8 +98,8 @@ export default function machines(container, params, opts = {}) {
   // ── 1. the machine ─────────────────────────────────────────────────
   function connectCard(d) {
     const r = d.runner || {};
-    const host = el("input", { class: "input", type: "text", placeholder: "192.168.1.156 or a hostname", value: r.host || "" });
-    const port = el("input", { class: "input input-sm", type: "number", value: String(r.port || 8790) });
+    const host = el("input", { class: "input", type: "text", placeholder: "192.168.1.156 or a hostname", "aria-label": "Address", value: r.host || "" });
+    const port = el("input", { class: "input input-sm", type: "number", "aria-label": "Port", value: String(r.port || 8790) });
     // §17.2313 — the line says what the machine ANSWERED (d.reach), not that a row is saved.
     const rs = reachLine(d);
     const status = el("p", { class: `sub cap-line${rs.warn ? " reach-warn" : ""}`, text: rs.text });
@@ -107,7 +107,7 @@ export default function machines(container, params, opts = {}) {
     // §17.2313 — the token box. The API always took a token; the form never sent one, so an engine holding
     // the wrong token could only be repaired by re-installing the helper with the engine's copy.
     const rejected = d.reach && d.reach.state === "token_rejected";
-    const token = el("input", { class: "input", type: "password", autocomplete: "off",
+    const token = el("input", { class: "input", type: "password", autocomplete: "off", "aria-label": "Runner token",
       placeholder: "the runner's token", maxlength: "256" });
     const tokenRow = el("div", { class: `row row-wrap cap-actions${rejected ? "" : " hidden"}` },
       el("label", { class: "sub", text: "Token" }), token);
@@ -200,7 +200,7 @@ export default function machines(container, params, opts = {}) {
       catch { toast("Select the lines and copy them.", "err"); }
     });
 
-    const cmd = el("input", { class: "input", type: "text",
+    const cmd = el("input", { class: "input", type: "text", "aria-label": "Read-only command to ask the machine",
                               placeholder: "pvesm status", value: "" });
     const run = el("button", { class: "btn", text: "Ask it" });
     async function ask() {
@@ -381,9 +381,9 @@ export default function machines(container, params, opts = {}) {
           el("span", { class: "spacer" }), reveal, del));
       }
     }
-    const name = el("input", { class: "input input-sm", type: "text", placeholder: "DB_PASSWORD" });
-    const value = el("input", { class: "input", type: "password", placeholder: "the value — stored encrypted, never shown again" });
-    const mine = el("input", { type: "checkbox" });
+    const name = el("input", { class: "input input-sm", type: "text", placeholder: "DB_PASSWORD", "aria-label": "Secret name" });
+    const value = el("input", { class: "input", type: "password", placeholder: "the value — stored encrypted, never shown again", "aria-label": "Secret value" });
+    const mine = el("input", { type: "checkbox", "aria-label": "This is a login I use" });
     const mineLabel = el("label", { class: "sub", title: "A login YOU type somewhere (a panel, a web UI). You can reveal it here later; anything else is never shown again." },
       mine, el("span", { text: " this is a login I use" }));
     const add = el("button", { class: "btn btn-primary", text: "Store it" });

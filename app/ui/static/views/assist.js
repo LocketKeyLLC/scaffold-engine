@@ -4,95 +4,13 @@
 // step-guidance driver via /assist/{id}/guide/stream (SSE: assist_guide_delta
 // / assist_guide_done). Message composer persists via /assist/{id}/turn.
 import * as api from "../api.js";
-import { el, mount, shortId, timeAgo, fmtDate, mdToHtml, stickyScroll, selectionWithin, sentinelFor, errText } from "../util.js";
-import { statusBadge, loading, errorPanel, toast, emptyState, openDialog, askChoice, askConfirm, askText } from "../components.js";
+import { el, mount, shortId, timeAgo, fmtDate, mdToHtml, stickyScroll, selectionWithin, sentinelFor, errText, errWithHint } from "../util.js";
+import { statusBadge, loading, errorPanel, toast, openDialog, askChoice, askConfirm, askText } from "../components.js";
 import { briefPanel } from "./brief_panel.js";
 
 import { storage } from "../storage.js";
 import { registerPaletteActions } from "../palette_actions.js";
 import { statusLabel } from "../vocab.js";
-
-// ── Picker ────────────────────────────────────────────────────────────
-function renderPicker(container) {
-  let disposed = false;
-  const outlet = el("div", { class: "picker-outlet" }, loading("Loading assist sessions…"));
-  mount(
-    container,
-    el("div", { class: "view-header" }, el("div", {}, el("h1", { text: "Assistant" }), el("div", { class: "sub", text: "Human-in-the-loop assist sessions" }))),
-    outlet
-  );
-  (async () => {
-    try {
-      const [work, cand] = await Promise.all([api.get("/work"), api.get("/assist/candidates").catch(() => ({ candidates: [] }))]);
-      if (disposed) return;
-      const sessions = work.assist_sessions || [];
-      const startable = (cand.candidates || []).filter((c) => c.status === "awaiting_assist");
-      const blocks = [];
-      if (sessions.length) {
-        blocks.push(el("div", { class: "section-head" }, el("h2", { text: "Active sessions" }), el("span", { class: "count-pill", text: String(sessions.length) })));
-        blocks.push(
-          el(
-            "div",
-            { class: "grid grid-3" },
-            ...sessions.map((s) =>
-              el(
-                "a",
-                { class: "card card-pad picker-card", href: `#/assist/${s.session_id}` },
-                el("div", { class: "row row-wrap" }, statusBadge(s.status), el("span", { class: "spacer" }), s.current_node_key ? el("span", { class: "tag", text: s.current_node_key }) : null),
-                el("div", { class: "work-title", text: s.job_title || "(untitled)" }),
-                el("div", { class: "faint", text: s.last_activity_at ? timeAgo(s.last_activity_at) : "no activity yet" })
-              )
-            )
-          )
-        );
-      }
-      if (startable.length) {
-        blocks.push(el("div", { class: "section-head assist-startable" }, el("h2", { text: "Awaiting assist" }), el("span", { class: "count-pill", text: String(startable.length) })));
-        blocks.push(
-          el(
-            "div",
-            { class: "grid grid-3" },
-            ...startable.map((c) => {
-              const card = el(
-                "div",
-                { class: "card card-pad picker-card startable" },
-                el("div", { class: "row row-wrap" }, statusBadge(c.status), el("span", { class: "spacer" }), el("span", { class: "faint mono", text: `${c.node_count} nodes` })),
-                el("div", { class: "work-title", text: c.title || "(untitled)" }),
-                el("button", { class: "btn btn-sm btn-primary", text: "Start assist", onClick: () => startAssist(c.job_id) })
-              );
-              return card;
-            })
-          )
-        );
-      }
-      if (!blocks.length) {
-        mount(outlet, emptyState({
-          icon: "✦",
-          title: "No assist sessions",
-          body: "Park a job as a plan (status: awaiting_assist) to drive it step-by-step here with the assistant.",
-          action: { label: "＋ New idea", href: "#/new" },
-        }));
-        return;
-      }
-      mount(outlet, ...blocks);
-    } catch (e) {
-      if (!disposed) mount(outlet, errorPanel(e));
-    }
-  })();
-
-  async function startAssist(jobId) {
-    try {
-      const s = await api.post("/assist/start", { job_id: jobId });
-      const sid = s.id || s.session_id;
-      if (sid) location.hash = `#/assist/${sid}`;
-      else toast("Started, but no session id returned.", "err");
-    } catch (e) {
-      toast(`Start failed: ${e.detail || e.message}`, "err");
-    }
-  }
-
-  return () => (disposed = true);
-}
 
 // ── Chat for one session ─────────────────────────────────────────────
 
@@ -542,6 +460,41 @@ export function helpControlLabels() {
   return Object.keys(ASSIST_HELP.controls);
 }
 
+/** Pure (§17.2735): the dropped turn a re-attach to `runId` continues — only when its last frame id is a
+ *  frame of THAT run (the tail resumes after it). Otherwise null: a full replay into a fresh bubble. */
+export function resumeFrom(carry, runId) {
+  if (!carry || !runId || !carry.lastEventId) return null;
+  return String(carry.lastEventId).startsWith(`${runId}:`) ? carry : null;
+}
+
+/** §17.2734: put a streaming turn's live nodes back at the end of the transcript after a re-render
+ *  detached them. A node still in place is left alone (moving it would disturb a selection in it). */
+export function reattachLive(transcript, nodes) {
+  for (const n of nodes || []) {
+    if (n && n.parentNode !== transcript) transcript.append(n);
+  }
+}
+
+/** §17.2733: close every overlay a view registered (each close removes itself from the set). */
+export function closeViewOverlays(set) {
+  for (const close of [...(set || [])]) {
+    try { close(); } catch (e) { console.debug("assist: overlay close failed", e); }
+  }
+}
+
+/** Pure (§17.2732): a failed send — drop its hold, and put the text back in the box unless the box has new text. */
+export function releaseHeld(pendingOps, op, box, text) {
+  return {
+    pendingOps: (pendingOps || []).filter((o) => o !== op),
+    box: String(box || "").trim() ? box : String(text || ""),
+  };
+}
+
+/** Pure (§17.2731): may the step picker's Go jump to `target`? */
+export function pickerCanGo(target, currentKey) {
+  return !!target && target !== currentKey;
+}
+
 export function maxTurnId(turns) {
   let m = 0;
   for (const t of turns || []) {
@@ -744,6 +697,11 @@ export function renderChat(container, sessionId, opts = {}) {
   // does the same — what they had just typed silently disappeared mid-session.
   // Nothing told them whether it had been sent, ignored, or lost.
   let pendingOps = [];
+  // §17.2733 (review-1212 clients3-21) — every overlay this view appends to <body> (the ▶ run approval, the
+  // plan-change modal, ack popups), as its close function. The view's cleanup closes them: they used to
+  // outlive a Back navigation, focus trap and all, and Apply still POSTed for a session no longer shown.
+  const viewOverlays = new Set();
+  const turnLive = new Set();   // §17.2734 — the streaming turn's live nodes (see renderTranscript)
 
   const transcript = el("div", { class: "chat-transcript" }, loading("Loading conversation…"));
   // §17.1185 — ▶ run on a block: the approval dialog shows the exact commands
@@ -763,7 +721,8 @@ export function renderChat(container, sessionId, opts = {}) {
     const allow = (runnerState.writes && runnerState.writes.allow) || [];
     await new Promise((resolve) => {
       let shell, overlay;
-      const finish = () => { shell && shell.close(); overlay && overlay.remove(); resolve(); };
+      const finish = () => { viewOverlays.delete(finish); shell && shell.close(); overlay && overlay.remove(); resolve(); };
+      viewOverlays.add(finish);   // §17.2733 — removed with the view
       const approve = el("button", { class: "btn btn-sm btn-primary", text: `Approve and run on ${runnerState.name || "the runner"}` });
       const cancel = el("button", { class: "btn btn-sm btn-ghost", text: "Cancel", onClick: finish });
       const node = el("div", { class: "card card-pad run-approve" },
@@ -775,6 +734,7 @@ export function renderChat(container, sessionId, opts = {}) {
         el("p", { class: "dim faint", text: `Allowed prefixes on this runner: ${allow.join("; ") || "(none)"}. Anything else — and anything destructive — is refused before it is sent.` }),
         el("div", { class: "row row-wrap" }, approve, cancel));
       approve.addEventListener("click", async () => {
+        if (disposed) { finish(); return; }   // §17.2733 — never run for a session no longer on screen
         approve.disabled = cancel.disabled = true;
         approve.textContent = "Running…";
         try {
@@ -789,8 +749,7 @@ export function renderChat(container, sessionId, opts = {}) {
           if (res.note) appendBubble("assistant", "note", res.note);
           if (res.run_id) await runTurnStream(null, res.run_id);
         } catch (err) {
-          const d = err && err.detail;
-          toast(`Could not run it: ${(d && (d.error || d)) || err.message}${d && d.hint ? ` — ${d.hint}` : ""}`, "err");
+          toast(`Could not run it: ${errWithHint(err)}`, "err");
           approve.disabled = cancel.disabled = false;
           approve.textContent = `Approve and run on ${runnerState.name || "the runner"}`;
         }
@@ -818,6 +777,7 @@ export function renderChat(container, sessionId, opts = {}) {
   const belowGrid = el("div", { class: "assist-below grid grid-3" });
   const composerText = el("textarea", {
     class: "chat-input",
+    "aria-label": "Paste terminal output, describe what happened, or ask",
     placeholder: "Paste terminal output or describe what happened — or ask anything…",
     rows: "2",
   });
@@ -919,13 +879,16 @@ export function renderChat(container, sessionId, opts = {}) {
     composerText.value = "";
     // §17.890 — quiet: the operator's message is already in the transcript
     // (typed-claim fall-through from doneNext); don't echo it twice.
-    if (!opts.quiet) appendBubble("operator", "submit", output);
+    // §17.2732 (review-1212 clients3-8) — held in pendingOps (as sendText does, §17.929), not a DOM-only
+    // bubble the next load() erases; and on failure the paste goes back in the box.
+    const held = opts.quiet ? null : holdOperator("submit", output);
     let res;
     try {
       res = await api.post(`/assist/${sessionId}/submit`, {
         node_key: nk, output, action: "submit", history: historyForGuide(),
       });
     } catch (e) {
+      releaseOperator(held, output);
       // §17.1052 — this path had no catch: a 409 (unclaimed step, finished
       // session) vanished and the ✓ press did nothing at all. Say what
       // happened, and for an unclaimed step claim it and try once more.
@@ -934,7 +897,7 @@ export function renderChat(container, sessionId, opts = {}) {
       const msg = errText(e);
       if (code === "must_claim_first" && !opts.retried) {
         await claimAndGuideNext();
-        return submitEvidence(nk, output, { ...opts, quiet: true, retried: true });
+        return submitEvidence(nk, output, { ...opts, retried: true });   // §17.2732 — the failed try released its hold; this one holds again
       }
       appendBubble("assistant", "error", `⚠️ Couldn't submit that for ${nk}: ${msg}`);
       toast(`Submit failed: ${msg}`, "err");
@@ -1107,10 +1070,16 @@ export function renderChat(container, sessionId, opts = {}) {
       const err = composerText.value.trim();
       if (!err) { toast("Paste the error into the box first.", "err"); return; }
       composerText.value = "";
-      appendBubble("operator", "fix", err);
-      const res = await api.post(`/assist/${sessionId}/fix`, {
-        error: err, node_key: workingKey(session, steps) || null, history: historyForGuide(),
-      });
+      const held = holdOperator("fix", err);   // §17.2732 — survives a re-render; back in the box on failure
+      let res;
+      try {
+        res = await api.post(`/assist/${sessionId}/fix`, {
+          error: err, node_key: workingKey(session, steps) || null, history: historyForGuide(),
+        });
+      } catch (e) {
+        releaseOperator(held, err);
+        throw e;                                 // verb() toasts it
+      }
       // §17.876 — same honest fallback as the server turn loop.
       appendBubble("assistant", "fix", res.fix || "I couldn't produce a fix this time — the model returned no usable answer after several attempts. Press the button again to retry, or paste just the last ~50 lines of the error output.");
       load();
@@ -1406,7 +1375,7 @@ export function renderChat(container, sessionId, opts = {}) {
 
   function renderStepPicker(currentKey) {
     if (!steps.length) return null;
-    const sel = el("select", { class: "step-picker", title: "Jump to a step — ✎ marks steps whose walkthrough is already written" });
+    const sel = el("select", { class: "step-picker", "aria-label": "All steps", title: "Jump to a step — ✎ marks steps whose walkthrough is already written" });
     for (const st of steps) {
       const icon = st.parked ? "⏸" : (STEP_ICON[st.step_status] || "○");   // §17.2199 — parked is its own state
       const terminal = !["pending", "presented", "awaiting_input"].includes(st.step_status);
@@ -1428,9 +1397,18 @@ export function renderChat(container, sessionId, opts = {}) {
       if (st.node_key === currentKey) opt.selected = true;
       sel.append(opt);
     }
-    sel.addEventListener("change", async () => {
+    // §17.2731 (review-1212 clients3-22) — choosing is not going (WCAG 3.2.2 On Input): browsers that fire
+    // `change` per arrow press on a closed select moved the session cursor once per key. The select only
+    // chooses; "Go" (or Enter on the select) performs the jump.
+    const goBtn = el("button", { class: "btn btn-sm step-picker-go", text: "Go", disabled: true, "aria-label": "Go to the chosen step" });
+    const syncGo = () => { goBtn.disabled = !pickerCanGo(sel.value, currentKey); };
+    sel.addEventListener("change", syncGo);
+    sel.addEventListener("keydown", (ev) => { if (ev.key === "Enter") { ev.preventDefault(); go(); } });
+    goBtn.addEventListener("click", () => go());
+    async function go() {
       const target = sel.value;
-      if (!target || target === currentKey) return;
+      if (!pickerCanGo(target, currentKey)) return;
+      goBtn.disabled = true;
       try {
         const res = await api.post(`/assist/${sessionId}/step/goto`, { node_key: target });
         await load();
@@ -1444,9 +1422,10 @@ export function renderChat(container, sessionId, opts = {}) {
       } catch (e) {
         toast(errText(e), "err");
         sel.value = currentKey || "";   // selection must not lie about state
+        syncGo();
       }
-    });
-    return sel;
+    }
+    return el("span", { class: "row step-picker-row" }, sel, goBtn);
   }
 
   // §17.1160 — the Follow rail.
@@ -1654,6 +1633,24 @@ export function renderChat(container, sessionId, opts = {}) {
     stick();
   }
 
+  // §17.2732 (review-1212 clients3-8) — an operator paste sent by ✓ Done or 🔧 Fix is held like a typed
+  // message (§17.929): in pendingOps until the server's durable copy retires it, so a re-render mid-request
+  // keeps it. When the request FAILS the server never got it: drop the hold and put the text back in the
+  // box (unless the operator has typed something new there) — the paste is never lost.
+  function holdOperator(kind, content) {
+    const op = { role: "operator", kind, content, created_at: new Date().toISOString(), _pending: true };
+    pendingOps.push(op);
+    if (pendingOps.length > 50) pendingOps = pendingOps.slice(-50);
+    renderTranscript();
+    return op;
+  }
+  function releaseOperator(op, text) {
+    const r = releaseHeld(pendingOps, op, composerText.value, text);
+    pendingOps = r.pendingOps;
+    composerText.value = r.box;
+    if (op) renderTranscript();
+  }
+
   // §17.1011 — progressive disclosure for walkthrough bubbles.
   //
   // The live homelab job showed why: node T35's guidance was 4,817 chars over
@@ -1717,7 +1714,16 @@ export function renderChat(container, sessionId, opts = {}) {
     );
   }
 
+  // §17.2734 (review-1212 clients3-7) — the streaming turn's live nodes (the walkthrough bubble and the
+  // status/pulse line) are owned by the turn, not by the transcript: any re-render while a turn streams
+  // (scope toggle, rail click, ↻, Skip, a saved pin → load()) used to mount() them away, so deltas wrote
+  // into detached nodes and the page read as idle for 60–100 s. Every render puts them back, last
+  // (turnLive is declared beside pendingOps, before anything can render).
   function renderTranscript() {
+    renderTranscriptBody();
+    reattachLive(transcript, turnLive);
+  }
+  function renderTranscriptBody() {
     queueMicrotask(paintEngineState);   // §17.1452
     // §17.890 — never rebuild the DOM out from under an active selection.
     if (selectionWithin(transcript)) { transcriptRenderDeferred = true; return; }
@@ -1938,8 +1944,8 @@ export function renderChat(container, sessionId, opts = {}) {
         load();
       } catch (e) { toast(`Could not save: ${e.detail || e.message}`, "err"); }
     };
-    const keyIn = el("input", { class: "input input-sm subs-key", placeholder: "PLACEHOLDER_NAME" });
-    const valIn = el("input", { class: "input input-sm subs-val", placeholder: "actual value" });
+    const keyIn = el("input", { class: "input input-sm subs-key", placeholder: "PLACEHOLDER_NAME", "aria-label": "Placeholder name" });
+    const valIn = el("input", { class: "input input-sm subs-val", placeholder: "actual value", "aria-label": "Actual value" });
     const add = () => {
       const k = keyIn.value.trim().replace(/[<>]/g, "");
       const v = valIn.value.trim();
@@ -2192,9 +2198,11 @@ export function renderChat(container, sessionId, opts = {}) {
         el("span", { class: "ack-icon", text: icon }),
         el("strong", { text: title }),
         body ? el("p", { class: "dim", text: body }) : null));
-    overlay.addEventListener("click", () => overlay.remove());
+    const drop = () => { viewOverlays.delete(drop); overlay.remove(); };
+    viewOverlays.add(drop);
+    overlay.addEventListener("click", drop);
     document.body.append(overlay);
-    setTimeout(() => overlay.remove(), 2600);
+    setTimeout(drop, 2600);
   };
 
   function renderReplanProposal(p, { open = false, background = false } = {}) {
@@ -2216,11 +2224,13 @@ export function renderChat(container, sessionId, opts = {}) {
 
     let overlay = null, dialog = null;
     const closeModal = () => {
+      viewOverlays.delete(closeModal);
       if (dialog) { dialog.close(); dialog = null; }      // §17.1118 — restore focus
       if (overlay) { overlay.remove(); overlay = null; }
     };
 
     const resolve = async (decision) => {
+      if (disposed) { closeModal(); return; }   // §17.2733 — no /replan/apply for a session no longer on screen
       const n = changes.length;
       resolvedReplanSigs.add(sig);   // §17.1093 — never resurface this exact set
       closeModal();
@@ -2293,6 +2303,7 @@ export function renderChat(container, sessionId, opts = {}) {
         if (ev.target === overlay) { closeModal(); renderChip(); }
       });
       document.body.append(overlay);
+      viewOverlays.add(closeModal);   // §17.2733 — removed with the view
       // §17.1118 (ledger U-11) — a real dialog: role, focus moved in, Tab
       // kept inside, Escape closes, focus returned to the Review chip.
       dialog = openDialog(overlay.firstElementChild, {
@@ -2327,7 +2338,12 @@ export function renderChat(container, sessionId, opts = {}) {
   // the tail replays every missed frame, then follows live. Stopping the tail
   // (■ Stop) stops WATCHING — the turn itself always completes server-side
   // and lands in the transcript.
-  async function runTurnStream(body, resumeRunId) {
+  // §17.2735 (review-1212 clients-4) — a turn whose stream dropped (the idle watchdog, or a close without
+  // a terminal frame) leaves what it had rendered here, so the re-attach CONTINUES it: the tail resumes
+  // after the last frame id (Last-Event-ID) and the deltas keep appending to the same bubble, instead of
+  // replaying every frame into a second copy.
+  let droppedTurn = null;
+  async function runTurnStream(body, resumeRunId, carry = null) {
     if (guiding) {
       toast("Still working on the last turn — press ■ Stop first, or wait.", "");
       return;
@@ -2339,17 +2355,22 @@ export function renderChat(container, sessionId, opts = {}) {
     sendBtn.disabled = true;
     let sawDone = false, stoppedByUser = false;   // §17.1082
     abort = new AbortController();
-    ephemeralTail = [];  // §17.870 — fresh turn, fresh tail
-    // §17.871 — small slack for client/server clock skew; a capture stamped
-    // slightly "before" our local start must still count as ours.
-    turnStartedAt = new Date(Date.now() - 15000).toISOString();
-    // §17.1054 — the dedupe key is the durable id watermark, not the clock:
-    // "captured during this turn" = id above the newest durable turn at turn
-    // start. The time cutoff compared the BROWSER's clock to the server's
-    // created_at; a browser more than 15 s ahead made every server capture
-    // look older than the turn, nothing retired, and every answer showed
-    // twice (live, 2026-09-13).
-    turnStartMaxId = maxTurnId(turns);
+    // §17.2735 — continue a dropped turn only when the tail can resume after its last frame id
+    const cont = resumeFrom(carry, resumeRunId);
+    let lastId = cont ? cont.lastEventId : null;
+    if (!cont) {
+      ephemeralTail = [];  // §17.870 — fresh turn, fresh tail
+      // §17.871 — small slack for client/server clock skew; a capture stamped
+      // slightly "before" our local start must still count as ours.
+      turnStartedAt = new Date(Date.now() - 15000).toISOString();
+      // §17.1054 — the dedupe key is the durable id watermark, not the clock:
+      // "captured during this turn" = id above the newest durable turn at turn
+      // start. The time cutoff compared the BROWSER's clock to the server's
+      // created_at; a browser more than 15 s ahead made every server capture
+      // look older than the turn, nothing retired, and every answer showed
+      // twice (live, 2026-09-13).
+      turnStartMaxId = maxTurnId(turns);
+    }
     // §17.1082 — the status line is a LIVE indicator, not a caption: a
     // spinner, the last thing the engine said it was doing, and a clock that
     // ticks every second from the turn's start. Live, 2026-09-15: a 105 s
@@ -2375,7 +2396,8 @@ export function renderChat(container, sessionId, opts = {}) {
       // works, so silence means the connection, not the model. Stop is advised only once it is red.
       if (state === "quiet") tail += ` — no word from the engine for ${fmtElapsed(quiet)} (it reports in every ${PULSE_EVERY_MS / 1000} s); the connection may have dropped`;
       else if (state === "stale") tail += ` — no word from the engine for ${fmtElapsed(quiet)}; press ■ Stop and resend (the turn may still finish and appear above)`;
-      statusEl.querySelector(".status-text").textContent = statusText + tail;
+      statusEl.querySelector(".status-text").textContent = statusText;
+      statusEl.querySelector(".status-tail").textContent = tail;
       // §17.1117 (ledger U-8) — the dot the help panel describes: live while frames arrive, grey after 3
       // missed pulses, red after 6 (§17.2199).
       const dot = statusEl.querySelector(".assist-pulse");
@@ -2383,11 +2405,16 @@ export function renderChat(container, sessionId, opts = {}) {
     };
     const setStatusLine = (t) => {
       if (!statusEl) {
+        // §17.2734 — the phase text is a polite live region (announced without focus, WCAG 4.1.3); the
+        // per-second clock beside it is not, or a screen reader would read it every second.
         statusEl = el("div", { class: "msg sys" },
           el("div", { class: "msg-body dim" },
             el("span", { class: "assist-pulse", dataset: { state: "live" }, title: "Blinks each time the engine reports progress" }),
-            el("span", { class: "spin status-spin" }), el("span", { class: "status-text" })));
+            el("span", { class: "spin status-spin" }),
+            el("span", { class: "status-text", role: "status", "aria-live": "polite" }),
+            el("span", { class: "status-tail" })));
         transcript.append(statusEl);
+        turnLive.add(statusEl);
         statusTimer = setInterval(paintStatus, 1000);
       }
       statusText = t;
@@ -2404,9 +2431,10 @@ export function renderChat(container, sessionId, opts = {}) {
     };
     const clearStatusLine = () => {
       if (statusTimer) { clearInterval(statusTimer); statusTimer = null; }
-      if (statusEl) { statusEl.remove(); statusEl = null; }
+      if (statusEl) { turnLive.delete(statusEl); statusEl.remove(); statusEl = null; }
     };
-    let live = null, liveBody = null, acc = "";
+    let live = cont ? cont.live : null, liveBody = cont ? cont.liveBody : null, acc = cont ? cont.acc : "";
+    if (live) { live.classList.add("streaming"); transcript.append(live); turnLive.add(live); stick(); }
     const ensureLive = () => {
       if (live) return;
       liveBody = el("div", { class: "msg-body md" }, el("span", { class: "spin" }));
@@ -2419,17 +2447,21 @@ export function renderChat(container, sessionId, opts = {}) {
       // the done frame names the step actually guided (a repair may divert).
       { const _wk = workingKey(session, steps); if (_wk) live.dataset.step = _wk; }
       transcript.append(live);
+      turnLive.add(live);   // §17.2734 — survives re-renders until the done frame hands it to ephemeralTail
       stick();
     };
+    // §17.2735 — both streams run the shared idle watchdog: a half-open fetch (Wi-Fi blip, laptop sleep)
+    // used to leave the turn "working" with Send disabled until the operator pressed Stop.
     const streamArgs = resumeRunId
-      ? [`/assist/${sessionId}/message/${resumeRunId}/tail`, { method: "GET", signal: abort.signal }]
+      ? [`/assist/${sessionId}/message/${resumeRunId}/tail`, { method: "GET", signal: abort.signal, idleMs: api.STREAM_IDLE_MS, lastEventId: lastId }]
       : [`/assist/${sessionId}/message`, {
           body: { history: historyForGuide(), node_key: workingKey(session, steps) || null, ...body },
-          signal: abort.signal,
+          signal: abort.signal, idleMs: api.STREAM_IDLE_MS,
         }];
     try {
-      for await (const { event, data } of api.stream(...streamArgs)) {
+      for await (const { event, data, id } of api.stream(...streamArgs)) {
         if (disposed) break;
+        if (id) lastId = id;   // §17.2735 — the last persisted frame this turn rendered
         lastSign = Date.now();   // §17.2199 — ANY frame is a sign of life, not only status and pulse frames
         switch (event) {
           case "assist_turn_started":
@@ -2495,6 +2527,7 @@ export function renderChat(container, sessionId, opts = {}) {
             if (live && data?.node_key) live.dataset.step = data.node_key;   // §17.1159
             decorateRunnable(transcript);                                    // §17.1185
             if (acc.trim()) ephemeralTail.push({ kind: "guide", content: acc, at: new Date().toISOString() });
+            if (live) turnLive.delete(live);   // §17.2734 — ephemeralTail paints it from here on (never twice)
             break;
           case "assist_turn_done":
             sawDone = true;
@@ -2523,8 +2556,8 @@ export function renderChat(container, sessionId, opts = {}) {
         }
       }
     } catch (e) {
-      if (e.name !== "AbortError") toast(errText(e), "err");
-      else stoppedByUser = true;
+      if (e.name === "AbortError") stoppedByUser = true;
+      else if (e.name !== "StreamIdleError") toast(errText(e), "err");   // §17.2735 — an idle drop re-attaches below
     } finally {
       guiding = false;
       abort = null;
@@ -2533,11 +2566,12 @@ export function renderChat(container, sessionId, opts = {}) {
       guideBtn.classList.remove("guiding");
       paintEngineState();   // §17.1452
       clearStatusLine();
-      if (live) live.classList.remove("streaming");
+      if (live) { live.classList.remove("streaming"); turnLive.delete(live); }
       // §17.1082 — the stream closed without a terminal frame and nobody
       // pressed Stop: the turn is most likely still running server-side
       // (the tail follows a detached run). Say so, and re-attach if it is.
       if (!sawDone && !stoppedByUser && !disposed) {
+        droppedTurn = { live, liveBody, acc, lastEventId: lastId };   // §17.2735 — what the re-attach continues
         appendBubble("assistant", "note", "⚠ The connection to the engine closed before this turn finished. Checking whether it is still running…");
         resumeChecked = false;
         setTimeout(() => { if (!disposed) maybeResumeActiveTurn(true); }, 1500);
@@ -2555,9 +2589,11 @@ export function renderChat(container, sessionId, opts = {}) {
     resumeChecked = true;
     try {
       const act = await api.get(`/assist/${sessionId}/message/active`);
+      const carry = afterDrop ? droppedTurn : null;
+      droppedTurn = null;
       if (act?.run_id && !guiding) {
         toast("Re-attaching to the turn that was still running…", "");
-        await runTurnStream(null, act.run_id);
+        await runTurnStream(null, act.run_id, carry);
       } else if (afterDrop) {
         appendBubble("assistant", "note", "The turn is not running any more. Its result, if any, is in the transcript above — otherwise send your message again.");
       }
@@ -2660,6 +2696,7 @@ export function renderChat(container, sessionId, opts = {}) {
     unregisterPalette();
     if (helpDialog) helpDialog.close();
     helpOverlay.remove();
+    closeViewOverlays(viewOverlays);   // §17.2733 — the ▶ run approval, the replan modal, ack popups
     clearInterval(idlePoll);
     document.removeEventListener("selectionchange", onSelChange);  // §17.890
     document.removeEventListener("click", onDocClick);  // §17.1055
@@ -2673,19 +2710,30 @@ export default function assist(container, params) {
   // which owns the compact chrome: folded sidebar, one-line header, no tab
   // strip. Rendering the layout here too left the full sidebar and the old
   // "Assistant" header around it — "in no way like the new one".
-  if (params && params.sessionId) {
-    mount(container, loading("Opening the walkthrough…"));
-    (async () => {
-      try {
-        const s = await api.get(`/assist/${params.sessionId}`);
-        if (s && s.job_id) { location.hash = `#/job/${s.job_id}/run`; return; }
-      } catch (e) {
-        mount(container, errorPanel(e));
-        return;
-      }
-      mount(container, errorPanel({ message: "This session has no job to open." }));
-    })();
+  // §17.2729 (review-1212 clients3-29) — the session picker + its own /assist/start copy that lived
+  // here were unreachable (#/assist routes to Home; this route always carries a session id) and drifted
+  // from exec_mode.startAssistFor. Deleted; this export is the forwarder only.
+  // §17.2730 (review-1212 clients3-30) — the forwarder is cancellable: leaving before GET /assist/{id}
+  // answers aborts it, and it never moves the hash or mounts into an outlet another view now owns.
+  const ctl = new AbortController();
+  let disposed = false;
+  const sid = params && params.sessionId;
+  if (!sid) {
+    mount(container, errorPanel({ message: "No walkthrough session in this link." }));
     return () => {};
   }
-  return renderPicker(container);
+  mount(container, loading("Opening the walkthrough…"));
+  (async () => {
+    let s = null;
+    try {
+      s = await api.get(`/assist/${encodeURIComponent(sid)}`, { signal: ctl.signal });
+    } catch (e) {
+      if (!disposed && e && e.name !== "AbortError") mount(container, errorPanel(e));
+      return;
+    }
+    if (disposed) return;
+    if (s && s.job_id) { location.hash = `#/job/${s.job_id}/run`; return; }
+    mount(container, errorPanel({ message: "This session has no job to open." }));
+  })();
+  return () => { disposed = true; ctl.abort(); };
 }

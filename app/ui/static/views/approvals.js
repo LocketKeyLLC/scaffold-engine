@@ -5,8 +5,8 @@
 import * as api from "../api.js";
 import { jobStore } from "../store.js";
 import * as router from "../router.js";
-import { el, mount, shortId, timeAgo, mdToHtml } from "../util.js";
-import { statusBadge, loading, errorPanel, toast, emptyState, askConfirm } from "../components.js";
+import { el, mount, mdToHtml } from "../util.js";
+import { loading, errorPanel, toast, askConfirm } from "../components.js";
 import { deliverableLabel } from "../vocab.js";
 import { onExecModeChange, setExecMode } from "../exec_mode.js";
 
@@ -229,6 +229,7 @@ function buildQuestionsCard(brief, feas, onAnyInput) {
     input: el("input", {
       class: "input input-sm question-answer",
       placeholder: "Your answer — or leave blank and research/the plan will decide",
+      "aria-label": `Your answer to: ${q}`,
       onInput: onAnyInput,
     }),
   }));
@@ -236,6 +237,7 @@ function buildQuestionsCard(brief, feas, onAnyInput) {
     class: "input feedback-box",
     rows: "2",
     placeholder: "Anything else the engine should know or do differently? (optional)",
+    "aria-label": "Anything else the engine should know (optional)",
     onInput: onAnyInput,
   });
   // §17.1007 — a flat list of eight gets the first two answered carefully, the
@@ -278,65 +280,6 @@ function buildQuestionsCard(brief, feas, onAnyInput) {
   // still what the approve path sends as feedback.
   const note = () => extra.value.trim();
   return { node, collect, note };
-}
-
-// ── List (no jobId) ──────────────────────────────────────────────────
-function renderList(container) {
-  let disposed = false;
-  let timer = null;
-  const outlet = el("div", { class: "picker-outlet" }, loading("Loading pending approvals…"));
-  mount(
-    container,
-    el(
-      "div",
-      { class: "view-header" },
-      el("div", {}, el("h1", { text: "Approval Gate" }), el("div", { class: "sub", text: "Jobs awaiting your review before research + planning" }))
-    ),
-    outlet
-  );
-
-  async function load() {
-    try {
-      const res = await api.get("/jobs", { query: { status: "awaiting_confirmation", limit: 100 } });
-      if (disposed) return;
-      const jobs = res.jobs || [];
-      if (!jobs.length) {
-        mount(outlet, emptyState({
-          icon: "✓",
-          title: "All caught up",
-          body: "No jobs are waiting for a go/no-go. New ideas that need approval before running land here.",
-          action: { label: "＋ New idea", href: "#/new" },
-        }));
-        return;
-      }
-      mount(
-        outlet,
-        el(
-          "div",
-          { class: "grid grid-3" },
-          ...jobs.map((j) =>
-            el(
-              "a",
-              { class: "card card-pad picker-card", href: `#/job/${j.id}` },
-              el("div", { class: "row row-wrap" }, statusBadge(j.status), el("span", { class: "spacer" }), el("span", { class: "faint mono", text: shortId(j.id) })),
-              el("div", { class: "work-title", text: j.title || "(untitled)" }),
-              el("div", { class: "faint", text: timeAgo(j.updated_at || j.created_at) })
-            )
-          )
-        )
-      );
-    } catch (e) {
-      if (!disposed) mount(outlet, errorPanel(e, () => load()));
-    }
-  }
-
-  load();
-  timer = setInterval(() => { if (!document.hidden) load(); }, 10000);   // §17.1118 — skip hidden tabs
-
-  return () => {
-    disposed = true;
-    if (timer) clearInterval(timer);
-  };
 }
 
 // ── Detail (one job) ─────────────────────────────────────────────────
@@ -409,6 +352,7 @@ export function renderApprovalDetail(container, jobId) {
 
   const reviseNotes = el("textarea", {
     class: "input revise-notes",
+    "aria-label": "What should change",
     rows: "3",
     placeholder: "What should change? e.g. \u201cIt assumed Docker — this host runs LXC only\u201d or \u201cdrop the alerting scope, just metrics for now\u201d",
   });
@@ -824,6 +768,3 @@ export function renderApprovalDetail(container, jobId) {
   };
 }
 
-export default function approvals(container) {
-  return renderList(container);
-}

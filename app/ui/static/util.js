@@ -323,6 +323,13 @@ export function errText(e) {
   return detailText(e.detail) || e.message || detailText(e) || "Unexpected error";
 }
 
+/** §17.2718 — the readable error plus the server's how-to-fix hint, when it sent one. */
+export function errWithHint(e) {
+  const hint = e && typeof e === "object" && typeof e.hint === "string" ? e.hint.trim() : "";
+  const text = errText(e);
+  return hint && !text.includes(hint) ? `${text} — ${hint}` : text;
+}
+
 export function moveItem(arr, i, delta) {
   const j = i + delta;
   if (j < 0 || j >= arr.length || i < 0 || i >= arr.length) return false;

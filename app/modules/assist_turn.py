@@ -433,10 +433,39 @@ async def _append_dead_frames(run_id: str, detail: str, handled: str) -> None:
         await _append_frames(run_id, [("error", {"detail": detail}), (ASSIST_TURN_DONE, {"handled": handled})], db)
 
 
+def frame_event_id(run_id: str, n: int) -> str:
+    """§17.2735 — the SSE id of a run's n-th persisted frame (1-based): ``<run_id>:<n>``. The run id scopes
+    it, so a Last-Event-ID from another run can never skip this run's frames (run_broker's <epoch>-<seq>)."""
+    return f"{run_id}:{n}"
+
+
+def cursor_after(run_id: str, last_event_id: str | None) -> int:
+    """§17.2735 — how many of this run's frames a reconnecting client already has: the n in its
+    Last-Event-ID when that id belongs to THIS run, else 0 (replay everything)."""
+    if not last_event_id:
+        return 0
+    rid, _, n = str(last_event_id).strip().rpartition(":")
+    if rid != str(run_id) or not n.isdigit():
+        return 0
+    return int(n)
+
+
 async def tail_turn_run(run_id: str, *, session_id: str) -> AsyncIterator[_Event]:
     """Yield the run's frames from the beginning, then follow until the run
-    finishes. Every poll uses its own short session — a slow tail must not pin
+    finishes (``tail_turn_run_ids`` without the ids)."""
+    async for _id, name, data in tail_turn_run_ids(run_id, session_id=session_id):
+        yield _ev(name, data)
+
+
+async def tail_turn_run_ids(run_id: str, *, session_id: str,
+                            after: int = 0) -> AsyncIterator[tuple[str | None, str, dict]]:
+    """Yield ``(sse_id, event, data)`` for the run's frames after the first ``after``, then follow until
+    the run finishes. Every poll uses its own short session — a slow tail must not pin
     a connection. Reload-safe by construction: a fresh tail replays history.
+
+    §17.2735 — each persisted frame carries ``frame_event_id(run_id, n)``; a reconnect that sends it
+    as Last-Event-ID (``after=cursor_after(...)``) resumes after it instead of replaying, and
+    re-appending, every frame. Synthetic frames (started, pulse, stall) carry no id.
 
     §17.2126 — the run must belong to ``session_id`` (the session the caller
     was ownership-checked for). Keyed on run_id alone, a key that owns session
@@ -444,8 +473,8 @@ async def tail_turn_run(run_id: str, *, session_id: str) -> AsyncIterator[_Event
     Required keyword so no caller can forget it."""
     from app.database import async_session
 
-    yield _ev("assist_turn_started", {"run_id": run_id})
-    sent = 0
+    yield (None, *_ev("assist_turn_started", {"run_id": run_id}))
+    sent = max(0, int(after or 0))
     started = last_growth = asyncio.get_event_loop().time()
     last_pulse = started
     stage = _PulseStage()   # §17.2201
@@ -464,7 +493,7 @@ async def tail_turn_run(run_id: str, *, session_id: str) -> AsyncIterator[_Event
                 {"rid": run_id, "sid": session_id, "sent": sent},
             )).mappings().first()
         if not row:
-            yield _ev("error", {"detail": f"turn run not found: {run_id}"})
+            yield (None, *_ev("error", {"detail": f"turn run not found: {run_id}"}))
             return
         fresh = row["fresh"] or []
         if isinstance(fresh, str):
@@ -472,9 +501,9 @@ async def tail_turn_run(run_id: str, *, session_id: str) -> AsyncIterator[_Event
         if fresh:
             last_growth = asyncio.get_event_loop().time()
         _polled = asyncio.get_event_loop().time()
-        for f in fresh:
+        for k, f in enumerate(fresh, start=1):
             stage.see(f, _polled)
-            yield _ev(f.get("e") or "error", f.get("d") or {})
+            yield (frame_event_id(run_id, sent + k), f.get("e") or "error", f.get("d") or {})
         sent += len(fresh)
         if row["status"] != "running":
             return
@@ -484,12 +513,12 @@ async def tail_turn_run(run_id: str, *, session_id: str) -> AsyncIterator[_Event
         _now = asyncio.get_event_loop().time()
         if (_now - last_growth) >= _PULSE_AFTER_S and (_now - last_pulse) >= _PULSE_EVERY_S:
             last_pulse = _now
-            yield _ev(ASSIST_TURN_PULSE, {"running_s": int(_now - started), "quiet_s": int(_now - last_growth),
-                                          **stage.pulse_fields(_now, row.get("age_ms"))})
+            yield (None, *_ev(ASSIST_TURN_PULSE, {"running_s": int(_now - started), "quiet_s": int(_now - last_growth),
+                                                  **stage.pulse_fields(_now, row.get("age_ms"))}))
         # §17.875 — stall cap: never follow a wedged run forever.
         if (asyncio.get_event_loop().time() - last_growth) > _TAIL_STALL_SECONDS:
-            yield _ev("error", {"detail": "This turn has gone quiet for over 6 minutes — it may still finish in the background (check the transcript later), but I'm releasing your screen. You can resend your message."})
-            yield _ev(ASSIST_TURN_DONE, {"handled": "stalled_tail"})
+            yield (None, *_ev("error", {"detail": "This turn has gone quiet for over 6 minutes — it may still finish in the background (check the transcript later), but I'm releasing your screen. You can resend your message."}))
+            yield (None, *_ev(ASSIST_TURN_DONE, {"handled": "stalled_tail"}))
             return
         await asyncio.sleep(0.6)
 

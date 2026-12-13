@@ -409,7 +409,7 @@ sync-api-key: ## Strict-sync SCAFFOLD_API_KEY across .env + valves.json + ~/.bas
 signin-link: ## §17.840 — print the one-click operator sign-in link for /ui (reads SCAFFOLD_API_KEY from .env)
 	@key=$$(grep '^SCAFFOLD_API_KEY=' .env 2>/dev/null | head -1 | cut -d= -f2-); \
 	if [ -n "$$key" ]; then \
-		echo "http://localhost:8000/ui/?key=$$key"; \
+		echo "http://localhost:8000/ui/#key=$$key"; \
 	else \
 		echo "No SCAFFOLD_API_KEY in .env — run 'make bootstrap' first." >&2; exit 1; \
 	fi

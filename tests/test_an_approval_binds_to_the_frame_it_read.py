@@ -72,4 +72,7 @@ async def test_the_park_records_the_id():
 def test_the_spa_sends_the_frame_on_screen():
     spa = (pathlib.Path(dp.__file__).parents[1] / "ui" / "static" / "views" / "theater.js").read_text(encoding="utf-8")
     i = spa.index("function showRunApproval(d)")
-    assert "frame_id: d.frame_id" in spa[i:i + 8000]
+    # §17.2735/§17.2720 — every decide body is built by decide.js from the frame on screen
+    assert "postDecide(jobId, d, {" in spa[i:i + 8000]
+    shared = (pathlib.Path(dp.__file__).parents[1] / "ui" / "static" / "decide.js").read_text(encoding="utf-8")
+    assert "body.frame_id = f.frame_id || null;" in shared

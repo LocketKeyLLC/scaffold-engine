@@ -16,21 +16,22 @@ export default function schedules(container, params, opts = {}) {
   const embedded = !!(opts && opts.embedded);
   let disposed = false;
 
-  const topic = el("input", { class: "input sched-topic", placeholder: "Research topic…" });
+  const topic = el("input", { class: "input sched-topic", placeholder: "Research topic…", "aria-label": "Research topic" });
   const cron = el("input", {
     class: "input input-sm sched-cron",
+    "aria-label": "Cron expression",
     placeholder: "cron (e.g. 0 6 * * 1)",
     title: "Standard 5-field crontab, evaluated in the server timezone below.",
   });
-  const tz = el("input", { class: "input input-sm sched-tz", value: "America/New_York" });
+  const tz = el("input", { class: "input input-sm sched-tz", value: "America/New_York", placeholder: "Timezone", title: "Timezone (IANA name)", "aria-label": "Timezone" });
   const depth = el(
     "select",
-    { class: "input input-sm" },
+    { class: "input input-sm", "aria-label": "Research depth", title: "Research depth" },
     ...DEPTHS.map((d) => el("option", { value: d, text: d, selected: d === "medium" }))
   );
   const domain = el(
     "select",
-    { class: "input input-sm" },
+    { class: "input input-sm", "aria-label": "Domain", title: "Domain" },
     el("option", { value: "", text: "auto domain" })
   );
   api.domains().then((ds) => ds.forEach((d) => domain.append(el("option", { value: d, text: d }))));

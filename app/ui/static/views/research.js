@@ -7,8 +7,8 @@ import * as api from "../api.js";
 export const RUN_KEY = "scaffold_research_run";
 export const RECONNECT_DELAYS_MS = [1000, 2000, 4000, 8000, 16000];
 // §17.2134 — three missed broker keepalives (15 s each): the tail is dead even
-// if the socket never said so — check the run and reconnect.
-export const STREAM_IDLE_MS = 45000;
+// if the socket never said so — check the run and reconnect. (api.STREAM_IDLE_MS, §17.2735)
+export const STREAM_IDLE_MS = api.STREAM_IDLE_MS;
 /** §17.2134 — only a final event, Stop or navigation ends the tail; a stream
  * that closed without one is a drop (check the run, reconnect while live). */
 export function tailEndAction({ terminal = false, stopping = false, disposed = false } = {}) {
@@ -145,9 +145,9 @@ export default function research(container, params, opts = {}) {
   let activeSession = null;
 
   // ── New-research runner ────────────────────────────────────────────
-  const topicInput = el("input", { class: "input", placeholder: "Research topic, URL, github:owner/repo, or openapi:<url>" });
-  const depthSel = el("select", { class: "input" }, el("option", { value: "shallow", text: "shallow" }), el("option", { value: "medium", text: "medium", selected: true }), el("option", { value: "deep", text: "deep" }));
-  const domainInput = el("input", { class: "input", placeholder: "domain (optional, e.g. eng)" });
+  const topicInput = el("input", { class: "input", placeholder: "Research topic, URL, github:owner/repo, or openapi:<url>", "aria-label": "Research topic" });
+  const depthSel = el("select", { class: "input", "aria-label": "Research depth", title: "Research depth" }, el("option", { value: "shallow", text: "shallow" }), el("option", { value: "medium", text: "medium", selected: true }), el("option", { value: "deep", text: "deep" }));
+  const domainInput = el("input", { class: "input", placeholder: "domain (optional, e.g. eng)", "aria-label": "Domain (optional)" });
   const runBtn = el("button", { class: "btn btn-primary", text: "◎ Run research", onClick: () => toggleRun() });
   const feed = el("div", { class: "research-feed hidden" });
   const replyBox = el("div", { class: "research-reply hidden" });
@@ -383,7 +383,7 @@ export default function research(container, params, opts = {}) {
 
   function showReply(question) {
     replyBox.classList.remove("hidden");
-    const input = el("input", { class: "input", placeholder: "Your reply…" });
+    const input = el("input", { class: "input", placeholder: "Your reply…", "aria-label": question ? `Your reply to: ${question}` : "Your reply" });
     input.addEventListener("keydown", (e) => {
       if (e.key === "Enter" && input.value.trim()) sendReply(input.value.trim());
     });

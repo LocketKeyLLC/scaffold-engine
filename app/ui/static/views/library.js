@@ -34,7 +34,7 @@ export default function library(container, params, opts = {}) {
   let gtPage = 1;
   const gtDomain = el(
     "select",
-    { class: "input input-sm" },
+    { class: "input input-sm", "aria-label": "Domain" },
     el("option", { value: "", text: "all domains" })
   );
   api.domains().then((ds) => ds.forEach((d) => gtDomain.append(el("option", { value: d, text: d }))));

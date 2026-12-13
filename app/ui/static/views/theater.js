@@ -6,12 +6,13 @@
 import * as api from "../api.js";
 import { jobStore } from "../store.js";
 import { el, mount, shortId, mdToHtml, fmtNum, timeAgo, errText } from "../util.js";
-import { statusBadge, loading, errorPanel, makeClickable, nextActionChips, askConfirm } from "../components.js";
+import { statusBadge, loading, errorPanel, makeClickable, nextActionChips, askConfirm, saveSelect } from "../components.js";
 import { flowGuide } from "./flow_guide.js";
 import { isAssist, startAssistFor, onExecModeChange } from "../exec_mode.js";
 import { toast } from "../components.js";
 import * as notify from "../notify.js";
 import { takeAutorun } from "../storage.js";
+import { postDecide, frameMoved, FRAME_MOVED_MSG } from "../decide.js";
 
 // §17.1113 (ledger U-3) — reconnect policy for a dropped run stream. Exported
 // for the node tests. A dropped stream is not a finished run: the run is
@@ -19,11 +20,10 @@ import { takeAutorun } from "../storage.js";
 // frames it already showed.
 export const RECONNECT_DELAYS_MS = [1000, 2000, 4000, 8000, 16000];
 
-// §17.2134 — the stream watchdog: the broker sends a keepalive after 15 s of
-// quiet (settings.sse_keepalive_seconds), so three missed keepalives mean the
-// connection is gone even though the socket never said so. The tab then checks
+// §17.2134 — the stream watchdog (one value, api.STREAM_IDLE_MS since §17.2735): three missed broker
+// keepalives mean the connection is gone even though the socket never said so. The tab then checks
 // status and reconnects instead of showing "running" forever.
-export const STREAM_IDLE_MS = 45000;
+export const STREAM_IDLE_MS = api.STREAM_IDLE_MS;
 
 /**
  * §17.2134 — what to do when a run stream stops yielding. Only a final event
@@ -86,6 +86,38 @@ function eventIcon(ev) {
   );
 }
 
+// §17.2722 (review-1212 clients3-20) — the run card's "Would run" preview fills each <NAME> as it
+// is typed, but never a secret one (a password field): the masked value used to appear in clear in
+// the preview, on screen and in any screenshot. A secret shows only that it is set.
+const PLACEHOLDER_RE = /<([A-Z][A-Z0-9_]{1,40})>/g;
+export function fillPreview(cmd, valueOf, secretNames) {
+  return String(cmd).replace(PLACEHOLDER_RE, (m, n) => {
+    const v = String((valueOf && valueOf(n)) || "").trim();
+    if (!v) return m;
+    return secretNames && secretNames.has(n) ? `<${n}: ••••• set>` : v;
+  });
+}
+
+/** §17.2723 (review-1212 clients3-24): cancel the run, and only when the server ACCEPTED it drop this
+ *  tab's subscriber (abort the stream). A failed cancel leaves the stream open: the run is still going. */
+export async function cancelThenDetach(cancel, abortCtl) {
+  try { await cancel(); } catch (error) { return { ok: false, error }; }
+  if (abortCtl) abortCtl.abort();
+  return { ok: true };
+}
+
+/** Pure (§17.2724): the idle run button for an /exec/status payload. `label` is runLabel() (mode-aware). */
+export function runButtonState(data, label) {
+  const d = data || {};
+  const counts = d.counts || {};
+  let text = label;
+  if (d.job_status === "cancelled") text = "▶ Resume";
+  // §17.2297 — with nothing pending, running or failed there is nothing for the run button to do;
+  // "▶ Re-run pending" over 0 pending steps was the loudest control on a finished job. Failed steps keep it.
+  if (!counts.pending && !counts.running && counts.failed) text = "▶ Re-run pending";
+  return { text, hidden: !counts.pending && !counts.running && !counts.failed };
+}
+
 // ── Theater for one job ──────────────────────────────────────────────
 // §17.859 — embedded as the job hub's Run tab (the picker + standalone
 // route died with the hub). `ctx.setNavGuard(msg|null)` tells the hub to
@@ -137,17 +169,22 @@ export function renderTheater(container, jobId, ctx = {}) {
   const autoSel = el("select", { class: "input input-sm auto-run-select", "aria-label": "Run without asking" },
     ...AUTO_RUN_LEVELS.map(([v, label]) => el("option", { value: v, text: label })));
   const autoNote = el("span", { class: "faint auto-run-note" });
+  const AUTO_ALLOWLIST_NOTE = "on a runner that trusts ANY command (no allow-list) this runs read-only steps only";
   const autoHelp = "It always stops for a question, a refused or corrected command, a value it needs, "
     + "or a step that failed before — and every step it runs for you is recorded as approved by the engine.";
+  // §17.2719 (review-1212 clients3-18) — the select shows what the SERVER holds: a failed save puts
+  // the last confirmed level back instead of leaving the operator's unsaved pick on screen.
+  let autoConfirmed = null;
   function showAutoRun(st) {
     if (!st) return;
+    autoConfirmed = st.level;
     autoSel.value = st.level;
-    autoNote.textContent = st.auto_approved ? `${st.auto_approved} step${st.auto_approved === 1 ? "" : "s"} run for you so far` : "";
+    const ran = st.auto_approved ? `${st.auto_approved} step${st.auto_approved === 1 ? "" : "s"} run for you so far` : "";
+    // §17.2327 / review-1212 runs-2 — on a runner with no allow-list (ANY), this level runs only read-only steps.
+    autoNote.textContent = [ran, st.level === "allowlisted" ? AUTO_ALLOWLIST_NOTE : ""].filter(Boolean).join(" · ");
   }
-  autoSel.addEventListener("change", async () => {
-    try { showAutoRun(await api.post(`/jobs/${jobId}/auto_run`, { level: autoSel.value })); toast("Saved.", "ok"); }
-    catch (e) { toast(`Could not change it: ${e.detail || e.message}`, "err"); }
-  });
+  autoSel.addEventListener("change", () => saveSelect(autoSel, () => autoConfirmed,
+    (v) => api.post(`/jobs/${jobId}/auto_run`, { level: v }), showAutoRun));
   const autoBox = el("div", { class: "row auto-run-box", title: autoHelp }, autoSel, autoNote);
   api.get(`/jobs/${jobId}/auto_run`).then(showAutoRun).catch((e) => {
     console.debug("auto_run: unavailable (older server)", e);
@@ -246,7 +283,7 @@ export function renderTheater(container, jobId, ctx = {}) {
     // §17.1214 — the job hub renders this badge at the top of the page, so
     // showing it again three inches below said "Waiting for your decision"
     // twice. The next-actions are NOT duplicated, so they stay.
-    mount(statusPill, nextActionChips(actions, { jobId, limit: 3, omit: ["view_output"] }));
+    mount(statusPill, nextActionChips(actions, { jobId, limit: 3, omit: ["view_output"], here: `#/job/${jobId}/run` }));
   }
 
   // §17.1007 — call the operator back when a run ends while they are looking
@@ -549,16 +586,7 @@ export function renderTheater(container, jobId, ctx = {}) {
       if (takeAutorun(jobId)) {   // §17.2186 — storage.js, never throws
         if (!running) toggleRun();
       }
-      // Adjust the run button for cancelled jobs
-      if (data.job_status === "cancelled") runBtn.textContent = "▶ Resume";
-      // §17.2297 — with nothing pending, running or failed there is nothing
-      // for the run button to do; "▶ Re-run pending" over 0 pending steps was
-      // the loudest control on a finished job. Failed steps keep it.
-      const counts = data.counts || {};
-      runBtn.classList.toggle("hidden", !running && !counts.pending && !counts.running && !counts.failed);
-      if (!counts.pending && !counts.running && counts.failed) {
-        runBtn.textContent = "▶ Re-run pending";
-      }
+      applyRunButton(data);
     } catch (e) {
       if (!disposed) mount(nodeListEl, errorPanel(e, () => loadInitial()));
     }
@@ -573,14 +601,19 @@ export function renderTheater(container, jobId, ctx = {}) {
       runBtn.disabled = true;
       runBtn.textContent = "Stopping…";
       stopping = true;   // §17.2134 — the stream closing now is the stop, not a drop
-      try {
-        await api.post(`/jobs/${jobId}/cancel`, {});
-        toast("Run stopped.", "ok");
-      } catch (e) {
-        toast(`Could not stop the run: ${e.detail || e.message}`, "err");
-      } finally {
-        runBtn.disabled = false;
-        if (abort) abort.abort(); // drop our subscriber; the run is already cancelled
+      // §17.2723 (review-1212 clients3-24) — drop the subscriber only once the cancel is ACCEPTED. A failed
+      // cancel used to abort anyway: the log said "Stopped by operator." and the button went idle while the
+      // detached run kept changing the operator's machines. Now the page keeps streaming and says so.
+      const res = await cancelThenDetach(() => api.post(`/jobs/${jobId}/cancel`, {}), abort);
+      runBtn.disabled = false;
+      if (res.ok) toast("Run stopped.", "ok");
+      else {
+        toast(`Could not stop the run: ${errText(res.error)}`, "err");
+        stopping = false;                           // the stream closing now would be a drop again
+        runBtn.textContent = "■ Stop";
+        runBtn.classList.add("btn-danger");
+        runBtn.classList.remove("btn-primary");
+        log("warning", "Could not stop the run — it is still going. Press ■ Stop to try again.", "warn");
       }
       return;
     }
@@ -689,11 +722,21 @@ export function renderTheater(container, jobId, ctx = {}) {
     return false;
   }
 
+  // §17.2724 (review-1212 clients3-27) — ONE derivation of the idle run button (label + hidden), used at
+  // load AND when a run ends. finishRun hard-coded "▶ Run all": wrong in assist mode (§17.1206), on a
+  // cancelled job (Resume) and on a finished one with nothing left (§17.2297 hides it).
+  function applyRunButton(data) {
+    if (running) { runBtn.classList.remove("hidden"); return; }   // a live run always shows ■ Stop
+    const st = runButtonState(data, runLabel());
+    runBtn.textContent = st.text;
+    runBtn.classList.toggle("hidden", st.hidden);
+  }
+
   function finishRun() {
     running = false;
     abort = null;
     currentKey = null;
-    runBtn.textContent = "▶ Run all";
+    runBtn.textContent = runLabel();
     runBtn.classList.add("btn-primary");
     runBtn.classList.remove("btn-danger");
     renderNodes();
@@ -704,6 +747,7 @@ export function renderTheater(container, jobId, ctx = {}) {
     api.get(`/exec/status/${jobId}`).then((d) => {
       if (disposed) return;
       setStatusPill(d.job_status, d.next_actions);
+      applyRunButton(d);
       window.dispatchEvent(new CustomEvent("scaffold:job-status", { detail: { jobId, status: d.job_status } }));
     }).catch(() => {});
     // §17.1007 — and the flow guide with it: it was rendered once at mount, so
@@ -962,8 +1006,8 @@ export function renderTheater(container, jobId, ctx = {}) {
     // waits until every value is given. Secrets are password fields.
     const inputs = Array.isArray(d.inputs) ? d.inputs : [];
     const fields = new Map();
-    const PH = /<([A-Z][A-Z0-9_]{1,40})>/g;
-    const fill = (c) => c.replace(PH, (m, n) => (fields.get(n) && fields.get(n).value.trim()) || m);
+    const secretNames = new Set(inputs.filter((i) => i.secret).map((i) => i.name));
+    const fill = (c) => fillPreview(c, (n) => fields.get(n) && fields.get(n).value, secretNames);
     const cmdPre = el("code", { text: cmds.join("\n") });
     const verifyPre = el("code", { text: verify.join("\n") });
     const needLabel = el("span", { class: "sub decision-need" });
@@ -1007,7 +1051,7 @@ export function renderTheater(container, jobId, ctx = {}) {
         i.hint ? el("span", { class: "dim faint", text: i.hint }) : null,
         chips);
     });
-    const note = el("textarea", { class: "input decision-note", placeholder: "Anything the engine should know (optional)" });
+    const note = el("textarea", { class: "input decision-note", placeholder: "Anything the engine should know (optional)", "aria-label": "Note to the engine (optional)" });
     const runBtn = el("button", { class: "btn btn-primary", text: `Run it through ${d.runner || "the runner"}` });
     const selfBtn = el("button", { class: "btn", text: "I'll do it myself (keep the runbook)" });
     const skipBtn = el("button", { class: "btn btn-ghost", text: "Skip this step" });
@@ -1039,8 +1083,7 @@ export function renderTheater(container, jobId, ctx = {}) {
       for (const [n, f] of fields) if (f.value.trim()) values[n] = f.value.trim();
       try {
         // §17.1681 — the approval names the frame on screen; a frame re-drawn since answers 409
-        const res = await api.post(`/jobs/${jobId}/decide`, { node_key: nodeKey, choice, note: note.value.trim() || null,
-          inputs: choice === "run" && inputs.length ? values : null, frame_id: d.frame_id || null });
+        const res = await postDecide(jobId, d, { choice, note: note.value, inputs: choice === "run" && inputs.length ? values : null });
         summaryEl.classList.add("hidden");
         const st = res.node_status || (choice === "skip" ? "skipped" : "done");
         ensureNode(nodeKey, { status: st });
@@ -1060,6 +1103,8 @@ export function renderTheater(container, jobId, ctx = {}) {
         if (res.run_started && !running) attachRun();
         else await loadInitial();
       } catch (e) {
+        // §17.2720 — a frame re-drawn since this card rendered: show the current one, never retry the old answer
+        if (frameMoved(e)) { toast(FRAME_MOVED_MSG, "warn"); await loadInitial(); return; }
         // §17.2185 — e.detail is the readable string; e.data the structured detail.
         const dt = (e && e.data && typeof e.data === "object") ? e.data : {};
         const probs = Array.isArray(dt.problems) ? dt.problems.map((p) => `<${p.name}>: ${p.why}`).join("; ") : "";
@@ -1197,13 +1242,14 @@ export function renderTheater(container, jobId, ctx = {}) {
       const prev = doneBtn.textContent;
       if (choice === "done") doneBtn.textContent = verify.length ? "Checking the machine…" : "Recording…";
       try {
-        const res = await api.post(`/jobs/${jobId}/decide`, { node_key: nodeKey, choice });
+        const res = await postDecide(jobId, d, { choice });   // §17.2720 — names the frame it answers
         summaryEl.classList.add("hidden");
         ensureNode(nodeKey, { status: res.node_status || (choice === "skip" ? "skipped" : "done") });
         renderNodes();
         toast(choice === "skip" ? `${nodeKey} skipped — continuing.` : `${nodeKey} confirmed on the machine — continuing.`, "ok");
         if (res.run_started && !running) attachRun(); else await loadInitial();
       } catch (e) {
+        if (frameMoved(e)) { toast(FRAME_MOVED_MSG, "warn"); await loadInitial(); return; }
         const dt = (e && e.data && typeof e.data === "object") ? e.data : {};  // §17.2185
         if (dt.error === "the machine does not show it done yet") {
           mount(result, el("div", { class: "decision-fix" },
@@ -1248,9 +1294,9 @@ export function renderTheater(container, jobId, ctx = {}) {
     const opts = Array.isArray(d.options) ? d.options : [];
     const name = `decision-${nodeKey}`;
     const other = el("input", { class: "input decision-other", type: "text", placeholder: opts.length ? "Or answer in your own words…" : "Your answer…", "aria-label": "Your own answer" });
-    const note = el("textarea", { class: "input decision-note", placeholder: "Anything the engine should know about this choice (optional)" });
+    const note = el("textarea", { class: "input decision-note", placeholder: "Anything the engine should know about this choice (optional)", "aria-label": "Note to the engine (optional)" });
     const rows = opts.map((o, i) => {
-      const input = el("input", { type: "radio", name, value: o.label });
+      const input = el("input", { type: "radio", name, value: o.label, "aria-label": o.label });
       if (o.label === d.suggested) input.checked = true;
       return el("label", { class: "decision-option" },
         input,
@@ -1274,7 +1320,7 @@ export function renderTheater(container, jobId, ctx = {}) {
       decideBtn.disabled = engineBtn.disabled = true;
       decideBtn.textContent = label;
       try {
-        const res = await api.post(`/jobs/${jobId}/decide`, { node_key: nodeKey, ...body });
+        const res = await postDecide(jobId, d, body);   // §17.2720 — names the frame it answers
         summaryEl.classList.add("hidden");
         toast(res.resolved === "engine" ? `${nodeKey} handed to the engine — continuing.` : `${nodeKey} decided — continuing.`, "ok");
         ensureNode(nodeKey, { status: res.resolved === "engine" ? "pending" : "done" });
@@ -1282,6 +1328,7 @@ export function renderTheater(container, jobId, ctx = {}) {
         if (res.run_started && !running) attachRun();
         else await loadInitial();
       } catch (e) {
+        if (frameMoved(e)) { toast(FRAME_MOVED_MSG, "warn"); await loadInitial(); return; }
         toast(`Could not record the decision: ${errText(e)}`, "err");
         decideBtn.disabled = engineBtn.disabled = false;
         decideBtn.textContent = "Decide and continue";

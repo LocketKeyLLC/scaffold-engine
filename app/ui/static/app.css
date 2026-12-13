@@ -1459,6 +1459,8 @@ button.step-hero-loop.linklike:hover { color: var(--text); text-decoration: unde
 .step-picker:hover { border-color: var(--border-strong); }
 .step-picker:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .step-picker option:disabled { color: var(--text-faint); }
+/* §17.2731 — the select chooses; Go jumps (WCAG 3.2.2) */
+.step-picker-row { flex: 1 1 auto; min-width: 0; gap: 6px; align-items: center; flex-wrap: nowrap; }
 
 /* ── §17.1007 — operator-psychology pass ──────────────────────────────
    Seven changes from the design review. NO new colour values: every rule

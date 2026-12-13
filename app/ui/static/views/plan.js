@@ -10,6 +10,7 @@ import { statusBadge, loading, errorPanel, toast, openDialog, askConfirm, makeCl
 import { createGraphCanvas } from "./dag_render.js";
 import { startControl } from "./job_hub.js";
 import { handOffAutorun } from "../storage.js";
+import { postDecide, frameMoved, FRAME_MOVED_MSG } from "../decide.js";
 
 // §17.815 — edit attribution is SERVER-derived from the API key (audit-trail
 // integrity); the client no longer sends a spoofable label.
@@ -122,14 +123,42 @@ export function stepListModel(nodes, { filter = "all", query = "" } = {}) {
   return { rows, counts };
 }
 
-function field(label, control, hint) {
-  return el(
-    "div",
-    { class: "node-field" },
-    el("label", { class: "node-field-label", text: label }),
-    control,
-    hint ? el("div", { class: "node-field-hint", text: hint }) : null
-  );
+/** Pure (§17.2726): the values of a form's controls, as one comparable string (text, selects, checkboxes). */
+export function formSnapshot(controls) {
+  return JSON.stringify((controls || []).map((c) => (c && (c.type === "checkbox" || c.type === "radio") ? !!c.checked : String((c && c.value) ?? ""))));
+}
+
+/** Pure (§17.2721): may this parked frame be answered in free text? An operator step ('yours') takes only its options. */
+export function freeTextAllowed(frame) {
+  return String((frame && frame.kind) || "") !== "yours";
+}
+
+/** Pure (§17.2721): the walkthrough an operator step carries (the same fields theater.showOperatorStep reads). */
+export function parkedWalkthrough(frame) {
+  if (!frame || String(frame.kind || "") !== "yours") return "";
+  return String(frame.walkthrough || frame.part || "").trim();
+}
+
+/** Pure: the accessible name of a reorder button. */
+export function moveLabel(key, title, dir) {
+  return `Move ${[key, title].filter(Boolean).join(" ")} ${dir}`;
+}
+
+// §17.2717 (review-1212 clients3-11) — the label used to sit beside the
+// control with no for/id, so a screen reader heard "edit text" four times.
+// A form control now gets an id and the label points at it (for=), and the
+// hint is its description (aria-describedby). A composite (the deps picker,
+// the model field) names its own inner controls.
+let fieldSeq = 0;
+export function field(label, control, hint) {
+  const lab = el("label", { class: "node-field-label", text: label });
+  const hintEl = hint ? el("div", { class: "node-field-hint", text: hint }) : null;
+  if (control && /^(INPUT|SELECT|TEXTAREA)$/.test(String(control.tagName || "").toUpperCase())) {
+    if (!control.id) control.id = `plan-field-${++fieldSeq}`;
+    lab.setAttribute("for", control.id);
+    if (hintEl) { hintEl.id = `${control.id}-hint`; control.setAttribute("aria-describedby", hintEl.id); }
+  }
+  return el("div", { class: "node-field" }, lab, control, hintEl);
 }
 
 // §17.859 — embedded as the job hub's Plan tab (standalone route died with
@@ -156,7 +185,7 @@ export function renderPlan(container, jobId, opts = {}) {
   const editMenu = el("details", { class: "plan-edit-menu" },
     el("summary", { class: "btn btn-sm", text: "Edit steps ▾", "aria-label": "Edit steps", title: "Insert a step, or change the order" }),
     el("div", { class: "plan-edit-body" },
-      el("button", { class: "btn btn-sm btn-ghost", text: "＋ Insert a step", onClick: () => { editMenu.open = false; openInsertDrawer(); } }),
+      el("button", { class: "btn btn-sm btn-ghost", text: "＋ Insert a step", onClick: () => { editMenu.open = false; guarded(openInsertDrawer)(); } }),
       el("button", { class: "btn btn-sm btn-ghost", text: "↕ Reorder steps", onClick: () => { editMenu.open = false; toggleReorder(); } }),
       el("button", { class: "btn btn-sm btn-ghost", text: "↻ Reload", onClick: () => { editMenu.open = false; load(); } })));
   const onDocClick = (e) => { if (editMenu.open && !editMenu.contains(e.target)) editMenu.open = false; };
@@ -186,6 +215,18 @@ export function renderPlan(container, jobId, opts = {}) {
   const canvas = el("div", { class: "dag-canvas" });
   const drawer = el("div", { class: "dag-drawer hidden", role: "dialog", "aria-label": "Step editor" });
   let drawerDialog = null;   // §17.1118 — focus in on open, Escape closes, focus back on close
+  // §17.2726 (review-1212 clients3-23) — an open edit/insert form's unsaved-changes check (null = none).
+  // Escape, ✕, a click on another step and "Insert a step" go through leaveDrawer(), which asks first.
+  let dirtyCheck = null;
+  async function leaveDrawer() {
+    if (!dirtyCheck || !dirtyCheck()) { dirtyCheck = null; return true; }
+    const ok = await askConfirm("Your changes to this step are not saved.", { title: "Discard your edits?", confirmText: "Discard", danger: true });
+    if (ok) dirtyCheck = null;
+    return ok;
+  }
+  const guarded = (fn) => async (...a) => { if (await leaveDrawer()) return fn(...a); };
+  const requestOpen = guarded((node, opts) => openEditDrawer(node, opts));
+  const requestClose = guarded(() => closeDrawer());
   const reorderPanel = el("div", { class: "reorder-panel hidden" });
   const listEl = el("div", { class: "step-list hidden" });
   const stage = el("div", { class: "dag-stage" }, canvas, listEl, drawer);
@@ -252,7 +293,7 @@ export function renderPlan(container, jobId, opts = {}) {
   mount(canvas, loading("Loading plan…"));
 
   const graph = createGraphCanvas(canvas);
-  graph.onNodeClick((key) => openEditDrawer(byKey[key]));   // opens the READ view; Edit is a verb inside
+  graph.onNodeClick((key) => requestOpen(byKey[key]));   // opens the READ view; Edit is a verb inside
 
   function setView(v) {
     view = v;
@@ -299,12 +340,13 @@ export function renderPlan(container, jobId, opts = {}) {
             r.after.length ? el("span", { text: `after ${r.after.join(", ")}${r.moreAfter ? ` +${r.moreAfter}` : ""}` }) : null),
           r.reason ? el("div", { class: "step-row-reason mono", text: r.reason }) : null),
         statusBadge(r.status));
-      makeClickable(row, () => { selectedKey = r.key; openEditDrawer(byKey[r.key]); renderListRows(); }, { label: `${r.key}: ${r.title}` });
+      makeClickable(row, () => requestOpen(byKey[r.key]).then(() => renderListRows()), { label: `${r.key}: ${r.title}` });
       return row;
     }));
   }
 
   function closeDrawer() {
+    dirtyCheck = null;
     drawer.classList.add("hidden");
     selectedKey = null;
     graph.clearSelected();
@@ -313,7 +355,13 @@ export function renderPlan(container, jobId, opts = {}) {
   }
   function armDrawer() {
     if (drawerDialog) drawerDialog.close();
-    drawerDialog = openDialog(drawer, { label: "Step editor", onClose: closeDrawer, trap: false });
+    // §17.2726 — Escape inside a text area is the operator's (dismissing an autocomplete), not "close";
+    // elsewhere it asks before discarding unsaved edits.
+    drawerDialog = openDialog(drawer, { label: "Step editor", trap: false, onClose: () => {
+      const a = typeof document !== "undefined" ? document.activeElement : null;
+      if (a && a.tagName === "TEXTAREA" && drawer.contains(a)) return;
+      requestClose();
+    } });
   }
 
   // ── Load ─────────────────────────────────────────────────────────
@@ -404,7 +452,7 @@ export function renderPlan(container, jobId, opts = {}) {
     const chosen = new Set(current || []);
     const list = el("div", { class: "deps-picker" },
       ...nodes.filter((n) => n.node_key !== excludeKey).map((n) => {
-        const cb = el("input", { type: "checkbox", value: n.node_key });
+        const cb = el("input", { type: "checkbox", value: n.node_key, "aria-label": `${n.node_key} ${n.title || ""}`.trim() });
         if (chosen.has(n.node_key)) cb.checked = true;
         return el("label", { class: "deps-item" }, cb, el("span", { class: "mono faint deps-key", text: n.node_key }), el("span", { class: "deps-title", text: n.title || "" }));
       }));
@@ -412,7 +460,7 @@ export function renderPlan(container, jobId, opts = {}) {
   }
 
   function toolSelect(current) {
-    const sel = el("select", { class: "input" });
+    const sel = el("select", { class: "input", "aria-label": "It uses" });
     for (const [k, label] of Object.entries(TOOL_LABELS)) sel.append(el("option", { value: k, text: label, selected: k === (current || "LLM") ? "" : null }));
     if (current && !TOOL_LABELS[current]) sel.append(el("option", { value: current, text: current, selected: "" }));
     return sel;
@@ -422,21 +470,20 @@ export function renderPlan(container, jobId, opts = {}) {
     const listId = `plan-models-${jobId.slice(0, 8)}`;
     const datalist = el("datalist", { id: listId });
     modelCatalog().then((list) => mount(datalist, ...list.map((m) => el("option", { value: m }))));
-    const input = el("input", { class: "input", value: current || "", placeholder: "the role's default model", list: listId });
+    const input = el("input", { class: "input", value: current || "", placeholder: "the role's default model", "aria-label": "Model for this step", list: listId });
     return { node: el("div", {}, input, datalist), read: () => input.value.trim() };
   }
 
   // §17.1514 — decide right on the node: POST /jobs/{id}/decide, then re-poll so the
   // node flips and the parked marker moves. Mirrors the run stage's decide verbs
   // (run / myself / skip / redraft for a hands-on step; the options for a decision node).
-  async function sendDecide(nodeKey, choice, label, { note, inputs, btns } = {}) {
+  // §17.2720 (review-1212 clients3-1) — the answer names the frame the drawer SHOWS (frame.frame_id):
+  // a redraft parked since the drawer opened answers 409/428, and the drawer re-reads and shows it.
+  async function sendDecide(frame, choice, label, { note, inputs, btns } = {}) {
+    const nodeKey = frame.node_key;
     (btns || []).forEach((b) => { if (b) b.disabled = true; });
     try {
-      const res = await api.post(`/jobs/${jobId}/decide`, {
-        node_key: nodeKey, choice,
-        note: (note && note.trim()) || null,
-        inputs: inputs && Object.keys(inputs).length ? inputs : null,
-      });
+      const res = await postDecide(jobId, frame, { choice, note, inputs });
       const why = String(res.reason || "").split("\n").find((l) => l.trim()) || "";
       toast(res.outcome === "ran" ? `${nodeKey} ran — continuing.`
           : res.outcome === "already_met" ? `${nodeKey} was already done — its own checks, read after your approval, show it met; nothing ran.`
@@ -448,6 +495,12 @@ export function renderPlan(container, jobId, opts = {}) {
       closeDrawer();
       await load();
     } catch (e) {
+      if (frameMoved(e)) {
+        toast(FRAME_MOVED_MSG, "warn");
+        await load();
+        if (!disposed && byKey[nodeKey]) openEditDrawer(byKey[nodeKey]);
+        return;
+      }
       // §17.2185 — e.detail is the readable string; e.data the structured detail.
       const dt = (e && e.data && typeof e.data === "object") ? e.data : {};
       const probs = Array.isArray(dt.problems) ? " — " + dt.problems.map((p) => `<${p.name}>: ${p.why}`).join("; ") : "";
@@ -460,20 +513,20 @@ export function renderPlan(container, jobId, opts = {}) {
     // §17.1513/1514 — when the engine is parked on this node, show what it is about to do
     // AND let the operator decide here, without leaving the graph.
     if (!parked || parked.node_key !== node.node_key) return null;
-    const nodeKey = parked.node_key;
+    const frame = parked;   // §17.2720 — the frame this panel shows; a poll replaces `parked`, never this
     const cmds = (parked.commands || []).map((c) => (typeof c === "string" ? c : c.command)).filter(Boolean);
     const refused = (parked.refused || []).map((r) => (r && r.why) || "").filter(Boolean);
     const options = Array.isArray(parked.options) ? parked.options : [];
     const inputFields = Array.isArray(parked.inputs) ? parked.inputs : [];
     const isRun = String(parked.kind || "") === "run" || cmds.length > 0;
 
-    const note = el("textarea", { class: "input decision-note", rows: "2",
+    const note = el("textarea", { class: "input decision-note", rows: "2", "aria-label": "Note to the engine (optional)",
       placeholder: isRun ? "Anything the engine should know, or what to fix for a redraft (optional)" : "Answer in your own words (optional)" });
 
     // §17.1187 — the <NAME> values the runbook needs: one field each, prefilled from pins.
     const fields = new Map();
     const inputRows = inputFields.map((i) => {
-      const f = el("input", { class: "input decision-input", type: i.secret ? "password" : "text", placeholder: i.name, autocomplete: "off" });
+      const f = el("input", { class: "input decision-input", type: i.secret ? "password" : "text", placeholder: i.name, "aria-label": i.name, autocomplete: "off" });
       if (i.value) f.value = i.value;
       fields.set(i.name, f);
       return el("label", { class: "decision-input-row" }, el("span", { class: "mono decision-input-name", text: `<${i.name}>` }), f,
@@ -493,19 +546,21 @@ export function renderPlan(container, jobId, opts = {}) {
       const gate = () => { runBtn.disabled = !canRun || missingInputs().length > 0; };
       inputFields.length && fields.forEach((f) => f.addEventListener("input", gate));
       gate();
-      runBtn.onclick = () => { if (missingInputs().length) { toast(`Fill ${missingInputs().map((i) => "<" + i.name + ">").join(", ")} first.`, "warn"); return; } sendDecide(nodeKey, "run", "ran", { note: note.value, inputs: collectInputs(), btns }); };
-      selfBtn.onclick = () => sendDecide(nodeKey, "myself", "kept as a runbook", { note: note.value, btns });
-      skipBtn.onclick = () => sendDecide(nodeKey, "skip", "skipped", { note: note.value, btns });
-      redraftBtn.onclick = () => { if (!note.value.trim()) { toast("Write what is wrong in the note first.", "warn"); note.focus(); return; } sendDecide(nodeKey, "redraft", "redrafting", { note: note.value, btns }); };
+      runBtn.onclick = () => { if (missingInputs().length) { toast(`Fill ${missingInputs().map((i) => "<" + i.name + ">").join(", ")} first.`, "warn"); return; } sendDecide(frame, "run", "ran", { note: note.value, inputs: collectInputs(), btns }); };
+      selfBtn.onclick = () => sendDecide(frame, "myself", "kept as a runbook", { note: note.value, btns });
+      skipBtn.onclick = () => sendDecide(frame, "skip", "skipped", { note: note.value, btns });
+      redraftBtn.onclick = () => { if (!note.value.trim()) { toast("Write what is wrong in the note first.", "warn"); note.focus(); return; } sendDecide(frame, "redraft", "redrafting", { note: note.value, btns }); };
       actionRow = el("div", { class: "row row-wrap decision-actions" }, runBtn, selfBtn, skipBtn, redraftBtn);
     } else {
       // A decision node: each option is a choice; a free-text answer is also allowed.
-      const answerBtn = el("button", { class: "btn btn-sm", text: "Answer in my own words" });
-      answerBtn.onclick = () => { if (!note.value.trim()) { toast("Type your answer in the box first.", "warn"); note.focus(); return; } sendDecide(nodeKey, note.value.trim(), "decided", { btns: [answerBtn] }); };
+      // §17.2721 (review-1212 clients3-2) — not on an operator step ('yours'): the server accepts only its
+      // options (done/skip, operator_steps.resolve_operator); a typed answer there always 422'd bad_choice.
+      const answerBtn = freeTextAllowed(frame) ? el("button", { class: "btn btn-sm", text: "Answer in my own words" }) : null;
+      if (answerBtn) answerBtn.onclick = () => { if (!note.value.trim()) { toast("Type your answer in the box first.", "warn"); note.focus(); return; } sendDecide(frame, note.value.trim(), "decided", { btns: [answerBtn] }); };
       const optBtns = options.map((o) => {
         const label = (o && (o.label || o.id)) || "";
         const b = el("button", { class: "btn btn-sm btn-primary", text: label, title: (o && o.tradeoff) || "" });
-        b.onclick = () => sendDecide(nodeKey, (o && o.id) || label, "decided", { note: note.value, btns: [b] });
+        b.onclick = () => sendDecide(frame, (o && o.id) || label, "decided", { note: note.value, btns: [b] });
         return b;
       });
       actionRow = el("div", { class: "row row-wrap decision-actions" }, ...optBtns, answerBtn);
@@ -516,6 +571,8 @@ export function renderPlan(container, jobId, opts = {}) {
         parked.kind ? el("span", { class: "tag mono", text: String(parked.kind) }) : null),
       el("p", { class: "step-parked-q", text: parked.question || parked.title || "Awaiting your decision." }),
       parked.suggested ? el("p", { class: "dim", text: `Engine suggests: ${parked.suggested}` }) : null,
+      // §17.2721 — an operator step says what to do (theater.showOperatorStep shows the same walkthrough)
+      parkedWalkthrough(frame) ? el("div", { class: "md decision-walkthrough", html: mdToHtml(parkedWalkthrough(frame)) }) : null,
       cmds.length
         ? el("details", { class: "brief-details" }, el("summary", {}, `${cmds.length} command(s) it will run`), el("pre", { class: "md-pre", text: cmds.join("\n") }))
         : null,
@@ -579,7 +636,7 @@ export function renderPlan(container, jobId, opts = {}) {
       node.description ? el("div", { class: "md step-read-desc", html: mdToHtml(node.description) }) : el("p", { class: "dim", text: "No description." }),
       deps.length
         ? el("div", { class: "step-read-after" }, el("span", { class: "dim", text: "Comes after: " }),
-            ...deps.map((k) => el("button", { class: "btn btn-sm btn-ghost step-dep", text: `${k} · ${titleOf(k).slice(0, 40)}`, title: titleOf(k), onClick: () => openEditDrawer(byKey[k]) })))
+            ...deps.map((k) => el("button", { class: "btn btn-sm btn-ghost step-dep", text: `${k} · ${titleOf(k).slice(0, 40)}`, title: titleOf(k), onClick: () => requestOpen(byKey[k]) })))
         : el("div", { class: "step-read-after dim", text: "A first step — nothing comes before it." }),
       node.prompt_template
         ? el("details", { class: "brief-details step-read-instructions" },
@@ -593,6 +650,7 @@ export function renderPlan(container, jobId, opts = {}) {
 
   function openEditDrawer(node, { edit = false } = {}) {
     if (!node) return;
+    dirtyCheck = null;   // the form below replaces whatever was open (callers asked via leaveDrawer)
     selectedKey = node.node_key;
     graph.setSelected(node.node_key);
     drawer.classList.remove("hidden");
@@ -600,7 +658,7 @@ export function renderPlan(container, jobId, opts = {}) {
 
     const head = el("div", { class: "drawer-head" },
       el("div", { class: "row" }, el("span", { class: "mono faint", text: node.node_key }), el("span", { class: "tag", title: "Edit version", text: `v${node.edit_version}` })),
-      el("button", { class: "btn btn-sm btn-ghost drawer-close", text: "✕", "aria-label": "Close editor", onClick: () => closeDrawer() }));
+      el("button", { class: "btn btn-sm btn-ghost drawer-close", text: "✕", "aria-label": "Close editor", onClick: () => requestClose() }));
     const title = el("h3", { class: "drawer-title", text: node.title || "(untitled step)" });
 
     if (!edit) {
@@ -622,7 +680,7 @@ export function renderPlan(container, jobId, opts = {}) {
     const promptIn = el("textarea", { class: "input node-textarea", rows: 8 }, node.prompt_template || "");
     const toolIn = toolSelect(node.tool);
     const model = modelField(node.assigned_model);
-    const delivIn = el("input", { type: "checkbox" });
+    const delivIn = el("input", { type: "checkbox", "aria-label": "This step produces a deliverable" });
     if (node.is_deliverable) delivIn.checked = true;
     const deps = depsPicker(node.depends_on, node.node_key);
     const cfgIn = el("textarea", { class: "input node-textarea mono", rows: 3 }, node.tool_config ? JSON.stringify(node.tool_config, null, 2) : "");
@@ -646,6 +704,9 @@ export function renderPlan(container, jobId, opts = {}) {
         el("div", { class: "node-field row" }, delivIn, el("label", { class: "node-field-label inline", text: "Its result is part of the deliverable" })),
         cfgField),
       el("div", { class: "drawer-actions" }, saveBtn, cancelBtn));
+    const editControls = [titleIn, descIn, promptIn, toolIn, delivIn, cfgIn, ...model.node.querySelectorAll("input"), ...deps.node.querySelectorAll("input")];
+    const opened = formSnapshot(editControls);
+    dirtyCheck = () => formSnapshot(editControls) !== opened;
 
     async function save() {
       const fields = {};
@@ -671,6 +732,7 @@ export function renderPlan(container, jobId, opts = {}) {
       try {
         const res = await api.patch(`/nodes/${jobId}/${node.node_key}`, { ...fields, expected_version: node.edit_version });
         if (disposed) return;
+        dirtyCheck = null;   // §17.2726 — saved: nothing left to lose
         const n = res.reset && res.reset.length;
         toast(`Saved ${node.node_key}${n ? ` — ${n} step${n === 1 ? "" : "s"} reset to not started` : ""}.`, "ok");
         await load();
@@ -731,6 +793,7 @@ export function renderPlan(container, jobId, opts = {}) {
 
   // ── Insert ─────────────────────────────────────────────────────────
   function openInsertDrawer({ after = null } = {}) {
+    dirtyCheck = null;
     selectedKey = null;
     graph.clearSelected();
     drawer.classList.remove("hidden");
@@ -747,7 +810,7 @@ export function renderPlan(container, jobId, opts = {}) {
     mount(drawer,
       el("div", { class: "drawer-head" },
         el("div", { class: "row" }, el("span", { class: "tag", text: "new step" }), el("span", { class: "mono faint", text: key })),
-        el("button", { class: "btn btn-sm btn-ghost drawer-close", text: "✕", "aria-label": "Close editor", onClick: () => closeDrawer() })),
+        el("button", { class: "btn btn-sm btn-ghost drawer-close", text: "✕", "aria-label": "Close editor", onClick: () => requestClose() })),
       el("h3", { class: "drawer-title", text: after ? `Insert a step after ${after}` : "Insert a step" }),
       el("div", { class: "node-form" },
         field("Title", titleIn),
@@ -756,6 +819,9 @@ export function renderPlan(container, jobId, opts = {}) {
         field("Instructions the engine follows", promptIn),
         field("Comes after", deps.node, "The steps that must finish before this one can start.")),
       el("div", { class: "drawer-actions" }, addBtn, el("button", { class: "btn btn-sm btn-ghost", text: "Cancel", onClick: () => closeDrawer() })));
+    const insertControls = [titleIn, descIn, toolIn, promptIn, ...deps.node.querySelectorAll("input")];
+    const opened = formSnapshot(insertControls);
+    dirtyCheck = () => formSnapshot(insertControls) !== opened;
     titleIn.focus();
 
     async function doInsert() {
@@ -808,8 +874,9 @@ export function renderPlan(container, jobId, opts = {}) {
               el("span", { class: "mono", text: k }),
               el("span", { class: "faint", text: byKey[k] ? byKey[k].title || "" : "" }),
               el("span", { class: "spacer" }),
-              el("button", { class: "btn btn-xs", text: "↑", disabled: i === 0, onClick: () => move(i, -1) }),
-              el("button", { class: "btn btn-xs", text: "↓", disabled: i === order.length - 1, onClick: () => move(i, 1) })
+              // §17.2716 (review-1212 clients-14) — an icon-only button names the step it moves
+              el("button", { class: "btn btn-xs", text: "↑", "aria-label": moveLabel(k, byKey[k] && byKey[k].title, "up"), title: "Move up", disabled: i === 0, onClick: () => move(i, -1) }),
+              el("button", { class: "btn btn-xs", text: "↓", "aria-label": moveLabel(k, byKey[k] && byKey[k].title, "down"), title: "Move down", disabled: i === order.length - 1, onClick: () => move(i, 1) })
             )
           )
         )

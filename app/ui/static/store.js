@@ -23,12 +23,23 @@ export function idsIn(path) {
 export function createStore({ fetcher, ttlMs = 5000, now = () => Date.now(), target } = {}) {
   if (typeof fetcher !== "function") throw new TypeError("createStore: fetcher is required");
   const cache = new Map();     // id → { value, at }
-  const inflight = new Map();  // id → Promise
+  const inflight = new Map();  // id → { p: Promise, gen }
   const tgt = target !== undefined ? target : (typeof window !== "undefined" ? window : null);
 
+  // §17.2715 (review-1212 clients-10) — a GET that started BEFORE a mutation
+  // resolves with the pre-mutation row. invalidate() used to clear only the
+  // cache, so that stale answer was cached for ttlMs and joined by later
+  // `fresh: true` reads. Each key now has a generation, bumped by invalidate()
+  // (globally for invalidate()): a fetch caches only when its generation is
+  // still current, and an in-flight fetch from an older generation is never
+  // joined.
+  const gens = new Map();      // id → generation (bumped per-key)
+  let globalGen = 0;           // bumped by invalidate() with no id
+  const genOf = (k) => `${globalGen}:${gens.get(k) || 0}`;
+
   function invalidate(id) {
-    if (id == null) cache.clear();
-    else cache.delete(String(id));
+    if (id == null) { cache.clear(); globalGen++; }
+    else { const k = String(id); cache.delete(k); gens.set(k, (gens.get(k) || 0) + 1); }
   }
 
   function get(id, { fresh = false } = {}) {
@@ -37,22 +48,26 @@ export function createStore({ fetcher, ttlMs = 5000, now = () => Date.now(), tar
       const c = cache.get(k);
       if (c && now() - c.at < ttlMs) return Promise.resolve(c.value);
     }
-    // An in-flight request is as fresh as a new one would be — join it.
-    if (inflight.has(k)) return inflight.get(k);
+    // An in-flight request started in the current generation is as fresh as
+    // a new one would be — join it. One from before an invalidation is not.
+    const gen = genOf(k);
+    const f = inflight.get(k);
+    if (f && f.gen === gen) return f.p;
     // The fetcher is invoked SYNCHRONOUSLY so a second get() in the same tick
     // finds the in-flight entry — that is the whole coalescing guarantee.
     let started;
     try { started = Promise.resolve(fetcher(k)); } catch (err) { started = Promise.reject(err); }
+    const done = () => { const cur = inflight.get(k); if (cur && cur.p === p) inflight.delete(k); };
     const p = started
       .then((value) => {
-        cache.set(k, { value, at: now() });
-        inflight.delete(k);
+        if (genOf(k) === gen) cache.set(k, { value, at: now() });
+        done();
         return value;
       }, (err) => {
-        inflight.delete(k);
+        done();
         throw err;                                  // errors are never cached
       });
-    inflight.set(k, p);
+    inflight.set(k, { p, gen });
     return p;
   }
 

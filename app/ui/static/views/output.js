@@ -5,7 +5,7 @@
 import * as api from "../api.js";
 import { jobStore } from "../store.js";
 import { el, mount, mdToHtml, copy, timeAgo } from "../util.js";
-import { statusBadge, loading, errorPanel, toast, emptyState } from "../components.js";
+import { statusBadge, loading, errorPanel, toast, emptyState, saveSelect } from "../components.js";
 import { deliverableLabel } from "../vocab.js";
 
 function download(filename, textContent) {
@@ -60,18 +60,19 @@ function keepCheckingCard(jobId) {
   const when = el("span", { class: "faint keep-when" });
   const fails = el("ul", { class: "keep-fails" });
   const runBtn = el("button", { class: "btn btn-sm", text: "Run checks now" });
+  let confirmed = null;
   function show(st) {
-    sel.value = String(st.every_hours || 0);
+    confirmed = String(st.every_hours || 0);
+    sel.value = confirmed;
     line.textContent = checkSummary(st);
     when.textContent = st.last_run ? `Last checked ${timeAgo(st.last_run)}` : "";
     runBtn.disabled = !st.checks;
     mount(fails, ...((st.last_result && st.last_result.failed) || []).map((f) =>
       el("li", {}, el("span", { class: "mono", text: f.node_key }), el("span", { text: ` ${f.title} — ${f.reason}` }))));
   }
-  sel.addEventListener("change", async () => {
-    try { show(await api.post(`/jobs/${jobId}/keep_checking`, { every_hours: Number(sel.value) })); toast("Saved.", "ok"); }
-    catch (e) { toast(`Could not change it: ${e.detail?.error || e.message}`, "err"); }
-  });
+  // §17.2719 — a failed save restores the last confirmed cadence (saveSelect).
+  sel.addEventListener("change", () => saveSelect(sel, () => confirmed,
+    (v) => api.post(`/jobs/${jobId}/keep_checking`, { every_hours: Number(v) }), show));
   runBtn.addEventListener("click", async () => {
     runBtn.disabled = true; runBtn.textContent = "Checking…";
     try { show(await api.post(`/jobs/${jobId}/keep_checking/run`, {})); }
