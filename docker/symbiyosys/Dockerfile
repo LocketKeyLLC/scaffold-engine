@@ -11,6 +11,8 @@
 
 ARG OSS_CAD_SUITE_TAG=2026-05-12
 ARG OSS_CAD_SUITE_ASSET=oss-cad-suite-linux-x64-20260512.tgz
+# §17.2839 — the asset's sha256 (GitHub release digest); bump with the tag/asset above.
+ARG OSS_CAD_SUITE_SHA256=cd6799683eb39f759cc90fcf36fabfa88b3a1e7f26e068ad51e0d5768fbe96d3
 
 # ────────────────────────────────────────────────────────────────────────────
 # Stage 1: fetch + extract OSS CAD Suite into /opt/oss-cad-suite.
@@ -22,6 +24,7 @@ FROM python:3.14.10-slim@sha256:f57c4c23b985d95deea5bc5249e2f9c8a512b4cc9d5d3fd3
 
 ARG OSS_CAD_SUITE_TAG
 ARG OSS_CAD_SUITE_ASSET
+ARG OSS_CAD_SUITE_SHA256
 
 ENV DEBIAN_FRONTEND=noninteractive
 
@@ -31,10 +34,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 WORKDIR /opt
 
-RUN curl -sSL -o /tmp/oss-cad-suite.tgz \
+RUN curl -fsSL -o /tmp/oss-cad-suite.tgz \
         "https://github.com/YosysHQ/oss-cad-suite-build/releases/download/${OSS_CAD_SUITE_TAG}/${OSS_CAD_SUITE_ASSET}" \
+    && printf '%s  %s\n' "${OSS_CAD_SUITE_SHA256}" /tmp/oss-cad-suite.tgz > /tmp/oss-cad-suite.sha256 \
+    && sha256sum -c /tmp/oss-cad-suite.sha256 \
     && tar -xzf /tmp/oss-cad-suite.tgz -C /opt \
-    && rm /tmp/oss-cad-suite.tgz \
+    && rm /tmp/oss-cad-suite.tgz /tmp/oss-cad-suite.sha256 \
     && test -x /opt/oss-cad-suite/bin/sby \
     && test -x /opt/oss-cad-suite/bin/yosys
 

@@ -72,6 +72,10 @@ env:
 # Tier 1: Cloud-safe smoke tests (no Milvus, no Postgres, no Ollama)
 # 24 unit tests — extraction pipeline, pure Python, <30s
 # ──────────────────────────────────────────────────────────
+# §17.2839 — least privilege: the token is read-only unless a job asks for more.
+permissions:
+  contents: read
+
 jobs:
   ui-tests:
     name: "SPA JS unit tests (§17.814)"
@@ -81,7 +85,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - name: node --test (SPA util/components)
         run: node --test 'tests/ui/**/*.test.mjs'
 
@@ -97,9 +101,9 @@ jobs:
     timeout-minutes: 20
 
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
 
@@ -170,9 +174,12 @@ jobs:
           # --retry-all-errors is what makes --retry cover a reset mid-transfer
           # (plain --retry only covers transient HTTP codes and connect errors).
           # -f so an HTML error page is never piped into tar.
+          # §17.2839 — verified against the release's sha256 before it is unpacked (a tag can be re-pointed).
           curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors --connect-timeout 15 --max-time 300 \
-            https://github.com/oasdiff/oasdiff/releases/download/v1.32.0/oasdiff_1.32.0_linux_amd64.tar.gz \
-            | tar xz -C /usr/local/bin oasdiff
+            -o /tmp/oasdiff.tgz \
+            https://github.com/oasdiff/oasdiff/releases/download/v1.32.0/oasdiff_1.32.0_linux_amd64.tar.gz
+          echo "5b2050787cfee2a9a3ba7b25cb50fe2c5cc45cdf5b96fbc51a4a60107f8b4aad  /tmp/oasdiff.tgz" | sha256sum -c -
+          tar xzf /tmp/oasdiff.tgz -C /usr/local/bin oasdiff
           git fetch --no-tags --depth=1 origin main:refs/remotes/origin/main || true
       # app.sse_events is dep-free, so the pytest guards need no app deps.
       - name: Static-parity gate — ci-tier-0 (§17.393/§17.395)
@@ -244,9 +251,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
 
@@ -320,9 +327,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
 
@@ -336,6 +343,8 @@ jobs:
           curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors --connect-timeout 15 --max-time 300 \
             -o /usr/local/bin/hadolint \
             https://github.com/hadolint/hadolint/releases/download/v2.15.1/hadolint-Linux-x86_64
+          # §17.2839 — the release's sha256 (hadolint-linux-x86_64, v2.15.1)
+          echo "c7187db94eeeeca956519a6af171adc31453941a1e777961f6e680f697c8c507  /usr/local/bin/hadolint" | sha256sum -c -
           chmod +x /usr/local/bin/hadolint
           hadolint --version
 
