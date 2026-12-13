@@ -421,11 +421,8 @@ async def analyze_note_impact(
     )
     # Brief goals/constraints ground the model in the project's intent.
     brief = ""
-    job = (await db.execute(
-        text("SELECT refined_brief FROM jobs WHERE id = :jid"),
-        {"jid": job_id},
-    )).mappings().first()
-    rb = (job or {}).get("refined_brief") if job else None
+    from app.modules.assist_agent import _post_confirm_brief  # §17.2488 — the confirmed brief
+    rb = await _post_confirm_brief(db=db, job_id=job_id)
     if isinstance(rb, str):
         try:
             rb = json.loads(rb)

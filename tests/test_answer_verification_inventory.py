@@ -37,6 +37,11 @@ EXEMPT = {
         "writes the project recap board; same internal-ledger status as the "
         "step recap, no external product facts are asserted to the operator."
     ),
+    ("assist_guide.py", "apply_draft_gates"): (
+        "§17.2482 — the shared post-draft gate pipeline; its presupposed-completion "
+        "redraw is a draft, not the answer: both callers (generate_guidance and "
+        "generate_guidance_stream) pass its output through verify_answer before it ships."
+    ),
     ("assist_research_lib.py", "_focus_web_query"): (
         "produces a search QUERY, not an answer; it has nothing to verify "
         "against and its output never reaches the operator."

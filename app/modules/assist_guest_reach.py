@@ -114,8 +114,9 @@ def probe_commands(guest: dict, ip: str, port: int = 22) -> list[tuple[str, str]
     if mac:
         out += [("neigh", f"ip neigh show 2>/dev/null | grep -i {mac}"),
                 ("fdb", f"bridge fdb show 2>/dev/null | grep -i {mac}")]
-    out += [("ping", f"ping -c 1 -W 2 {ip} 2>&1 | tail -2"),
-            ("port", f"nc -z -w 2 {ip} {port} 2>&1; echo rc=$?")]
+    if ip:   # §17.2490 — no address, no ping/port probe (never 0.0.0.0, which is the host itself)
+        out += [("ping", f"ping -c 1 -W 2 {ip} 2>&1 | tail -2"),
+                ("port", f"nc -z -w 2 {ip} {port} 2>&1; echo rc=$?")]
     return out
 
 
@@ -169,7 +170,7 @@ def judge(guest: dict, ip: str, outputs: dict[str, str]) -> dict:
     checks["port"] = "open" if port_ok else ("closed" if port_known else "unknown")
     found = agent_ips or addr_ips or neigh_ips
     if port_ok:
-        return {"class": "reachable", "found_ip": ip, "checks": checks,
+        return {"class": "reachable", "found_ip": ip, "checks": checks, "owned": list(found),
                 "detail": f"{ip} accepts connections on the ssh port — {_label(guest)} is reachable; the failure was transient or on the client side."}
     if found and ip not in found:
         return {"class": "ip_differs", "found_ip": found[0], "checks": checks,
@@ -215,7 +216,8 @@ def plan_step(guest: dict, ip: str, verdict: dict) -> Optional[dict]:
         return {"title": f"Start {lbl}",
                 "description": (f"On the Proxmox host shell: start the guest and wait for it.\n```bash\n{cmd}\n```\n"
                                 f"Done when the status line says running — I re-run the reachability checks from the host on every paste."
-                                f"\n\n_{GUEST_MARK} {guest.get('kind') or 'vm'} {gid} stopped_")}
+                                f"\n\n_{GUEST_MARK} {guest.get('kind') or 'vm'} {gid} stopped"
+                                + (f" at {ip}" if ip else "") + "_")}
     if cls == "no_ip":
         iso = (guest.get("iso") or "").split(",")[0].replace("local:iso/", "")
         return {"title": f"Install the operating system on {lbl} from the attached ISO (Proxmox console)",
@@ -231,13 +233,19 @@ def plan_step(guest: dict, ip: str, verdict: dict) -> Optional[dict]:
                 "description": (f"{lbl} is at {found} but nothing listens on port 22. In its console (Proxmox web UI → {gid} → Console), "
                                 f"log in and run: `sudo apt-get install -y openssh-server && sudo systemctl enable --now ssh`. "
                                 f"Done when the engine's re-check finds port 22 open at {found} — I re-run the checks from the host on every paste."
-                                f"\n\n_{GUEST_MARK} {guest.get('kind') or 'vm'} {gid} no_ssh_")}
+                                f"\n\n_{GUEST_MARK} {guest.get('kind') or 'vm'} {gid} no_ssh at {found}_")}
     return None
 
 
 def guest_step_class(description: Optional[str]) -> Optional[tuple[str, str, str]]:
-    m = re.search(re.escape(GUEST_MARK) + r" (vm|ct) (\d+) ([a-z_]+)_", description or "")
+    m = re.search(re.escape(GUEST_MARK) + r" (vm|ct) (\d+) ([a-z_]+)(?: at [\d.]+)?_", description or "")
     return (m.group(1), m.group(2), m.group(3)) if m else None
+
+
+def guest_step_target(description: Optional[str]) -> Optional[str]:
+    """§17.2490 — the guest address a guest-check step was inserted for (carried on its mark line)."""
+    m = re.search(re.escape(GUEST_MARK) + r" (?:vm|ct) \d+ [a-z_]+ at (\d{1,3}(?:\.\d{1,3}){3})_", description or "")
+    return m.group(1) if m else None
 
 
 async def _session_bits(db, session_id: str, node_key: Optional[str]) -> tuple[dict, str, str]:
@@ -375,16 +383,28 @@ async def verify_guest_step(*, db, session_id: str, node_key: str, description: 
     guest = find_guest(system_state, f"VM {gid}") if kind == "vm" else find_guest(system_state, f"CT {gid}")
     if not guest:
         guest = {"id": gid, "kind": kind, "name": "", "mac": None, "boot": None, "iso": None}
+    # §17.2490 — probe the address the step was inserted for (its mark line), or the one an ssh error in the
+    # paste names. Never 0.0.0.0 (on Linux that is the host itself — its own sshd answered and a guest with no
+    # sshd was "verified"), and never just the first IPv4 in the paste (`ip a` lists the gateway too).
     det = detect(evidence) or {}
-    ip = det.get("ip") or next((i for i in _IPV4_RE.findall(evidence or "")), None) or "0.0.0.0"
+    ip = guest_step_target(description) or det.get("ip") or ""
     ran = await run_probes(db, guest, ip, 22)
     if ran is None:
         return None
     outputs, runner_name, _ex = ran
     v = judge(guest, ip, outputs)
+    if not ip and v.get("found_ip"):
+        # no address on record: re-derive the guest's own (agent / addr / neighbour) and probe that
+        ip = v["found_ip"]
+        ran = await run_probes(db, guest, ip, 22)
+        if ran is None:
+            return None
+        outputs, runner_name, _ex = ran
+        v = judge(guest, ip, outputs)
+    owned = v.get("owned") or []
     fixed = (cls == "stopped" and v["checks"].get("status") == "running") or \
             (cls == "no_ip" and bool(v.get("found_ip"))) or \
-            (cls == "no_ssh" and v["class"] == "reachable")
+            (cls == "no_ssh" and bool(ip) and v["class"] == "reachable" and ip in owned)
     txt = render(guest, ip, v, outputs, ran_where=f"the host, through your local runner ({runner_name})")
     if fixed:
         return {"outcome": "success", "reason": v["detail"], "summary": f"re-checked from the host: {v['class']}", "recipe": "guest_reach", "probe_class": v["class"]}

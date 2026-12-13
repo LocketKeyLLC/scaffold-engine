@@ -445,3 +445,41 @@ def test_the_stream_repairs_before_it_persists():
     src = inspect.getsource(assist_guide.generate_guidance_stream)
     assert src.index("split_large_paste_blocks(") < src.index("await persist_guidance")
     assert src.index("promote_inline_commands(") < src.index("await persist_guidance")
+
+
+# ── §17.2475 — tee writes: every chunk must APPEND to the file ─────────────
+
+def _big_tee(opener: str, n_lines=80) -> str:
+    body = "\n".join(f"route{i:03d}.example.lan {{ reverse_proxy 10.9.8.{i % 250}:80 }}"
+                     for i in range(n_lines))
+    return f"```bash\n{opener}\n{body}\nEOF\n```"
+
+
+@pytest.mark.parametrize("opener,chunk_opener,verify", [
+    ("sudo tee /etc/caddy/Caddyfile > /dev/null <<'EOF'",
+     "sudo tee -a /etc/caddy/Caddyfile > /dev/null <<'EOF'",
+     "sudo wc -c /etc/caddy/Caddyfile"),
+    ("tee /opt/app/Caddyfile <<'EOF'",
+     "tee -a /opt/app/Caddyfile <<'EOF'", "wc -c /opt/app/Caddyfile"),
+    ("cat <<'EOF' | sudo tee /etc/caddy/Caddyfile >/dev/null",
+     "cat <<'EOF' | sudo tee -a /etc/caddy/Caddyfile >/dev/null",
+     "sudo wc -c /etc/caddy/Caddyfile"),
+])
+def test_tee_chunks_append_and_are_size_checked(opener, chunk_opener, verify):
+    src = _big_tee(opener)
+    assert len(src) > _PASTE_SAFE_BYTES
+    out, notes = split_large_paste_blocks(src)
+    assert out.count("**Paste 1 of") == 1
+    assert out.count(opener) == 1                     # chunk 1 truncates once
+    assert out.count(chunk_opener) >= 1               # later chunks append
+    assert ">> /dev/null" not in out                  # the old wrong rewrite
+    assert verify in out
+    assert notes and "byte-count check" in notes[0]
+
+
+def test_an_unrecognised_large_heredoc_is_left_whole():
+    src = _big_tee("python3 - <<'EOF'")
+    out, notes = split_large_paste_blocks(src)
+    assert out == src
+    assert notes and "too large to split safely" in notes[0]
+    assert not any("byte-count" in n for n in notes)

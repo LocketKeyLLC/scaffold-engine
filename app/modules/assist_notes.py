@@ -193,10 +193,8 @@ async def add_step(
         )).mappings().first()
 
     # Draft the step, grounded in the project's brief + memory.
-    brief_row = (await db.execute(
-        text("SELECT refined_brief FROM jobs WHERE id = :id"), {"id": job_id},
-    )).mappings().first()
-    brief = (brief_row or {}).get("refined_brief") or {}
+    from app.modules.assist_agent import _post_confirm_brief  # §17.2488 — the confirmed brief
+    brief = await _post_confirm_brief(db=db, job_id=job_id)
     environment = _environment_from_metadata(sess.get("metadata"))
     ctx_parts: list[str] = []
     goal = (brief or {}).get("description") or (brief or {}).get("title") or ""

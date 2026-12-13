@@ -292,7 +292,9 @@ def _first_split_point(text: str) -> Optional[int]:
         points.append(phases[1].start())
     ctx_ms, seen = [], set()
     for m in _CONTEXT_RE.finditer(text or ""):
-        norm = re.sub(r"\s+", " ", m.group(1)).strip().rstrip(".").lower()
+        # §17.2481 — the SAME normaliser as execution_contexts: two spellings
+        # of one machine are one context, so the clip never cuts at the second.
+        norm = _ctx_key(m.group(1))
         if norm and norm not in seen:
             seen.add(norm)
             ctx_ms.append(m.start())

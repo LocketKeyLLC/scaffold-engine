@@ -1278,10 +1278,32 @@ def grounding_footer(unsupported: list[dict], cite: Optional[dict],
 # retrieval HAD found documentation — the verifier's own log showed no such
 # flag. A footer line in a draft is therefore never the model's to write:
 # strip every footer-shaped line first, re-add only what is true now.
+# §17.2483 — ONE tuple of every footer heading the verifier writes (here and in
+# assist_inventory), and the strip pattern is built from it. The hand-kept
+# alternation had missed three: the §17.1448 third-party-guides line, the
+# ingress "Wrong target" and the "Prerequisite not met" footers — so an
+# echoed "⚠️ Wrong target" survived into a new answer whose target was right.
+GROUNDING_FOOTER_HEADINGS: tuple[str, ...] = (
+    "From a web page",
+    "The menu path above comes from third-party guides",
+    "No official documentation was retrieved",
+    "From the plan, not yet confirmed",
+    "Command mismatch",
+    "This may not answer what you asked",
+    "Unverified specifics",
+    "Weak sourcing",
+)
+
+
+def _verifier_footer_headings() -> tuple[str, ...]:
+    from app.modules.assist_inventory import INGRESS_FOOTER_HEADING, PREREQUISITE_FOOTER_HEADING
+    return GROUNDING_FOOTER_HEADINGS + (INGRESS_FOOTER_HEADING, PREREQUISITE_FOOTER_HEADING)
+
+
 _FOOTER_LINE_RE = re.compile(
-    r"^\s*(?:ℹ️|⚠️)\s*\*\*(?:No official documentation was retrieved|Unverified specifics|"
-    r"Weak sourcing|From the plan, not yet confirmed|Command mismatch|This may not answer what you asked|"
-    r"From a web page)\b.*$",
+    r"^\s*(?:ℹ️|⚠️)\s*\*\*(?:"
+    + "|".join(re.escape(h) for h in _verifier_footer_headings())
+    + r")\b.*$",
     re.MULTILINE)
 
 

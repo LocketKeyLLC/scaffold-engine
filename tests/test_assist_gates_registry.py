@@ -61,6 +61,8 @@ def test_every_answer_surface_carries_every_gate_it_must(surface):
                 missing.append(g.name)
         elif g.module == "assist_coherence":
             continue  # attached via enforce_coherence — test_coherence_gate_attached_to_guide_funnels
+        elif surface in ag.DRAFT_PIPELINE_SURFACES and g.name in ag.DRAFT_GATES:
+            continue  # attached via apply_draft_gates — test_draft_pipeline_parity
         elif g.symbol not in region:
             missing.append(g.name)
     assert not missing, f"{surface} lacks gates {missing} in {fname} region {start!r}"
@@ -75,9 +77,82 @@ def test_coherence_gate_attached_to_guide_funnels():
     assert "async def enforce_coherence(" in src
     assert 'run_gate("single_action", coh.multi_action_issue' in src
     assert 'run_gate("no_self_contradiction", coh.self_contradictions' in src
-    # called on both guide surfaces (STREAM label + GUIDE label)
-    assert src.count("await enforce_coherence(") == 2, "enforce_coherence must be on both guide paths"
-    assert 'label="assist_guide_stream")' in src and 'label="assist_guide")' in src
+    # §17.2482 — called ONCE, inside the shared draft pipeline both guide
+    # surfaces run (test_draft_pipeline_parity holds both callers to it)
+    assert src.count("await enforce_coherence(") == 1, "enforce_coherence belongs to apply_draft_gates only"
+    pipe = _fn_region(src, "async def apply_draft_gates(")
+    assert "await enforce_coherence(" in pipe
+    assert 'label="assist_guide_stream"' in src and 'label="assist_guide"' in src
+
+
+# ── §17.2482 — the streamed walkthrough runs the same gates as the non-stream one ──
+
+def _fn_region(src: str, start: str) -> str:
+    i = src.index(start)
+    nxt = [k for k in (src.find("\ndef ", i + 10), src.find("\nasync def ", i + 10)) if k > 0]
+    return src[i:min(nxt) if nxt else len(src)]
+
+
+# the per-gate enforcers/detectors a producer must NOT call directly — they
+# belong to apply_draft_gates, which is how the two paths drifted seven times
+_DIRECT_DRAFT_CALLS = ("enforce_coherence(", "enforce_banned_values(", "enforce_resource_kinds(",
+                       "find_presupposed_completion(")
+
+
+def _draft_pipeline_violations(src: str) -> list[str]:
+    out: list[str] = []
+    pipe = _fn_region(src, "async def apply_draft_gates(")
+    coh = _fn_region(src, "async def enforce_coherence(")
+    cand = _fn_region(src, "def draft_candidate_hits(")
+    for name in ag.DRAFT_GATES:
+        g = ag.BY_NAME.get(name)
+        if g is None:
+            out.append(f"{name}: not registered")
+            continue
+        missing = [s for s in ag.DRAFT_PIPELINE_SURFACES if s not in g.surfaces]
+        if missing:
+            out.append(f"{name}: registry lacks surfaces {missing}")
+        # run (fail-loud) by the pipeline or by enforce_coherence/enforce_* it calls
+        body = pipe + coh + _fn_region(src, "async def enforce_banned_values(") + \
+            _fn_region(src, "async def enforce_resource_kinds(")
+        if f'run_gate("{name}"' not in body:
+            out.append(f"{name}: not run through run_gate in the draft pipeline")
+        if f'"{name}"' not in cand:
+            out.append(f"{name}: the regenerated-candidate check does not test it")
+    for enforcer in ("enforce_coherence(", "enforce_banned_values(", "enforce_resource_kinds("):
+        if f"await {enforcer}" not in pipe and f"{enforcer.rstrip('(')}," not in pipe:
+            out.append(f"apply_draft_gates does not run {enforcer}")
+    for surface, start in ag.DRAFT_PIPELINE_CALLERS.items():
+        body = _fn_region(src, start)
+        if body.count("await apply_draft_gates(") != 1:
+            out.append(f"{surface}: {start} must call apply_draft_gates exactly once")
+        for call in _DIRECT_DRAFT_CALLS:
+            if call in body:
+                out.append(f"{surface}: {start} calls {call} directly instead of through apply_draft_gates")
+    return out
+
+
+def test_draft_pipeline_parity():
+    """§17.2482 — both walkthrough producers run the ONE post-draft pipeline,
+    the pipeline runs every registered DRAFT_GATES gate fail-loud, and the
+    grounding-regen candidate check tests every one of them."""
+    src = (MOD / "assist_guide.py").read_text(encoding="utf-8")
+    assert _draft_pipeline_violations(src) == []
+
+
+def test_draft_pipeline_parity_bites():
+    """The check must fail on the shapes that drifted: a stream path that
+    lost the pipeline call, and one that went back to calling a gate itself."""
+    src = (MOD / "assist_guide.py").read_text(encoding="utf-8")
+    stream = _fn_region(src, "async def generate_guidance_stream(")
+    dropped = src.replace(stream, stream.replace("await apply_draft_gates(", "await _not_the_pipeline("))
+    assert any("generate_guidance_stream" in v for v in _draft_pipeline_violations(dropped))
+    direct = src.replace(stream, stream.replace(
+        "await apply_draft_gates(", "find_presupposed_completion(text_out, ctx.title)\n    await apply_draft_gates(", 1))
+    assert any("calls find_presupposed_completion(" in v for v in _draft_pipeline_violations(direct))
+    pipe = _fn_region(src, "async def apply_draft_gates(")
+    no_gate = src.replace(pipe, pipe.replace('run_gate("presupposed_completion"', 'run_gate("x"'))
+    assert any(v.startswith("presupposed_completion") for v in _draft_pipeline_violations(no_gate))
 
 
 def test_both_renderers_carry_every_prompt_guard():

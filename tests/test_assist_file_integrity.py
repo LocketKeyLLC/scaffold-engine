@@ -243,6 +243,30 @@ def test_only_known_paths_are_extracted():
     assert parse_file_contents(paste, ["/opt/a/App.jsx"]) == {}
 
 
+def test_a_size_line_after_a_dollar_prompt_is_not_the_file_body():
+    """§17.2476 — runner/transcript pastes use `$ cmd` lines. The size check
+    that just VERIFIED the file must not become its "content"."""
+    paste = ("$ wc -c /opt/a/App.jsx\n2287 /opt/a/App.jsx\n"
+             "$ systemctl is-active caddy\nactive\n$ ls /opt/a\nApp.jsx")
+    assert parse_file_contents(paste, ["/opt/a/App.jsx"]) == {}
+
+
+def test_a_dollar_prompt_read_back_stops_at_the_next_command():
+    paste = ("$ cat /etc/caddy/Caddyfile\n# a comment is content\n:80 {\n"
+             "  respond ok\n}\n$ systemctl reload caddy\n"
+             "[local-runner] ran 1 command\n")
+    got = parse_file_contents(paste, ["/etc/caddy/Caddyfile", "/opt/a/App.jsx"])
+    assert got == {"/etc/caddy/Caddyfile":
+                   "# a comment is content\n:80 {\n  respond ok\n}"}
+
+
+def test_a_line_merely_naming_the_path_opens_no_body():
+    paste = ("root@pve:~# ls -l /opt/a/App.jsx\n"
+             "-rw-r--r-- 1 root root 2287 Sep  6 19:20 /opt/a/App.jsx\n"
+             "Saved to /opt/a/App.jsx\nmore text\nand more")
+    assert parse_file_contents(paste, ["/opt/a/App.jsx"]) == {}
+
+
 # The comparison, and the loop it ends.
 
 
@@ -338,3 +362,20 @@ def test_the_directive_accepts_both_mismatch_shapes():
     assert "bytes but measures" in apply_file_mismatch("", mismatches=size)
     assert "does NOT match" in apply_file_mismatch("", mismatches=content)
     assert "Do NOT debug the application" in apply_file_mismatch("", mismatches=content)
+
+
+def test_a_rewritten_early_file_keeps_its_fresh_body():
+    """§17.2477 — server.js written first, seven files later, then server.js
+    rewritten: the rewrite is the newest entry and keeps its body."""
+    from app.modules.assist_files import merge_file_writes
+
+    def w(body):
+        return {"expected": len(body), "lines": 1, "sha": "x", "body": body}
+
+    led = merge_file_writes({}, {"/opt/a/server.js": w("old server")})
+    for i in range(7):
+        led = merge_file_writes(led, {f"/opt/a/f{i}.js": w(f"file {i}")})
+    led = merge_file_writes(led, {"/opt/a/server.js": w("new server")})
+    assert list(led)[-1] == "/opt/a/server.js"
+    assert led["/opt/a/server.js"]["body"] == "new server"
+    assert "body" not in led["/opt/a/f0.js"]

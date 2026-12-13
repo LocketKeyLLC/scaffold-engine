@@ -136,3 +136,53 @@ def test_wiring_fix_flow_fix_endpoint_verify_and_repoint():
     assert "guest_step_class(desc)" in src and "verify_guest_step(" in src
     src = inspect.getsource(es.repoint_after_repair)
     assert "Engine guest check:" in src                                        # a guest step's commit re-points; it is never a target
+
+
+# ── §17.2490 — a no_ssh step is verified at the GUEST's address, never 0.0.0.0 ──
+
+def _probes_by_ip(by_ip):
+    seen: list[str] = []
+
+    async def _run(db, guest, ip, port):
+        seen.append(ip)
+        return by_ip(ip), "pve-runner", []
+    return _run, seen
+
+
+@pytest.mark.asyncio
+async def test_a_no_ssh_step_probes_the_address_on_its_mark_not_the_paste(monkeypatch):
+    g = gr.find_guest(SM, "VM 110")
+    desc = gr.plan_step(g, "192.168.1.127", {"class": "no_ssh", "found_ip": "192.168.1.140"})["description"]
+    assert gr.guest_step_target(desc) == "192.168.1.140" and gr.guest_step_class(desc) == ("vm", "110", "no_ssh")
+    monkeypatch.setattr(gr, "_session_bits", AsyncMock(return_value=(SM, "", "")))
+    run, seen = _probes_by_ip(lambda ip: {"status": "status: running", "agent": AGENT_JSON, "neigh": "", "fdb": "",
+                                          "ping": "1 received", "port": "rc=0"})
+    monkeypatch.setattr(gr, "run_probes", run)
+    # the paste names the gateway — it must not become the probe target
+    v = await gr.verify_guest_step(db=MagicMock(), session_id="s", node_key="ADD91", description=desc,
+                                   evidence="installed openssh-server, done\ndefault via 192.168.1.1 dev ens18")
+    assert seen == ["192.168.1.140"] and v["outcome"] == "success"
+
+
+@pytest.mark.asyncio
+async def test_with_no_address_the_guest_address_is_rederived_never_the_host(monkeypatch):
+    g = gr.find_guest(SM, "VM 110")
+    desc = gr.plan_step(g, "192.168.1.127", {"class": "no_ssh", "found_ip": "192.168.1.140"})["description"]
+    desc = desc.replace(" at 192.168.1.140_", "_")              # a step written before the mark carried its address
+    monkeypatch.setattr(gr, "_session_bits", AsyncMock(return_value=(SM, "", "")))
+    # the host's own sshd answers on 0.0.0.0 — the old default "verified" a guest that has no sshd
+    run, seen = _probes_by_ip(lambda ip: {"status": "status: running", "agent": AGENT_JSON, "neigh": "", "fdb": "",
+                                          "ping": "1 received" if ip else "",
+                                          "port": "rc=0" if ip in ("0.0.0.0", "192.168.1.140") else ("rc=1" if ip else "")})
+    monkeypatch.setattr(gr, "run_probes", run)
+    v = await gr.verify_guest_step(db=MagicMock(), session_id="s", node_key="ADD91", description=desc,
+                                   evidence="installed openssh-server, done")
+    assert "0.0.0.0" not in seen and seen[-1] == "192.168.1.140" and v["outcome"] == "success"
+    # a reachable address the guest does not own is not the guest
+    run2, _ = _probes_by_ip(lambda ip: {"status": "status: running", "agent": "No QEMU guest agent configured",
+                                        "neigh": "", "fdb": "", "ping": "1 received", "port": "rc=0"})
+    monkeypatch.setattr(gr, "run_probes", run2)
+    v2 = await gr.verify_guest_step(db=MagicMock(), session_id="s", node_key="ADD91",
+                                    description=gr.plan_step(g, "192.168.1.127", {"class": "no_ssh", "found_ip": "192.168.1.140"})["description"],
+                                    evidence="done")
+    assert v2["outcome"] == "incomplete"

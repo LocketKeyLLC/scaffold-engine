@@ -234,6 +234,13 @@ def build_system_map(environment: dict | None) -> dict[str, Any]:
 
     for rid in gone:
         machines.pop(rid, None)
+    # §17.2479 — a conflict about a machine the facts say was destroyed is
+    # moot, and rendering it read `machines[c['id']]` after the pop above:
+    # KeyError, and run_gate's default '' dropped the WHOLE map from every prompt.
+    conflicts = [c for c in conflicts if c.get("id") not in gone]
+    for c in conflicts:
+        if c.get("resolutions"):
+            c["resolutions"] = [r for r in c["resolutions"] if r.get("id") not in gone]
     return {
         "machines": {k: {**v, "macs": sorted(v["macs"]), "ports": sorted(v["ports"], key=int), "sources": sorted(v["sources"])}
                      for k, v in sorted(machines.items(), key=lambda kv: int(kv[0]))},
@@ -257,6 +264,11 @@ def render_system_map(environment: dict | None) -> str:
     machines = sm["machines"]
     if not machines and not sm["host"]["ips"]:
         return ""
+    def _kw(rid: str) -> str:
+        # §17.2479 — never index: an id missing from the map reads as "machine".
+        k = (machines.get(rid) or {}).get("kind")
+        return "VM" if k == "vm" else "CT" if k == "ct" else "machine"
+
     lines = ["### SYSTEM MAP (joined from the operator's own records — use THESE names, ids, addresses and MACs; "
              "never a generic example like 'container 101' or '192.168.1.50' when the real one is here)"]
     if sm["host"]["ips"]:
@@ -306,19 +318,19 @@ def render_system_map(environment: dict | None) -> str:
         lines.append("CONFLICTS in the records (settle before acting on either value; do not silently pick one):")
         for c in sm["conflicts"]:
             if c["kind"] == "ip":
-                lines.append(f"- {('VM' if machines[c['id']]['kind'] == 'vm' else 'CT')} {c['id']} ({c['name'] or '?'}) has two IPs on record: "
+                lines.append(f"- {_kw(c['id'])} {c['id']} ({c['name'] or '?'}) has two IPs on record: "
                              + " vs ".join(f"{ip} (from: {src})" for ip, src in c["values"].items()) + f" → settle with `{c['settle']}`")
             elif c["kind"] == "host_ip":
                 lines.append("- the Proxmox host is recorded at " + " AND ".join(f"{ip} (from: {src})" for ip, src in c["values"].items())
                              + f" → settle with `{c['settle']}`")
                 for res in c.get("resolutions", []):
-                    lines.append(f"  · the MAC fragment {res['fragment']} in that fact belongs to {'VM' if machines[res['id']]['kind'] == 'vm' else 'CT'} "
+                    lines.append(f"  · the MAC fragment {res['fragment']} in that fact belongs to {_kw(res['id'])} "
                                  f"{res['id']} ({res['name'] or '?'}), not to the host — the address is probably that machine's")
             elif c["kind"] == "pin_vs_observed":
                 lines.append(f"- pinned value says {c['name']} is {c['pinned']} but its own `ip addr` output says {c['observed']} — "
                              "the observed address is what the machine has NOW; fix the pin or re-check the machine, do not use both")
             elif c["kind"] == "mac_owner":
-                lines.append(f"- MAC {c['fragment']} belongs to {'VM' if machines[c['id']]['kind'] == 'vm' else 'CT'} {c['id']} ({c['name'] or '?'}) "
+                lines.append(f"- MAC {c['fragment']} belongs to {_kw(c['id'])} {c['id']} ({c['name'] or '?'}) "
                              f"per its config — a fact assigns it elsewhere: \"{c['fact']}\"")
     return "\n".join(lines)
 
@@ -363,6 +375,37 @@ _GATE_RES_RE = re.compile(
 _PORT_MENTION_RE = re.compile(r"\b(?:port|ports|external port|internal port|tcp|udp)\b[:\s`]*(\d{2,5})\b|\b(\d{2,5})\s*/\s*(?:tcp|udp)\b", re.IGNORECASE)
 
 
+# §17.2480 — a management port counts only when a forward instruction in the
+# SAME clause points at it and no negation precedes it in that clause. The map's
+# own RULE tells the model to write "Do NOT forward port 22 or port 8006 to the
+# internet"; counting every mention near forwarding text regenerated that
+# compliant answer and footered it "forwards management port 22".
+_CLAUSE_SPLIT_RE = re.compile(r"(?<=[.!?;])\s+|\n")
+_FWD_CUE_RE = re.compile(_FWD_CTX_RE.pattern + r"|\bforward\w*|→|->|\badd\b[^.\n]{0,30}\bport\b",
+                         re.IGNORECASE)
+_NEGATION_RE = re.compile(
+    r"\b(?:never|not|no|don'?t|do\s+not|avoid|without|except|instead\s+of|rather\s+than)\b",
+    re.IGNORECASE)
+
+
+def _forwarded_mgmt_ports(window: str) -> list[str]:
+    out: list[str] = []
+    for clause in _CLAUSE_SPLIT_RE.split(window or ""):
+        if not clause.strip():
+            continue
+        table_row = clause.lstrip().startswith("|")
+        if not (table_row or _FWD_CUE_RE.search(clause)):
+            continue
+        for m in _PORT_MENTION_RE.finditer(clause):
+            port = m.group(1) or m.group(2) or ""
+            if port not in _MGMT_PORTS:
+                continue
+            if _NEGATION_RE.search(clause[:m.start()]):
+                continue
+            out.append(port)
+    return out
+
+
 def ingress_issues(answer: str, topology: dict | None, *, focus: str = "") -> list[dict[str, Any]]:
     """Forwarding instructions in ``answer`` that contradict the map's entry
     point. Empty when the map has no entry point or the answer does not talk
@@ -404,11 +447,9 @@ def ingress_issues(answer: str, topology: dict | None, *, focus: str = "") -> li
         about_entry = focus_on_entry or bool((entry_ip and entry_ip in window) or (domain and domain.lower() in low)
                                              or any(n in low for n in entry_names)
                                              or re.search(r"\b(?:80|443)\b", " ".join(p for t in _PORT_MENTION_RE.findall(window) for p in t if p)))
-        # (a) a management port in a forwarding context — wrong regardless
-        for t in _PORT_MENTION_RE.findall(window):
-            port = next((p for p in t if p), "")
-            if port in _MGMT_PORTS:
-                add("mgmt_port", port=port)
+        # (a) a management port that is the OBJECT of a forward instruction
+        for port in _forwarded_mgmt_ports(window):
+            add("mgmt_port", port=port)
         # (b) another machine named where the entry point is the subject
         for t in _GATE_RES_RE.findall(window):
             rid = next((x for x in t if x), "")
@@ -449,6 +490,12 @@ def ingress_notice(issues: list[dict[str, Any]], topology: dict) -> str:
             "if the operator's router lists devices by MAC, the MAC to find is the entry point's.")
 
 
+# §17.2483 — the footer headings this module writes; assist_evidence builds
+# its strip pattern from these, so a new or reworded footer cannot escape it.
+INGRESS_FOOTER_HEADING = "Wrong target"
+PREREQUISITE_FOOTER_HEADING = "Prerequisite not met"
+
+
 def ingress_footer(issues: list[dict[str, Any]], topology: dict) -> str:
     if not issues:
         return ""
@@ -458,7 +505,7 @@ def ingress_footer(issues: list[dict[str, Any]], topology: dict) -> str:
         (f"points a forward at {'VM' if (topology['machines'].get(i['id']) or {}).get('kind') == 'vm' else 'CT'} {i['id']} ({i.get('name') or '?'})" if i["kind"] == "wrong_machine"
          else f"forwards management port {i['port']}" if i["kind"] == "mgmt_port"
          else f"targets {i['ip']}") for i in issues))
-    return (f"\n\n---\n⚠️ **Wrong target** — this answer {what}. The plan's public entry point is "
+    return (f"\n\n---\n⚠️ **{INGRESS_FOOTER_HEADING}** — this answer {what}. The plan's public entry point is "
             f"{kind} {ing['entry_id']} ({ent.get('name') or '?'}) at {ing.get('entry_ip') or '?'}"
             + (f" (MAC {ent['macs'][0]})" if ent.get("macs") else "") + ", ports 80/443 only. Treat the forwarding steps above with suspicion.")
 
@@ -629,6 +676,6 @@ def prerequisite_footer(issues: list[dict[str, Any]]) -> str:
     if not issues:
         return ""
     i = issues[0]
-    return (f"\n\n---\n⚠️ **Prerequisite not met** — this answer edits files on CT {i['entry_id']} ({i.get('entry_name') or '?'}) "
+    return (f"\n\n---\n⚠️ **{PREREQUISITE_FOOTER_HEADING}** — this answer edits files on CT {i['entry_id']} ({i.get('entry_name') or '?'}) "
             "while the records say the router does not yet forward 80/443 to it; the HTTPS failure is expected until that is done"
             + (" and the configuration already validated" if i.get("config_validated") else "") + ". Treat the edits above with suspicion.")
