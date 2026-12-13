@@ -63,12 +63,25 @@ def raise_for_status(resp: httpx.Response) -> None:
     No-op for 2xx. 404 is included here — callers that want
     ``return None on 404`` semantics should catch ``NotFoundError`` and
     convert it themselves rather than hiding it in this function.
+
+    §17.2795 — a 3xx is an error too. Both clients set
+    ``follow_redirects=False`` (following would carry X-API-Key to the
+    redirect target), so a redirect that reaches here was NOT followed; it
+    used to fall through as a success whose body ('' or a login page) became
+    the call's result and crashed the caller later.
     """
-    if resp.status_code < 400:
+    code = resp.status_code
+    if 300 <= code < 400:
+        location = resp.headers.get("location") or "(no Location header)"
+        raise RequestError(
+            f"Unexpected redirect ({code}) to {location} — not followed "
+            "(that would send the API key to the redirect target). "
+            "Check the api_url and the request path."
+        )
+    if code < 400:
         return
 
     detail = best_error_detail(resp)
-    code = resp.status_code
 
     if code == 401:
         raise AuthenticationError(
