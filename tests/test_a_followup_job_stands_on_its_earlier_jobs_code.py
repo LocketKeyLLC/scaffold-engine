@@ -147,7 +147,7 @@ async def _start(db, builds_on):
     with patch.object(wf, "_require_valid_models", new=AsyncMock()), \
          patch.object(wf, "create_ideation_job", new=AsyncMock(return_value="job-2")), \
          patch.object(wf, "spawn_phase1_background") as spawn:
-        out = await wf.ideate_start_endpoint(body, db=db, principal=SimpleNamespace(identity="op"))
+        out = await wf.ideate_start_endpoint(body, db=db, principal=SimpleNamespace(identity="op", is_admin=True))
     return out, spawn
 
 

@@ -1054,7 +1054,20 @@ def install_line(ctx: dict, *, prefixes: Optional[list[str]] = None,
             # list covers what changes the machine, this covers what the engine
             # cannot even look at without privilege.
             + (f" --sudo-allow {reads}" if reads else "")
-            + (f" --secrets-file {secrets_file}" if secrets_file else ""))
+            + (f" --secrets-file {secrets_file}" if secrets_file else "")
+            # §17.2324 — the runner verifies approvals with the engine's PUBLIC key, so its token mints nothing
+            + (f" --approval-pubkey {pub}" if (pub := _approval_pubkey(ctx.get("token"))) else ""))
+
+
+def _approval_pubkey(token) -> str:
+    if not token or str(token).startswith("<"):
+        return ""
+    try:
+        from app.modules.assist_supervised import approval_public_key
+        return approval_public_key(str(token))
+    except Exception as exc:          # no engine secret / no cryptography: the line still installs (legacy HMAC)
+        logger.warning("approval_pubkey_unavailable err=%r", exc)
+        return ""
 
 
 #: Where the recipe puts the runner's values file. The helper reports its own

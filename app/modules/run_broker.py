@@ -205,33 +205,66 @@ def _redis():
         return None
 
 
+#: §17.2375 — ONE writer per event loop, fed in publish order: ``{loop: (queue, task)}``
+_writers: dict = {}
+
+
 def _persist(job_id: str, frame: str) -> None:
     """Mirror one frame to Redis without blocking the run.
 
     Fire-and-forget: `publish` is called from the executor's own loop, and a
-    slow or unreachable Redis must never hold up node execution. Strong refs
-    are kept so the tasks are not garbage-collected mid-flight.
-    """
-    async def _write() -> None:
-        client = _redis()
-        if client is None:
-            return
-        try:
-            key = _REDIS_KEY.format(job_id=job_id)
-            pipe = client.pipeline()
-            pipe.rpush(key, frame)
-            pipe.ltrim(key, -MAX_FRAMES, -1)
-            pipe.expire(key, REPLAY_TTL_S)
-            await pipe.execute()
-        except Exception:
-            pass
+    slow or unreachable Redis must never hold up node execution.
 
+    §17.2375 — through one writer task fed by a queue, so the list is written in PUBLISH order. One task per
+    frame raced: each awaited its own pipeline on a pooled client, and when the pool had to open a connection the
+    awaits completed out of creation order, so a burst could land in Redis reordered and a replay showed a run's
+    events out of sequence.
+    """
     try:
-        task = asyncio.create_task(_write())
+        loop = asyncio.get_running_loop()
     except RuntimeError:
         return  # no running loop (unit tests calling publish directly)
-    _persist_tasks.add(task)
-    task.add_done_callback(_persist_tasks.discard)
+    wkey = (loop, job_id)
+    entry = _writers.get(wkey)
+    if entry is None or entry[1].done():
+        q: asyncio.Queue = asyncio.Queue(maxsize=MAX_FRAMES)
+        task = loop.create_task(_writer(wkey, q))
+        _persist_tasks.add(task)
+        task.add_done_callback(_persist_tasks.discard)
+        entry = _writers[wkey] = (q, task)
+    try:
+        entry[0].put_nowait(frame)
+    except asyncio.QueueFull:
+        pass                       # a mirror Redis cannot keep up with drops frames; the run itself never waits
+
+
+async def _writer(wkey: tuple, q: "asyncio.Queue") -> None:
+    """§17.2375 — one job's frames, in order: everything waiting goes in one pipeline (per-frame RPUSHes in publish
+    order, then LTRIM/EXPIRE). One writer per JOB, so a slow write for one run never delays another's; it exits
+    when its queue is empty (the check and the exit have no await between them, so `_persist` cannot slip a frame
+    into a queue nobody drains). Never raises; a failed write loses that batch only."""
+    key = _REDIS_KEY.format(job_id=wkey[1])
+    while True:
+        batch = [q.get_nowait()]
+        while not q.empty():
+            batch.append(q.get_nowait())
+        client = _redis()
+        if client is not None:
+            try:
+                pipe = client.pipeline()
+                for frame in batch:
+                    pipe.rpush(key, frame)
+                pipe.ltrim(key, -MAX_FRAMES, -1)
+                pipe.expire(key, REPLAY_TTL_S)
+                await pipe.execute()
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                pass
+        if q.empty():
+            if _writers.get(wkey, (None, None))[1] is asyncio.current_task():
+                _writers.pop(wkey, None)
+            return
 
 
 async def replay(job_id: str) -> list[str]:
@@ -246,9 +279,25 @@ async def replay(job_id: str) -> list[str]:
     if client is None:
         return []
     try:
-        return await client.lrange(_REDIS_KEY.format(job_id=job_id), 0, -1)
+        frames = await client.lrange(_REDIS_KEY.format(job_id=job_id), 0, -1)
     except Exception:
         return []
+    return _in_sequence(list(frames or []))
+
+
+def _in_sequence(frames: list[str]) -> list[str]:
+    """§17.2375 — belt and braces: frames of ONE run (every `id: <epoch>-<seq>` sharing the epoch) in seq order; any
+    other mix is returned as stored."""
+    keys = []
+    for f in frames:
+        head = str(f).split("\n", 1)[0]
+        epoch, _, seq = head[4:].partition("-") if head.startswith("id: ") else ("", "", "")
+        if not seq.isdigit():
+            return frames
+        keys.append((epoch, int(seq)))
+    if len({e for e, _ in keys}) != 1:
+        return frames
+    return [f for _, f in sorted(zip(keys, frames, strict=True), key=lambda kv: kv[0][1])]
 
 
 def frames_after(frames: list[str], last_event_id: str | None) -> list[str]:
@@ -402,7 +451,7 @@ async def cancel(job_id: str) -> bool:
     if not run or run.done.is_set() or run.task is None:
         return False
     run.cancelling = True
-    run.task.cancel()
+    run.task.cancel("operator_cancel")   # §17.2646 — the reason the cancelled run records
     try:
         # Bounded: `POST /jobs/{id}/cancel` is a request an operator is waiting
         # on, and the generator's unwind does its own DB work. It cannot hang
@@ -565,7 +614,7 @@ async def shutdown_all() -> None:
     for run in live:
         _stopped_for_shutdown.add(run.job_id)
         run.cancelling = True
-        run.task.cancel()  # type: ignore[union-attr]
+        run.task.cancel("shutdown")  # type: ignore[union-attr]  # §17.2646 — the reason it records
     if live:
         _done, pending = await asyncio.wait([r.task for r in live if r.task is not None], timeout=CANCEL_WAIT_S)
         if pending:

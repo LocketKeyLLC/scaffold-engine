@@ -33,8 +33,22 @@ _engine_kwargs: dict = {
     # §17.179 follow-up (2026-05-23): lowered 5 → 2 s to match the tightened
     # lifespan probe cap (_STARTUP_PROBE_TIMEOUT_S=2.0 in app/main.py). This is
     # the connect timeout only — per-query budgets stay unbounded.
-    "connect_args": {"timeout": 2},
+    "connect_args": {"timeout": 2, "server_settings": None},
 }
+
+
+def server_settings() -> dict[str, str]:
+    """§17.2602 — the Postgres session limits every engine connection is opened with (0 = not set: the server's
+    default, unlimited). Values are milliseconds, sent as asyncpg ``server_settings`` at connect."""
+    wanted = {
+        "statement_timeout": settings.db_statement_timeout_ms,
+        "idle_in_transaction_session_timeout": settings.db_idle_in_transaction_timeout_ms,
+        "lock_timeout": settings.db_lock_timeout_ms,
+    }
+    return {k: str(int(v)) for k, v in wanted.items() if v}
+
+
+_engine_kwargs["connect_args"]["server_settings"] = server_settings()
 if _UNDER_PYTEST:
     # No pool → no connection survives to be reused on a different loop.
     # pool_size/max_overflow are invalid with NullPool, so they're omitted here.
@@ -43,6 +57,7 @@ else:
     _engine_kwargs["pool_size"] = 10
     _engine_kwargs["max_overflow"] = 20
     _engine_kwargs["pool_pre_ping"] = True
+    _engine_kwargs["pool_timeout"] = settings.db_pool_timeout_s      # §17.2602 — explicit, configurable
 
 engine = create_async_engine(settings.database_url, **_engine_kwargs)
 

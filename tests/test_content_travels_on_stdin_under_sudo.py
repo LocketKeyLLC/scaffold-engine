@@ -99,7 +99,7 @@ def test_inline_stringify_in_an_ssh_command_is_caught():
 def test_wired_registered_and_the_drafters_gap():
     src = inspect.getsource(sr.frame_run)
     assert "json_used_as_shell_quoting(cmds, shape_files)" in src
-    assert "_st.a_redirect_sudo_does_not_cover(cmds, files, services)" in src
+    assert '("a_redirect_sudo_does_not_cover", _st.a_redirect_sudo_does_not_cover)' in src   # §17.2357
     for refused in (JSONQ(LIVE["commands"], LIVE["files"]),
                     st.a_redirect_sudo_does_not_cover(LIVE["commands"], LIVE["files"], [PAL])):
         assert sr.shape_retry_note({"kind": "run", "refused": refused})

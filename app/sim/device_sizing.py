@@ -54,6 +54,21 @@ from app.sim.spec_store import (
 )
 from app.utils.llm_parsing import parse_json_object
 
+#: §17.2598 — the most iterations any sizing/verify loop may run (the config fields' own `le=10`), and the most
+#: topology candidates a selection carries (the selector asks for 2–4; 16 is generous headroom for the bound)
+SIZING_ITERATIONS_HARD_CAP = 10
+MAX_TOPOLOGY_CANDIDATES = 16
+
+
+def iteration_budget(requested: int | None, ceiling: int) -> int:
+    """§17.2598 — the loop count a closed-loop stage runs: the caller's ask, never above the operator's configured
+    ceiling (nor the hard cap), never below one. Each iteration is an LLM call plus a simulator run, so an
+    unbounded ask (POST …/size?max_iterations=100000) was 100k of both on one request."""
+    cap = max(1, min(int(ceiling), SIZING_ITERATIONS_HARD_CAP))
+    if requested is None:
+        return cap
+    return max(1, min(int(requested), cap))
+
 logger = logging.getLogger("scaffold")
 
 # Default tolerance applied to constraints that have a ``target`` but
@@ -624,8 +639,7 @@ async def size_device(
     the HTTP layer maps them to 404 / 400 respectively — those are
     programmer errors, not runtime data conditions.
     """
-    if max_iterations is None:
-        max_iterations = settings.device_sizing_max_iterations
+    max_iterations = iteration_budget(max_iterations, settings.device_sizing_max_iterations)   # §17.2598
 
     sel_row = await _fetch_topology_selection(db, topology_selection_id)
     candidates = sel_row["candidates"] or []

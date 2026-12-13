@@ -129,6 +129,10 @@ def test_the_drafting_path_passes_the_vms_and_names():
 
 
 def test_no_probe_hard_codes_pct_any_more():
+    # §17.2354 — the prefix is written in ONE place, `remote_cmd.guest_prefix`, which `in_guest` calls
+    from app.modules import remote_cmd
     src = inspect.getsource(st)
-    assert src.count('f"pct exec {gid} --') == 1, "only in_guest itself writes it"
-    assert 'f"pct exec {gid} --' in inspect.getsource(st.in_guest)
+    assert 'f"pct exec {' not in src and 'f"qm guest exec {' not in src
+    assert "guest_prefix(gid, vm)" in inspect.getsource(st.in_guest)
+    assert 'f"pct exec {g} --"' in inspect.getsource(remote_cmd.guest_prefix)
+    assert st.in_guest("106", True) == "qm guest exec 106 --" and st.in_guest("101") == "pct exec 101 --"

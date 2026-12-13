@@ -1642,7 +1642,8 @@ async def ingest_entries(
     job with no exemplar at all. Default off — the bulk ingest paths keep the
     cheaper read.
     """
-    stats: IngestStatsDict = {"new": 0, "versioned": 0, "rejected": 0, "skipped_hash": 0, "skipped_empty": 0}
+    stats: IngestStatsDict = {"new": 0, "versioned": 0, "rejected": 0, "skipped_hash": 0, "skipped_empty": 0,
+                              "embed_failed": 0, "upsert_failed": 0}
     if not entries:
         return stats
     if domain == "":
@@ -1783,6 +1784,7 @@ async def ingest_entries(
         _emit_ingest_progress(_idx)
         if vector is None:
             logger.warning("ingest_embed_failed for title=%s", p["title"])
+            stats["embed_failed"] += 1      # §17.2636 — a lost entry is counted, not just logged
             continue
 
         new_version = 1
@@ -1907,6 +1909,7 @@ async def ingest_entries(
                                 )
                         except Exception as e:
                             logger.warning("ingest_upsert_failed: %s", e)
+                            stats["upsert_failed"] += 1
                     # Lock released; row recorded. Skip the new-entry path.
                     continue
         except Exception as e:
@@ -1934,6 +1937,7 @@ async def ingest_entries(
                 provenance_writes.append((entry_id, p["provenance"] or {}, p["raw_upstream_hash"]))
         except Exception as e:
             logger.warning("ingest_upsert_failed: %s", e)
+            stats["upsert_failed"] += 1
 
     _emit_ingest_progress(_ing_total, final=True)  # §17.811 — terminal 100%
 
@@ -1952,6 +1956,11 @@ async def ingest_entries(
         # inside the method; gated so a cache-off install pays nothing.
         if settings.cache_rag_results:
             await get_rag_result_cache().invalidate_domain(domain)
+    if stats["embed_failed"] or stats["upsert_failed"]:
+        logger.warning(
+            "ingest_entries_lost: embed_failed=%d upsert_failed=%d of %d prepared (toon_v2)",
+            stats["embed_failed"], stats["upsert_failed"], len(prepared),
+        )
     # §17.812 (audit M6) — surface dedup-check failures so a bulk ingest that
     # silently accumulated duplicates (dedup errored → entries fell through as
     # new v1) is visible in ops, not just per-entry warnings.

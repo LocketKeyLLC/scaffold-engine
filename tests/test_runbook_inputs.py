@@ -111,15 +111,17 @@ async def test_a_secret_value_is_not_taken_when_the_frame_said_it_cannot_be(capl
 def test_a_secret_the_runner_holds_becomes_a_reference_not_a_question():
     """The value stays on the target: the engine writes `$NAME`, asks nothing,
     and the runner expands it as an environment variable when it runs."""
-    runbook = ("## Run this\n```bash\npct exec 120 -- app-cli --key <API_TOKEN> --host <APP_HOST>\n```\n"
+    # §17.2360 — the value goes on stdin: in `pct exec`'s argv it would ride every process list
+    runbook = ("## Run this\n```bash\npct exec 120 -- app-cli --key-stdin --host <APP_HOST> <<< \"<API_TOKEN>\"\n```\n"
                "## Inputs needed\n- <API_TOKEN> the upstream token\n- <APP_HOST> where the app runs\n"
                # §17.1345 — a block with no check is refused for that alone; these
                # tests are about the secret, so give them the check they should have had.
                "## Verify\n- the app answers: `pct exec 120 -- systemctl is-active app-cli`\n")
     spec = _spec()
+    # a here-string is a write-channel shape: the runner that carries it allows ANY (an allow-list refuses it)
     frame = sr.frame_run({"node_key": "T1", "title": "wire it"}, runbook, spec,
-                         {"allow": ["pct exec"], "secrets": ["API_TOKEN"]})
-    assert frame["commands"] == ["pct exec 120 -- app-cli --key $API_TOKEN --host <APP_HOST>"]
+                         {"allow": ["ANY"], "secrets": ["API_TOKEN"]})
+    assert frame["commands"] == ['pct exec 120 -- app-cli --key-stdin --host <APP_HOST> <<< "$API_TOKEN"']
     assert [i["name"] for i in frame["inputs"]] == ["APP_HOST"]     # the secret is not asked for
     assert frame["secrets_resolved"] == ["API_TOKEN"] and frame["secrets_missing"] == []
     assert "run" in [o["id"] for o in frame["options"]]

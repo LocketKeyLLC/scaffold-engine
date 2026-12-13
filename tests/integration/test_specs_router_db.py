@@ -20,7 +20,7 @@ from sqlalchemy import text
 
 from app.config import settings
 from app.database import async_session
-from app.routers.specs import CONFIRMED_BY_API_KEY
+from app.authz import ADMIN_IDENTITY as CONFIRMED_BY_MASTER_KEY   # §17.2608 — the identity, not "api_key"
 
 # §17.2053 — these tests call the engine IN-PROCESS (``engine_client``, tests/integration/
 # conftest.py), not the running orchestrator at scaffold-orchestrator:8000: the rows
@@ -116,7 +116,7 @@ async def test_confirm_endpoint_sets_columns(engine_client, inserted_spec):
     assert resp.status_code == 200, resp.text
     body = resp.json()
     assert body["id"] == spec_id
-    assert body["confirmed_by"] == CONFIRMED_BY_API_KEY
+    assert body["confirmed_by"] == CONFIRMED_BY_MASTER_KEY
     assert body["confirmed_at"] is not None
 
     # Read back via SQL to confirm the row was actually updated.
@@ -128,7 +128,7 @@ async def test_confirm_endpoint_sets_columns(engine_client, inserted_spec):
             {"id": spec_id},
         )
         persisted = row.mappings().one()
-    assert persisted["confirmed_by"] == CONFIRMED_BY_API_KEY
+    assert persisted["confirmed_by"] == CONFIRMED_BY_MASTER_KEY
     assert persisted["confirmed_at"] is not None
 
 
@@ -161,7 +161,7 @@ async def test_confirm_is_idempotent_reconfirm_updates_timestamp(engine_client, 
     assert persisted["confirmed_at"] >= t0
     # confirmed_by is rewritten to the API-key principal, regardless
     # of what it was before.
-    assert persisted["confirmed_by"] == CONFIRMED_BY_API_KEY
+    assert persisted["confirmed_by"] == CONFIRMED_BY_MASTER_KEY
 
 
 @pytest.mark.smoke
