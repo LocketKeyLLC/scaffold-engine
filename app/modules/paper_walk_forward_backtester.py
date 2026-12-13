@@ -36,6 +36,7 @@ from decimal import Decimal
 from typing import Any, Awaitable, Callable, Optional
 
 from app.modules.paper_alpaca_paper_client import AlpacaPaperClient
+from app.modules.paper_metrics_computation_module import annualized_sharpe
 from app.modules.paper_risk_control_module import screen_proposals
 from app.modules.paper_run_evidence import why_not_run
 from app.modules.paper_signal_generator import ACCEPT_SCORE, TRADABLE_ITEM_SOURCES, generate_signals, signal_score
@@ -162,26 +163,13 @@ def _compute_max_drawdown(equity_curve: list[Decimal]) -> float:
     return float(max_dd)
 
 
-def _compute_sharpe_ratio(equity_curve: list[Decimal], periods_per_year: float = TRADING_DAYS_PER_YEAR) -> float:
+def _compute_sharpe_ratio(equity_curve: list[Decimal],
+                          periods_per_year: float = TRADING_DAYS_PER_YEAR) -> Optional[float]:
     """Annualised Sharpe ratio of the curve's period returns. ``periods_per_year``: how many of the curve's periods
-    make a year (252 for a daily curve -- §17.2165: a curve of ~20-day windows was annualised as if daily)."""
-    if len(equity_curve) < 2:
-        return 0.0
-    returns: list[float] = []
-    for i in range(1, len(equity_curve)):
-        if equity_curve[i - 1] == 0:
-            continue
-        returns.append(float((equity_curve[i] - equity_curve[i - 1]) / equity_curve[i - 1]))
-    if not returns:
-        return 0.0
-    mean_return = sum(returns) / len(returns)
-    if len(returns) < 2:
-        return 0.0
-    variance = sum((r - mean_return) ** 2 for r in returns) / (len(returns) - 1)
-    std_dev = variance ** 0.5
-    if std_dev == 0:
-        return 0.0
-    return (mean_return / std_dev) * (periods_per_year ** 0.5)
+    make a year (252 for a daily curve -- §17.2165: a curve of ~20-day windows was annualised as if daily).
+    §17.2687: the lab's one estimator (`annualized_sharpe`); None when undefined, never a measured 0."""
+    returns = [float((b - a) / a) for a, b in zip(equity_curve, equity_curve[1:], strict=False) if a != 0]
+    return annualized_sharpe(returns, periods_per_year)
 
 
 def _compute_benchmark_curve(spy_closes: list[Decimal]) -> list[Decimal]:
@@ -190,7 +178,8 @@ def _compute_benchmark_curve(spy_closes: list[Decimal]) -> list[Decimal]:
     if not spy_closes or spy_closes[0] <= 0:
         return []
     first = spy_closes[0]
-    return [Decimal("1.0")] + [close / first for close in spy_closes]
+    # §17.2687 -- one point per day: the first close over itself is the 1.0 start (a leading 1.0 was a duplicate)
+    return [close / first for close in spy_closes]
 
 
 def _bar_day(bar: dict[str, Any]) -> date:

@@ -1,6 +1,26 @@
 # app/modules/paper_metrics_computation_module.py
 from datetime import datetime, timedelta, date
-from typing import Any, Dict, List, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+#: §17.2687 — a year of daily periods
+TRADING_DAYS_PER_YEAR = 252
+
+
+def annualized_sharpe(returns: Sequence[Any], periods_per_year: float = TRADING_DAYS_PER_YEAR) -> Optional[float]:
+    """§17.2687 — the one Sharpe ratio the lab reports (risk-free rate 0): mean period return over the SAMPLE standard
+    deviation (n-1), times sqrt(periods_per_year). None when it is undefined (fewer than two returns, or returns that
+    do not vary) -- never a measured 0. The SPY benchmark divided by n and the backtest by n-1, so on a short window
+    the strategy-vs-SPY comparison was biased toward SPY; the account's own calculator already used n-1."""
+    values = [float(r) for r in returns]
+    n = len(values)
+    if n < 2:
+        return None
+    mean = sum(values) / n
+    variance = sum((r - mean) ** 2 for r in values) / (n - 1)
+    if variance <= 0:
+        return None
+    return (mean / variance ** 0.5) * (periods_per_year ** 0.5)
+
 
 SPAN_DAYS = {
     "1w": 7,
