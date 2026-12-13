@@ -1,5 +1,5 @@
 // Reusable UI components shared across views.
-import { el, errText } from "./util.js";
+import { el, errText, errWithHint } from "./util.js";
 import * as api from "./api.js";
 import { filterRenderable, actionLabel, actionTarget } from "./next_actions.js";
 import { statusLabel } from "./vocab.js";
@@ -108,6 +108,23 @@ let toastHost = null;
  * Each toast is its own live region (role=alert for errors → assertive,
  * role=status otherwise → polite) so screen readers announce it on insert.
  */
+/** §17.2719 (review-1212 clients3-18) — save a <select>'s new value; on failure put back the last value
+ *  the server confirmed (`confirmed()`; null = leave it) so the page never claims a setting it does not hold.
+ *  `post(value)` returns the new state; `show(state)` renders it (and records the new confirmed value). */
+export async function saveSelect(sel, confirmed, post, show, { toastFn } = {}) {
+  const say = toastFn || toast;
+  try {
+    show(await post(sel.value));
+    say("Saved.", "ok");
+    return true;
+  } catch (e) {
+    const prev = confirmed();
+    if (prev != null) sel.value = prev;
+    say(`Could not change it: ${errWithHint(e)}`, "err");
+    return false;
+  }
+}
+
 export function toast(msg, kind = "", opts = {}) {
   if (!toastHost) {
     toastHost = el("div", { class: "toast-host" });

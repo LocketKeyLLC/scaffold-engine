@@ -6,7 +6,7 @@
 import * as api from "../api.js";
 import { jobStore } from "../store.js";
 import { el, mount, shortId, mdToHtml, fmtNum, timeAgo, errText } from "../util.js";
-import { statusBadge, loading, errorPanel, makeClickable, nextActionChips, askConfirm } from "../components.js";
+import { statusBadge, loading, errorPanel, makeClickable, nextActionChips, askConfirm, saveSelect } from "../components.js";
 import { flowGuide } from "./flow_guide.js";
 import { isAssist, startAssistFor, onExecModeChange } from "../exec_mode.js";
 import { toast } from "../components.js";
@@ -137,17 +137,22 @@ export function renderTheater(container, jobId, ctx = {}) {
   const autoSel = el("select", { class: "input input-sm auto-run-select", "aria-label": "Run without asking" },
     ...AUTO_RUN_LEVELS.map(([v, label]) => el("option", { value: v, text: label })));
   const autoNote = el("span", { class: "faint auto-run-note" });
+  const AUTO_ALLOWLIST_NOTE = "on a runner that trusts ANY command (no allow-list) this runs read-only steps only";
   const autoHelp = "It always stops for a question, a refused or corrected command, a value it needs, "
     + "or a step that failed before — and every step it runs for you is recorded as approved by the engine.";
+  // §17.2719 (review-1212 clients3-18) — the select shows what the SERVER holds: a failed save puts
+  // the last confirmed level back instead of leaving the operator's unsaved pick on screen.
+  let autoConfirmed = null;
   function showAutoRun(st) {
     if (!st) return;
+    autoConfirmed = st.level;
     autoSel.value = st.level;
-    autoNote.textContent = st.auto_approved ? `${st.auto_approved} step${st.auto_approved === 1 ? "" : "s"} run for you so far` : "";
+    const ran = st.auto_approved ? `${st.auto_approved} step${st.auto_approved === 1 ? "" : "s"} run for you so far` : "";
+    // §17.2327 / review-1212 runs-2 — on a runner with no allow-list (ANY), this level runs only read-only steps.
+    autoNote.textContent = [ran, st.level === "allowlisted" ? AUTO_ALLOWLIST_NOTE : ""].filter(Boolean).join(" · ");
   }
-  autoSel.addEventListener("change", async () => {
-    try { showAutoRun(await api.post(`/jobs/${jobId}/auto_run`, { level: autoSel.value })); toast("Saved.", "ok"); }
-    catch (e) { toast(`Could not change it: ${e.detail || e.message}`, "err"); }
-  });
+  autoSel.addEventListener("change", () => saveSelect(autoSel, () => autoConfirmed,
+    (v) => api.post(`/jobs/${jobId}/auto_run`, { level: v }), showAutoRun));
   const autoBox = el("div", { class: "row auto-run-box", title: autoHelp }, autoSel, autoNote);
   api.get(`/jobs/${jobId}/auto_run`).then(showAutoRun).catch((e) => {
     console.debug("auto_run: unavailable (older server)", e);
