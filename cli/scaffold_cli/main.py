@@ -89,6 +89,64 @@ def _run_stream(coro_factory, *, label: str, interrupted) -> Any:
         sys.exit(130)
 
 
+#: §17.2802 — the assist calls that run the model (start's first plan read, a
+#: submit's verifier/sandbox) took the 30 s default and errored client-side
+#: after the server had committed. Matches the pipeline's assist_guide_timeout.
+_ASSIST_TURN_TIMEOUT = 180.0
+#: §17.2802 — how long `ideate` / `project new` follow Phase 1 before handing back.
+_PHASE1_WAIT_SECONDS = 3600.0
+_PHASE1_POLL_SECONDS = 3.0
+
+
+def _ideate_and_wait(cfg, payload: dict, *, announce: bool = True) -> dict:
+    """§17.2802 — start Phase 1 with ``POST /ideate/start`` (returns the job id at
+    once, runs refine + feasibility in the background) and follow it on
+    ``GET /jobs/{id}`` until it leaves ``refining``.
+
+    ``POST /ideate`` ran Phase 1 inside the request on the CLI's 30 s default
+    timeout: on CPU or a slow cloud model the CLI printed a timeout while the
+    server went on to create the job, and running the command again created a
+    duplicate. Now the job exists (and is printed) before any long wait, a slow
+    Phase 1 only lengthens the poll, and Ctrl-C leaves it running. Returns the
+    ``/ideate``-shaped dict the renderers read: job_id, status, feasibility,
+    refined_brief."""
+    import time
+
+    try:
+        with Client(cfg.api_url, cfg.api_key) as c:
+            started = c.post("/ideate/start", json=payload)
+    except CLIError as exc:
+        click.secho(str(exc), fg="red", err=True)
+        sys.exit(1)
+    job_id = started.get("job_id") if isinstance(started, dict) else None
+    if not job_id:
+        click.secho(f"the orchestrator returned no job_id: {started!r}", fg="red", err=True)
+        sys.exit(1)
+    if announce:
+        click.secho(f"job {job_id} created — refining the idea (Phase 1) …", dim=True, err=True)
+    detail: dict = {**started, "status": started.get("status") or "refining"}
+    deadline = time.monotonic() + _PHASE1_WAIT_SECONDS
+    try:
+        with Client(cfg.api_url, cfg.api_key) as c:
+            while detail.get("status") in ("refining", "pending") and time.monotonic() < deadline:
+                time.sleep(_PHASE1_POLL_SECONDS)
+                got = c.get(f"/jobs/{job_id}")
+                if isinstance(got, dict):
+                    detail = {**got, "job_id": job_id}
+    except CLIError as exc:
+        click.secho(f"{exc}\nThe job exists; `scaffold jobs status {job_id}` shows where it is.",
+                    fg="red", err=True)
+        sys.exit(1)
+    except KeyboardInterrupt:
+        click.secho(f"\nstopped waiting — Phase 1 keeps going on the server; "
+                    f"`scaffold jobs status {job_id}` shows it.", fg="yellow")
+        sys.exit(130)
+    if detail.get("status") in ("refining", "pending"):
+        click.secho(f"Phase 1 is still running after {int(_PHASE1_WAIT_SECONDS)} s — "
+                    f"`scaffold jobs status {job_id}` shows when it is ready.", fg="yellow", err=True)
+    return detail
+
+
 def _read_job_status(cfg, job_id: str) -> str | None:
     """The job's real status (``/exec/status`` → ``job_status``), or None when
     it cannot be read. §17.2799 — a run is reported by what the job says."""
@@ -285,12 +343,7 @@ def ideate(
     if domain:
         payload["domain"] = domain
 
-    try:
-        with Client(cfg.api_url, cfg.api_key) as c:
-            data = c.post("/ideate", json=payload)
-    except CLIError as exc:
-        click.secho(str(exc), fg="red", err=True)
-        sys.exit(1)
+    data = _ideate_and_wait(cfg, payload, announce=not as_json)       # §17.2802
 
     if as_json:
         click.echo(_json.dumps(data, indent=2))
@@ -876,12 +929,7 @@ def project_new(
         click.echo("(dry-run — no call made)")
         return
 
-    try:
-        with Client(cfg.api_url, cfg.api_key) as c:
-            data = c.post("/ideate", json=payload)
-    except CLIError as exc:
-        click.secho(str(exc), fg="red", err=True)
-        sys.exit(1)
+    data = _ideate_and_wait(cfg, payload)       # §17.2802
 
     job_id = data.get("job_id") if isinstance(data, dict) else None
     status = data.get("status") if isinstance(data, dict) else None
@@ -2733,7 +2781,7 @@ def assist_start(
     if replan_policy:
         body["replan_policy"] = replan_policy
     try:
-        with Client(cfg.api_url, cfg.api_key) as c:
+        with Client(cfg.api_url, cfg.api_key, timeout=_ASSIST_TURN_TIMEOUT) as c:   # §17.2802
             data = c.post("/assist/start", json=body)
     except CLIError as exc:
         click.secho(str(exc), fg="red", err=True)
@@ -2889,7 +2937,7 @@ def assist_say(ctx: click.Context, session_id: str, text: tuple[str, ...],
 def assist_next(ctx: click.Context, session_id: str, as_json: bool) -> None:
     cfg = ctx.obj["cfg"]
     try:
-        with Client(cfg.api_url, cfg.api_key) as c:
+        with Client(cfg.api_url, cfg.api_key, timeout=_ASSIST_TURN_TIMEOUT) as c:   # §17.2802 — claims + premise check
             data = c.get(f"/assist/{session_id}/next")
     except CLIError as exc:
         click.secho(str(exc), fg="red", err=True)
@@ -2906,8 +2954,11 @@ def assist_next(ctx: click.Context, session_id: str, as_json: bool) -> None:
         if (counts := data.get("step_counts")):
             click.echo(f"  steps: {counts}")
         return
-    click.secho(f"node: {node_key}", fg="green")
-    if (prompt := data.get("prompt")):
+    click.secho(f"node: {node_key}" + (f" — {data['title']}" if data.get("title") else ""), fg="green")
+    # §17.2804 — the step's task is `assembled_prompt` (upstream outputs folded
+    # in) or `base_prompt` (assist_agent.get_next_step); the CLI read `prompt`,
+    # which the engine never sends, so the task never printed.
+    if (prompt := data.get("assembled_prompt") or data.get("base_prompt") or data.get("description")):
         click.echo("---")
         click.echo(prompt)
         click.echo("---")
@@ -2967,18 +3018,62 @@ def assist_submit(
     if friction_note:
         body["friction_note"] = friction_note
     try:
-        with Client(cfg.api_url, cfg.api_key) as c:
+        with Client(cfg.api_url, cfg.api_key, timeout=_ASSIST_TURN_TIMEOUT) as c:
             data = c.post(f"/assist/{session_id}/submit", json=body)
     except CLIError as exc:
         click.secho(str(exc), fg="red", err=True)
         sys.exit(1)
-    click.secho(f"submitted {node_key}", fg="green")
-    if isinstance(data, dict):
-        if (st := data.get("status")):
-            click.echo(f"  step status: {st}")
-        if data.get("divergence"):
-            click.secho("  divergence detected", fg="yellow")
-    _hint(f"scaffold assist next {session_id}")
+    _print_submit_outcome(session_id, node_key, data if isinstance(data, dict) else {})
+
+
+#: §17.2803 — what POST /assist/{sid}/submit answers (200 for every one of them),
+#: how the CLI says it, and whether the step was recorded. Mirrors the OWUI
+#: handler's branches (pipelines/_vendor/_assist_handlers.py, §17.487/§17.689/§17.731/§17.1016).
+_SUBMIT_OUTCOMES: dict[str, tuple[str, str]] = {
+    "committed": ("green", "recorded {nk} as done"),
+    "skipped": ("yellow", "{nk} skipped"),
+    "handed_off": ("cyan", "{nk} handed to the engine"),
+    "step_incomplete": ("yellow", "{nk} is not finished yet — NOT marked done"),
+    "step_unverified": ("yellow", "{nk} could not be verified from that evidence — still open, NOT marked done"),
+    "verification_failed": ("red", "{nk} failed its check — NOT marked done"),
+    "deliberating": ("cyan", "{nk} is not settled yet — the engine assembled a proposal; nothing recorded"),
+}
+
+
+def _print_submit_outcome(session_id: str, node_key: str, data: dict) -> None:
+    """§17.2803 — say what the engine did with the evidence. The CLI printed a
+    green 'submitted <node>' and pointed at `assist next` for every 200,
+    including the ones where the engine refused to commit the step."""
+    st = str(data.get("status") or "")
+    if data.get("no_op"):
+        click.secho(f"{node_key} was already {st or '?'} — no change", fg="yellow")
+        _hint(f"scaffold assist next {session_id}")
+        return
+    colour, text = _SUBMIT_OUTCOMES.get(st, ("yellow", "{nk}: step status " + (st or "?")))
+    click.secho(text.format(nk=node_key), fg=colour, bold=st != "committed")
+    verdict = data.get("success_verdict") if isinstance(data.get("success_verdict"), dict) else {}
+    if st in ("step_incomplete", "step_unverified", "verification_failed"):
+        if verdict.get("reason"):
+            click.echo(f"  why: {verdict['reason']}")
+        if verdict.get("suggestion"):
+            click.echo(f"  next: {verdict['suggestion']}")
+    elif st == "deliberating" and (msg := str(data.get("decision_message") or "").strip()):
+        click.echo(msg)
+    elif st == "committed" and verdict.get("outcome") in ("failed", "incomplete"):
+        click.secho(f"  note: the check said {verdict['outcome']}: {verdict.get('reason', '')}", fg="yellow")
+    if data.get("mirror_divergence"):
+        click.secho("  the job's DAG row was already terminal — only the assist step was updated "
+                    "(mirror divergence)", fg="yellow")
+    if st in ("committed", "skipped", "handed_off"):
+        nxt = data.get("next_node_key")
+        _hint(f"scaffold assist next {session_id}" + (f"    # next step: {nxt}" if nxt else ""))
+    elif st == "deliberating":
+        _hint(f'scaffold assist say {session_id} "looks good"    # or say what to change')
+    else:
+        _hint(f'scaffold assist submit {session_id} {node_key} --output "<new evidence>"'
+              f"    # or: scaffold assist skip {session_id} {node_key}")
+    if st == "verification_failed":
+        sys.exit(1)
 
 
 @assist.command("skip", help="Skip a step (records action='skip').")

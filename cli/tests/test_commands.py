@@ -106,38 +106,58 @@ def test_doctor_translates_connection_failure_to_friendly_text(runner):
 # ---------------------------------------------------------------------------
 # ideate
 # ---------------------------------------------------------------------------
-def test_ideate_prints_job_id_and_next_step(runner):
-    response = {
-        "status": "awaiting_confirmation",
-        "job_id": "abc-123",
-        "feasibility": {"feasible": True, "confidence": 0.8, "summary": "Looks OK"},
-    }
+# §17.2802 — ideate starts Phase 1 with POST /ideate/start (job id at once) and
+# follows GET /jobs/{id}; fixtures are the real shapes of those two routes
+# (ideate_start_endpoint / JobDetailResponse), not the old POST /ideate body.
+_STARTED = {"job_id": "abc-123", "status": "refining"}
+_DETAIL = {
+    "id": "abc-123", "title": "a thing", "status": "awaiting_confirmation", "input_text": "build a thing",
+    "refined_brief": {"goal": "a thing"},
+    "feasibility": {"feasible": True, "confidence": 0.8, "summary": "Looks OK"},
+    "deliverable_kind": None, "has_compiled_output": False, "node_count": 0,
+}
+
+
+@pytest.fixture
+def no_poll_wait(monkeypatch):
+    monkeypatch.setattr("scaffold_cli.main._PHASE1_POLL_SECONDS", 0)
+
+
+def test_ideate_prints_job_id_and_next_step(runner, no_poll_wait):
     with patch("scaffold_cli.main.Client") as ClientCls:
-        ClientCls.return_value.__enter__.return_value.post.return_value = response
+        c = ClientCls.return_value.__enter__.return_value
+        c.post.return_value = _STARTED
+        c.get.side_effect = [{**_DETAIL, "status": "refining", "feasibility": None}, _DETAIL]
         res = runner.invoke(cli, ["ideate", "build", "a", "thing"])
-    assert res.exit_code == 0
+    assert res.exit_code == 0, res.output
     assert "abc-123" in res.output
     assert "awaiting_confirmation" in res.output
     assert "scaffold confirm abc-123" in res.output
     assert "Looks OK" in res.output
+    assert c.get.call_count == 2                      # followed Phase 1 until it left refining
 
 
-def test_ideate_passes_idea_text_to_orchestrator(runner):
+def test_ideate_passes_idea_text_to_orchestrator(runner, no_poll_wait):
     with patch("scaffold_cli.main.Client") as ClientCls:
-        post = ClientCls.return_value.__enter__.return_value.post
-        post.return_value = {"status": "awaiting_confirmation", "job_id": "x"}
+        c = ClientCls.return_value.__enter__.return_value
+        c.post.return_value = _STARTED
+        c.get.return_value = _DETAIL
         runner.invoke(cli, ["ideate", "build", "an", "indexer", "--domain", "rag"])
-    args, kwargs = post.call_args
+    args, kwargs = c.post.call_args
+    assert args[0] == "/ideate/start"                 # never the in-request POST /ideate
     assert kwargs.get("json") == {"idea": "build an indexer", "domain": "rag"}
+    assert c.get.call_args[0][0] == "/jobs/abc-123"
 
 
-def test_ideate_json_flag_emits_raw_response(runner):
-    response = {"status": "awaiting_confirmation", "job_id": "x"}
+def test_ideate_json_flag_emits_the_job_detail(runner, no_poll_wait):
     with patch("scaffold_cli.main.Client") as ClientCls:
-        ClientCls.return_value.__enter__.return_value.post.return_value = response
+        c = ClientCls.return_value.__enter__.return_value
+        c.post.return_value = _STARTED
+        c.get.return_value = _DETAIL
         res = runner.invoke(cli, ["ideate", "--json", "x"])
     parsed = json.loads(res.output)
-    assert parsed == response
+    assert parsed["job_id"] == "abc-123" and parsed["status"] == "awaiting_confirmation"
+    assert parsed["feasibility"]["summary"] == "Looks OK"
 
 
 def test_ideate_requires_text(runner):
@@ -1153,15 +1173,19 @@ def test_assist_status_renders_rollup(runner):
 
 def test_assist_next_prints_node_and_prompt(runner):
     with patch("scaffold_cli.main.Client") as ClientCls:
+        # §17.2804 — the real get_next_step shape (assist_agent): base_prompt /
+        # assembled_prompt, no `prompt` key.
         ClientCls.return_value.__enter__.return_value.get.return_value = {
-            "session_id": "sess-1",
-            "node_key": "T2",
-            "prompt": "Do the thing.",
+            "session_id": "sess-1", "job_id": "job-1",
+            "node_key": "T2", "title": "Open the router page", "tool": "Shell",
+            "base_prompt": "Do the thing.",
+            "assembled_prompt": "Do the thing.\n\nUpstream: T1 output",
+            "guidance_status": "none",
         }
         res = runner.invoke(cli, ["assist", "next", "sess-1"])
     assert res.exit_code == 0
-    assert "node: T2" in res.output
-    assert "Do the thing." in res.output
+    assert "node: T2 — Open the router page" in res.output
+    assert "Upstream: T1 output" in res.output
     assert "scaffold assist submit sess-1 T2" in res.output
 
 
@@ -1179,7 +1203,8 @@ def test_assist_next_handles_no_claimable_step(runner):
 def test_assist_submit_inline_output(runner):
     with patch("scaffold_cli.main.Client") as ClientCls:
         post = ClientCls.return_value.__enter__.return_value.post
-        post.return_value = {"status": "applied"}
+        post.return_value = {"session_id": "sess-1", "node_key": "T2", "status": "committed",
+                             "no_op": False, "next_node_key": "T3", "mirror_divergence": False}
         res = runner.invoke(cli, [
             "assist", "submit", "sess-1", "T2", "--output", "did the thing",
         ])
@@ -1192,7 +1217,55 @@ def test_assist_submit_inline_output(runner):
         "evidence_kind": "text",
         "action": "submit",
     }
-    assert "submitted T2" in res.output
+    assert "recorded T2 as done" in res.output
+    assert "scaffold assist next sess-1" in res.output and "next step: T3" in res.output
+
+
+@pytest.mark.parametrize("status,verdict,expect,code", [
+    ("step_incomplete", {"outcome": "incomplete", "reason": "only the package was installed",
+                         "suggestion": "start the service"}, "NOT marked done", 0),
+    ("step_unverified", {"outcome": "unclear", "reason": "nothing shows it finished"}, "could not be verified", 0),
+    ("verification_failed", {"outcome": "failed", "reason": "exit code 1", "grounded_by": "sandbox"},
+     "failed its check", 1),
+])
+def test_assist_submit_refused_commit_is_not_reported_as_submitted(runner, status, verdict, expect, code):
+    """§17.2803 — the engine answers 200 for a refused commit; the CLI printed a
+    green 'submitted T2' and pointed at `assist next` for every one of them."""
+    with patch("scaffold_cli.main.Client") as ClientCls:
+        ClientCls.return_value.__enter__.return_value.post.return_value = {
+            "session_id": "sess-1", "node_key": "T2", "status": status, "committed": False,
+            "no_op": False, "next_node_key": None, "success_verdict": verdict, "mirror_divergence": False}
+        res = runner.invoke(cli, ["assist", "submit", "sess-1", "T2", "--output", "ran it"])
+    assert res.exit_code == code, res.output
+    assert expect in res.output
+    assert "submitted T2" not in res.output and "recorded T2 as done" not in res.output
+    assert verdict["reason"] in res.output
+    assert "scaffold assist next" not in res.output
+    assert "scaffold assist submit sess-1 T2" in res.output
+
+
+def test_assist_submit_deliberating_and_divergence(runner):
+    with patch("scaffold_cli.main.Client") as ClientCls:
+        ClientCls.return_value.__enter__.return_value.post.return_value = {
+            "session_id": "sess-1", "node_key": "T2", "status": "deliberating", "no_op": False,
+            "decision_message": "Proposed: VLAN 20 for cameras.", "mirror_divergence": True}
+        res = runner.invoke(cli, ["assist", "submit", "sess-1", "T2", "--output", "use 20"])
+    assert res.exit_code == 0, res.output
+    assert "not settled yet" in res.output and "VLAN 20" in res.output
+    assert "mirror divergence" in res.output
+
+
+def test_long_assist_calls_do_not_use_the_30s_default(runner):
+    """§17.2802 — assist start/next/submit run model calls server-side."""
+    with patch("scaffold_cli.main.Client") as ClientCls:
+        c = ClientCls.return_value.__enter__.return_value
+        c.post.return_value = {"session_id": "sess-1", "status": "active", "node_key": "T2"}
+        c.get.return_value = {"session_id": "sess-1", "node_key": None, "status": "active"}
+        runner.invoke(cli, ["assist", "start", "job-1"])
+        runner.invoke(cli, ["assist", "next", "sess-1"])
+        runner.invoke(cli, ["assist", "submit", "sess-1", "T2", "--output", "x"])
+    timeouts = [call.kwargs.get("timeout") for call in ClientCls.call_args_list]
+    assert timeouts == [180.0, 180.0, 180.0], timeouts
 
 
 def test_assist_submit_reads_file_evidence(runner, tmp_path):
