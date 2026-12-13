@@ -472,6 +472,15 @@ def _make_minimal_pdf_bytes(text: str) -> bytes:
     raise NotImplementedError("use the mocked-pypdf approach")
 
 
+def _text_of(fake_reader):
+    """§17.2635 — the real extractors run in a child process (where a patch of
+    PdfReader does not reach); stand in for the extractor with the reader's text."""
+    def _extract(_pdf_bytes):
+        pages = fake_reader.pages
+        return "\n\n".join(p.extract_text() for p in pages), len(pages)
+    return _extract
+
+
 @pytest.mark.asyncio
 async def test_fetch_arxiv_full_happy_path(fake_cache_miss):
     """Full-PDF mode → fetch bytes → pypdf extract → chunked entries."""
@@ -488,7 +497,7 @@ async def test_fetch_arxiv_full_happy_path(fake_cache_miss):
     fake_reader.pages = [fake_page1, fake_page2]
 
     with _public(), patch("app.utils.forum_ingest.get_generic_http_client", return_value=client), \
-         patch("app.modules.research_extractors.PdfReader", return_value=fake_reader):
+         patch("app.modules.research_extractors._extract_pypdf", side_effect=_text_of(fake_reader)):
         out = await forum_ingest.fetch_arxiv_full("2310.06825")
 
     assert len(out) >= 1
@@ -561,7 +570,7 @@ async def test_fetch_arxiv_full_cache_hit_skips_network():
 
     with patch("app.utils.forum_ingest.get_fetch_cache", return_value=cache), \
          patch("app.utils.forum_ingest.get_generic_http_client", return_value=client), \
-         patch("app.modules.research_extractors.PdfReader", return_value=fake_reader):
+         patch("app.modules.research_extractors._extract_pypdf", side_effect=_text_of(fake_reader)):
         out = await forum_ingest.fetch_arxiv_full("2310.06825")
 
     client.get.assert_not_called()
@@ -596,7 +605,7 @@ async def test_fetch_arxiv_full_stamps_raw_upstream_hash(fake_cache_miss):
     fake_reader.pages = [fake_page1, fake_page2]
 
     with _public(), patch("app.utils.forum_ingest.get_generic_http_client", return_value=client), \
-         patch("app.modules.research_extractors.PdfReader", return_value=fake_reader):
+         patch("app.modules.research_extractors._extract_pypdf", side_effect=_text_of(fake_reader)):
         out = await forum_ingest.fetch_arxiv_full("2310.06825")
 
     expected = hashlib.sha256(pdf_bytes).hexdigest()

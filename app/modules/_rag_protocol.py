@@ -142,12 +142,18 @@ class IngestStatsDict(TypedDict):
       * ``skipped_hash``  — entries whose raw_hash matched an existing row;
                             no embedding / dedup work performed.
       * ``skipped_empty`` — entries with empty canonical_text after normalization.
+      * ``embed_failed``  — §17.2636: entries dropped because no embedding came back.
+      * ``upsert_failed`` — §17.2636: entries dropped because the Milvus write raised.
+        (Before these two, an ingest with the embedder down returned all zeros and
+        the research run called it "all duplicates".)
     """
     new: int
     versioned: int
     rejected: int
     skipped_hash: int
     skipped_empty: int
+    embed_failed: int
+    upsert_failed: int
     dedup_errors: NotRequired[int]  # §17.1060 — counted when a dedup check itself fails (ingest_dedup_degraded)
     kept_low_overlap: NotRequired[int]  # §17.2094 — cosine matched, texts did not overlap → stored as new
     kept_same_source: NotRequired[int]  # §17.2103 — would have chained onto another chunk of its own document → stored as new

@@ -452,9 +452,21 @@ def rerank_http(
         r.raise_for_status()
         rows = r.json()
         elapsed_ms = (time.monotonic() - t0) * 1000
-        raw = [0.0] * len(docs)
+        # §17.2639 — every document must come back scored exactly once. A partial answer (a TEI batch limit,
+        # error rows) used to leave the gaps at 0.0 → sigmoid 0.5, ranked as reranked "weak matches" while the
+        # pipeline's partial-result guard never fired. Any gap, duplicate or out-of-range index → None (fall back).
+        got: list[float | None] = [None] * len(docs)
         for row in rows:
-            raw[int(row["index"])] = float(row["score"])
+            idx = int(row["index"])
+            if not 0 <= idx < len(docs) or got[idx] is not None:
+                raise ValueError(f"bad or repeated index {idx} for {len(docs)} documents")
+            got[idx] = float(row["score"])
+        missing = [i for i, v in enumerate(got) if v is None]
+        if missing:
+            logger.warning("http_rerank_partial: scored=%d of %d missing=%s (falling back)",
+                           len(docs) - len(missing), len(docs), missing[:10])
+            return None
+        raw = [float(v) for v in got if v is not None]
         _, normalize = get_score_range_info(settings.model_reranker)
         scores = normalize(raw)
         items = [RerankedItem(index=i, score=float(s), text=docs[i]) for i, s in enumerate(scores)]

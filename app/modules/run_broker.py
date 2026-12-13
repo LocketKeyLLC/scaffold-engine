@@ -451,7 +451,7 @@ async def cancel(job_id: str) -> bool:
     if not run or run.done.is_set() or run.task is None:
         return False
     run.cancelling = True
-    run.task.cancel()
+    run.task.cancel("operator_cancel")   # §17.2646 — the reason the cancelled run records
     try:
         # Bounded: `POST /jobs/{id}/cancel` is a request an operator is waiting
         # on, and the generator's unwind does its own DB work. It cannot hang
@@ -614,7 +614,7 @@ async def shutdown_all() -> None:
     for run in live:
         _stopped_for_shutdown.add(run.job_id)
         run.cancelling = True
-        run.task.cancel()  # type: ignore[union-attr]
+        run.task.cancel("shutdown")  # type: ignore[union-attr]  # §17.2646 — the reason it records
     if live:
         _done, pending = await asyncio.wait([r.task for r in live if r.task is not None], timeout=CANCEL_WAIT_S)
         if pending:

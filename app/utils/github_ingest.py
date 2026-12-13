@@ -20,6 +20,7 @@ import httpx
 import redis.asyncio as aioredis
 
 from app.config import settings
+from app.utils.api_path import checked, multi_segment, segment
 from app.utils.fetch_cache import get_fetch_cache
 from app.utils.http_clients import get_github_client
 
@@ -149,8 +150,18 @@ def check_github_rate_limit(response: httpx.Response) -> None:
 _check_rate_limit = check_github_rate_limit
 
 
+def _repo_api(owner: str, repo: str, tail: str = "") -> str:
+    """§17.2634 — ``/repos/{owner}/{repo}[/tail]`` for the token-authenticated
+    client, owner/repo through the shared segment validator and the built path
+    checked to stay under the repository (callers validate any value in
+    ``tail`` with ``segment``/``multi_segment``). Raises UnsafePathError."""
+    o, r = segment(owner), segment(repo)
+    base = f"/repos/{o}/{r}"
+    return checked(base + (f"/{tail}" if tail else ""), base)
+
+
 async def _get_default_branch(client: httpx.AsyncClient, owner: str, repo: str) -> str:
-    r = await client.get(f"/repos/{owner}/{repo}")
+    r = await client.get(_repo_api(owner, repo))
     _check_rate_limit(r)
     if r.status_code == 404:
         raise GitHubRepoNotFoundError(f"{owner}/{repo} not found or inaccessible")
@@ -166,7 +177,7 @@ async def _resolve_ref_to_sha(
     ``GET /repos/{o}/{r}/commits/{ref}`` accepts all three. Raises
     ``GitHubRepoNotFoundError`` on 404 (unknown ref).
     """
-    r = await client.get(f"/repos/{owner}/{repo}/commits/{ref}")
+    r = await client.get(_repo_api(owner, repo, f"commits/{multi_segment(ref)}"))
     _check_rate_limit(r)
     if r.status_code == 404:
         raise GitHubRepoNotFoundError(f"{owner}/{repo}@{ref} not found")
@@ -183,7 +194,7 @@ async def _fetch_readme(
     compute ``raw_upstream_hash`` (§17.126) when ingesting at a pinned
     SHA. Empty bytes on 404.
     """
-    r = await client.get(f"/repos/{owner}/{repo}/readme")
+    r = await client.get(_repo_api(owner, repo, "readme"))
     _check_rate_limit(r)
     if r.status_code == 404:
         return "", "", b""
@@ -220,7 +231,7 @@ async def _get_tree(client: httpx.AsyncClient, owner: str, repo: str, branch: st
     headers = {"If-None-Match": cached[0]} if cached is not None else None
 
     r = await client.get(
-        f"/repos/{owner}/{repo}/git/trees/{branch}",
+        _repo_api(owner, repo, f"git/trees/{multi_segment(branch)}"),
         params={"recursive": "1"},
         headers=headers,
     )
@@ -321,7 +332,7 @@ async def _fetch_blob(
     compute ``raw_upstream_hash`` (§17.126) for entries derived from this
     blob. Empty on encoding mismatch or decode failure.
     """
-    r = await client.get(f"/repos/{owner}/{repo}/git/blobs/{sha}")
+    r = await client.get(_repo_api(owner, repo, f"git/blobs/{segment(sha)}"))
     _check_rate_limit(r)
     r.raise_for_status()
     data = r.json()
@@ -516,7 +527,7 @@ async def fetch_repo_releases(
     if releases_json is None:
         client = get_github_client()
         r = await client.get(
-            f"/repos/{owner}/{repo}/releases",
+            _repo_api(owner, repo, "releases"),
             params={"per_page": min(limit, 100)},
         )
         _check_rate_limit(r)
@@ -711,7 +722,7 @@ async def fetch_repo_issues_and_prs(
         return []
     cache = get_fetch_cache()
     per_page = min(limit * 2, 100)
-    cache_path = f"issues:{owner}/{repo}:state-closed:sort-reactions:per_page-{per_page}"
+    cache_path = f"issues:{owner}/{repo}:state-closed:search-reactions:per_page-{per_page}"
 
     issues_json: list | None = None
     cached = await cache.get("gh", "list-latest", cache_path)
@@ -723,19 +734,25 @@ async def fetch_repo_issues_and_prs(
 
     if issues_json is None:
         client = get_github_client()
+        # §17.2649 — the list-issues endpoint sorts only by created/updated/comments and ignored
+        # `reactions-+1`, so this read the most recently created closed issues and the reaction gate
+        # dropped most. The Search API sorts by reactions (its own 30/min limit; the same headers).
+        q_repo = f"{segment(owner)}/{segment(repo)}"   # validated: the qualifier stays one repo:owner/name term
         r = await client.get(
-            f"/repos/{owner}/{repo}/issues",
+            "/search/issues",
             params={
-                "state": "closed",
+                "q": f"repo:{q_repo} is:closed",
                 "sort": "reactions-+1",
+                "order": "desc",
                 "per_page": per_page,
             },
         )
         _check_rate_limit(r)
-        if r.status_code == 404:
+        if r.status_code in (404, 422):     # 422: the repository does not exist / is not searchable
             return []
         r.raise_for_status()
-        issues_json = r.json()
+        body_json = r.json()
+        issues_json = body_json.get("items", []) if isinstance(body_json, dict) else []
         try:
             await cache.put(
                 "gh", "list-latest", cache_path,
@@ -749,6 +766,8 @@ async def fetch_repo_issues_and_prs(
     for item in issues_json:
         if len(out) >= limit:
             break
+        if not isinstance(item, dict):
+            continue
         reactions = item.get("reactions") or {}
         positive = (
             int(reactions.get("+1", 0))

@@ -50,6 +50,10 @@ def test_two_threads_never_parse_at_once():
 def test_the_extract_paths_use_the_helper():
     ra = pathlib.Path("app/modules/research_agent.py").read_text()
     assert "extract_text(html, output_format=\"txt\", with_metadata=False)" in ra
-    assert "extract_text, html," in ra
+    # §17.2642 — URL mode extracts through topic mode's `_extract_text_and_date` (which calls the helper above)
+    # via `_url_mode_text`, off the loop; no other trafilatura call remains in research_agent.
+    assert "to_thread(_url_mode_text, html" in ra
+    assert "return _extract_text_and_date(html)[0]" in ra
+    assert "trafilatura.extract(" not in ra and "trafilatura.extract_metadata(" not in ra
     assert "extract_text, html," in pathlib.Path("app/utils/hf_ingest.py").read_text()
     assert "to_thread(extract_metadata, html)" in pathlib.Path("app/modules/research_extractors.py").read_text()

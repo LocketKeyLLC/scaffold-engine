@@ -113,7 +113,8 @@ def test_no_prompt_builder_interpolates_raw_snippets_any_more():
                         ("app/modules/prompt_assembly.py", "_fence_kb(grounding)"),
                         ("app/modules/operator_steps.py", "fence(str(s.get('text')"),
                         ("app/modules/cove.py", "ctx = fence("),
-                        ("app/modules/faithfulness.py", "ctx = fence(")):
+                        ("app/modules/faithfulness.py", "ctx = fence("),
+                        ("app/modules/citation_faithfulness.py", "fence(src, 'the cited source')")):  # §17.2637
         assert needle in (ROOT / rel).read_text(encoding="utf-8"), (rel, needle)
 
 
