@@ -91,10 +91,6 @@ def _jobs(name: str) -> dict:
     return yaml.safe_load((WF / name).read_text())["jobs"]
 
 
-_DEDUP = ("github.event_name != 'pull_request' || "
-          "github.event.pull_request.head.repo.full_name != github.repository")
-
-
 @_needs_wf
 def test_the_shard_count_agrees_everywhere():
     jobs = _jobs("test.yml")
@@ -125,14 +121,16 @@ def test_the_one_off_lanes_run_in_exactly_one_shard():
 
 @_needs_wf
 def test_no_job_runs_twice_for_one_commit():
-    """push fires on every branch (§17.1179) and pull_request on every PR: a same-repo PR's head ran each job
-    twice. Every gating job skips the same-repo pull_request run; a job that `needs` one inherits the skip."""
+    """§17.2838 — one run per commit by TRIGGER, not by a job-level skip: push runs main only, a branch runs as its
+    pull_request (the merge ref). §17.2248's same-repo PR skip is gone — a skipped required check passes."""
+    import yaml
     checked = 0
     for wf in ("test.yml", "ci.yml"):
-        for key, job in _jobs(wf).items():
-            if "needs" in job:
-                continue
-            assert _DEDUP in str(job.get("if", "")), f"{wf}:{key} runs on both push and pull_request"
+        doc = yaml.safe_load((WF / wf).read_text())
+        on = doc.get("on") or doc.get(True)
+        assert (on.get("push") or {}).get("branches") == ["main"], wf
+        for key, job in doc["jobs"].items():
+            assert "head.repo.full_name" not in str(job.get("if", "")), f"{wf}:{key} skips the PR run"
             checked += 1
     assert checked >= 5
 

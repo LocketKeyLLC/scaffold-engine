@@ -40,10 +40,18 @@ on:
   # the trigger cannot put the heavy stack on the self-hosted runner.
   # A branch with an open PR now runs twice; on a public repo that is free,
   # and the concurrency group below still collapses rapid re-pushes.
+  # §17.2838 — push runs on MAIN only; every branch is tested through its pull_request run, which builds
+  # refs/pull/N/merge (the PR merged with current main). §17.2248 had it the other way round (the push run tested
+  # the branch HEAD, the same-repo PR run was skipped), so nothing ever tested a PR merged with the main it would
+  # land on, and a skipped required check counts as passing. A branch with no PR yet can be run by hand
+  # (workflow_dispatch). Rationale of §17.1179 (branches merged never built): the PR run builds every PR, stacked
+  # or not, and branch protection (operator setting) makes the PR checks required.
   push:
+    branches: [main]
     paths-ignore: ['**.md']
   pull_request:
     paths-ignore: ['**.md']
+  workflow_dispatch:
 
 # §17.902 — cancel superseded runs. test.yml learned this at §17.399 after
 # nine stacked timed-out runs piled up in one session; ci.yml never got it, so
@@ -67,11 +75,9 @@ env:
 jobs:
   ui-tests:
     name: "SPA JS unit tests (§17.814)"
-    # §17.2248 — one run per commit. A same-repo branch fires `push` AND `pull_request` for the same head SHA,
-    # and both ran the whole job (2026-12-06, fix/17-2205: two ~30-min Unit Tests runs). The push run covers
-    # it (§17.1179 keeps push on every branch); the PR run is skipped. A fork PR has no push run here, so it
-    # still runs on pull_request.
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    # §17.2838 — one run per commit: branches run on pull_request (the MERGE ref — the PR merged with current
+    # main) and main runs on push; see the `on:` block. No same-repo skip: a required check must not report
+    # 'skipped' on the PR event (GitHub counts skipped as passing).
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -81,11 +87,9 @@ jobs:
 
   smoke:
     name: "Tier 1 · Smoke (unit tests)"
-    # §17.2248 — one run per commit. A same-repo branch fires `push` AND `pull_request` for the same head SHA,
-    # and both ran the whole job (2026-12-06, fix/17-2205: two ~30-min Unit Tests runs). The push run covers
-    # it (§17.1179 keeps push on every branch); the PR run is skipped. A fork PR has no push run here, so it
-    # still runs on pull_request.
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    # §17.2838 — one run per commit: branches run on pull_request (the MERGE ref — the PR merged with current
+    # main) and main runs on push; see the `on:` block. No same-repo skip: a required check must not report
+    # 'skipped' on the PR event (GitHub counts skipped as passing).
     runs-on: ubuntu-latest
     # §17.584 — raised 10→20: the smoke suite grew past the 10-min budget
     # (was timing out mid-run and canceling the job). ~681 tests at §17.102;
@@ -234,11 +238,9 @@ jobs:
   # opens the PRs that clear these.
   security:
     name: "Dependency CVE scan (pip-audit)"
-    # §17.2248 — one run per commit. A same-repo branch fires `push` AND `pull_request` for the same head SHA,
-    # and both ran the whole job (2026-12-06, fix/17-2205: two ~30-min Unit Tests runs). The push run covers
-    # it (§17.1179 keeps push on every branch); the PR run is skipped. A fork PR has no push run here, so it
-    # still runs on pull_request.
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    # §17.2838 — one run per commit: branches run on pull_request (the MERGE ref — the PR merged with current
+    # main) and main runs on push; see the `on:` block. No same-repo skip: a required check must not report
+    # 'skipped' on the PR event (GitHub counts skipped as passing).
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -308,11 +310,9 @@ jobs:
   # state before any sidecar fires).
   tool-audit:
     name: "Tool audit gate (pyright · vulture · hadolint)"
-    # §17.2248 — one run per commit. A same-repo branch fires `push` AND `pull_request` for the same head SHA,
-    # and both ran the whole job (2026-12-06, fix/17-2205: two ~30-min Unit Tests runs). The push run covers
-    # it (§17.1179 keeps push on every branch); the PR run is skipped. A fork PR has no push run here, so it
-    # still runs on pull_request.
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    # §17.2838 — one run per commit: branches run on pull_request (the MERGE ref — the PR merged with current
+    # main) and main runs on push; see the `on:` block. No same-repo skip: a required check must not report
+    # 'skipped' on the PR event (GitHub counts skipped as passing).
     # §17.1141 (ledger O-2) — the advisory tools' zero state, enforced: pyright 0
     # errors over the whole app (basic mode), vulture clean at 100 % confidence,
     # hadolint no warning/error on the Dockerfile. Its own job because pyright
