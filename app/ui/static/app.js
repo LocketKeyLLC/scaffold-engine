@@ -439,7 +439,7 @@ function startAttentionPolling() {
       const job = jobs.find((j) => j.id === id);
       const title = (job && job.title) || "Untitled job";
       const fired = notify.announce({
-        key: `${id}:${status}`,
+        key: null,   // §17.2756 — `seen` above already is the transition detector
         count: announced + 1,
         label,
         title: `${title} — ${label}`,

@@ -27,6 +27,57 @@ export function mount(parent, ...nodes) {
   return parent;
 }
 
+/** §17.2760 (review-1212 clients3-10) — `mount`, but keyboard focus survives the re-render.
+ *  A poll or stream that rebuilds a list (Home every 10 s, the theater's node list on every event,
+ *  Preferences on every toggle) used to drop focus to <body> mid-Tab. Rows carry `data-key`; when
+ *  focus was inside `parent`, the new node with the same key (or the same-index control of the same
+ *  tag inside it) gets focus back. Nothing moves when focus was elsewhere. */
+export function remountKeepingFocus(parent, ...nodes) {
+  const doc = typeof document !== "undefined" ? document : null;
+  const active = doc ? doc.activeElement : null;
+  let key = null, tag = "", idx = -1;
+  if (active && active !== parent && parent.contains && parent.contains(active)) {
+    let n = active;
+    while (n && n !== parent && !(n.getAttribute && n.getAttribute("data-key") != null)) n = n.parentNode;
+    if (n && n !== parent) {
+      key = n.getAttribute("data-key");
+      if (n !== active) {
+        tag = String(active.tagName || "").toLowerCase();
+        idx = Array.from(n.querySelectorAll(tag)).indexOf(active);
+      }
+    }
+  }
+  mount(parent, ...nodes);
+  if (key == null) return parent;
+  const keyed = Array.from(parent.querySelectorAll("[data-key]")).find((n) => n.getAttribute("data-key") === key);
+  if (!keyed) return parent;
+  const target = idx >= 0 ? Array.from(keyed.querySelectorAll(tag))[idx] : keyed;
+  try { (target || keyed).focus({ preventScroll: true }); } catch (e) { console.debug("remountKeepingFocus: focus failed", e); }
+  return parent;
+}
+
+/** §17.2764 (review-1212 clients3-15) — "the last request wins". Each begin() aborts the previous
+ *  request (pass `signal` to the api call) and returns `current()`, true only while no newer begin()
+ *  or abort() has happened — check it before rendering, so an older answer that arrives late never
+ *  shows under a newer query. abort() cancels the in-flight one (a view's dispose). */
+export function latestRequest() {
+  let ctl = null;
+  let seq = 0;
+  return {
+    begin() {
+      if (ctl) ctl.abort();
+      ctl = new AbortController();
+      const mine = ++seq;
+      return { signal: ctl.signal, current: () => mine === seq };
+    },
+    abort() {
+      if (ctl) ctl.abort();
+      ctl = null;
+      seq += 1;
+    },
+  };
+}
+
 export function clear(node) {
   node.replaceChildren();
   return node;

@@ -4,10 +4,10 @@
 // each row naming the job, where it is in plain words, and the ONE button that
 // matters for it right now. Health and model roles moved to Settings › Status.
 import * as api from "../api.js";
-import { el, mount, timeAgo } from "../util.js";
+import { el, mount, remountKeepingFocus, timeAgo } from "../util.js";
 import { storage } from "../storage.js";
 import { statusBadge, loading, errorPanel, nextActionChips, makeClickable, assistSessionFromActions } from "../components.js";
-import { bucketOf, nextStep } from "../vocab.js";
+import { bucketOf, nextStep, reachInfo } from "../vocab.js";
 
 // First-run onboarding: shown once when the install has zero jobs, then
 // suppressed via this localStorage flag (survives navigation + reloads).
@@ -95,13 +95,14 @@ export function pulseModel({ jobs = [], health = null, machines = null, llm = nu
     // Connected for a week while the runner refused every request with a 401.
     const name = machines.runner && machines.runner.name;
     const reach = machines.reach || {};
-    const value = !name ? "Not set up" : machines.paused ? "Paused"
-      : reach.state === "ok" ? "Connected" : reach.state === "token_rejected" ? "Refused"
-      : reach.state === "unreachable" ? "Unreachable" : reach.state === "error" ? "Not answering" : "Checking…";
+    // §17.2767 — the words and colour come from vocab.REACH_STATES (one map for every surface).
+    const info = name && !machines.paused ? reachInfo(reach) : null;
+    const value = !name ? "Not set up" : machines.paused ? "Paused" : info ? info.tile : "Checking…";
     const sub = !name ? "commands run by hand"
-      : reach.state === "token_rejected" ? "wrong token — fix in Machines" : name;
+      : reach.state === "token_rejected" ? "wrong token — fix in Machines"
+      : reach.state === "stale_helper" ? "older helper — re-install in Machines" : name;
     tiles.push({ key: "runner", label: "Runner", value, sub,
-      accent: value === "Connected" ? "ok" : value === "Not set up" || value === "Checking…" ? "" : value === "Paused" ? "warn" : "err",
+      accent: !name || (!info && !machines.paused) ? "" : machines.paused ? "warn" : info.accent,
       href: "#/settings/machines" });
   }
   if (llm && llm.total_calls != null) {
@@ -161,8 +162,9 @@ export default function home(container, params) {
 
   function chips() {
     const count = (f) => jobs.filter((j) => matchesFilter(j, f)).length;
-    mount(chipsEl, ...FILTERS.map(([f, label]) =>
+    remountKeepingFocus(chipsEl, ...FILTERS.map(([f, label]) =>
       el("button", {
+        "data-key": f,
         class: "btn btn-sm home-chip" + (f === filter ? " btn-primary" : ""),
         text: `${label} ${count(f)}`,
         "aria-pressed": f === filter ? "true" : "false",
@@ -236,7 +238,7 @@ export default function home(container, params) {
       m.hint ? el("span", { class: "dim home-row-hint", text: m.hint }) : null,
       m.part ? el("span", { class: "faint", text: `· ${m.part}` }) : null,
       el("span", { class: "faint", text: `· ${m.bucket === "done" && job.completed_at ? "finished" : "updated"} ${timeAgo(m.when)}` }));
-    const card = el("div", { class: `card home-row bucket-${m.bucket}` },
+    const card = el("div", { class: `card home-row bucket-${m.bucket}`, "data-key": job.id },   // §17.2760
       el("div", { class: "home-row-main" },
         el("div", { class: "home-row-title", text: m.title }),
         meta),
@@ -252,7 +254,7 @@ export default function home(container, params) {
 
   function renderPulse() {
     if (!jobs.length) { mount(pulseEl); return; }
-    mount(pulseEl, ...pulseModel({ jobs, health, machines, llm }).map((t) => {
+    remountKeepingFocus(pulseEl, ...pulseModel({ jobs, health, machines, llm }).map((t) => {
       const go = () => {
         if (t.filter) {
           filter = t.filter; filterChosen = true;
@@ -260,7 +262,7 @@ export default function home(container, params) {
           chips(); renderPulse(); renderList();
         } else location.hash = t.href;
       };
-      const tile = el("div", { class: `card stat clickable pulse-tile pulse-${t.key}` + (t.filter === filter ? " selected" : "") },
+      const tile = el("div", { class: `card stat clickable pulse-tile pulse-${t.key}` + (t.filter === filter ? " selected" : ""), "data-key": t.key },
         el("div", { class: "stat-label", text: t.label }),
         el("div", { class: "stat-val pulse-val" + (t.accent ? ` accent-${t.accent}` : ""), text: t.value }),
         el("div", { class: "pulse-sub faint", text: t.sub }));
@@ -282,7 +284,8 @@ export default function home(container, params) {
         !jobs.length ? el("a", { class: "btn btn-primary", href: "#/new", text: "＋ New idea" }) : null));
       return;
     }
-    mount(listEl, ...visible.map(row));
+    // §17.2760 — the 10 s poll rebuilds every row; focus stays on the row (or its link/chip) it was on.
+    remountKeepingFocus(listEl, ...visible.map(row));
   }
 
   // §17.818 / §17.1118 — one batched /exec/statuses call fills the step

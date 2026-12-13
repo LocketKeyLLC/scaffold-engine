@@ -4,7 +4,7 @@
 // Research (topic/url/pdf) and GT extraction — this view links there instead
 // of pretending a direct-ingest endpoint exists.
 import * as api from "../api.js";
-import { el, mount } from "../util.js";
+import { el, mount, latestRequest } from "../util.js";
 import { emptyState, errorPanel, loading, toast } from "../components.js";
 
 // §17.2295 — dedup_log rows carry action_taken (rejected = a near-duplicate
@@ -79,12 +79,17 @@ export default function rag(container, params, opts = {}) {
     }
   }
 
+  // §17.2764 (review-1212 clients3-15) — Enter while a search is in flight starts a new one; the older
+  // request is aborted and its answer, if it still lands, is dropped (it used to win when it arrived last
+  // and showed results for the old query under the new one).
+  const searches = latestRequest();
   async function search() {
     const q = query.value.trim();
     if (!q) {
       toast("Enter a query first.", "err");
       return;
     }
+    const turn = searches.begin();
     searchBtn.disabled = true;
     mount(resultsBox, loading("Searching… (rerank can take ~10–20 s on CPU)"));
     try {
@@ -93,12 +98,14 @@ export default function rag(container, params, opts = {}) {
         top_k: 10,
         domain: domain.value || null,
         include_history: history.checked,
-      });
+      }, { signal: turn.signal });
+      if (!turn.current() || disposed) return;
       renderResults(res);
     } catch (e) {
+      if (!turn.current() || disposed) return;   // superseded or left: the newer search owns the box
       mount(resultsBox, errorPanel(e, search));
     } finally {
-      searchBtn.disabled = false;
+      if (turn.current()) searchBtn.disabled = false;
     }
   }
 
@@ -229,5 +236,6 @@ export default function rag(container, params, opts = {}) {
 
   return () => {
     disposed = true;
+    searches.abort();
   };
 }

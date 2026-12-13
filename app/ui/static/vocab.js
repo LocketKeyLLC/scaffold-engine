@@ -124,3 +124,27 @@ export function nextStep(job, { progress } = {}) {
       return { label: "Open", href: `#/job/${id}`, primary: false, hint: "" };
   }
 }
+
+// §17.2767 (review-1212 clients3-25) — the runner's reach states (app/modules/runner_reach.py STATES/LABELS)
+// -> what every surface says: the Home tile, the Machines line, the walkthrough's runner block. ONE map, so a
+// new not-ok state cannot read "Connected" on one surface while another names the problem. Only `ok` is ok.
+// `answered`: the runner ran the probe (an older helper still answers) — the words say so, never "connected".
+export const REACH_STATES = {
+  ok: { tile: "Connected", ok: true, answered: true, accent: "ok" },
+  stale_helper: { tile: "Older helper", ok: false, answered: true, accent: "warn",
+    problem: "an older helper is running there — it can refuse commands the engine now allows; re-install it from Settings → Machines" },
+  not_runner: { tile: "Not the runner", ok: false, answered: false, accent: "err",
+    problem: "something else is on that port — not the runner helper" },
+  token_rejected: { tile: "Refused", ok: false, answered: false, accent: "err",
+    problem: "it refuses the engine's token, so nothing runs there until the token matches — fix it in Settings → Machines" },
+  unreachable: { tile: "Unreachable", ok: false, answered: false, accent: "err",
+    problem: "the engine cannot reach it right now" },
+  error: { tile: "Not answering", ok: false, answered: false, accent: "err",
+    problem: "it did not answer properly" },
+};
+
+/** The REACH_STATES entry for a `reach` block, or null while it is unknown (checking / paused / unset). */
+export function reachInfo(reach) {
+  const st = reach && reach.state;
+  return st && Object.prototype.hasOwnProperty.call(REACH_STATES, st) ? REACH_STATES[st] : null;
+}

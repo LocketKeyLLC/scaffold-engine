@@ -130,7 +130,10 @@ def test_summary_is_connected_only_on_an_answer():
 
 
 def test_probe_classes_map_to_states():
-    assert runner_reach.state_of("ok") == "ok" and runner_reach.state_of("stale_helper") == "ok"
+    assert runner_reach.state_of("ok") == "ok"
+    # §17.2767 — an older helper answers but is NOT ok; the diagnosis must survive a page reload
+    assert runner_reach.state_of("stale_helper") == "stale_helper"
+    assert runner_reach.state_of("not_runner") == "not_runner"
     assert runner_reach.state_of("token") == "token_rejected"
     assert {runner_reach.state_of(c) for c in ("port_closed", "port_filtered", "host_down")} == {"unreachable"}
     assert runner_reach.state_of("unknown") == "error" and runner_reach.state_of(None) == "error"
@@ -223,3 +226,31 @@ async def test_tick_skips_a_paused_or_missing_runner():
     with patch("app.database.async_session", return_value=session), \
          patch("app.modules.assist_local_runner.runner_spec", AsyncMock(return_value=None)):
         assert (await runner_reach.tick()) == {"skipped": "no runner in use"}
+
+
+# ── §17.2767 (review-1212 clients3-25): only "ok" is ok ─────────────────────
+
+def test_every_mapped_state_but_ok_is_not_ok_and_has_a_label():
+    for cls, st in runner_reach.STATES.items():
+        out = runner_reach.summary({"state": st, "class": cls, "detail": "d"}, registered=True, paused=False)
+        assert out["ok"] is (st == "ok"), (cls, st)
+        assert st in runner_reach.LABELS, f"state {st!r} has no label"
+        assert out["class"] == cls
+
+
+def test_a_stale_helper_reload_keeps_the_diagnosis():
+    spec = _spec(1)
+    runner_reach.record(spec, "stale_helper", "the helper running there is version 21 and the engine ships 23")
+    rec = runner_reach._cache[runner_reach.fingerprint(spec)]
+    out = runner_reach.summary(rec, registered=True, paused=False)
+    assert out["state"] == "stale_helper" and out["ok"] is False and out["label"] == "Older helper"
+    assert "version 21" in out["detail"]
+
+
+@pytest.mark.parametrize("state,last,want", [
+    ("stale_helper", runner_reach.DOWN, runner_reach.RECOVERED),   # it answers again
+    ("stale_helper", None, None),                                   # answering: no down alert
+    ("not_runner", runner_reach.RECOVERED, None),                   # grace first, like unreachable
+])
+def test_decide_for_the_answering_and_wrong_service_states(state, last, want):
+    assert runner_reach.decide(state, last, 0, 900) == want

@@ -3,8 +3,10 @@
 // /gt/list w/ domain filter + /gt/stats tiles + expandable /gt/detail) and
 // Artifacts (job picker → /jobs/{id}/artifacts → full content).
 import * as api from "../api.js";
-import { el, fmtNum, mount, shortId, timeAgo } from "../util.js";
-import { emptyState, errorPanel, loading, statTile } from "../components.js";
+import { el, errText, fmtNum, mount, shortId, timeAgo } from "../util.js";
+import { emptyState, errorPanel, loading, statTile, toast } from "../components.js";
+
+export const ARTIFACT_JOBS_PAGE = 50;
 
 export default function library(container, params, opts = {}) {
   const embedded = !!(opts && opts.embedded);
@@ -124,28 +126,43 @@ export default function library(container, params, opts = {}) {
     mount(body, loading("Loading…"));
     try {
       if (!jobId) {
-        const res = await api.get("/jobs", { query: { limit: 25 } });
-        const jobs = (res.jobs || []).filter((j) => j.status === "completed");
-        if (disposed || tab !== "artifacts") return;
+        // §17.2765 (review-1212 clients3-16) — the server filters (GET /jobs?status=completed) and pages
+        // (offset + "Load more"). It used to fetch the 25 newest jobs of ANY status and filter here, so
+        // older completed jobs were unreachable and a busy week read "No completed jobs".
+        const jobs = [];
+        const rowsEl = el("div", {});
+        const more = el("button", { class: "btn btn-sm btn-ghost lib-more hidden", text: "Load more" });
+        const jobRow = (j) => el(
+          "div",
+          { class: "card card-pad traces-job-row" },
+          el("a", {
+            href: "#", text: j.title || shortId(j.id),
+            onClick: (ev) => { ev.preventDefault(); renderArtifacts(j.id); },
+          }),
+          el("span", { class: "faint", text: timeAgo(j.completed_at || j.updated_at) })
+        );
+        const page = async () => {
+          const res = await api.get("/jobs", { query: { status: "completed", limit: ARTIFACT_JOBS_PAGE, offset: jobs.length } });
+          if (disposed || tab !== "artifacts") return false;
+          const got = res.jobs || [];
+          jobs.push(...got);
+          rowsEl.append(...got.map(jobRow));
+          const total = Number.isFinite(res.total) ? res.total : null;
+          more.classList.toggle("hidden", !(got.length === ARTIFACT_JOBS_PAGE && (total == null || jobs.length < total)));
+          return true;
+        };
+        more.addEventListener("click", async () => {
+          more.disabled = true;
+          try { await page(); }
+          catch (e) { toast(`Could not load more: ${errText(e)}`, "err"); }
+          finally { more.disabled = false; }
+        });
+        if (!(await page())) return;
         if (!jobs.length) {
           mount(body, emptyState({ icon: "▤", title: "No completed jobs with artifacts yet" }));
           return;
         }
-        mount(
-          body,
-          el("div", { class: "faint traces-hint", text: "Completed jobs — pick one:" }),
-          ...jobs.map((j) =>
-            el(
-              "div",
-              { class: "card card-pad traces-job-row" },
-              el("a", {
-                href: "#", text: j.title || shortId(j.id),
-                onClick: (ev) => { ev.preventDefault(); renderArtifacts(j.id); },
-              }),
-              el("span", { class: "faint", text: timeAgo(j.completed_at || j.updated_at) })
-            )
-          )
-        );
+        mount(body, el("div", { class: "faint traces-hint", text: "Completed jobs — pick one:" }), rowsEl, more);
         return;
       }
       const res = await api.get(`/jobs/${jobId}/artifacts`);

@@ -29,14 +29,24 @@ logger = logging.getLogger("scaffold")
 
 DOWN = "runner.down"
 RECOVERED = "runner.recovered"
-#: the probe's classes -> what the operator is told
+#: the probe's classes -> what the operator is told. §17.2767 (review-1212 clients3-25) — only "ok" is ok:
+#: `stale_helper` used to map to "ok", so after the Machines page reloaded its line read "connected — …
+#: answered" and the probe's "an older helper is running there" diagnosis was gone. A class with no entry
+#: here is "error" (fail closed). The SPA's twin is vocab.REACH_STATES (tests/ui/reach_states.test.mjs).
 STATES = {
-    "ok": "ok", "stale_helper": "ok",
+    "ok": "ok",
+    "stale_helper": "stale_helper",
+    "not_runner": "not_runner",
     "token": "token_rejected",
     "port_closed": "unreachable", "port_filtered": "unreachable", "host_down": "unreachable",
 }
+#: states in which the runner ANSWERED the engine (an older helper still runs commands): no "down" alert,
+#: and a DOWN episode ends with RECOVERED. They are still not "ok" on any surface.
+ANSWERING = frozenset({"ok", "stale_helper"})
 LABELS = {
     "ok": "Connected",
+    "stale_helper": "Older helper",
+    "not_runner": "Not the runner",
     "token_rejected": "Token rejected",
     "unreachable": "Unreachable",
     "error": "Not answering",
@@ -74,7 +84,7 @@ def summary(rec: Optional[dict], *, registered: bool, paused: bool) -> dict:
         return {"state": "checking", "label": LABELS["checking"], "detail": "", "checked_at": None, "ok": False}
     st = rec.get("state") or "error"
     return {"state": st, "label": LABELS.get(st, st), "detail": rec.get("detail") or "",
-            "checked_at": rec.get("checked_at"), "ok": st == "ok"}
+            "class": rec.get("class"), "checked_at": rec.get("checked_at"), "ok": st == "ok"}
 
 
 async def check(spec: Any) -> dict:
@@ -143,7 +153,7 @@ def decide(state: str, last_kind: Optional[str], bad_for_s: float, grace_s: floa
 
     One DOWN per episode and one RECOVERED after it. A rejected token is not transient -- it alerts at once;
     an unreachable host waits out ``grace_s`` (the host reboots on a schedule and is back within minutes)."""
-    if state == "ok":
+    if state in ANSWERING:
         return RECOVERED if last_kind == DOWN else None
     if last_kind == DOWN:
         return None
@@ -189,7 +199,7 @@ async def tick() -> dict[str, Any]:
                 return {"skipped": "no runner in use"}
             name = spec.name
             rec = await check(spec)
-            if rec["state"] == "ok":
+            if rec["state"] in ANSWERING:
                 _bad_since.pop(name, None)
                 bad_for = 0.0
             else:

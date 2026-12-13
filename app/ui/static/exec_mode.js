@@ -1,4 +1,5 @@
 import { storage } from "./storage.js";
+import { navigate } from "./router.js";
 // §17.853 — the global Auto / Assist execution mode.
 //
 // Operator finding: pressing Execute launched AUTONOMOUS execution when they
@@ -54,7 +55,9 @@ export function isAssist() {
  * `opts.navigate` is the hook the approve chain needs so it can route through
  * the SPA router instead of stomping location.hash mid-chain. */
 export async function startAssistFor(api, jobId, toast, opts = {}) {
-  const go = opts.navigate || ((hash) => { location.hash = hash; });
+  // §17.2755 — router.navigate re-renders when the target is the page already open (the Run tab's
+  // own "Walk me through it"); a bare location.hash write was a no-op there.
+  const go = opts.navigate || navigate;
   try {
     const s = await api.post("/assist/start", { job_id: jobId });
     const sid = s && (s.session_id || s.id);

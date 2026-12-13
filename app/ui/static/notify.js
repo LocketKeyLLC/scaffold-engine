@@ -1,4 +1,5 @@
 import { storage } from "./storage.js";
+import { navigate } from "./router.js";
 // §17.1007 — the console never called the operator back.
 //
 // Before this module there was not one `document.title` write or Notification
@@ -26,10 +27,9 @@ const PERM_KEY = "scaffold_notify_enabled";
 let badgeCount = 0;
 let badgeLabel = "";
 
-// Transitions already announced this session. Keyed `<job-id>:<status>` so a
-// job moving on and back (e.g. running → blocked → running → blocked) still
-// announces the second block, while a poller re-observing the SAME state is
-// silent.
+// Occurrences already announced this session (§17.2756: a key names ONE occurrence — the theater's
+// `<job>:theater:<run epoch>:<label>` — so a re-attached stream replaying the same run is silent,
+// while the next run, or a job that parks a second time, is announced again).
 const announced = new Set();
 
 /** Has this transition already been announced? Marks it as announced.
@@ -120,10 +120,13 @@ export function notify(title, body, href) {
       // Collapse repeats of the same subject in the OS tray rather than
       // stacking five cards for one job.
       tag: href || title,
+      // §17.2756 — a same-tag replacement alerts again (WHATWG Notifications: renotify defaults
+      // false, so a second decision for the same job silently swapped the card).
+      renotify: !!(href || title),
     });
     n.onclick = () => {
       window.focus();
-      if (href) location.hash = href;
+      if (href) navigate(href);   // §17.2755 — re-renders when the tab already shows that page
       n.close();
     };
   } catch {
@@ -137,8 +140,13 @@ export function notify(title, body, href) {
  *  operator is looking elsewhere. A terminal event that lands while the tab is
  *  focused needs no announcement — they watched it happen. */
 export function announce({ key, count, label, title, body, href }) {
-  if (!firstTime(key)) return false;
+  // §17.2756 (review-1212 clients3-5) — a focused tab is checked FIRST: marking the key before that
+  // burned it, so a run the operator watched finish silenced the next run's notice. `key` names ONE
+  // occurrence (the theater keys by run epoch); a caller that already detects real transitions
+  // itself (app.js's seen-map) passes key: null — a second "needs your decision" later in the same
+  // session must call the operator back again.
   if (!document.hidden) return false;
+  if (key != null && !firstTime(key)) return false;
   setBadge(count ?? badgeCount + 1, label);
   notify(title, body, href);
   return true;

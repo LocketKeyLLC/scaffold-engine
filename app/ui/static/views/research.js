@@ -113,9 +113,35 @@ export function feedText(event, d) {
   }
 }
 
-import { el, mount, shortId, timeAgo, fmtNum, mdToHtml } from "../util.js";
+import { el, mount, shortId, timeAgo, fmtNum, mdToHtml, errText } from "../util.js";
 import { statusBadge, loading, errorPanel, toast, emptyState, makeClickable, askConfirm } from "../components.js";
 import { pdfUploader } from "./research_pdf.js";
+
+/** §17.2763 (review-1212 clients3-14) — send the reply typed into the awaiting_reply box. The box used
+ *  to hide BEFORE the POST, so a failed send dropped the operator's text out of sight with no way to
+ *  retry (the box reopens only on a new awaiting_reply event). Now the input and Send are disabled
+ *  while in flight; the box hides only on success; a failure re-enables them with the text intact and
+ *  says why beside them. Returns the response, or null when nothing was sent. */
+export async function submitReply({ box, input, send, errEl }, post) {
+  const text = String(input.value || "").trim();
+  if (!text || input.disabled) return null;
+  input.disabled = true;
+  send.disabled = true;
+  errEl.textContent = "";
+  errEl.classList.add("hidden");
+  try {
+    const res = await post(text);
+    box.classList.add("hidden");
+    return res;
+  } catch (e) {
+    errEl.textContent = `Could not send the reply: ${errText(e)}. Your text is kept — press Send to try again.`;
+    errEl.classList.remove("hidden");
+    return null;
+  } finally {
+    input.disabled = false;
+    send.disabled = false;
+  }
+}
 
 const RESEARCH_ICON = {
   research_started: "◎",
@@ -356,17 +382,16 @@ export default function research(container, params, opts = {}) {
     loadSessions();
   }
 
-  async function sendReply(text) {
+  async function sendReply(ui) {
     if (!activeSession) return;
-    replyBox.classList.add("hidden");
-    feedLine("research_resumed", `Replying: ${text}`);
-    let res;
-    try {
-      res = await api.post("/research/runs/reply", { session_id: activeSession, reply: text });
-    } catch (e) {
-      feedLine("error", `Could not send the reply: ${e.detail || e.message}`, "err");
-      return;
-    }
+    const session = activeSession;
+    let sent = "";
+    const res = await submitReply(ui, (text) => {
+      sent = text;
+      return api.post("/research/runs/reply", { session_id: session, reply: text });
+    });
+    if (!res) { if (!ui.input.disabled && sent) ui.input.focus(); return; }
+    feedLine("research_resumed", `Replying: ${sent}`);
     rememberRun(res.run_id);
     await attachRun(res.run_id, { resume: false });
   }
@@ -384,13 +409,18 @@ export default function research(container, params, opts = {}) {
   function showReply(question) {
     replyBox.classList.remove("hidden");
     const input = el("input", { class: "input", placeholder: "Your reply…", "aria-label": question ? `Your reply to: ${question}` : "Your reply" });
+    const send = el("button", { class: "btn btn-primary btn-sm", text: "Send" });
+    const errEl = el("div", { class: "reply-err hidden", role: "alert" });
+    const ui = { box: replyBox, input, send, errEl };
     input.addEventListener("keydown", (e) => {
-      if (e.key === "Enter" && input.value.trim()) sendReply(input.value.trim());
+      if (e.key === "Enter") sendReply(ui);
     });
+    send.addEventListener("click", () => sendReply(ui));
     mount(
       replyBox,
       el("div", { class: "reply-q" }, el("span", { class: "log-ico", text: "❓" }), el("span", { text: question })),
-      el("div", { class: "row reply-row" }, input, el("button", { class: "btn btn-primary btn-sm", text: "Send", onClick: () => input.value.trim() && sendReply(input.value.trim()) }))
+      el("div", { class: "row reply-row" }, input, send),
+      errEl
     );
     input.focus();
   }

@@ -380,7 +380,7 @@ export function startControl(jobId, { size = "btn-sm" } = {}) {
       if (!ok) { main.disabled = false; main.textContent = was; }
     } else {
       handOffAutorun(jobId);   // §17.818 — the theater picks it up (§17.2186: never throws)
-      location.hash = `#/job/${jobId}/run`;
+      router.navigate(`/job/${jobId}/run`);   // §17.2755 — re-renders when already on the Run tab
     }
   });
   const menu = el("details", { class: "start-menu" },

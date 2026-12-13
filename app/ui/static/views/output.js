@@ -4,7 +4,7 @@
 // GET /jobs/{id}.
 import * as api from "../api.js";
 import { jobStore } from "../store.js";
-import { el, mount, mdToHtml, copy, timeAgo } from "../util.js";
+import { el, mount, mdToHtml, copy, timeAgo, errText } from "../util.js";
 import { statusBadge, loading, errorPanel, toast, emptyState, saveSelect } from "../components.js";
 import { deliverableLabel } from "../vocab.js";
 
@@ -53,7 +53,7 @@ export function checkSummary(st) {
   return parts.join(" · ");
 }
 
-function keepCheckingCard(jobId) {
+export function keepCheckingCard(jobId) {
   const sel = el("select", { class: "input input-sm", "aria-label": "Keep checking this" },
     ...CHECK_EVERY.map(([h, label]) => el("option", { value: String(h), text: label })));
   const line = el("span", { class: "faint keep-line" });
@@ -76,7 +76,12 @@ function keepCheckingCard(jobId) {
   runBtn.addEventListener("click", async () => {
     runBtn.disabled = true; runBtn.textContent = "Checking…";
     try { show(await api.post(`/jobs/${jobId}/keep_checking/run`, {})); }
-    catch (e) { toast(`Could not run the checks: ${e.detail || e.message}`, "err"); }
+    catch (e) {
+      // §17.2766 (review-1212 clients3-17) — only show() re-enabled the button, so one failed run left
+      // it disabled until a reload; the checks are still there to re-run.
+      runBtn.disabled = false;
+      toast(`Could not run the checks: ${errText(e)}`, "err");
+    }
     finally { runBtn.textContent = "Run checks now"; }
   });
   const card = el("div", { class: "card card-pad keep-card" },

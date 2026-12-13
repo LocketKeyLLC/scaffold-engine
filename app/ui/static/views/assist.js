@@ -10,7 +10,7 @@ import { briefPanel } from "./brief_panel.js";
 
 import { storage } from "../storage.js";
 import { registerPaletteActions } from "../palette_actions.js";
-import { statusLabel } from "../vocab.js";
+import { statusLabel, reachInfo } from "../vocab.js";
 
 // ── Chat for one session ─────────────────────────────────────────────
 
@@ -142,6 +142,12 @@ export function runnerHeading(state = runnerState) {
     problem: "It refuses the engine's token, so nothing runs there until the token matches — fix it in Settings → Machines." };
   if (r.state === "unreachable" || r.state === "error") return { title: "⚡ Local runner — not answering",
     problem: "The engine cannot reach it right now, so you will be asked to paste check results instead." };
+  // §17.2767 — every other not-ok state (an older helper, the wrong service on the port) says so.
+  const info = reachInfo(r);
+  if (info && !info.ok) {
+    const p = info.problem || "";
+    return { title: `⚡ Local runner — ${info.tile.toLowerCase()}`, problem: p ? p[0].toUpperCase() + p.slice(1) + "." : "" };
+  }
   return { title: "⚡ Local runner — set up", problem: "" };
 }
 

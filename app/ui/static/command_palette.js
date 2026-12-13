@@ -7,6 +7,7 @@ import * as router from "./router.js";
 import { el, mount, shortId, debounce } from "./util.js";
 import { PAGES } from "./nav.js";
 import { paletteActions } from "./palette_actions.js";
+import { openDialog } from "./components.js";
 
 // Every page is jumpable — derived from the shared nav model (this file used
 // to keep its own copy, which drifted to 10 of 18 views). PAGES lists the
@@ -64,9 +65,15 @@ export function mountCommandPalette() {
   let items = [];
   let activeIdx = 0;
 
-  const input = el("input", { class: "cmdk-input", type: "text", placeholder: "Jump to a view or search a job…", "aria-label": "Jump to a view or search a job", autocomplete: "off", spellcheck: "false" });
-  const list = el("div", { class: "cmdk-list" });
-  const panel = el("div", { class: "cmdk-panel" }, el("div", { class: "cmdk-input-wrap" }, el("span", { class: "cmdk-kbd", text: "⌘K" }), input), list);
+  // §17.2762 (review-1212 clients3-13) — the WAI-ARIA APG combobox-in-a-dialog: the panel is a modal
+  // dialog (openDialog: role, aria-modal, focus trap, focus returned to the opener on close), the input
+  // a combobox that owns a listbox of options and names the active one via aria-activedescendant, so
+  // a screen reader hears the option Arrow keys move to.
+  const input = el("input", { class: "cmdk-input", type: "text", placeholder: "Jump to a view or search a job…", "aria-label": "Jump to a view or search a job", autocomplete: "off", spellcheck: "false",
+    role: "combobox", "aria-expanded": "false", "aria-controls": "cmdk-listbox", "aria-autocomplete": "list" });
+  const list = el("div", { class: "cmdk-list", id: "cmdk-listbox", role: "listbox", "aria-label": "Results" });
+  const panel = el("div", { class: "cmdk-panel" }, el("div", { class: "cmdk-input-wrap" }, el("span", { class: "cmdk-kbd", text: "⌘K", "aria-hidden": "true" }), input), list);
+  let dialog = null;
   const overlay = el("div", { class: "cmdk-overlay hidden" }, panel);
   document.body.append(overlay);
 
@@ -117,7 +124,8 @@ export function mountCommandPalette() {
 
   function renderList() {
     if (!items.length) {
-      mount(list, el("div", { class: "cmdk-empty", text: "No matches." }));
+      mount(list, el("div", { class: "cmdk-empty", role: "presentation", text: "No matches." }));
+      input.removeAttribute("aria-activedescendant");
       return;
     }
     mount(
@@ -127,6 +135,9 @@ export function mountCommandPalette() {
           "div",
           {
             class: "cmdk-item" + (i === activeIdx ? " active" : ""),
+            id: `cmdk-opt-${i}`,
+            role: "option",
+            "aria-selected": i === activeIdx ? "true" : "false",
             onMousedown: (e) => {
               e.preventDefault();
               select(i);
@@ -141,11 +152,17 @@ export function mountCommandPalette() {
         )
       )
     );
+    input.setAttribute("aria-activedescendant", `cmdk-opt-${activeIdx}`);
   }
 
   function highlight() {
     const rows = list.querySelectorAll(".cmdk-item");
-    rows.forEach((r, i) => r.classList.toggle("active", i === activeIdx));
+    rows.forEach((r, i) => {
+      r.classList.toggle("active", i === activeIdx);
+      r.setAttribute("aria-selected", i === activeIdx ? "true" : "false");
+      if (i === activeIdx && typeof r.scrollIntoView === "function") r.scrollIntoView({ block: "nearest" });
+    });
+    if (rows.length) input.setAttribute("aria-activedescendant", `cmdk-opt-${activeIdx}`);
   }
 
   function select(i) {
@@ -156,6 +173,7 @@ export function mountCommandPalette() {
   }
 
   function openPalette() {
+    if (open) { input.focus(); return; }
     open = true;
     overlay.classList.remove("hidden");
     input.value = "";
@@ -163,12 +181,19 @@ export function mountCommandPalette() {
     jobItems = [];
     activeIdx = 0;
     rebuild();
-    input.focus();
+    input.setAttribute("aria-expanded", "true");
+    dialog = openDialog(panel, { label: "Command palette", onClose: close, initialFocus: input });
   }
 
   function close() {
+    if (!open) return;
     open = false;
     overlay.classList.add("hidden");
+    input.setAttribute("aria-expanded", "false");
+    input.removeAttribute("aria-activedescendant");
+    const d = dialog;
+    dialog = null;
+    if (d) d.close();   // focus goes back to what had it before the palette opened
   }
 
   function toggle() {

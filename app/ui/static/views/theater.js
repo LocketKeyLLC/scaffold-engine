@@ -5,7 +5,7 @@
 // absent we simply show each node's full output on node_done.
 import * as api from "../api.js";
 import { jobStore } from "../store.js";
-import { el, mount, shortId, mdToHtml, fmtNum, timeAgo, errText } from "../util.js";
+import { el, mount, remountKeepingFocus, shortId, mdToHtml, fmtNum, timeAgo, errText } from "../util.js";
 import { statusBadge, loading, errorPanel, makeClickable, nextActionChips, askConfirm, saveSelect } from "../components.js";
 import { flowGuide } from "./flow_guide.js";
 import { isAssist, startAssistFor, onExecModeChange } from "../exec_mode.js";
@@ -289,9 +289,12 @@ export function renderTheater(container, jobId, ctx = {}) {
   // §17.1007 — call the operator back when a run ends while they are looking
   // elsewhere. announce() is a no-op on a focused tab (they watched it happen)
   // and dedupes per transition, so a reconnect cannot re-announce.
+  // §17.2756 — keyed by the run (the broker's `id: <epoch>-<seq>` epoch): a reconnect replaying the
+  // same run stays silent, the next run announces again.
   function announceTerminal(label, body) {
+    const epoch = String(lastEventId || "").split("-")[0] || `local${runSeq}`;
     notify.announce({
-      key: `${jobId}:theater:${label}`,
+      key: `${jobId}:theater:${epoch}:${label}`,
       count: 1,
       label,
       title: `${jobTitle || "Job"} — ${label}`,
@@ -404,12 +407,13 @@ export function renderTheater(container, jobId, ctx = {}) {
 
   function renderNodes() {
     const items = [...nodeState.entries()].sort((a, b) => (a[1].order ?? 0) - (b[1].order ?? 0));
-    mount(
+    // §17.2760 — every stream event (and activating a row) rebuilds the list; focus stays on its row.
+    remountKeepingFocus(
       nodeListEl,
       ...items.map(([key, n]) => {
         const row = el(
           "div",
-          { class: `theater-node st-${n.status}${key === currentKey ? " current" : ""}` },
+          { class: `theater-node st-${n.status}${key === currentKey ? " current" : ""}`, "data-key": key },
           el("span", { class: "tn-key mono", text: key }),
           // §17.1195 — the list ellipsises every title ("Verify the state
           // chec…"), and there was nothing to read the rest with: "there are
@@ -638,6 +642,7 @@ export function renderTheater(container, jobId, ctx = {}) {
   // replay buffer also held keepalive comments and wrapped at 2000 frames, so
   // the count skipped live events.)
   let lastEventId = null;
+  let runSeq = 0;   // §17.2756 — names a run in a notice key when no frame id has arrived
   let stopping = false;
 
   async function startRun({ attach = false, resume = false } = {}) {
@@ -650,6 +655,7 @@ export function renderTheater(container, jobId, ctx = {}) {
       // detached server-side.)
       log("queued", "This run keeps going if you close the tab — reopen it any time to watch. ⚑ Alerts will tell you when it ends.", "ok");
       lastEventId = null;
+      runSeq += 1;
     }
     stopping = false;
     runBtn.textContent = "■ Stop";

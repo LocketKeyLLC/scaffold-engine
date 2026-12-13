@@ -92,8 +92,21 @@ export function currentPath() {
   return h || "/";
 }
 
+/** Pure: do two hashes name the same page? ("#/job/x/run" == "/job/x/run/") */
+export function sameHash(a, b) {
+  const norm = (h) => String(h || "").replace(/^#/, "").replace(/\/+$/, "") || "/";
+  return norm(a) === norm(b);
+}
+
+/** Go to `path`. §17.2755 (review-1212 clients3-4) — the browser fires no hashchange for the
+ *  hash it already shows, so navigating to the current page used to do nothing (the Run tab's
+ *  "Walk me through it" started the session and then sat at "Starting…"). An equal hash now
+ *  re-runs the current route, so the view re-renders from what the server now holds (any
+ *  mutating call has already invalidated the job store, store.js). */
 export function navigate(path) {
-  location.hash = path.startsWith("#") ? path : "#" + path;
+  const target = path.startsWith("#") ? path : "#" + path;
+  if (sameHash(location.hash, target)) { redispatch(); return; }
+  location.hash = target;
 }
 
 /** Read the current route params (for the active view). */

@@ -3,12 +3,33 @@
 // errors/{id}) so the alert_unresolved_errors threshold can actually be
 // cleared from the UI.
 import * as api from "../api.js";
-import { el, mount, timeAgo } from "../util.js";
+import { el, mount, timeAgo, shortId } from "../util.js";
 import { emptyState, errorPanel, loading, toast } from "../components.js";
 
 function sevBadge(sev) {
   const cls = { critical: "err", error: "err", warning: "warn", info: "" }[sev] || "";
   return el("span", { class: `badge ${cls}`, text: sev });
+}
+
+/** §17.2757 (review-1212 clients3-6) — the fields of one GET /observability/errors row
+ *  (observability_rollups.recent_errors) this panel shows. It used to read component/source/path and
+ *  message/error, none of which the API returns, so every row said "?" with an empty message.
+ *  tests/test_alerts_panel_reads_the_errors_contract.py pins these names to the rollup's keys. */
+export function errorRowView(r) {
+  const where = [];
+  if (r.error_type) where.push(r.error_type);
+  if (r.model_used) where.push(r.model_used);
+  return {
+    where: where.join(" · ") || "unknown",
+    message: String(r.error_message || "").slice(0, 300),
+    jobHref: r.job_id ? `#/job/${r.job_id}` : null,
+    jobText: r.job_id ? `job ${shortId(r.job_id)}${r.node_id ? ` · step ${shortId(r.node_id)}` : ""}` : "",
+  };
+}
+
+/** §17.2757 — a failed read (data_source "error") is not "nothing wrong": the rollup answers [] then. */
+export function errorsReadFailed(res) {
+  return !!res && res.data_source === "error";
 }
 
 export default function alerts(container, params, opts = {}) {
@@ -64,7 +85,11 @@ export default function alerts(container, params, opts = {}) {
     mount(errorsBox, loading("Loading unresolved errors…"));
     try {
       const res = await api.get("/observability/errors", { query: { resolved: "false", limit: 50 } });
-      const rows = res.errors || res.items || [];
+      const rows = res.errors || [];
+      if (errorsReadFailed(res)) {
+        mount(errorsBox, errorPanel({ message: "The engine could not read its error log, so this list is not known to be empty. Retry, or check the orchestrator log (recent_errors_failed)." }, loadErrors));
+        return;
+      }
       if (!rows.length) {
         mount(errorsBox, emptyState({ icon: "✓", title: "No unresolved errors", small: true }));
         return;
@@ -76,14 +101,16 @@ export default function alerts(container, params, opts = {}) {
           { class: "table" },
           el("thead", {}, el("tr", {},
             el("th", { text: "When" }), el("th", { text: "Where" }),
-            el("th", { text: "Error" }), el("th", { text: "" }))),
+            el("th", { text: "Error" }), el("th", { text: "Job" }), el("th", { text: "" }))),
           el("tbody", {}, ...rows.map((r) => {
             const btn = el("button", { class: "btn btn-sm", text: "Resolve" });
             btn.addEventListener("click", () => resolveError(r.id, btn));
+            const v = errorRowView(r);
             return el("tr", {},
               el("td", { class: "faint", text: timeAgo(r.created_at) }),
-              el("td", {}, el("code", { text: r.component || r.source || r.path || "?" })),
-              el("td", { class: "alerts-msg", text: (r.message || r.error || "").slice(0, 300) }),
+              el("td", {}, el("code", { text: v.where })),
+              el("td", { class: "alerts-msg", text: v.message }),
+              el("td", {}, v.jobHref ? el("a", { href: v.jobHref, text: v.jobText }) : el("span", { class: "faint", text: "—" })),
               el("td", {}, btn));
           }))
         )
