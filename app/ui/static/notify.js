@@ -1,4 +1,5 @@
 import { storage } from "./storage.js";
+import { navigate } from "./router.js";
 // §17.1007 — the console never called the operator back.
 //
 // Before this module there was not one `document.title` write or Notification
@@ -123,7 +124,7 @@ export function notify(title, body, href) {
     });
     n.onclick = () => {
       window.focus();
-      if (href) location.hash = href;
+      if (href) navigate(href);   // §17.2755 — re-renders when the tab already shows that page
       n.close();
     };
   } catch {
