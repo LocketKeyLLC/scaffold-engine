@@ -138,3 +138,73 @@ def test_a_repeated_note_still_reconciles_and_is_idempotent(monkeypatch):
     again = asyncio.run(pr.reconcile_after_note(db=db2, session_id="s", job_id="j", note_text=note,
                                                 note_kind="note", node_key="ADD128"))
     assert again is None and not [q for q, _ in db2.sql if "UPDATE dag_nodes" in q]
+
+
+# §17.2484 — a failed propagation must not leave the caller's session aborted.
+
+class _Nested:
+    def __init__(self, log):
+        self.log = log
+
+    async def __aenter__(self):
+        self.log.append("savepoint")
+        return self
+
+    async def __aexit__(self, et, ev, tb):
+        self.log.append("rollback_to_savepoint" if et else "release_savepoint")
+        return False
+
+
+class _FailingDB:
+    """Raises on the statement named by ``fail_on``; records commits/rollbacks."""
+
+    def __init__(self, nodes, fail_on):
+        self.nodes, self.fail_on, self.log = nodes, fail_on, []
+
+    def begin_nested(self):
+        return _Nested(self.log)
+
+    async def execute(self, stmt, params=None):
+        q = str(stmt)
+        if self.fail_on in q:
+            self.log.append("error")
+            raise RuntimeError("canceling statement due to lock timeout")
+        rows = self.nodes if "FROM dag_nodes" in q else []
+
+        class R:
+            def mappings(self_inner):
+                class M:
+                    def all(self2):
+                        return rows
+
+                    def first(self2):
+                        return rows[0] if rows else None
+                return M()
+        return R()
+
+    async def commit(self):
+        self.log.append("commit")
+
+    async def rollback(self):
+        self.log.append("rollback")
+
+
+def test_a_failed_reconcile_rolls_back_to_its_savepoint_and_never_commits(monkeypatch):
+    monkeypatch.setattr(pr.settings, "plan_reconcile_enabled", True, raising=False)
+    db = _FailingDB([{"node_key": "ADD128", "status": "pending", "prompt_template": ADD128["description"]}],
+                    fail_on="UPDATE dag_nodes")
+    rec = asyncio.run(pr.reconcile_after_address_change(
+        db=db, session_id="00000000-0000-4000-8000-000000000001", job_id="00000000-0000-4000-8000-000000000002",
+        changes=[{"id": "120", "label": "CT 120 (caddy-proxy)", "old": "192.168.1.26", "new": "192.168.1.127"}]))
+    assert rec is None
+    assert db.log[:3] == ["savepoint", "error", "rollback_to_savepoint"], db.log
+    assert "commit" not in db.log, db.log            # (§17.2578 also rolls back in the handler — harmless)
+
+
+def test_a_failed_propagation_hands_back_a_usable_session():
+    from app.modules import assist_environment as ae
+    db = _FailingDB([], fail_on="FROM assist_sessions")
+    asyncio.run(ae._propagate_address_changes(
+        "00000000-0000-4000-8000-000000000001", {"120": CT120_BEFORE, "111": CT111},
+        {"120": CT120_AFTER, "111": CT111}, db))
+    assert db.log == ["error", "rollback"], db.log

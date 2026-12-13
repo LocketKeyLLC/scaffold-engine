@@ -93,8 +93,12 @@ GATES: tuple[Gate, ...] = (
          "a walkthrough never stops a resource and then uses that same resource's console/exec afterwards; enforced via enforce_coherence"),
     # ── fix-path integrity gates ──
     Gate("no_repeat_fix", "answer", "assist_guide", "_gate(", (FIX,), "§17.906", "a fix does not repeat a command already tried on the step"),
-    Gate("banned_values", "answer", "assist_guide", "find_banned_values", (FIX,), "§17.893", "a ruled-out value never comes back"),
-    Gate("resource_kind", "answer", "assist_guide", "find_resource_kind_violations", (FIX,), "§17.898", "qm for VMs, pct for containers"),
+    # §17.2482 — banned_values / resource_kind run on the guide + stream through
+    # assist_guide.apply_draft_gates (DRAFT_GATES below), and on the fix in `_gate`.
+    Gate("banned_values", "answer", "assist_guide", "find_banned_values", (FIX, GUIDE, STREAM), "§17.893", "a ruled-out value never comes back"),
+    Gate("resource_kind", "answer", "assist_guide", "find_resource_kind_violations", (FIX, GUIDE, STREAM), "§17.898", "qm for VMs, pct for containers"),
+    Gate("presupposed_completion", "answer", "assist_draft", "find_presupposed_completion", (GUIDE, STREAM), "§17.919",
+         "a walkthrough never presupposes its own step is already done; retried on the guide, cautioned on the stream"),
     Gate("shell_unsafe", "answer", "assist_guide", "find_shell_unsafe_commands", (FIX, RESEARCH), "§17.906", "no metacharacter inside an unquoted --flag=value"),
     Gate("look_before_change", "answer", "assist_guide", "guess_before_look", (FIX,), "§17.907", "after N failed fixes the next thing is a command that PRINTS state"),
     Gate("contradicted_facts", "answer", "assist_guide", "find_contradicted_facts", (FIX,), "§17.908", "a fix does not call a confirmed value fake"),
@@ -127,6 +131,21 @@ GATES: tuple[Gate, ...] = (
 )
 
 BY_NAME: dict[str, Gate] = {g.name: g for g in GATES}
+
+# §17.2482 — the post-draft gates every walkthrough draft passes, in order,
+# declared ONCE. assist_guide.apply_draft_gates runs exactly these, and both
+# walkthrough producers (the non-stream guide and the streamed SPA guide) must
+# call it — tests/test_assist_gates_registry.py::test_draft_pipeline_parity.
+DRAFT_GATES: tuple[str, ...] = (
+    "no_premature_done", "single_action", "no_self_contradiction",   # via enforce_coherence
+    "banned_values", "resource_kind", "presupposed_completion",
+)
+DRAFT_PIPELINE_SURFACES: tuple[str, ...] = (GUIDE, STREAM)
+# surface -> the producer function that must call apply_draft_gates
+DRAFT_PIPELINE_CALLERS: dict[str, str] = {
+    GUIDE: "async def generate_guidance(",
+    STREAM: "async def generate_guidance_stream(",
+}
 
 # Where each surface's code lives — the coverage test walks these.
 SURFACE_CODE: dict[str, tuple[str, str, str]] = {

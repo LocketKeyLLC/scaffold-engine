@@ -69,7 +69,8 @@ async def test_the_owner_cancel_still_stops_the_run():
          patch.object(jobs, "cancel_active_job", AsyncMock(return_value=outcome)):
         out = await jobs.cancel_job_endpoint(JOB, db=_owner_db(("alice",)), principal=ALICE)
     assert out.cancelled is True
-    assert [c.args for c in broker_cancel.await_args_list] == [(f"advance:{JOB}",), (JOB,)]   # §17.2605
+    assert [c.args for c in broker_cancel.await_args_list] == [
+        (f"advance:{JOB}",), (JOB,), (f"assist_handoff:{JOB}",)]   # §17.2605 · §17.2495 the assist handoff run
 
 
 # ── §17.2121 — observability: traces owner-only, rollups scoped, errors admin ─
