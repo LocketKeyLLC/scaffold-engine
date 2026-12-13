@@ -885,8 +885,12 @@ async def known_facts_block(db, recipe: "Recipe", *, owner: Optional[str] = None
             lines.append(f"- The target machine is **{where}**"
                          + (f" (reachable at {ctx['target_ip']})" if known(ctx, "target_ip") else "") + ".")
         if ctx.get("token"):
-            lines.append(f"- The runner's token is already registered: `{ctx['token']}` — REUSE it. "
-                         "Minting a new one strands the running helper on a token the engine no longer has.")
+            # §17.2440 — the token's NAME, never its value: this brief goes to the refinement and planning models
+            # (cloud providers among them), into jobs.input_text/refined_brief and every trace. The engine fills
+            # `<RUNNER_TOKEN>` itself where the operator reads the step (`assist_placeholders`, `recipe_steps`).
+            lines.append(f"- A runner token is already registered; write it as `{RUNNER_TOKEN_PLACEHOLDER}` -- the "
+                         "engine fills it in where the operator reads the step. REUSE it: never mint a new one "
+                         "(that strands the running helper on a token the engine no longer has).")
         if recipe.id in ("runner_writes", "runner_secrets"):
             prefixes = await _plan_write_prefixes(db)
             if prefixes:
@@ -896,7 +900,7 @@ async def known_facts_block(db, recipe: "Recipe", *, owner: Optional[str] = None
                                "do not ask them to produce the list.")
             lines.append(f"- The one-paste install line is: `{fetch_runner(ctx.get('script_url'))} "
                          f"&& python3 /tmp/local_runner_mcp.py --install "
-                         f"--port {RUNNER_PORT} --token {ctx.get('token')} "
+                         f"--port {RUNNER_PORT} --token {RUNNER_TOKEN_PLACEHOLDER} "
                          + ("--write-allow \"<the prefixes above>\"" if recipe.id == "runner_writes"
                             else "--write-allow \"<the prefixes above>\" --secrets-file /etc/scaffold-runner/secrets.env")
                          + "` — one invocation, one --write-allow flag, prefixes quoted and space-separated.")
@@ -1296,6 +1300,8 @@ def recipe_version(recipe: "Recipe") -> str:
 LOCAL_RUNNER_MARK = "[scaffold local runner]"   # description tag on the mcp_servers row the assist registers
 RUNNER_NAME = "pve-runner"
 RUNNER_PORT = 8790
+#: §17.2440 — how a brief or a drafted step names the registered runner token; the engine fills the value
+RUNNER_TOKEN_PLACEHOLDER = "<RUNNER_TOKEN>"
 # §17.1171 — the unprivileged account scripts/local_runner_mcp.py installs the
 # service under. Kept in step with that module's RUNNER_USER by a ci-tier-0 gate.
 RUNNER_USER = "scaffold-runner"

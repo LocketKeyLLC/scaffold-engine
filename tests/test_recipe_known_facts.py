@@ -51,9 +51,9 @@ async def test_the_runner_recipes_carry_the_facts_the_refiner_would_ask_for():
     assert "WHAT THE ENGINE ALREADY KNOWS" in out
     assert "do not ask the operator for these" in out
     assert "root@pve" not in out and "**pve**" in out          # the host, not the shell line
-    assert "tok-abc" in out and "REUSE it" in out
+    assert "tok-abc" not in out and "<RUNNER_TOKEN>" in out and "REUSE it" in out   # §17.2440 — its name, never its value
     assert "`qm set`, `pct set`" in out and "do not ask them to produce the list" in out
-    assert "--install --port 8790 --token tok-abc" in out
+    assert "--install --port 8790 --token <RUNNER_TOKEN>" in out
 
 
 @pytest.mark.asyncio

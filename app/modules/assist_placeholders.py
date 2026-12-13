@@ -144,6 +144,11 @@ async def resolve_placeholders(
             if not v:
                 v = node_subs.get(tok.upper())
                 src = "learned"  # §17.892 — this node's own auto-pin
+            if not v and tok.upper() == "RUNNER_TOKEN" and db is not None:
+                # §17.2440 — the engine holds this value: a brief names it, never carries it (no model sees it)
+                from app.modules.engine_setup import _registered_runner_token
+                v = await _registered_runner_token(db)
+                src = "engine"
             if v:
                 out = out.replace(f"<{tok}>", v)
                 applied[tok] = {"value": v, "kind": "known", "source": src}
