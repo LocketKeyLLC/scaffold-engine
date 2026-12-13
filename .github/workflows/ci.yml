@@ -115,9 +115,8 @@ jobs:
           # Install app dependencies needed by unit tests (no torch; pymilvus IS
           # in requirements-ci.txt — §17.854 audit H11 fixed the stale "no
           # pymilvus" note). The extraction tests import from app.modules.
-          if [ -f requirements-ci.txt ]; then
-            pip install -r requirements-ci.txt
-          fi
+          # §17.2840 — the whole graph, hash-locked and resolved together with the image's (make lock)
+          pip install --require-hashes --no-deps -r requirements-ci.lock
 
       # §17.175 — OpenAPI drift gate. `make openapi-check` runs this same
       # command in a throwaway dev container over the working tree (§17.2063;
@@ -287,6 +286,11 @@ jobs:
           for f in requirements.txt requirements-ci.txt requirements-dev.txt; do
             printf '\n== pip-audit -r %s ==\n' "$f"
             pip-audit --strict "${ign[@]}" -r "$f"
+          done
+          # §17.2840 — and the hash-locked graphs the images actually install (every transitive dep, exact)
+          for f in requirements.lock requirements-dev.lock requirements-ci.lock; do
+            printf '\n== pip-audit -r %s (locked) ==\n' "$f"
+            pip-audit --strict "${ign[@]}" --require-hashes --no-deps --disable-pip -r "$f"
           done
 
   # ──────────────────────────────────────────────────────────

@@ -18,7 +18,7 @@ API_URL   ?= http://localhost:8000
 # §17.854 (audit H7) — completed the phony list: coverage/backup/restore/rebaseline/ci-smoke/
 # test-ui/lint-migrations/check-env-example/check-version/clean-pyc/bench-check-rag-* were real
 # targets missing here, so a same-named file at repo root would make them silently no-op.
-.PHONY: audit-gate _ensure_dev _ensure_dev_image test-db test-db-reset test-integration test-integration-lane test-runner-loop test test-pipelines test-all test-cli test-sdk agent eval bench bench-rag bench-embed bench-check bench-check-rag bench-check-rag-embed bench-check-rag-search bench-check-rag-rerank bench-check-embed bench-check-pipeline coverage backup restore rebaseline ci-smoke test-ui lint-migrations check-env-example check-pipe-exit check-version build build-dev logs logs-follow logs-errors logs-jobs logs-research logs-since restart dev-up migrate clean clean-pyc status status-raw health ci help bootstrap bootstrap-host bootstrap-host-check doctor doctor-explain apply-preset model-portability init sync-valves sync-api-key signin-link costs reindex openapi-snapshot openapi-check sync-schemas check-schemas sync-sse-events check-sse-events sync-next-actions check-next-actions check-rerank-drift check-tuned-picks ci-tier-0 ci-tier-2 retrieval-golden nightly-evals hooks-install idea resume explain whatnow confirm retry skip node-logs config audit key-add key-list key-revoke
+.PHONY: audit-gate _ensure_dev _ensure_dev_image test-db test-db-reset test-integration test-integration-lane test-runner-loop test test-pipelines test-all test-cli test-sdk agent eval bench bench-rag bench-embed bench-check bench-check-rag bench-check-rag-embed bench-check-rag-search bench-check-rag-rerank bench-check-embed bench-check-pipeline coverage backup restore rebaseline ci-smoke test-ui lint-migrations check-env-example check-pipe-exit check-version build build-dev logs logs-follow logs-errors logs-jobs logs-research logs-since restart dev-up migrate clean clean-pyc status status-raw health ci help bootstrap bootstrap-host bootstrap-host-check doctor doctor-explain apply-preset model-portability init sync-valves sync-api-key signin-link costs reindex openapi-snapshot openapi-check sync-schemas check-schemas sync-sse-events check-sse-events sync-next-actions check-next-actions check-rerank-drift check-tuned-picks ci-tier-0 lock ci-tier-2 retrieval-golden nightly-evals hooks-install idea resume explain whatnow confirm retry skip node-logs config audit key-add key-list key-revoke
 
 ## ──────────────────────────────────────────────
 ## Testing
@@ -90,7 +90,9 @@ _TEST_MOUNTS = -v $(CURDIR)/app:/code/app:ro -v $(CURDIR)/tests:/code/tests:ro -
 	-v $(CURDIR)/Makefile:/code/Makefile:ro \
 	-v $(CURDIR)/docker:/code/docker:ro -v $(CURDIR)/Dockerfile:/code/Dockerfile:ro -v $(CURDIR)/pyrightconfig.json:/code/pyrightconfig.json:ro \
 	-v $(CURDIR)/requirements.txt:/code/requirements.txt:ro -v $(CURDIR)/requirements-dev.txt:/code/requirements-dev.txt:ro \
-	-v $(CURDIR)/requirements-ci.txt:/code/requirements-ci.txt:ro
+	-v $(CURDIR)/requirements-ci.txt:/code/requirements-ci.txt:ro -v $(CURDIR)/requirements-torch.txt:/code/requirements-torch.txt:ro \
+	-v $(CURDIR)/requirements.lock:/code/requirements.lock:ro -v $(CURDIR)/requirements-torch.lock:/code/requirements-torch.lock:ro \
+	-v $(CURDIR)/requirements-dev.lock:/code/requirements-dev.lock:ro -v $(CURDIR)/requirements-ci.lock:/code/requirements-ci.lock:ro
 _TEST_RUN_PRE = docker run --rm --network ai-network --env-file .env -e LOG_FILE= -e DATABASE_URL="$(TEST_DB_URL)" \
 	-e ALERT_WEBHOOK_URL= -e ALERT_FILE_PATH= \
 	-e SCAFFOLD_RUN_MIGRATIONS_ON_STARTUP=false -e HOME=/tmp -e COVERAGE_FILE=/tmp/.coverage \
@@ -343,11 +345,15 @@ ci-tier-0: check-schemas check-sse-events check-next-actions check-rerank-drift 
 			tests/test_route_ownership_inventory.py tests/test_no_public_ipv4_literals.py \
 			tests/test_client_contract_parity_17_2183.py tests/test_ci_shard_17_2248.py \
 			tests/test_dependabot_covers_every_image_17_2836.py tests/test_ci_supply_chain_is_pinned_17_2839.py \
+			tests/test_requirements_lock_is_fresh_17_2840.py \
 			--noconftest -o addopts="" -p no:cacheprovider -q || exit 1; \
 	else \
 		printf '\033[1;33m⚠ host pytest not found — skipped the inventory scans (byte-equal gates above still ran). Full coverage: make test\033[0m\n'; \
 	fi
 	@printf '\033[1;32m✓ ci-tier-0 passed (static parity gates green)\033[0m\n'
+
+lock: ## §17.2840 — re-compile the hash-locked graphs (requirements{,-torch,-dev,-ci}.lock) after any requirements*.txt change. Needs uv.
+	@bash scripts/lock_requirements.sh
 
 lint-migrations: ## §17.534 — enforce the single-statement migration rule (§17.140) on every new migration (>033). Pure-Python static gate; no docker, no DB. Part of ci-tier-0.
 	@python3 scripts/lint_migrations.py

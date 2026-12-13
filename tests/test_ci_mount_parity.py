@@ -143,7 +143,8 @@ def test_dot_github_is_mounted_into_both_test_lanes():
 # §17.2835 — the files the sandbox / sidecar / pin tests read. Without them ~17 tests (the coderunner isolation
 # tests among them) skipped in every automated lane, one with a message claiming the host lane ran it.
 _SKIPPED_WITHOUT = ("docker", "Dockerfile", "pyrightconfig.json",
-                    "requirements.txt", "requirements-dev.txt", "requirements-ci.txt")
+                    "requirements.txt", "requirements-dev.txt", "requirements-ci.txt", "requirements-torch.txt",
+                    "requirements.lock", "requirements-torch.lock", "requirements-dev.lock", "requirements-ci.lock")
 
 
 @pytest.mark.parametrize("path", _SKIPPED_WITHOUT)

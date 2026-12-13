@@ -49,7 +49,7 @@ jobs:
       - name: Install test deps
         run: |
           pip install --upgrade pip
-          pip install -r requirements-ci.txt
+          pip install --require-hashes --no-deps -r requirements-ci.lock   # §17.2840 — the locked graph
 
       # Sprint X.14 — runs layers cheaply (no Milvus / Ollama / cross-encoder):
       #   - test_retrieval_metrics.py: RAGAS + ranking metric math

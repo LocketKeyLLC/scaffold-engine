@@ -15,6 +15,8 @@ on:
       - 'requirements.txt'
       - 'requirements-ci.txt'
       - 'requirements-dev.txt'
+      - 'requirements-torch.txt'
+      - 'requirements*.lock'
       - 'Dockerfile'
       - '.github/workflows/build-ci-image.yml'
   workflow_dispatch:

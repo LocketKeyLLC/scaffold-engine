@@ -273,7 +273,7 @@ class TestDockerfileReranker:
         """Pip install, then snapshot_download, then COPY of app sources."""
         pip_idx = next(
             i for i, (op, args) in enumerate(instructions)
-            if op == "RUN" and "pip install" in args and "requirements.txt" in args
+            if op == "RUN" and "pip install" in args and "requirements.lock" in args  # §17.2840 — the hash-locked install
         )
         dl_idx = next(
             i for i, (op, args) in enumerate(instructions)

@@ -1,0 +1,3 @@
+# §17.2840 — the CPU torch build, its own file so the lock (make lock) and Dependabot both see it; the
+# Dockerfile installs it from the PyTorch CPU index in its own cached layer (§17.1141).
+torch==2.14.0

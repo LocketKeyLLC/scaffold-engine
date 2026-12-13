@@ -151,7 +151,7 @@ jobs:
           fi
           if [ -z "$base" ] || [ "$base" = "0000000000000000000000000000000000000000" ]; then
             echo "build=true" >> "$GITHUB_OUTPUT"   # dispatch / first push → build to be safe
-          elif git diff --name-only "$base" HEAD -- requirements.txt requirements-ci.txt requirements-dev.txt Dockerfile | grep -q .; then
+          elif git diff --name-only "$base" HEAD -- requirements.txt requirements-ci.txt requirements-dev.txt requirements.lock requirements-torch.lock requirements-dev.lock requirements-ci.lock requirements-torch.txt Dockerfile | grep -q .; then
             echo "build=true" >> "$GITHUB_OUTPUT"
           else
             echo "build=false" >> "$GITHUB_OUTPUT"
@@ -344,6 +344,11 @@ jobs:
             -v "$PWD/requirements.txt:/code/requirements.txt:ro" \
             -v "$PWD/requirements-dev.txt:/code/requirements-dev.txt:ro" \
             -v "$PWD/requirements-ci.txt:/code/requirements-ci.txt:ro" \
+            -v "$PWD/requirements-torch.txt:/code/requirements-torch.txt:ro" \
+            -v "$PWD/requirements.lock:/code/requirements.lock:ro" \
+            -v "$PWD/requirements-torch.lock:/code/requirements-torch.lock:ro" \
+            -v "$PWD/requirements-dev.lock:/code/requirements-dev.lock:ro" \
+            -v "$PWD/requirements-ci.lock:/code/requirements-ci.lock:ro" \
             -e SCAFFOLD_CI=1 \
             scaffold-orchestrator:ci \
             pytest tests/ --timeout=30 -v \

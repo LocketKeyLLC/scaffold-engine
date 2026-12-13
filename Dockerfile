@@ -21,19 +21,26 @@ ENV VIRTUAL_ENV=/opt/venv
 RUN python -m venv "$VIRTUAL_ENV"
 ENV PATH="$VIRTUAL_ENV/bin:$PATH"
 
-RUN pip install --no-cache-dir "setuptools==84.1.0"  # §17.585 — was 71.1.0 (PYSEC-2025-49)
-
-COPY requirements.txt requirements-dev.txt ./
+# §17.2840 — every install is the WHOLE graph from a hash-locked file (`make lock`, scripts/lock_requirements.sh):
+# --require-hashes --no-deps, so no transitive dep floats at build time and a swapped wheel fails the build.
+# setuptools comes from the lock too (it was a separate inline pin that drifted from requirements.txt).
 # hadolint DL3059 (info): the three pip installs stay separate RUNs on purpose — torch (~200 MB) gets
 # its own cache layer so a requirements change does not re-download it (§17.1141).
-RUN pip install --no-cache-dir "torch==2.14.0" --index-url https://download.pytorch.org/whl/cpu  # §17.1141 — pinned (was floating; hadolint DL3013)
-RUN pip install --no-cache-dir -r requirements.txt
+COPY requirements-torch.lock ./
+RUN pip install --no-cache-dir --require-hashes --no-deps -r requirements-torch.lock \
+        --index-url https://download.pytorch.org/whl/cpu
+COPY requirements.lock requirements-dev.lock ./
+RUN pip install --no-cache-dir --require-hashes --no-deps -r requirements.lock \
+        --extra-index-url https://download.pytorch.org/whl/cpu \
+    && pip check
 # §17.1939 — the engine's type gate runs offline: the pyright wheel carries its npm package and
 # nodejs-wheel-binaries its Node. IGNORE_WARNINGS: no version check over the network. The RUN proves both.
 ENV PYRIGHT_PYTHON_IGNORE_WARNINGS=1
 RUN pyright --version
 # Dev deps live in the same venv but only the runtime stage prunes them.
-RUN pip install --no-cache-dir -r requirements-dev.txt
+RUN pip install --no-cache-dir --require-hashes --no-deps -r requirements-dev.lock \
+        --extra-index-url https://download.pytorch.org/whl/cpu \
+    && pip check
 
 # §17.243 — pre-download reranker weights into the HF cache at the
 # layout sentence-transformers actually reads from at runtime.
