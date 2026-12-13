@@ -20,11 +20,10 @@ import { postDecide, frameMoved, FRAME_MOVED_MSG } from "../decide.js";
 // frames it already showed.
 export const RECONNECT_DELAYS_MS = [1000, 2000, 4000, 8000, 16000];
 
-// §17.2134 — the stream watchdog: the broker sends a keepalive after 15 s of
-// quiet (settings.sse_keepalive_seconds), so three missed keepalives mean the
-// connection is gone even though the socket never said so. The tab then checks
+// §17.2134 — the stream watchdog (one value, api.STREAM_IDLE_MS since §17.2735): three missed broker
+// keepalives mean the connection is gone even though the socket never said so. The tab then checks
 // status and reconnects instead of showing "running" forever.
-export const STREAM_IDLE_MS = 45000;
+export const STREAM_IDLE_MS = api.STREAM_IDLE_MS;
 
 /**
  * §17.2134 — what to do when a run stream stops yielding. Only a final event

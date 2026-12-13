@@ -7,8 +7,8 @@ import * as api from "../api.js";
 export const RUN_KEY = "scaffold_research_run";
 export const RECONNECT_DELAYS_MS = [1000, 2000, 4000, 8000, 16000];
 // §17.2134 — three missed broker keepalives (15 s each): the tail is dead even
-// if the socket never said so — check the run and reconnect.
-export const STREAM_IDLE_MS = 45000;
+// if the socket never said so — check the run and reconnect. (api.STREAM_IDLE_MS, §17.2735)
+export const STREAM_IDLE_MS = api.STREAM_IDLE_MS;
 /** §17.2134 — only a final event, Stop or navigation ends the tail; a stream
  * that closed without one is a drop (check the run, reconnect while live). */
 export function tailEndAction({ terminal = false, stopping = false, disposed = false } = {}) {

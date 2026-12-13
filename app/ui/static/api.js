@@ -125,6 +125,11 @@ export const del = (p, opts) => req(p, { ...opts, method: "DELETE" });
  * Usage:
  *   for await (const {event, data, id} of stream("/execute/all", {body:{job_id}})) { ... }
  */
+// §17.2134/§17.2735 — the ONE stream watchdog for every live view (theater, research, assist): the run broker
+// sends a keepalive after 15 s of quiet (settings.sse_keepalive_seconds) and the assist tail every 2 s
+// (app/utils/sse.py), so 45 s of nothing means the connection is gone even though the socket never said so.
+export const STREAM_IDLE_MS = 45000;
+
 export class StreamIdleError extends Error {
   constructor(ms) {
     super(`no data or keepalive for ${Math.round(ms / 1000)}s`);

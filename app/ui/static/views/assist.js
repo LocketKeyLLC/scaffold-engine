@@ -460,6 +460,13 @@ export function helpControlLabels() {
   return Object.keys(ASSIST_HELP.controls);
 }
 
+/** Pure (§17.2735): the dropped turn a re-attach to `runId` continues — only when its last frame id is a
+ *  frame of THAT run (the tail resumes after it). Otherwise null: a full replay into a fresh bubble. */
+export function resumeFrom(carry, runId) {
+  if (!carry || !runId || !carry.lastEventId) return null;
+  return String(carry.lastEventId).startsWith(`${runId}:`) ? carry : null;
+}
+
 /** §17.2734: put a streaming turn's live nodes back at the end of the transcript after a re-render
  *  detached them. A node still in place is left alone (moving it would disturb a selection in it). */
 export function reattachLive(transcript, nodes) {
@@ -2331,7 +2338,12 @@ export function renderChat(container, sessionId, opts = {}) {
   // the tail replays every missed frame, then follows live. Stopping the tail
   // (■ Stop) stops WATCHING — the turn itself always completes server-side
   // and lands in the transcript.
-  async function runTurnStream(body, resumeRunId) {
+  // §17.2735 (review-1212 clients-4) — a turn whose stream dropped (the idle watchdog, or a close without
+  // a terminal frame) leaves what it had rendered here, so the re-attach CONTINUES it: the tail resumes
+  // after the last frame id (Last-Event-ID) and the deltas keep appending to the same bubble, instead of
+  // replaying every frame into a second copy.
+  let droppedTurn = null;
+  async function runTurnStream(body, resumeRunId, carry = null) {
     if (guiding) {
       toast("Still working on the last turn — press ■ Stop first, or wait.", "");
       return;
@@ -2343,17 +2355,22 @@ export function renderChat(container, sessionId, opts = {}) {
     sendBtn.disabled = true;
     let sawDone = false, stoppedByUser = false;   // §17.1082
     abort = new AbortController();
-    ephemeralTail = [];  // §17.870 — fresh turn, fresh tail
-    // §17.871 — small slack for client/server clock skew; a capture stamped
-    // slightly "before" our local start must still count as ours.
-    turnStartedAt = new Date(Date.now() - 15000).toISOString();
-    // §17.1054 — the dedupe key is the durable id watermark, not the clock:
-    // "captured during this turn" = id above the newest durable turn at turn
-    // start. The time cutoff compared the BROWSER's clock to the server's
-    // created_at; a browser more than 15 s ahead made every server capture
-    // look older than the turn, nothing retired, and every answer showed
-    // twice (live, 2026-09-13).
-    turnStartMaxId = maxTurnId(turns);
+    // §17.2735 — continue a dropped turn only when the tail can resume after its last frame id
+    const cont = resumeFrom(carry, resumeRunId);
+    let lastId = cont ? cont.lastEventId : null;
+    if (!cont) {
+      ephemeralTail = [];  // §17.870 — fresh turn, fresh tail
+      // §17.871 — small slack for client/server clock skew; a capture stamped
+      // slightly "before" our local start must still count as ours.
+      turnStartedAt = new Date(Date.now() - 15000).toISOString();
+      // §17.1054 — the dedupe key is the durable id watermark, not the clock:
+      // "captured during this turn" = id above the newest durable turn at turn
+      // start. The time cutoff compared the BROWSER's clock to the server's
+      // created_at; a browser more than 15 s ahead made every server capture
+      // look older than the turn, nothing retired, and every answer showed
+      // twice (live, 2026-09-13).
+      turnStartMaxId = maxTurnId(turns);
+    }
     // §17.1082 — the status line is a LIVE indicator, not a caption: a
     // spinner, the last thing the engine said it was doing, and a clock that
     // ticks every second from the turn's start. Live, 2026-09-15: a 105 s
@@ -2416,7 +2433,8 @@ export function renderChat(container, sessionId, opts = {}) {
       if (statusTimer) { clearInterval(statusTimer); statusTimer = null; }
       if (statusEl) { turnLive.delete(statusEl); statusEl.remove(); statusEl = null; }
     };
-    let live = null, liveBody = null, acc = "";
+    let live = cont ? cont.live : null, liveBody = cont ? cont.liveBody : null, acc = cont ? cont.acc : "";
+    if (live) { live.classList.add("streaming"); transcript.append(live); turnLive.add(live); stick(); }
     const ensureLive = () => {
       if (live) return;
       liveBody = el("div", { class: "msg-body md" }, el("span", { class: "spin" }));
@@ -2432,15 +2450,18 @@ export function renderChat(container, sessionId, opts = {}) {
       turnLive.add(live);   // §17.2734 — survives re-renders until the done frame hands it to ephemeralTail
       stick();
     };
+    // §17.2735 — both streams run the shared idle watchdog: a half-open fetch (Wi-Fi blip, laptop sleep)
+    // used to leave the turn "working" with Send disabled until the operator pressed Stop.
     const streamArgs = resumeRunId
-      ? [`/assist/${sessionId}/message/${resumeRunId}/tail`, { method: "GET", signal: abort.signal }]
+      ? [`/assist/${sessionId}/message/${resumeRunId}/tail`, { method: "GET", signal: abort.signal, idleMs: api.STREAM_IDLE_MS, lastEventId: lastId }]
       : [`/assist/${sessionId}/message`, {
           body: { history: historyForGuide(), node_key: workingKey(session, steps) || null, ...body },
-          signal: abort.signal,
+          signal: abort.signal, idleMs: api.STREAM_IDLE_MS,
         }];
     try {
-      for await (const { event, data } of api.stream(...streamArgs)) {
+      for await (const { event, data, id } of api.stream(...streamArgs)) {
         if (disposed) break;
+        if (id) lastId = id;   // §17.2735 — the last persisted frame this turn rendered
         lastSign = Date.now();   // §17.2199 — ANY frame is a sign of life, not only status and pulse frames
         switch (event) {
           case "assist_turn_started":
@@ -2535,8 +2556,8 @@ export function renderChat(container, sessionId, opts = {}) {
         }
       }
     } catch (e) {
-      if (e.name !== "AbortError") toast(errText(e), "err");
-      else stoppedByUser = true;
+      if (e.name === "AbortError") stoppedByUser = true;
+      else if (e.name !== "StreamIdleError") toast(errText(e), "err");   // §17.2735 — an idle drop re-attaches below
     } finally {
       guiding = false;
       abort = null;
@@ -2550,6 +2571,7 @@ export function renderChat(container, sessionId, opts = {}) {
       // pressed Stop: the turn is most likely still running server-side
       // (the tail follows a detached run). Say so, and re-attach if it is.
       if (!sawDone && !stoppedByUser && !disposed) {
+        droppedTurn = { live, liveBody, acc, lastEventId: lastId };   // §17.2735 — what the re-attach continues
         appendBubble("assistant", "note", "⚠ The connection to the engine closed before this turn finished. Checking whether it is still running…");
         resumeChecked = false;
         setTimeout(() => { if (!disposed) maybeResumeActiveTurn(true); }, 1500);
@@ -2567,9 +2589,11 @@ export function renderChat(container, sessionId, opts = {}) {
     resumeChecked = true;
     try {
       const act = await api.get(`/assist/${sessionId}/message/active`);
+      const carry = afterDrop ? droppedTurn : null;
+      droppedTurn = null;
       if (act?.run_id && !guiding) {
         toast("Re-attaching to the turn that was still running…", "");
-        await runTurnStream(null, act.run_id);
+        await runTurnStream(null, act.run_id, carry);
       } else if (afterDrop) {
         appendBubble("assistant", "note", "The turn is not running any more. Its result, if any, is in the transcript above — otherwise send your message again.");
       }

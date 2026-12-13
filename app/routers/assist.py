@@ -614,8 +614,9 @@ async def assist_message(
                 "text": "You sent this same message a moment ago — following the turn it already started "
                         "instead of running it twice."})
         try:
-            async for name, data in assist_turn.tail_turn_run(run_id, session_id=session_id):
-                yield assist_agent._sse(name, data)
+            # §17.2735 — persisted frames carry SSE ids, so a re-attach via /tail resumes after them
+            async for fid, name, data in assist_turn.tail_turn_run_ids(run_id, session_id=session_id):
+                yield _sse_with_id(fid, name, data)
         except Exception as exc:  # surface tail errors as an SSE frame
             yield assist_agent._sse("error", {"detail": str(exc)})
 
@@ -624,6 +625,12 @@ async def assist_message(
         media_type="text/event-stream",
         headers={"X-Accel-Buffering": "no"},
     )
+
+
+def _sse_with_id(fid: str | None, name: str, data: dict) -> str:
+    """§17.2735 — one SSE frame, with ``id:`` when the frame is a persisted turn frame (resumable)."""
+    frame = assist_agent._sse(name, data)
+    return f"id: {fid}\n{frame}" if fid else frame
 
 
 class AssistRunInput(BaseModel):
@@ -756,10 +763,13 @@ async def assist_message_tail(
     from app.modules import assist_turn
     from app.utils.sse import _sse_with_disconnect_watch
 
+    # §17.2735 — a client that sends the Last-Event-ID of a frame of THIS run resumes after it
+    after = assist_turn.cursor_after(str(run_id), request.headers.get("last-event-id"))
+
     async def _gen():
         try:
-            async for name, data in assist_turn.tail_turn_run(run_id, session_id=session_id):
-                yield assist_agent._sse(name, data)
+            async for fid, name, data in assist_turn.tail_turn_run_ids(run_id, session_id=session_id, after=after):
+                yield _sse_with_id(fid, name, data)
         except Exception as exc:
             yield assist_agent._sse("error", {"detail": str(exc)})
 
