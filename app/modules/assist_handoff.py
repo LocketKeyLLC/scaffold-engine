@@ -186,6 +186,9 @@ async def _give_back_unfinished(session_id: str, job_id: str, node_key: str) -> 
             {"jid": job_id, "nk": node_key},
         )).scalar()
         if back:
+            from app.modules.assist_step_fsm import check as _fsm_check
+            _fsm_check("handoff_give_back", src="handed_off", dst="pending", node_status="pending",
+                       node_key=node_key, trigger="reopen")
             await db5.execute(
                 text("UPDATE assist_steps SET status = 'pending', updated_at = NOW() "
                      "WHERE session_id = :sid AND node_key = :nk AND status = 'handed_off'"),
