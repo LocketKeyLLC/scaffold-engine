@@ -5,7 +5,7 @@
 // absent we simply show each node's full output on node_done.
 import * as api from "../api.js";
 import { jobStore } from "../store.js";
-import { el, mount, shortId, mdToHtml, fmtNum, timeAgo, errText } from "../util.js";
+import { el, mount, remountKeepingFocus, shortId, mdToHtml, fmtNum, timeAgo, errText } from "../util.js";
 import { statusBadge, loading, errorPanel, makeClickable, nextActionChips, askConfirm, saveSelect } from "../components.js";
 import { flowGuide } from "./flow_guide.js";
 import { isAssist, startAssistFor, onExecModeChange } from "../exec_mode.js";
@@ -407,12 +407,13 @@ export function renderTheater(container, jobId, ctx = {}) {
 
   function renderNodes() {
     const items = [...nodeState.entries()].sort((a, b) => (a[1].order ?? 0) - (b[1].order ?? 0));
-    mount(
+    // §17.2760 — every stream event (and activating a row) rebuilds the list; focus stays on its row.
+    remountKeepingFocus(
       nodeListEl,
       ...items.map(([key, n]) => {
         const row = el(
           "div",
-          { class: `theater-node st-${n.status}${key === currentKey ? " current" : ""}` },
+          { class: `theater-node st-${n.status}${key === currentKey ? " current" : ""}`, "data-key": key },
           el("span", { class: "tn-key mono", text: key }),
           // §17.1195 — the list ellipsises every title ("Verify the state
           // chec…"), and there was nothing to read the rest with: "there are

@@ -1,7 +1,7 @@
 // Settings › Preferences — this browser's choices: theme, density, desktop
 // alerts, and sign-out. These were six unlabeled toggles in the sidebar foot.
 import * as api from "../api.js";
-import { el, mount } from "../util.js";
+import { el, remountKeepingFocus } from "../util.js";
 import { storage } from "../storage.js";
 import { toast } from "../components.js";
 import * as notify from "../notify.js";
@@ -13,17 +13,17 @@ export default function preferences(container) {
   const themeSel = (value, label) => {
     const on = (storage.get(THEME_KEY) || "auto") === value;
     return el("button", { class: "btn btn-sm" + (on ? " btn-primary" : ""), text: label, "aria-pressed": on ? "true" : "false",
-      onClick: () => { applyTheme(value); render(); } });
+      "data-key": `theme:${value}`, onClick: () => { applyTheme(value); render(); } });
   };
   const densitySel = (value, label) => {
     const on = (storage.get(DENSITY_KEY) || "cozy") === value;
     return el("button", { class: "btn btn-sm" + (on ? " btn-primary" : ""), text: label, "aria-pressed": on ? "true" : "false",
-      onClick: () => { applyDensity(value); render(); } });
+      "data-key": `density:${value}`, onClick: () => { applyDensity(value); render(); } });
   };
   const modeSel = (value, label) => {
     const on = execMode() === value;
     return el("button", { class: "btn btn-sm" + (on ? " btn-primary" : ""), text: label, "aria-pressed": on ? "true" : "false",
-      onClick: () => { setExecMode(value); render(); } });
+      "data-key": `mode:${value}`, onClick: () => { setExecMode(value); render(); } });
   };
   const pref = (title, body, ...controls) => el("div", { class: "pref-row" },
     el("div", { class: "pref-text" }, el("div", { class: "pref-title", text: title }), el("div", { class: "dim pref-body", text: body })),
@@ -31,7 +31,8 @@ export default function preferences(container) {
 
   function render() {
     const alertsOn = notify.notifyEnabled();
-    mount(container,
+    // §17.2760 — a toggle re-renders the card; focus stays on the button just pressed.
+    remountKeepingFocus(container,
       el("div", { class: "card card-pad pref-card" },
         pref("Theme", "Dark is the default; Auto follows the OS.", themeSel("auto", "◐ Auto"), themeSel("dark", "● Dark"), themeSel("light", "○ Light")),
         pref("Density", "Compact tightens paddings for more rows per screen.", densitySel("cozy", "▢ Cozy"), densitySel("compact", "▦ Compact")),
@@ -41,7 +42,7 @@ export default function preferences(container) {
           modeSel("assist", "✦ Assist"), modeSel("auto", "▶ Auto")),
         pref("Desktop alerts", "A system notification when a job needs you — the gate opens, a run finishes or fails, a walkthrough parks. The tab title always updates.",
           notify.notifySupported()
-            ? el("button", { class: "btn btn-sm" + (alertsOn ? " btn-primary" : ""), text: alertsOn ? "⚑ On" : "⚐ Off", "aria-pressed": alertsOn ? "true" : "false",
+            ? el("button", { class: "btn btn-sm" + (alertsOn ? " btn-primary" : ""), text: alertsOn ? "⚑ On" : "⚐ Off", "aria-pressed": alertsOn ? "true" : "false", "data-key": "alerts",
                 onClick: async () => {
                   if (alertsOn) { notify.disableNotifications(); toast("Desktop alerts off — the tab title still updates.", "ok"); }
                   else {
