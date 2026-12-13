@@ -45,10 +45,11 @@ def test_a_lane_can_name_an_extra_host():
 
 def test_the_alert_sinks_and_search_key_are_blanked_in_a_unit_lane():
     env = {"ALERT_WEBHOOK_URL": "http://ntfy-made-up/t", "ALERT_FILE_PATH": "/logs/alerts.jsonl",
-           "OLLAMA_WEB_SEARCH_KEY": "k-made-up", "REDIS_URL": "redis://x:1/0"}
+           "OLLAMA_WEB_SEARCH_KEY": "k-made-up", "OTEL_ENABLED": "true", "REDIS_URL": "redis://x:1/0"}
     replaced = guard.pin_quiet_sinks(env)
-    assert sorted(replaced) == ["ALERT_FILE_PATH", "ALERT_WEBHOOK_URL", "OLLAMA_WEB_SEARCH_KEY"]
+    assert sorted(replaced) == ["ALERT_FILE_PATH", "ALERT_WEBHOOK_URL", "OLLAMA_WEB_SEARCH_KEY", "OTEL_ENABLED"]
     assert env["ALERT_WEBHOOK_URL"] == env["ALERT_FILE_PATH"] == env["OLLAMA_WEB_SEARCH_KEY"] == ""
+    assert env["OTEL_ENABLED"] == "false"
     assert env["REDIS_URL"] == "redis://x:1/0"
 
 
@@ -66,6 +67,7 @@ def test_this_process_started_with_the_sinks_blank():
     assert settings.alert_webhook_url == ""
     assert settings.alert_file_path == ""
     assert settings.ollama_web_search_key.get_secret_value() == ""
+    assert settings.otel_enabled is False
 
 
 async def test_an_alert_to_a_configured_webhook_is_blocked_and_recorded(monkeypatch):

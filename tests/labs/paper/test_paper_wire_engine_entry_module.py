@@ -803,6 +803,9 @@ def test_dashboard_still_renders_the_rest_without_the_spy_secret(
         raise RuntimeError("ALPACA_API_KEY_ID: the operator secret is not stored yet")
 
     monkeypatch.setattr("app.modules.paper_spy_benchmark_tracker.get_spy_series", _boom)
+    # §17.2834 — and where the dashboard reads it (imported by name): patching only the tracker let this test
+    # call data.alpaca.markets for real, which the unit-lane egress allow-list caught.
+    monkeypatch.setattr("app.modules.paper_wire_engine_entry_module.get_spy_series", _boom)
     app = _lab_app()
     with TestClient(app) as c:
         response = c.get(DASHBOARD_PATH)
@@ -824,6 +827,9 @@ def test_dashboard_marks_spy_unavailable_in_the_context(monkeypatch):
         raise RuntimeError("ALPACA_API_KEY_ID: the operator secret is not stored yet")
 
     monkeypatch.setattr("app.modules.paper_spy_benchmark_tracker.get_spy_series", _boom)
+    # §17.2834 — and where the dashboard reads it (imported by name): patching only the tracker let this test
+    # call data.alpaca.markets for real, which the unit-lane egress allow-list caught.
+    monkeypatch.setattr("app.modules.paper_wire_engine_entry_module.get_spy_series", _boom)
     with _render_captures() as captures:
         app = _lab_app()
         with TestClient(app) as c:

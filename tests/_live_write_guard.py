@@ -253,24 +253,25 @@ def pin_dead_redis(environ=None, *, probe=_answers) -> str | None:
 #: key. Blanked before `app` is imported, the way REDIS_URL is re-pointed; the egress allow-list in install()
 #: is the second layer for whatever this list does not name.
 _ALERT_ESCAPE = "SCAFFOLD_ALLOW_LIVE_ALERTS"
-QUIET_SINK_ENV = ("ALERT_WEBHOOK_URL", "ALERT_FILE_PATH")
+#: name -> the value that turns it off. OTEL_ENABLED: the live .env exports spans to scaffold-phoenix; a lane's
+#: background span exporter posted 61 batches there during one full unit run (caught by the allow-list).
+QUIET_SINK_ENV = {"ALERT_WEBHOOK_URL": "", "ALERT_FILE_PATH": "", "OTEL_ENABLED": "false"}
 #: Blanked in the unit lanes only: an integration lane that reads live services (SCAFFOLD_ALLOW_LIVE_MILVUS=1)
 #: may search the web on purpose.
 UNIT_ONLY_BLANK_ENV = ("OLLAMA_WEB_SEARCH_KEY",)
 
 
 def pin_quiet_sinks(environ=None) -> list[str]:
-    """Blank the alert sinks (every lane) and the cloud web-search key (unit lanes). Returns the names that
-    held a value. Must run before `app` is imported (Settings reads the environment once)."""
+    """Turn off the alert sinks and OTel export (every lane) and the cloud web-search key (unit lanes). Returns
+    the names that held a live value. Must run before `app` is imported (Settings reads the environment once)."""
     env = os.environ if environ is None else environ
-    names: list[str] = []
+    quiet: dict[str, str] = {}
     if env.get(_ALERT_ESCAPE, "").strip().lower() not in ("1", "true", "yes", "on"):
-        names.extend(QUIET_SINK_ENV)
+        quiet.update(QUIET_SINK_ENV)
     if env.get(_MILVUS_ESCAPE, "").strip().lower() not in ("1", "true", "yes", "on"):
-        names.extend(UNIT_ONLY_BLANK_ENV)
-    replaced = [n for n in names if env.get(n, "").strip()]
-    for n in names:
-        env[n] = ""
+        quiet.update(dict.fromkeys(UNIT_ONLY_BLANK_ENV, ""))
+    replaced = [n for n, off in quiet.items() if env.get(n, "").strip() and env.get(n, "").strip() != off]
+    env.update(quiet)
     return replaced
 
 
