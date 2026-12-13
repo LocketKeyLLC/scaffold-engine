@@ -25,7 +25,7 @@ import logging
 import os
 import re
 import time
-from typing import AsyncGenerator, Literal
+from typing import Any, AsyncGenerator, Literal
 from uuid import UUID
 
 try:
@@ -39,6 +39,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.database import async_session
 from app.utils.exc_text import describe_exc  # §17.2084
 from app.modules.job_state import JOB_STATUSES, NODE_STATUSES, TERMINAL_JOB_STATUSES, sql_status_list, touch, transition
+from app.utils.savepoint import savepoint   # §17.2578
 from app import model_router
 from app.config import settings, get_model
 from app.utils.progress import EmitThrottle, ProgressTracker
@@ -661,6 +662,11 @@ async def _get_next_node(db: AsyncSession, job_id: str) -> dict | None:
         {"id": str(target["id"])},
     )
     claimed = claim.mappings().first()
+    # §17.1119 heartbeat, §17.2555 -- in the claim's own transaction so claim and heartbeat commit together. The
+    # serial path used to touch AFTER this commit and never commit again on the LLM path: the session closed, the
+    # UPDATE rolled back, and a long serial run went reap-eligible while a step was being drafted.
+    if claimed:
+        await touch(db, job_id, reason="node_claim")
     await db.commit()
     return dict(claimed) if claimed else None
 
@@ -753,6 +759,65 @@ async def _claim_ready_nodes_sql(
     return rows
 
 
+#: §17.2581 — a task shorter than this is sent as written: a rewrite has nothing to tighten and costs a model call.
+OPTIMIZE_MIN_WORDS = 40
+_CONSTRAINT_LINE_RE = re.compile(r"\b(?:not|never|only|must|do not|don't|without|exactly|keep|avoid)\b", re.I)
+
+
+class _NothingToOptimize(Exception):
+    """§17.2581 — the task is sent as written (too short to rewrite)."""
+
+
+def split_constraint_lines(task: str) -> tuple[str, str]:
+    """§17.2581 — ``(constraint_lines, the_rest)``: the lines that bind the step (not / never / only / must ...)
+    stay verbatim; only the rest is offered to the rewrite."""
+    keep, rest = [], []
+    for ln in (task or "").splitlines():
+        (keep if ln.strip() and _CONSTRAINT_LINE_RE.search(ln) else rest).append(ln)
+    return "\n".join(keep).strip(), "\n".join(rest).strip()
+
+
+async def _rewritten_task(task_prompt: str, kept: str, *, skip_verify: bool, model_overrides: dict | None,
+                          node_key: str, job_id: str) -> tuple[str, Any] | None:
+    """§17.2581 — the node's task as the optimizer rewrote it, ``(body, result)``; None to send the raw task.
+
+    The rewrite is VERIFIED (it ran with intent verification hard-off, and the execute API's skip_verify never
+    reached it); a rewrite the verifier does not pass falls back to the raw task. The task's constraint lines
+    (not / never / only / must ...) are kept verbatim outside the rewrite, as §17.1845 keeps the reviewer's
+    refusal (``kept``, put back in front); a task too short to gain from a rewrite is not sent."""
+    rest = task_prompt[len(kept):]
+    rules, rewritable = split_constraint_lines(rest)
+    if len(rewritable.split()) < OPTIMIZE_MIN_WORDS:
+        return None
+    opt_result = await optimize_prompt(
+        prompt=rewritable,  # §17.1042 — the task only
+        skip_verify=skip_verify,
+        model_overrides=model_overrides,
+    )
+    body = opt_result.optimized_prompt
+    if not opt_result.intent_preserved:
+        logger.info("prompt_optimize_rejected node=%s job=%s (the verifier did not pass it; raw task)",
+                    node_key, job_id)
+        body = rewritable
+    if (body or "").strip() and rules:
+        body = rules + "\n\n" + body
+    if kept and (body or "").strip():
+        body = kept + body
+    # §17.462 — never execute a node with an empty prompt. optimize_prompt guards this at the source; this is the
+    # belt-and-suspenders check on the critical path (thinking-model empty content, §17.453).
+    if not (body or "").strip():
+        logger.warning("prompt_optimize_empty: blank optimized prompt; using raw (node=%s job=%s)", node_key, job_id)
+        body = task_prompt
+    return body, opt_result
+
+
+def _no_nul(v):
+    """§17.2563 (backstop) — Postgres refuses U+0000 in text and jsonb. model_router strips it from every reply;
+    the terminal writes strip it again so text that reached them another way (a runner's output, a file read)
+    cannot raise there and leave the step `running`."""
+    return v.replace("\x00", "") if isinstance(v, str) else v
+
+
 async def _set_node_status(
     db: AsyncSession,
     node_id: str,
@@ -820,9 +885,9 @@ async def _set_node_status(
         {
             "id": str(node_id),
             "status": status,
-            "output": output,
-            "optimized_prompt": optimized_prompt,
-            "verification_reason": verification_reason,
+            "output": _no_nul(output),
+            "optimized_prompt": _no_nul(optimized_prompt),
+            "verification_reason": _no_nul(verification_reason),
             "confidence": confidence,
             "set_confidence": set_confidence,
             **({"expected": expected_status} if isinstance(expected_status, str) else {}),
@@ -854,8 +919,8 @@ async def _log_execution(
             "job_id": job_id,
             "node_id": str(node_id),
             "level": level,
-            "message": message,
-            "details": json.dumps(details or {}),
+            "message": _no_nul(message),
+            "details": json.dumps(model_router._strip_nul_obj(details or {})),   # jsonb refuses \\u0000 too
         },
     )
     await db.commit()
@@ -1087,10 +1152,11 @@ async def _fetch_upstream_labels(db, job_id: str, keys: list[str]) -> dict[str, 
     if not keys:
         return {}
     try:
-        rows = await db.execute(
-            text("SELECT node_key, title, status FROM dag_nodes WHERE job_id = :jid AND node_key = ANY(:keys)"),
-            {"jid": job_id, "keys": list(keys)})
-        return {r.node_key: f"{r.title} — {r.status}" for r in rows.fetchall()}
+        async with savepoint(db):   # §17.2578 — a failure here leaves the session usable
+            rows = await db.execute(
+                text("SELECT node_key, title, status FROM dag_nodes WHERE job_id = :jid AND node_key = ANY(:keys)"),
+                {"jid": job_id, "keys": list(keys)})
+            return {r.node_key: f"{r.title} — {r.status}" for r in rows.fetchall()}
     except Exception as exc:                 # a label must never sink the step it labels
         logger.warning("upstream_labels_failed job=%s err=%r", job_id, exc)
         return {}
@@ -1101,11 +1167,12 @@ async def _settled_keys(db, job_id: str, node_key: str) -> list[str]:
     `depends_on` misses the steps inserted while the job ran (live: RK1/PK1/IB1, the three fixes) and the report
     never saw them."""
     try:
-        rows = await db.execute(
-            text("SELECT node_key FROM dag_nodes WHERE job_id = :jid AND node_key <> :nk "
-                 "AND status IN ('done', 'skipped', 'failed') ORDER BY execution_order"),
-            {"jid": job_id, "nk": node_key})
-        return [r.node_key for r in rows.fetchall()]
+        async with savepoint(db):   # §17.2578 — a failure here leaves the session usable
+            rows = await db.execute(
+                text("SELECT node_key FROM dag_nodes WHERE job_id = :jid AND node_key <> :nk "
+                     "AND status IN ('done', 'skipped', 'failed') ORDER BY execution_order"),
+                {"jid": job_id, "nk": node_key})
+            return [r.node_key for r in rows.fetchall()]
     except Exception as exc:
         logger.warning("settled_keys_failed job=%s err=%r", job_id, exc)
         return []
@@ -1122,11 +1189,12 @@ async def _fetch_upstream_finished(db, job_id: str, depends_on: list[str]) -> di
     if not depends_on:
         return {}
     try:
-        rows = await db.execute(
-            text("SELECT node_key, completed_at FROM dag_nodes WHERE job_id = :jid AND node_key = ANY(:keys) "
-                 "AND status IN ('done', 'skipped')"),
-            {"jid": job_id, "keys": depends_on})
-        return {r.node_key: r.completed_at for r in rows.fetchall() if r.completed_at is not None}
+        async with savepoint(db):   # §17.2578 — a failure here leaves the session usable
+            rows = await db.execute(
+                text("SELECT node_key, completed_at FROM dag_nodes WHERE job_id = :jid AND node_key = ANY(:keys) "
+                     "AND status IN ('done', 'skipped')"),
+                {"jid": job_id, "keys": depends_on})
+            return {r.node_key: r.completed_at for r in rows.fetchall() if r.completed_at is not None}
     except Exception as exc:                 # an annotation must never sink the step it annotates
         logger.warning("upstream_finished_lookup_failed job=%s err=%r", job_id, exc)
         return {}
@@ -2172,6 +2240,9 @@ async def execute_next_node(
                 logger.error("single_step_pause_peek_failed job=%s err=%s", job_id, exc)
                 _ask_first = False
             if _ask_first:
+                # §17.2580 — the pause drafts and rehearses for minutes in its own sessions; end this session's open
+                # transaction (the job read and the budget gate) first, or its connection sits idle-in-transaction
+                await db.commit()
                 _asked = await _pause_for_decision(job_id)
                 if _asked is not None:
                     return dict(_asked)
@@ -2182,11 +2253,8 @@ async def execute_next_node(
             preclaimed_node if preclaimed_node is not None
             else await _get_next_node(db, job_id)
         )
-        # §17.1119 (ledger S-7) — heartbeat: a claim proves the run is alive.
-        # The reaper reads jobs.updated_at; without this a long run was
-        # reap-eligible between node claims once stale_threshold passed.
-        if node is not None and preclaimed_node is None:
-            await touch(db, job_id, reason="node_claim")
+        # §17.1119 (ledger S-7) — heartbeat: a claim proves the run is alive. The serial claim's heartbeat
+        # commits inside `_get_next_node` (§17.2555); the parallel frontier's inside `_claim_frontier`.
         if node is None:
             if await _all_nodes_done(db, job_id):
                 await _complete_finished_job(db, job_id, reason="no_step_left")
@@ -2788,7 +2856,11 @@ async def execute_next_node(
         # §17.2005 — a check after the delivery reads the lab's pages as the running engine serves them
         try:
             from app.modules.lab_pages import block_for_step as _lab_pages_block
-            _lp = await _lab_pages_block(db, job_id, {**node, "node_key": node_key, "title": title, "tool": tool})
+            # §17.2579 — its own short session: the Phase-1 `db` closed at the marker above, and a query on it began a
+            # new transaction nothing closed -- a pooled connection idle-in-transaction through the whole generation
+            async with async_session() as _lp_db:
+                _lp = await _lab_pages_block(_lp_db, job_id,
+                                             {**node, "node_key": node_key, "title": title, "tool": tool})
             if _lp:
                 _grounding_blocks.append(_lp)
         except Exception as exc:
@@ -2829,30 +2901,18 @@ async def execute_next_node(
         if (not skip_optimize and settings.execution_optimize_enabled and not _inventory_text and not _engine_code
                 and not formats_what_came_before(dict(node) if hasattr(node, "keys") else {})):
             try:
-                opt_result = await optimize_prompt(
-                    prompt=_task_prompt[len(_kept):],  # §17.1042 — the task only
-                    skip_verify=True,
-                    model_overrides=model_overrides,
-                )
-                _opt_body = opt_result.optimized_prompt
-                if _kept and (_opt_body or "").strip():
-                    _opt_body = _kept + _opt_body
-                # §17.462 — never execute a node with an empty prompt. optimize_prompt
-                # now guards this at the source, but keep a belt-and-suspenders check
-                # on the critical path: a blank optimized prompt (thinking-model empty
-                # content, §17.453) would send the model only the system block, which
-                # it rightly rejects → node fails → blocks the job. Fall back to raw.
-                if not (_opt_body or "").strip():
-                    logger.warning(
-                        "prompt_optimize_empty: blank optimized prompt; using raw "
-                        "(node=%s job=%s)", node_key, job_id,
-                    )
-                    _opt_body = _task_prompt
+                _rw = await _rewritten_task(_task_prompt, _kept, skip_verify=skip_verify,
+                                            model_overrides=model_overrides, node_key=node_key, job_id=job_id)
+                if _rw is None:
+                    raise _NothingToOptimize()
+                _opt_body, opt_result = _rw
                 # §17.1042 — context re-attached verbatim around the rewritten task.
                 exec_prompt = _upstream_block + _opt_body + "".join(_grounding_blocks)
                 logger.info("Prompt optimized: %d -> %d tokens (task only; context verbatim: upstream=%d grounding=%d chars)",
                             opt_result.token_count_before, opt_result.token_count_after,
                             len(_upstream_block), sum(len(b) for b in _grounding_blocks))
+            except _NothingToOptimize:
+                exec_prompt = raw_prompt
             except Exception as e:
                 logger.warning("Prompt optimization failed, using raw: %s", e)
                 exec_prompt = raw_prompt
@@ -3874,12 +3934,13 @@ async def _assist_session_live(db: AsyncSession, job_id: str) -> bool:
     branch keeps the job, which is the behaviour that existed before.
     """
     try:
-        row = (await db.execute(
-            text("SELECT 1 FROM assist_sessions WHERE job_id = :j "
-                 "AND COALESCE(status, '') NOT IN ('completed', 'handed_off', 'cancelled', 'failed') "
-                 "LIMIT 1"),
-            {"j": job_id})).first()
-        return row is not None
+        async with savepoint(db):   # §17.2578 — a failure here leaves the session usable
+            row = (await db.execute(
+                text("SELECT 1 FROM assist_sessions WHERE job_id = :j "
+                     "AND COALESCE(status, '') NOT IN ('completed', 'handed_off', 'cancelled', 'failed') "
+                     "LIMIT 1"),
+                {"j": job_id})).first()
+            return row is not None
     except Exception as exc:
         logger.warning("assist_session_liveness_unreadable job=%s err=%r", job_id, exc)
         return True
@@ -4038,7 +4099,6 @@ async def _pause_for_decision(job_id: str, _depth: int = 0) -> dict | None:
         _plan_rows: list[dict] = []
         try:
             from app.modules.runbook_preconditions import read_inventory, unmet
-            from app.utils.savepoint import savepoint
             async with async_session() as db:
                 async with savepoint(db):            # §17.1132 — optional read, swallowed on failure
                     # §17.1334 — `description` and the ORDER are part of this read, not
@@ -4600,7 +4660,6 @@ async def _pause_for_decision(job_id: str, _depth: int = 0) -> dict | None:
             run_node["description"] = _before.rstrip() + "\n\n" + _corr
             try:
                 from app.modules import node_editor
-                from app.utils.savepoint import savepoint
                 async with async_session() as db:
                     async with savepoint(db):            # §17.1132 — optional work, its own SAVEPOINT
                         _ed = await node_editor.edit_node(job_id, str(run_node.get("node_key") or ""),
@@ -5106,6 +5165,14 @@ async def _hand_back_for_approval(db: AsyncSession, job_id: str, node: dict, too
                 logger.info("hands_on_step_without_runner job=%s node=%s runner=%s", job_id, node_key, _state)
                 return {"status": "needs_approval", "node_key": node_key, "title": node.get("title"), "tool": tool}
             logger.warning("supervised_run_held_runner_unreachable job=%s node=%s why=%s", job_id, node_key, _why)
+            # §17.2556 — held, and the RUN waits too. Handing the step back `needs_approval` with the job still
+            # running gave it no terminal: the serial loop re-peeked, claimed the same step and handed it back again
+            # with no sleep until the host returned (a hot spin), and the parallel terminal turned the hold into an
+            # `error` and failed the job. The job is blocked on its runner the way the start gate blocks it.
+            await db.execute(
+                text("UPDATE dag_nodes SET status = 'pending', started_at = NULL, updated_at = NOW() "
+                     "WHERE id = :id AND status = 'running'"), {"id": str(node.get("id"))})
+            return await _block_job_on_runner(db, job_id, node, tool, _why)
         # §17.1200 — a decision is consumed by the attempt it authorised. It is
         # recorded to stop ONE pending node being asked twice in a single pass;
         # it must not silence the ask for a node that has since run and been
@@ -5121,6 +5188,10 @@ async def _hand_back_for_approval(db: AsyncSession, job_id: str, node: dict, too
         if entry is not None and not await _decision_is_stale(db, job_id, node_key, entry):
             return None
     except Exception as exc:
+        try:                                   # §17.2578 — the failed transaction is rolled back so the
+            await db.rollback()                # caller's session stays usable (a savepoint cannot span the
+        except Exception:                      # commits in the body)
+            pass
         logger.error("supervised_run_seam_failed job=%s node=%s err=%s", job_id, node_key, exc)
         return None
     await db.execute(
@@ -5131,18 +5202,48 @@ async def _hand_back_for_approval(db: AsyncSession, job_id: str, node: dict, too
     return {"status": "needs_approval", "node_key": node_key, "title": node.get("title"), "tool": tool}
 
 
+RUNNER_UNREACHABLE = "runner_unreachable"
+
+
+async def _block_job_on_runner(db: AsyncSession, job_id: str, node: dict, tool: str, why: str) -> dict:
+    """§17.2556 — a hands-on step reached while its registered runner does not answer: block the job on the runner
+    (re-enterable, §17.1211), stamp the wait so a restart keeps it (§17.2020), commit, and start the watcher that
+    runs the job again once the runner answers (§17.2019) -- the same path the start gate takes. Returns the
+    ``runner_unreachable`` result every executor loop treats as a terminal ``warning``."""
+    from app.modules import job_state as _js
+    from app.modules import supervised_runs as _sr
+    prior = await _js.transition(db, job_id, to="blocked", expected_from=("running", "executing"),
+                                 reason="hands_on_step:runner_unreachable", refusal_expected_when=("blocked",))
+    if prior is not None:
+        await _sr.mark_waiting_for_runner(db, job_id)
+    await db.commit()
+    if prior is not None:
+        _sr.resume_when_runner_answers(job_id)
+    node_key = node.get("node_key")
+    return {
+        "status": RUNNER_UNREACHABLE, "reason": RUNNER_UNREACHABLE, "job_id": job_id,
+        "node_key": node_key, "title": node.get("title"), "tool": tool,
+        "message": (f"{why or 'The runner'} could not be reached, so step {node_key} -- which changes a machine -- "
+                    f"cannot be carried out. Nothing was faked: the step is waiting and the job is blocked; the "
+                    f"engine starts it again by itself once the machine answers (it checks every "
+                    f"{_sr.RESUME_POLL_SECONDS:g} s for {_sr.RESUME_WINDOW_SECONDS / 60:g} minutes), and Run "
+                    f"starts it sooner."),
+    }
+
+
 async def _hand_back_for_operator(db: AsyncSession, job_id: str, node: dict, tool: str) -> dict | None:
     """§17.1461 — a claimed step whose remaining work is the OPERATOR's goes back to pending, reported
     ``needs_approval`` like a hands-on step, so the loop holds it and the pause asks them. None otherwise."""
     from app.modules import operator_steps as _ops
     node_key = node.get("node_key")
     try:
-        decided = _ops._as_dict_md((await db.execute(
-            text("SELECT metadata->'decisions' FROM jobs WHERE id = :jid"), {"jid": job_id})).scalar())
-        entry = decided.get(node_key) if isinstance(decided, dict) else None
-        half = isinstance(entry, dict) and entry.get("result") == _ops.ENGINE_HALF_DONE
-        if not (half or _ops.is_wholly_operators(dict(node) if hasattr(node, "keys") else {})):
-            return None
+        async with savepoint(db):   # §17.2578 — a failure here leaves the session usable
+            decided = _ops._as_dict_md((await db.execute(
+                text("SELECT metadata->'decisions' FROM jobs WHERE id = :jid"), {"jid": job_id})).scalar())
+            entry = decided.get(node_key) if isinstance(decided, dict) else None
+            half = isinstance(entry, dict) and entry.get("result") == _ops.ENGINE_HALF_DONE
+            if not (half or _ops.is_wholly_operators(dict(node) if hasattr(node, "keys") else {})):
+                return None
     except Exception as exc:
         logger.error("operator_step_seam_failed job=%s node=%s err=%s", job_id, node_key, exc)
         return None
@@ -5310,6 +5411,7 @@ async def _run_parallel_frontier(
     inflight: set[asyncio.Task] = set()
     claimed_by: dict[asyncio.Task, str] = {}   # §17.1919 — the step each worker holds
     held: set[str] = set()     # §17.1186 — hands-on nodes handed back for approval this run
+    runner_wait: dict | None = None   # §17.2556 — a worker blocked the job on its unreachable runner
     node_results: list[dict] = []
     # §17.811 — progress + ETA (parallel path). Emitted ONLY from the drain loop
     # body below, never from `_worker` — the loop owns all SSE ordering, and one
@@ -5341,7 +5443,7 @@ async def _run_parallel_frontier(
         while True:
             # 1. Refill the frontier up to the cap.
             free = cap - len(inflight)
-            if free > 0:
+            if free > 0 and runner_wait is None:
                 claimed = await _claim_frontier(job_id, free, held)
                 for n in claimed:
                     yield _sse("node_start", {
@@ -5361,6 +5463,9 @@ async def _run_parallel_frontier(
             #    (caught by the §17.568 live diamond probe). For the not-all-done
             #    (blocked) case the job is still 'running', so execute_next_node
             #    runs its terminal/partial-compile + blocked-cause logic.
+            if not inflight and runner_wait is not None:
+                yield _sse("warning", runner_wait)                            # §17.2556
+                return
             if not inflight:
                 # §17.1184 — nothing running and nothing claimable: is that
                 # because the next step is the operator's to decide?
@@ -5403,6 +5508,9 @@ async def _run_parallel_frontier(
                 status = fin.get("status", "unknown")
                 fin["nodes_completed"] = len(node_results)
                 fin["duration_ms"] = elapsed_ms
+                if status == RUNNER_UNREACHABLE:                              # §17.2556 — waits, not failed
+                    yield _sse("warning", fin)
+                    return
                 yield _sse(status if status in ("blocked", "error") else "error", fin)
                 return
 
@@ -5420,6 +5528,12 @@ async def _run_parallel_frontier(
             # 4. Emit + auto-retry. A retried node resets to 'pending' and is
             #    re-claimed on the next refill (no pop/continue needed).
             status = res.get("status", "unknown")
+            if status == RUNNER_UNREACHABLE:
+                # §17.2556 — the job is blocked on its runner: claim nothing more, let the inflight workers finish,
+                # then end the run with the warning (the drained branch above).
+                held.add(str(res.get("node_key") or ""))
+                runner_wait = res
+                continue
             if status == "needs_approval":
                 # §17.1186 — the worker handed the step back (pending); hold it
                 # out of the refill so the drained loop can ask the operator.
@@ -5817,6 +5931,7 @@ async def execute_all_nodes(
         _prog_done: list[str] = []
 
         # ---- Main execute loop (serial) ----
+        _last_held = ""          # §17.2556 — the step the last iteration handed back
         while True:
             # ---- Session 4 (short peek only; execute_next_node owns its own sessions) ----
             node = await _peek_next_node(job_id)
@@ -5971,8 +6086,32 @@ async def execute_all_nodes(
             # this executor (its 'running' write was rejected). Don't append it
             # to node_results or emit a frame; re-loop to claim whatever is next
             # (or fall through to the terminal blocked/complete path).
+            # §17.2556 — the step's runner does not answer: the job is blocked on it and the watcher restarts it.
+            if status == RUNNER_UNREACHABLE:
+                yield _sse("warning", result)
+                return
+
             if status in ("stale", "needs_approval"):
+                # §17.2556 (defensive) — a hand-back the pause above did not park comes straight back to this loop,
+                # which would claim the same step again with no sleep. The second consecutive hold of one step
+                # blocks the job instead of spinning.
+                _held_key = str(result.get("node_key") or "")
+                if status == "needs_approval" and _held_key and _held_key == _last_held:
+                    logger.error("serial_loop_hold_repeated job=%s node=%s", job_id, _held_key)
+                    from app.modules import job_state as _js_h
+                    async with async_session() as _hdb:
+                        await _js_h.transition(_hdb, job_id, to="blocked", expected_from=("running", "executing"),
+                                               reason=f"hands_on_step:held_twice:{_held_key}")
+                        await _hdb.commit()
+                    yield _sse("warning", {
+                        "job_id": job_id, "node_key": _held_key, "reason": "held_twice",
+                        "message": (f"Step {_held_key} was handed back twice without being asked about, so the "
+                                    f"run stopped instead of claiming it again. The job is blocked; Run starts "
+                                    f"it again.")})
+                    return
+                _last_held = _held_key if status == "needs_approval" else ""
                 continue
+            _last_held = ""
 
             # -- node executed --
             node_results.append(result)

@@ -117,7 +117,7 @@ async def test_run_block_signs_each_command_and_stops_at_the_first_failure():
     with patch("app.modules.mcp_client.call_tool", new=fake_call):
         done = await sw.run_block(spec, ["apt-get install -y x", "pct start 999", "pct start 111"])
     assert [c[0] for c in calls] == ["run_supervised", "run_supervised"]        # the third never ran
-    assert all(set(c[2]) == {"id", "nonce", "exp", "sig"} for c in calls)
+    assert all({"id", "nonce", "exp", "sig"} <= set(c[2]) <= {"id", "nonce", "exp", "sig", "sig2"} for c in calls)
     assert calls[0][2]["nonce"] != calls[1][2]["nonce"]
     assert [d["ok"] for d in done] == [True, False] and done[1]["exit"] == 1
     rec = sw.record_text("pve-runner", done)
@@ -186,9 +186,9 @@ def test_runner_supervised_tool_refuses_before_it_runs():
     src = inspect.getsource(_runner().build_server)
     body = src[src.index("async def run_supervised"):]
     order = [body.index(k) for k in ("if not writes", "catastrophic(command)", "write_allowed(command, writes)",
-                                     "verify_approval(command, approval", "create_subprocess_shell")]
+                                     "verify_approval(command, approval", "run_capped(run_cmd")]
     assert order == sorted(order)
-    assert 'log.warning("SUPERVISED id=%s RUN' in body and "[exit {proc.returncode}]" in body
+    assert 'log.warning("SUPERVISED id=%s RUN' in body and "[exit {rc}]" in body
 
 
 def test_the_route_is_the_approval_and_refuses_without_a_channel():

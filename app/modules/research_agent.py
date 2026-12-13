@@ -327,6 +327,25 @@ def _extract_text_and_date(html: str) -> tuple[str, str]:
     return text_out or "", date
 
 
+#: §17.812 / §17.2645 — the honest summary of a run that collected nothing.
+NO_SOURCES_SUMMARY = (
+    "No sources were collected for this topic — the web search "
+    "returned no usable results (often a transient block/rate-limit "
+    "or an over-narrow query). Nothing was ingested. Try again, "
+    "broaden the topic, or check the search backend."
+)
+
+
+def _url_mode_text(html: str) -> str:
+    """§17.2642 — URL mode's page text, through the same extraction as topic mode."""
+    return _extract_text_and_date(html)[0]
+
+
+def _ingest_lost(stats: dict) -> int:
+    """§17.2636 — entries ``ingest_entries`` dropped (no embedding, or the write raised)."""
+    return int(stats.get("embed_failed", 0) or 0) + int(stats.get("upsert_failed", 0) or 0)
+
+
 def _telemetry(state) -> dict:
     """§17.2218 — the state's telemetry record, created on first use (test
     stubs and pre-§17.2218 states carry none)."""
@@ -1290,6 +1309,10 @@ async def _extract_entries(
                         entry["confidence_score"] = _resolve_confidence(
                             entry.get("confidence_score"), src_url,
                         )
+                        # §17.2640 — the distilled entry carries its source like the bypass, raw-fallback
+                        # and URL-mode entries do, so ingest writes its rag_entry_provenance row (§17.564
+                        # said this path already did; it never had) and /research/verify can see it.
+                        entry.setdefault("provenance", build_provenance(source_ref=src_url))
                 all_entries.extend(entries)
                 logger.info(
                     "extraction_batch: %d entries from batch %d",
@@ -1956,6 +1979,13 @@ async def _generate_summary(
     purpose; the audit reversed that call — "model dead" and "model slow"
     have different operator fixes.
     """
+    if not state.all_entries:
+        # §17.812 (audit C5) / §17.2645 — never ask the model to "summarize" ZERO entries: an unconstrained
+        # summary prompt over an empty corpus hallucinates (training-data recall presented as research findings —
+        # the documented "kubernetes → Svelte tutorial" bleed). The guard sat in run_research only, so a resumed
+        # session that collected nothing was summarized anyway; here it covers every caller.
+        logger.info("summary_skipped_no_entries: topic=%s", state.topic)
+        return NO_SOURCES_SUMMARY
     # §17.799 — cite-aware mode: generate over NUMBERED sources with a prompt that
     # asks for inline [n] markers, so the per-citation check below has citations to
     # score. Falls back to the normal un-attributed summary if there are no usable
@@ -2051,10 +2081,17 @@ async def _generate_summary(
         state.citation_faithfulness = await _maybe_score_citation_faithfulness(
             summary_text, cite_sources, overrides,
         )
+        _first_draft = summary_text
         summary_text = await _maybe_regenerate_low_citation_summary(
             summary_text, state, cite_sources,
             prompt=prompt, system=system, role=role, overrides=overrides,
         )
+        if summary_text is not _first_draft:
+            # §17.2638 — the regenerated draft is the one delivered: the CoVe note described a revision of
+            # the discarded draft (this one was never CoVe-revised, and revising it now would unpin the
+            # citation score just computed), and the B1 score was computed on the discarded draft.
+            state.cove = None
+            state.faithfulness = await _maybe_score_faithfulness(summary_text, state, overrides)
         # §17.2293 — the delivered draft's citation score is kept with the session. It rode only the
         # research_complete stream: the 2026-12-08 ZFS run (c4432f87) was scored, and afterwards nothing
         # said whether 0.7 regeneration had been due — no score was stored, only a regen record when one ran.
@@ -2112,6 +2149,7 @@ def _build_research_complete_payload(
         "versioned": state.total_versioned,
         "rejected": state.total_rejected,
         "skipped_hash": state.total_skipped_hash,
+        "ingest_failed": getattr(state, "total_ingest_failed", 0),   # §17.2636
         "total_urls_searched": len(state.url_history),
         "total_queries": len(state.search_history),
         # §17.831 (plan 8.1) — run-level fetch tally: a fetch outage (ok≈0)
@@ -2379,6 +2417,7 @@ async def _execute_iteration_loop(
                 })
 
         ingested = 0
+        lost = 0
         if entries:
             state.all_entries.extend(entries)
             # §17.811 — reflect ingest sub-progress in the persisted snapshot so
@@ -2399,12 +2438,17 @@ async def _execute_iteration_loop(
             state.total_rejected += stats["rejected"]
             state.total_skipped_hash += stats["skipped_hash"]
             state.total_ingested += ingested
+            lost = _ingest_lost(stats)
+            state.total_ingest_failed = getattr(state, "total_ingest_failed", 0) + lost
         _it_tel["ingested"] = ingested
+        if lost:
+            _it_tel["ingest_failed"] = lost
         _it_tel["ms"] = int((time.monotonic() - _it_t0) * 1000)
 
         yield _sse("ingestion_complete", {
             "iteration": state.iteration,
             "entries_ingested": ingested,
+            "entries_failed": lost,
             "total_ingested": state.total_ingested,
             "total_rejected": state.total_rejected,
         })
@@ -2436,6 +2480,16 @@ async def _execute_iteration_loop(
         ):
             break
 
+        if ingested == 0 and len(entries) > 0 and lost > 0:
+            # §17.2636 — nothing stored because the embedder or the vector store failed, not because every
+            # entry was already known: say so (the run used to end "All extracted entries were duplicates.")
+            _tel["stop_reason"] = "ingest_failed"
+            yield _sse("convergence", {
+                "reason": "ingest_failed",
+                "message": (f"{lost} of {len(entries)} extracted entries could not be stored "
+                            "(the embedder or the vector store failed); nothing was ingested."),
+            })
+            break
         if ingested == 0 and len(entries) > 0:
             _tel["stop_reason"] = "all_duplicates"
             yield _sse("convergence", {
@@ -2581,11 +2635,26 @@ async def _execute_iteration_loop(
             # On the sentinel, reuse this iteration's queries for one more pass
             # (max_iterations bounds the loop). A real no-gaps result still breaks.
             if gaps.get("reason") == "gap_analysis_failed":
-                logger.info(
-                    "gap_analysis_failed_retry: reusing queries for another pass "
-                    "(iter=%s/%s)", state.iteration, state.max_iterations,
-                )
-                continue
+                # §17.2641 — "reuse this iteration's queries" searched nothing: every one is already in
+                # state.search_history, which _search_queries skips, so the next pass found no results and
+                # the run ended `no_results`. Derive NEW queries from the facets not yet covered; with none
+                # left, stop and say the gap analysis failed.
+                _retry_facets = _gap_followup_facets(gaps, state.outline_facets, state.covered_facets)
+                _retry_queries = _gap_followup_queries(topic, _retry_facets, state.search_history)
+                if _retry_queries:
+                    logger.info(
+                        "gap_analysis_failed_retry: %d new facet queries for another pass "
+                        "(iter=%s/%s)", len(_retry_queries), state.iteration, state.max_iterations,
+                    )
+                    queries = _retry_queries
+                    continue
+                _tel["stop_reason"] = "gap_analysis_failed"
+                yield _sse("convergence", {
+                    "reason": "gap_analysis_failed",
+                    "coverage_pct": coverage,
+                    "message": "Gap analysis failed and every uncovered facet was already searched.",
+                })
+                break
             # §17.2219 — the analyzer named no further query: the run stops
             # here (live 2026-10-18/19: ce31a443 deep stopped at iteration 2/6
             # on 55% coverage, 5f3aeb19 medium at 2/3 on 65%). It stopped SILENTLY — no
@@ -2724,6 +2793,7 @@ async def _ingest_and_finalize_direct(
         state.total_skipped_hash += stats.get("skipped_hash", 0)
         ingested = stats.get("new", 0) + stats.get("versioned", 0)
         state.total_ingested = state.total_new + state.total_versioned
+        state.total_ingest_failed = getattr(state, "total_ingest_failed", 0) + _ingest_lost(stats)
 
     yield _sse("ingestion_complete", {
         "iteration": state.iteration,
@@ -2734,6 +2804,7 @@ async def _ingest_and_finalize_direct(
         "versioned": state.total_versioned,
         "rejected": state.total_rejected,
         "skipped_hash": state.total_skipped_hash,
+        "ingest_failed": getattr(state, "total_ingest_failed", 0),
     })
 
     yield _sse("iteration_complete", {
@@ -2935,16 +3006,15 @@ async def _run_research_url_mode(
             f"Failed to fetch {url} ({detail or reason})"
         )
 
-    from app.utils.html_extract import extract_text  # §17.1442
     if gh_page is not None:
         text_content = gh_page["text"]                                 # §17.2217 the API's content
     elif is_pdf_text(html or ""):
         text_content = html                                            # §17.2029 a PDF, already its text
     else:
-        text_content = await asyncio.to_thread(
-            extract_text, html,
-            output_format="txt", with_metadata=False,
-        )
+        # §17.2642 — the one extraction path topic mode uses (`_extract_text_and_date`): a JSON / XML / plain-text
+        # URL reads through `_non_html_text`, an API reference page gains its embedded OpenAPI text. URL mode ran
+        # trafilatura alone, so a JSON URL failed "No extractable content" while topic mode read it.
+        text_content = await asyncio.to_thread(_url_mode_text, html or "")
     if not text_content or len(text_content) < 100:
         raise RuntimeError(
             f"No extractable content at {url} "
@@ -3510,41 +3580,27 @@ async def run_research(
 
         # Item 8: summary failure must not fail the whole run.
         summary: str | None = None
-        if not state.all_entries:
-            # §17.812 (audit C5) — never ask the model to "summarize" ZERO
-            # entries: an unconstrained summary prompt over an empty corpus
-            # hallucinates (training-data recall presented as research findings —
-            # the documented "kubernetes → Svelte tutorial" bleed). Mirror the
-            # direct-mode guard (`if summarize and state.all_entries`) and give an
-            # honest no-sources message instead.
-            logger.info("topic_summary_skipped_no_entries: session=%s", session_id)
-            summary = (
-                "No sources were collected for this topic — the web search "
-                "returned no usable results (often a transient block/rate-limit "
-                "or an over-narrow query). Nothing was ingested. Try again, "
-                "broaden the topic, or check the search backend."
+        # §17.812 — the empty-corpus guard lives in `_generate_summary` itself (§17.2645), so every caller has it.
+        try:
+            summary_task = asyncio.create_task(
+                _generate_summary(state, overrides=model_overrides)
             )
-        else:
-            try:
-                summary_task = asyncio.create_task(
-                    _generate_summary(state, overrides=model_overrides)
-                )
-                async for hb in _await_with_heartbeat(
-                    summary_task, {"status": "summarizing"},
-                    session_id=session_id,
-                ):
-                    yield hb
-                summary = summary_task.result()
-            except Exception as summary_exc:
-                logger.warning(
-                    "summary_failed: session=%s error=%s",
-                    session_id, summary_exc, exc_info=True,
-                )
-                yield _sse("warning", {
-                    "stage": "summary",
-                    "message": f"Summary generation failed: {summary_exc}",
-                    "session_id": session_id,
-                })
+            async for hb in _await_with_heartbeat(
+                summary_task, {"status": "summarizing"},
+                session_id=session_id,
+            ):
+                yield hb
+            summary = summary_task.result()
+        except Exception as summary_exc:
+            logger.warning(
+                "summary_failed: session=%s error=%s",
+                session_id, summary_exc, exc_info=True,
+            )
+            yield _sse("warning", {
+                "stage": "summary",
+                "message": f"Summary generation failed: {summary_exc}",
+                "session_id": session_id,
+            })
 
         elapsed_ms = int((time.monotonic() - t0) * 1000)
         await _update_session_iteration(session_id, state)
@@ -3597,6 +3653,7 @@ async def resume_research(
                 session_id, "cancelled",
                 int((time.monotonic() - t0) * 1000),
                 error_message="Pause expired before reply received",
+                only_if_live=True,   # §17.2646
             )
             yield _sse("error", {
                 "message": "Pause expired; session cancelled",

@@ -204,6 +204,25 @@ def sanitize_toon_content(text: str) -> str:
     )
 
 
+def _field(value) -> str:
+    """§17.2648 — a model-supplied field as text: ``None`` (a JSON null) is empty, never ``"None"`` or a crash."""
+    return "" if value is None else str(value)
+
+
+def _toon_slug(value) -> str:
+    """§17.2648 — the unquoted ``title`` column: ``[a-z0-9-]+`` only, so a web-derived title cannot carry a
+    comma, quote or newline into the row (column shift / row injection)."""
+    slug = re.sub(r"[^a-z0-9-]+", "-", _field(value).strip().lower()).strip("-")
+    return slug[:120] or "unknown"
+
+
+def _toon_row(eid: int, title, content, tags: str, source) -> str:
+    """§17.2648 — the one TOON row encoder: the id, the slugged title, every other string column quoted and
+    escaped (``sanitize_toon_content``)."""
+    quoted = [sanitize_toon_content(_field(v)) for v in (content, tags, source)]
+    return f'  {eid},{_toon_slug(title)},"{quoted[0]}","{quoted[1]}","{quoted[2]}",false,pending'
+
+
 def format_toon_rows(entries: list[dict]) -> list[str]:
     """Convert knowledge entries to TOON data rows."""
     rows = []
@@ -213,17 +232,13 @@ def format_toon_rows(entries: list[dict]) -> list[str]:
         if not isinstance(entry, dict):
             continue
         eid += 1
-        title = str(entry.get("title", "unknown")).strip().lower().replace(" ", "-")
-        content = sanitize_toon_content(entry.get("content", ""))
         # tags may drift to a list (model emits an array) — accept both.
-        raw_tags = entry.get("tags", "")
-        tag_items = [str(t) for t in raw_tags] if isinstance(raw_tags, list) else str(raw_tags).split(",")
-        tags = sanitize_toon_content(
-            ",".join(t.strip().lower() for t in tag_items)
-        )
-        raw_source = entry.get("source", "pending-verification").strip() or "pending-verification"
-        source = sanitize_toon_content(raw_source)
-        rows.append(f'  {eid},{title},"{content}","{tags}","{source}",false,pending')
+        raw_tags = entry.get("tags")
+        tag_items = ([_field(t) for t in raw_tags if t is not None] if isinstance(raw_tags, list)
+                     else _field(raw_tags).split(","))
+        tags = ",".join(t.strip().lower() for t in tag_items if t.strip())
+        source = _field(entry.get("source")).strip() or "pending-verification"
+        rows.append(_toon_row(eid, entry.get("title") or "unknown", entry.get("content"), tags, source))
     return rows
 
 
@@ -489,8 +504,10 @@ def _append_toon_row(file_content: str, row: str) -> str:
     if not clean_row.startswith("  "):
         clean_row = f"  {clean_row}"
 
-    pattern = r"(knowledge\[)(\d+)(\]\{[^}]+\}:)"
-    match = re.search(pattern, file_content)
+    # §17.2648 — anchored to a line start and replaced once: a row whose text reads "knowledge[N]{...}:" is
+    # not a header (rows are indented and their newlines escaped)
+    header = re.compile(r"^(knowledge\[)(\d+)(\]\{[^}]+\}:)", re.M)
+    match = header.search(file_content)
 
     if match is None:
         raise ValueError(
@@ -514,7 +531,7 @@ def _append_toon_row(file_content: str, row: str) -> str:
     if not clean_row.startswith("  "):
         clean_row = f"  {clean_row}"
 
-    file_content = re.sub(pattern, f"\\g<1>{new_count}\\g<3>", file_content)
+    file_content = header.sub(f"\\g<1>{new_count}\\g<3>", file_content, count=1)
 
     if file_content.endswith("\n"):
         file_content += clean_row + "\n"

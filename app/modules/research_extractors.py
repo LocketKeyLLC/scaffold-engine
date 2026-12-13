@@ -10,16 +10,19 @@ import io
 import json
 import logging
 import re
+import sys
+from pathlib import Path
 from urllib.parse import urlparse
 from urllib.robotparser import RobotFileParser
 
 import httpx
-import pdfplumber
-from pypdf import PdfReader
 
 from app.config import settings
 from app.modules.gt_extractor import TOPIC_KEYWORDS
+from app.utils import pdf_extract_worker
+from app.utils.api_path import UnsafePathError, safe_segments
 from app.utils.http_clients import get_generic_http_client
+from app.utils.pdf_extract_worker import extract_pdfplumber, extract_pypdf
 # §17.829 — re-export for backward compatibility (see the note at the guard's
 # original location, ~:440); the guard itself lives in net_guard now.
 from app.utils.net_guard import _PRIVATE_HOSTNAMES, _is_public_host
@@ -340,6 +343,15 @@ def _parse_github_ref(s: str) -> tuple[str, str, str | None]:
     owner, repo = owner.strip(), repo.strip()
     if not owner or not repo:
         raise ValueError(f"Malformed GitHub ref: {s!r} (empty owner or repo)")
+    # §17.2634 — the shared segment validator: no '.'/'..' (literal or
+    # percent-encoded) reaches the token-authenticated GitHub client.
+    try:
+        safe_segments(owner, max_segments=1)
+        safe_segments(repo, max_segments=1)
+        if ref_hint is not None:
+            safe_segments(ref_hint)
+    except UnsafePathError as e:
+        raise ValueError(f"Malformed GitHub ref: {s!r} ({e})") from e
     return owner, repo, ref_hint
 
 
@@ -378,6 +390,12 @@ def _parse_hf_ref(s: str) -> tuple[str, str]:
         raise ValueError(f"Malformed HF ref: {s!r} (empty id)")
     if not _HF_ID_RE.match(id_):
         raise ValueError(f"Malformed HF ref: {s!r} (id {id_!r} fails {_HF_ID_RE.pattern})")
+    # §17.2634 — the shared segment validator: no '.'/'..' segment reaches
+    # the token-authenticated HF client.
+    try:
+        safe_segments(id_)
+    except UnsafePathError as e:
+        raise ValueError(f"Malformed HF ref: {s!r} ({e})") from e
     return kind, id_
 
 
@@ -1010,7 +1028,13 @@ async def searxng_search(
     (§17.729) and the caller's ``keep`` → ONE retry on the widest net when
     nothing the caller would keep survived (§17.712 / §17.1435) → the outage
     line when still empty (§17.983). Never raises."""
+    from app.modules.redaction import mask_secret_formats
     from app.utils.http_clients import get_searxng_client
+
+    # §17.2557 — a query distilled from an operator's paste must not carry a credential to the search engines.
+    query, _masked_kinds = mask_secret_formats(query or "")
+    if _masked_kinds:
+        logger.warning("searxng_query_secret_masked kinds=%s", sorted(set(_masked_kinds)))
 
     def _kept(raw: list[dict]) -> list[dict]:
         out = relevant_search_results(query, raw) if relevance else list(raw)
@@ -1066,33 +1090,44 @@ async def searxng_search(
 # PDF extraction
 # =============================================================================
 
-def _extract_pypdf(pdf_bytes: bytes) -> tuple[str, int]:
-    reader = PdfReader(io.BytesIO(pdf_bytes))
-    pages = len(reader.pages)
-    parts = []
-    for page in reader.pages:
+# §17.2635 — the extractors live in a module with no app imports so they can run in a killable child process.
+_extract_pypdf = extract_pypdf
+_extract_pdfplumber = extract_pdfplumber
+_WORKER_KIND = {extract_pypdf: "pypdf", extract_pdfplumber: "plumber"}
+_PDF_WORKER = str(Path(pdf_extract_worker.__file__).resolve())
+_PDF_CHILDREN_MAX = 2
+_pdf_sem: tuple[asyncio.AbstractEventLoop, asyncio.Semaphore] | None = None
+
+
+def _pdf_semaphore() -> asyncio.Semaphore:
+    """At most ``_PDF_CHILDREN_MAX`` extraction children at once (one per running loop)."""
+    global _pdf_sem
+    loop = asyncio.get_running_loop()
+    if _pdf_sem is None or _pdf_sem[0] is not loop:
+        _pdf_sem = (loop, asyncio.Semaphore(_PDF_CHILDREN_MAX))
+    return _pdf_sem[1]
+
+
+async def _extract_in_child(kind: str, pdf_bytes: bytes, timeout: float) -> tuple[str, int]:
+    """Run ``pdf_extract_worker.py <kind>`` with the PDF on stdin; kill it at ``timeout``."""
+    async with _pdf_semaphore():
+        proc = await asyncio.create_subprocess_exec(
+            sys.executable, "-I", _PDF_WORKER, kind,
+            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE)
         try:
-            t = page.extract_text() or ""
-            if t.strip():
-                parts.append(t)
-        except Exception as e:
-            logger.debug("pypdf_page_fail: error=%s", e)
-    return ("\n\n".join(parts), pages)
-
-
-def _extract_pdfplumber(pdf_bytes: bytes) -> tuple[str, int]:
-    parts = []
-    pages = 0
-    with pdfplumber.open(io.BytesIO(pdf_bytes)) as pdf:
-        pages = len(pdf.pages)
-        for page in pdf.pages:
-            try:
-                t = page.extract_text() or ""
-                if t.strip():
-                    parts.append(t)
-            except Exception as e:
-                logger.debug("pdfplumber_page_fail: error=%s", e)
-    return ("\n\n".join(parts), pages)
+            out, err = await asyncio.wait_for(proc.communicate(pdf_bytes), timeout=timeout)
+        except BaseException:
+            # timeout or cancellation: the parse must not outlive the caller
+            if proc.returncode is None:
+                proc.kill()
+            await proc.wait()
+            raise
+    if proc.returncode != 0:
+        tail = (err or b"").decode("utf-8", "replace").strip().splitlines()[-1:] or [""]
+        raise RuntimeError(f"PDF text extraction failed ({kind}, exit {proc.returncode}): {tail[0][:200]}")
+    data = json.loads(out)
+    return str(data.get("text") or ""), int(data.get("pages") or 0)
 
 
 def _extract_threshold(page_count: int) -> int:
@@ -1100,17 +1135,21 @@ def _extract_threshold(page_count: int) -> int:
 
 
 async def _bounded_extract(fn, pdf_bytes: bytes) -> tuple[str, int]:
-    """Run a sync extractor off-loop with a wall-clock bound (§17.406).
+    """Run a PDF extractor off-loop with a wall-clock bound (§17.406).
 
-    ``wait_for`` cancels our await on timeout; the thread keeps running until
-    the lib returns (Python can't cancel threads), but the research session
-    fails cleanly instead of hanging on a corrupt/adversarial PDF.
+    §17.2635 — the two real extractors run in a child process
+    (``_extract_in_child``) that is KILLED at the deadline, at most
+    ``_PDF_CHILDREN_MAX`` at a time: a thread cannot be cancelled, and a
+    timed-out parse used to keep a worker of the shared default executor (the
+    Milvus search / reranker / DNS pool) busy until the library returned. Any
+    other callable (a test's stand-in) runs in a thread as before.
     """
+    timeout = settings.research_pdf_extract_timeout
     try:
-        return await asyncio.wait_for(
-            asyncio.to_thread(fn, pdf_bytes),
-            timeout=settings.research_pdf_extract_timeout,
-        )
+        kind = _WORKER_KIND.get(fn)
+        if kind is not None:
+            return await _extract_in_child(kind, pdf_bytes, timeout)
+        return await asyncio.wait_for(asyncio.to_thread(fn, pdf_bytes), timeout=timeout)
     except asyncio.TimeoutError as exc:
         raise RuntimeError(
             f"PDF text extraction exceeded "

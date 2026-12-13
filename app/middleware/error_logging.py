@@ -225,14 +225,24 @@ class ErrorLoggingMiddleware(BaseHTTPMiddleware):
                     },
                 )
 
-            return JSONResponse(
-                status_code=500,
-                content={
-                    "error": type(exc).__name__,
-                    "message": _redact_secrets(what[:1000]),
-                    "path": request.url.path,
-                },
-            )
+            return JSONResponse(status_code=500, content=internal_error_body(
+                request, type(exc).__name__, _redact_secrets(what[:1000]), request_id))
+
+
+#: §17.2607 — what any caller but an admin key reads on an unhandled 500
+GENERIC_500_MESSAGE = "Internal server error -- an admin can look it up by request_id in /observability/errors"
+
+
+def internal_error_body(request, exc_type: str, message: str, request_id) -> dict:
+    """§17.2607 — the body of an unhandled 500. The exception's text (SQL, constraint DETAIL values such as
+    ``Key (col)=(value)`` of another owner's row, file paths) reaches only an ADMIN principal; every other
+    caller — a role=user key, or an auth-exempt request with no principal at all — gets a generic body with
+    the ``request_id`` an admin finds the full row by (error_logs, journald)."""
+    principal = getattr(getattr(request, "state", None), "principal", None)
+    if principal is not None and getattr(principal, "is_admin", False):
+        return {"error": exc_type, "message": message, "path": request.url.path, "request_id": request_id}
+    return {"error": "internal_error", "message": GENERIC_500_MESSAGE, "path": request.url.path,
+            "request_id": request_id}
 
 
 def _classify_upstream(exc: Exception) -> tuple[str, str] | None:

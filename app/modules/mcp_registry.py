@@ -104,7 +104,7 @@ class McpServerSpec:
 _ENC_PREFIX = "enc:v1:"
 
 
-def _encrypt_headers(headers: dict | None) -> dict | None:
+def _encrypt_values(headers: dict | None) -> dict | None:
     if not headers:
         return headers
     from app.utils.secrets import encrypt
@@ -122,7 +122,7 @@ def _encrypt_headers(headers: dict | None) -> dict | None:
     return out
 
 
-def _decrypt_headers(headers: dict | None) -> dict | None:
+def _decrypt_values(headers: dict | None) -> dict | None:
     if not headers:
         return headers
     from app.utils.secrets import decrypt
@@ -208,8 +208,8 @@ async def _db_servers(db: AsyncSession) -> dict[str, McpServerSpec]:
             endpoint=r["endpoint"],
             command=r["command"],
             args=list(_coerce_json(r["args"], []) or []),
-            env=_coerce_json(r["env"], None),
-            headers=_decrypt_headers(_coerce_json(r["headers"], None)),
+            env=_decrypt_values(_coerce_json(r["env"], None)),          # §17.2575
+            headers=_decrypt_values(_coerce_json(r["headers"], None)),
             enabled=bool(r["enabled"]),
             description=r["description"],
             source="db",
@@ -267,8 +267,11 @@ async def upsert_server(db: AsyncSession, spec: McpServerSpec) -> McpServerSpec:
             "endpoint": spec.endpoint,
             "command": spec.command,
             "args": json.dumps(list(spec.args or [])),
-            "env": json.dumps(spec.env) if spec.env is not None else None,
-            "headers": (json.dumps(_encrypt_headers(spec.headers))
+            # §17.2575 — a stdio server's env carries the same tokens a header does (public_dict already hides
+            # its values): encrypted at rest like the headers (§17.1177); a row written before reads back as-is
+            # and is encrypted on its next upsert.
+            "env": json.dumps(_encrypt_values(spec.env)) if spec.env is not None else None,
+            "headers": (json.dumps(_encrypt_values(spec.headers))
                         if spec.headers is not None else None),
             "enabled": spec.enabled,
             "description": spec.description,

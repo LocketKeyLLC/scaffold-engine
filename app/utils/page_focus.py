@@ -30,6 +30,7 @@ _LIST_RE = re.compile(r"^\s*(?:[-*•]|\d+[.)])\s+\S")
 _GAP = "\n…\n"
 _SPAN_CHARS = 800  # kept after an anchor: the procedure under the line that names it
 _LEAD = 1          # and the line before it (its heading)
+_MIN_SLICE = 200   # §17.2647 — the least of an over-long matching line worth keeping
 
 
 def _terms(query: str) -> set[str]:
@@ -73,6 +74,7 @@ def focus(text: str, query: str, budget: int = 2000) -> str:
         return text[:budget]
     spans.sort(key=lambda x: (-x[0], x[1]))
     keep: set[int] = set()
+    cut: dict[int, str] = {}   # §17.2647 — an anchor line longer than what is left: the slice of it kept
     used = 0
     for _, a, lo, hi in spans:
         span = [i for i in range(lo, hi) if i not in keep]
@@ -80,16 +82,35 @@ def focus(text: str, query: str, budget: int = 2000) -> str:
             continue
         cost = sum(len(lines[i]) + 1 for i in span) + len(_GAP)
         if used + cost > budget:
-            if a not in keep and used + len(lines[a]) + 1 + len(_GAP) <= budget:
+            if a in keep:
+                continue
+            room = budget - used - 1 - len(_GAP)
+            if len(lines[a]) <= room:
                 keep.add(a)
                 used += len(lines[a]) + 1 + len(_GAP)
+            elif room >= _MIN_SLICE:
+                # §17.2647 — the matching line alone is over budget (a minified page, one long paragraph):
+                # keep the stretch of it around the first query hit rather than dropping the best line
+                cut[a] = _slice_around(lines[a], lows[a], weight, room)
+                keep.add(a)
+                used += len(cut[a]) + 1 + len(_GAP)
             continue
         keep.update(span)
         used += cost
+    if not keep:
+        return text[:budget]
     out, prev = [], None
     for i in sorted(keep):
         if prev is not None and i != prev + 1:
             out.append(_GAP.strip("\n"))
-        out.append(lines[i])
+        out.append(cut.get(i, lines[i]))
         prev = i
     return "\n".join(out)[:budget]
+
+
+def _slice_around(line: str, low: str, weight: dict[str, float], room: int) -> str:
+    """``room`` characters of ``line`` centred on the first query term it contains."""
+    hits = [low.find(t) for t in weight if t in low]
+    at = min(hits) if hits else 0
+    start = max(0, min(at - room // 2, len(line) - room))
+    return line[start:start + room]

@@ -76,3 +76,22 @@ def test_sidecar_honours_raw_scores():
     with patch.object(reranker_service, "_get_cross_encoder", return_value=model):
         asyncio.run(reranker_service.rerank(reranker_service.RerankRequest(query="q", texts=["a"], raw_scores=False)))
     assert "activation_fn" not in model.predict.call_args.kwargs
+
+
+def test_a_partial_or_malformed_sidecar_answer_falls_back():
+    """§17.2639 — a document the sidecar did not score is not ranked at a fabricated 0.5: the whole answer is
+    refused (None) so the caller falls back. Same for an out-of-range, negative or repeated index."""
+    docs = ["a", "b", "c", "d"]
+    three = [{"index": 0, "score": 2.0}, {"index": 1, "score": 1.0}, {"index": 2, "score": 0.0}]
+    for rows in ([{"index": 0, "score": 2.0}, {"index": 2, "score": 1.0}],     # b and d missing
+                 three + [{"index": 7, "score": 3.0}],                          # out of range
+                 three + [{"index": -1, "score": 3.0}],                         # negative
+                 three + [{"index": 0, "score": 3.0}]):                         # repeated (d missing)
+        with patch("httpx.Client", return_value=_client_returning(rows)), \
+             patch.object(settings, "reranker_url", "http://tei:80"):
+            assert rerankers.rerank_http("q", docs, top_k=4) is None, rows
+    full = [{"index": i, "score": float(i)} for i in range(4)]
+    with patch("httpx.Client", return_value=_client_returning(full)), \
+         patch.object(settings, "reranker_url", "http://tei:80"):
+        out = rerankers.rerank_http("q", docs, top_k=4)
+    assert out is not None and [i.index for i in out.items] == [3, 2, 1, 0]

@@ -116,8 +116,8 @@ def block(node: Optional[dict], sonarr_guest: Callable[[], Optional[str]]) -> Op
     from app.modules.supervised_runs import _sq_payload
     payload = f'python3 -c "{IMPORT_PY}" "<SONARR_API_KEY>" {_sq_payload(json.dumps(p))}'
     cmds = [f"pct exec {gid} -- sh -c {_sq_payload(payload)}"]
-    verify = [f'pct exec {gid} -- curl -s --fail-with-body -H "X-Api-Key: $SONARR_API_KEY" '
-              f'"http://127.0.0.1:{_PORT}/api/v3/command" | grep -o \'"name": *"ManualImport"\\|"status": *"[a-z]*"\' | head -n 6']
+    verify = [f'pct exec {gid} -- curl -s --fail-with-body -H @- '                      # §17.2360 — key on stdin
+              f'"http://127.0.0.1:{_PORT}/api/v3/command" <<< "X-Api-Key: $SONARR_API_KEY" | grep -o \'"name": *"ManualImport"\\|"status": *"[a-z]*"\' | head -n 6']
     seasons = ", ".join(f"{f['path'].rsplit('/', 1)[-1][:40]} -> S{f['season']}" for f in p["folders"])
     note = (f"imported as the engine's own block (§17.1712): inside guest {gid}, the series found by tvdbId {p['tvdbId']}; "
             f"each folder ({seasons}) read through Sonarr's own preview with NO seriesId, each file mapped by the episode "

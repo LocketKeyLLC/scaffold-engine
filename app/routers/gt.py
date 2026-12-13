@@ -12,7 +12,9 @@ Routes:
   GET  /gt/detail/{entry_id}    — gt_detail_endpoint (Step 19)
   GET  /gt/stats                — gt_stats_endpoint (Step 19)
 """
-from fastapi import APIRouter, Depends, HTTPException
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, HTTPException, Query
 
 from app.authz import Principal, get_principal, require_admin_for
 from app.modules.gt_browser import gt_list, gt_search, gt_detail, gt_stats
@@ -54,16 +56,13 @@ MILVUS_MAX_WINDOW = 16_384
 
 @router.get("/gt/list")
 async def gt_list_endpoint(
-    page: int = 1,
-    per_page: int = 20,
+    # §17.2606 — published bounds (the handler checked 1..100 the contract did not state)
+    page: Annotated[int, Query(ge=1)] = 1,
+    per_page: Annotated[int, Query(ge=1, le=100)] = 20,
     include_history: bool = False,
     domain: str | None = None,
 ):
     """Step 19: Paginated list of all TOON entries."""
-    if page < 1:
-        raise HTTPException(status_code=422, detail="page must be >= 1")
-    if per_page < 1 or per_page > 100:
-        raise HTTPException(status_code=422, detail="per_page must be 1..100")
     # §17.1131 — Milvus caps offset + limit at 16,384 per query; a deeper page
     # used to surface as a 503 (schemathesis: page=41171). Say so as a 422.
     if page * per_page > MILVUS_MAX_WINDOW:

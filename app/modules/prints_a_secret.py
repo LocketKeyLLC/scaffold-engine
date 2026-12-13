@@ -15,7 +15,7 @@ import re
 from typing import Optional
 
 #: §17.1970 — the in-guest body a template carries (`run_in_container`, `run_in_vm_via_agent`, `reach_vm_ssh_and_run`)
-_REMOTE_BODY_RE = re.compile(r"<<'REMOTE'\n(?P<body>.*?)\nREMOTE\n", re.S)
+from app.modules.remote_cmd import REMOTE_HEREDOC_RE as _REMOTE_BODY_RE  # noqa: E402  # §17.2356 — one copy, suffixed delimiters too
 IN_GUEST = "in-guest body: "
 
 

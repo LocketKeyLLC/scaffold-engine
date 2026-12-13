@@ -123,7 +123,7 @@ def test_any_on_the_write_list_elevates_the_READ_tool_too():
     assert "if ANY in writes and write_sudo and ANY not in allow:" in build
     assert "allow.append(ANY)" in build
     # and the read tool is the one that consumes `allow`
-    assert "apply_sudo_policy(command, allow)" in build
+    assert "apply_sudo_policy(command, allow, timeout_s=timeout_s)" in build
 
 
 # ── §17.1806 a compound read runs as root as a whole (live job 0fb4ea7f RB1) ──

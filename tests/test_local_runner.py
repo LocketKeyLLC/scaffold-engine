@@ -119,7 +119,7 @@ def test_runner_sudo_never_widens_the_read_only_gate():
     mod = _load_runner_script()
     src = (ROOT / "scripts" / "local_runner_mcp.py").read_text(encoding="utf-8")
     body = src[src.index("async def run_readonly"):src.index("    return mcp")]
-    assert body.index("read_only(command)") < body.index("apply_sudo_policy(command, allow)")
+    assert body.index("read_only(command)") < body.index("apply_sudo_policy(command, allow, timeout_s=timeout_s)")
     assert mod.read_only("sudo systemctl restart nginx")[0] is False
     assert "--sudo-allow" in src and 'nargs="*"' in src
 
@@ -139,17 +139,17 @@ def test_installer_unit_text_carries_the_exact_command_and_keeps_the_token_off_i
     assert ("ExecStart=/opt/scaffold-runner/venv/bin/python /opt/scaffold-runner/local_runner_mcp.py "
             "--host 0.0.0.0 --port 8790 --sudo-allow 'pct config' 'qm config'") in u
     assert "ab c" not in u, "the token must not appear anywhere in the unit"
-    assert f"EnvironmentFile={mod.ENV_FILE}" in u
+    assert f"LoadCredential={mod.TOKEN_CREDENTIAL}:{mod.TOKEN_FILE}" in u     # §17.2319 — not an EnvironmentFile
+    assert "EnvironmentFile" not in u
     assert "Restart=on-failure" in u and "WantedBy=multi-user.target" in u and "After=network-online.target" in u
     assert "--sudo-allow" not in mod.unit_text(python="p", script="s", host="0.0.0.0", port=1, token="t")
 
 
-def test_the_env_file_is_the_only_place_the_token_is_written():
-    mod = _load_runner_script()
-    assert mod.env_file_text("s3cret") == "SCAFFOLD_RUNNER_TOKEN=s3cret\n"
-    # and the helper reads it when --token is absent, so the unit need not pass one
+def test_the_token_file_is_the_only_place_the_token_is_written():
+    """§17.2319 — the token rides systemd's LoadCredential= from a root-only file; the helper reads the credential
+    (or, for the detached shape, its environment) when --token is absent, so the unit need not pass one."""
     src = (ROOT / "scripts" / "local_runner_mcp.py").read_text(encoding="utf-8")
-    assert 'os.environ.get("SCAFFOLD_RUNNER_TOKEN")' in src
+    assert "read_credential_token() or os.environ.get(\"SCAFFOLD_RUNNER_TOKEN\")" in src
 
 
 def test_the_token_is_compared_in_constant_time():
@@ -235,7 +235,7 @@ def test_installer_refuses_without_root_or_token_and_install_binds_all_interface
 
 @pytest.mark.parametrize("cmd", ["dpkg -l pve-firewall", "dpkg -l | grep '^ii'", "iptables -S PVEFW-HOST-IN", "iptables -t nat -L -n -v",
                                  "pip list", "pip3 show mcp", "crontab -l", "ufw status verbose", "nft list ruleset",
-                                 "apt list --installed", "firewall-cmd --list-all", "sudo iptables -S", "make -n"])
+                                 "apt list --installed", "firewall-cmd --list-all", "sudo iptables -S", "ldconfig -p"])
 def test_read_forms_pass_both_gates(cmd):
     from app.modules.assist_state_check import read_only_command
     assert read_only_command(cmd), cmd
@@ -386,7 +386,8 @@ WRAPPER_CASES = [
     ("sudo cat /etc/pve/firewall/host.fw", True),
     ("sudo -u www-data ls /var/www", True),
     ("sudo qm agent 106 ping", True),
-    ("env FOO=1 cat /etc/hosts", True),
+    ("env LANG=C cat /etc/hosts", True),
+    ("env FOO=1 cat /etc/hosts", False),   # §17.2318 — only locale/terminal names reach a read's environment
     ("timeout 5s qm config 106", True),                       # the DURATION is not the command
 ]
 
@@ -412,7 +413,7 @@ def test_the_two_gates_cannot_drift_on_the_wrapper_table():
     from app.modules import assist_state_check as sc
     mod = _load_runner_script()
     assert set(sc._PRIV_WRAPPERS) == set(mod._PRIV_WRAPPERS)
-    assert sc._WRAPPER_FLAG_WITH_ARG == mod._WRAPPER_FLAG_WITH_ARG
+    assert sc._WRAPPER_OPTS == mod._WRAPPER_OPTS
     for cmd, _ in WRAPPER_CASES:
         assert sc.read_only_command(cmd) is mod.read_only(cmd)[0], cmd
 
@@ -422,7 +423,9 @@ def test_a_wrapper_with_no_command_is_refused_not_passed_through():
     assert privilege_wrapper_remainder(["sudo", "apt", "install"]) == "apt install"
     assert privilege_wrapper_remainder(["sudo", "-u", "root", "ls"]) == "ls"
     assert privilege_wrapper_remainder(["timeout", "5s", "qm", "config", "106"]) == "qm config 106"
-    assert privilege_wrapper_remainder(["env", "A=1", "B=2", "cat", "/x"]) == "cat /x"
+    assert privilege_wrapper_remainder(["env", "LANG=C", "LC_ALL=C", "cat", "/x"]) == "cat /x"
+    assert privilege_wrapper_remainder(["env", "A=1", "cat", "/x"]) == ""          # §17.2318
+    assert privilege_wrapper_remainder(["time", "-o", "/bin/ls", "true"]) == ""    # §17.2320
     assert privilege_wrapper_remainder(["sudo", "-i"]) == ""      # fail closed
     assert privilege_wrapper_remainder(["qm", "config", "106"]) is None   # not a wrapper
 
