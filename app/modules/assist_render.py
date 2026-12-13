@@ -276,6 +276,43 @@ def _operator_reset_intent(notes: list[dict] | None) -> bool:
     return False
 
 
+_RESET_ENTITY_RE = re.compile(r"\b(VM|CT|LXC|container|guest)\s*#?\s*(\d{2,9})\b", re.I)
+
+
+def reset_scope_of(text_: str) -> dict | None:
+    """§17.2531 — the reset marker a note that declares a fresh start / rebuild carries: ``{"active": True,
+    "entity": {"label": "VM 106", "id": "106"} | None}``, or None when the note declares none. The entity is
+    the ONE guest the note names (two different ids → no single entity → the whole session)."""
+    if not _operator_reset_intent([{"text": text_ or ""}]):
+        return None
+    ids = {}
+    for kind, rid in _RESET_ENTITY_RE.findall(text_ or ""):
+        ids.setdefault(rid, "VM" if kind.lower() == "vm" else "CT" if kind.lower() in ("ct", "lxc", "container")
+                       else kind.lower())
+    entity = None
+    if len(ids) == 1:
+        rid, label = next(iter(ids.items()))
+        entity = {"label": f"{label} {rid}", "id": rid}
+    return {"active": True, "entity": entity}
+
+
+def _active_reset(notes: list[dict] | None) -> dict | None:
+    """§17.2531 — reset mode is an explicit, EXPIRING mark on the note that declared it (set when the note
+    is recorded, cleared by the next committed step or fact capture — `assist_notes.clear_reset_marks`).
+    It used to be re-derived from every note on every render with no recency, so one rebuild note from
+    months earlier kept every later prompt in 'CHANGED DIRECTION' with every fact demoted."""
+    for n in reversed(notes or []):
+        r = n.get("reset") if isinstance(n, dict) else None
+        if isinstance(r, dict) and r.get("active"):
+            return r
+    return None
+
+
+def _mentions_id(fact: str, rid: str) -> bool:
+    return bool(re.search(rf"(^|[^0-9A-Za-z_.]|[^0-9]\.){re.escape(rid)}($|[^0-9A-Za-z_.]|\.($|[^0-9]))",
+                          fact or "", re.I))
+
+
 def render_session_memory(
     environment: dict | None, operator_notes: list[dict] | None = None,
     *, budget: int | None = None,
@@ -366,7 +403,43 @@ def render_session_memory(
         )
         return header_ + marker + "\n" + "\n".join(f"- {f}" for f in items)
 
-    if _operator_reset_intent(notes):
+    sections: list[str]
+    _reset = _active_reset(notes)   # §17.2531 — an explicit, expiring mark; not any note ever recorded
+    _ent = (_reset or {}).get("entity") or {}
+    if _reset is not None and _ent.get("id"):
+        # §17.2531 — SCOPED reset: only the rebuilt guest's facts are demoted; everything else stays
+        # observed truth and the anti-fresh rule holds for it.
+        _lbl, _rid = str(_ent.get("label") or _ent["id"]), str(_ent["id"])
+        _about = [f for f in facts if _mentions_id(f, _rid)]
+        facts = [f for f in facts if not _mentions_id(f, _rid)]
+        sections = [
+            f"## Session memory — the operator has CHANGED DIRECTION for {_lbl} (read this first)\n"
+            f"The operator is rebuilding / starting {_lbl} fresh. Their direction below SUPERSEDES the earlier "
+            f"state of {_lbl} and any plan wording about it that conflicts — follow it. For {_lbl} only, the "
+            f"usual \"never assume a fresh system\" rule is SUSPENDED; every other machine is as observed below "
+            f"(do NOT assume those are fresh), and anything unknown stays open."]
+        if notes:
+            direction_idx = len(sections)
+            sections.append(
+                "**Operator's current direction (latest decision — supersedes the earlier state of "
+                + _lbl + "):**\n"
+                + "\n".join(f"- [{(n.get('kind') or 'note')}] {n['text'].strip()}" for n in notes))
+        if _about:
+            sections.append(f"**Earlier observations about {_lbl} (from BEFORE the rebuild — re-verify; most "
+                            f"will not hold):**\n" + "\n".join(f"- {f}" for f in _about[-12:]))
+        if profile:
+            sections.append(f"**Execution context:** {profile}")
+        if state_block:
+            sections.append(state_block)
+        if missing_block:
+            sections.append(missing_block)
+        if facts:
+            facts_header = "**Observed facts (other machines — still current):**"
+            facts_idx = len(sections)
+            sections.append(_facts_section(facts_header, facts, 0))
+        if subs:
+            sections.append("**Provided values:**\n" + "\n".join(f"- {k} = {v}" for k, v in subs.items()))
+    elif _reset is not None:
         # §17.714 — operator has explicitly chosen a fresh start. Direction
         # first (protected from budget-trim by the >2 guard below), facts
         # demoted + reframed, anti-fresh rule suspended.
@@ -381,7 +454,7 @@ def render_session_memory(
             "rule is SUSPENDED — they have explicitly chosen a fresh start; still "
             "treat anything unknown/unverified as open and ask."
         )
-        sections: list[str] = [header]
+        sections = [header]
         if notes:
             direction_idx = len(sections)
             sections.append(

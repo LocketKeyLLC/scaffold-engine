@@ -92,6 +92,9 @@ async def record_note(
     if not note_text:
         return None
     k = kind if kind in _NOTE_KINDS else "note"
+    # §17.2531 — a note that declares a fresh start / rebuild carries an explicit, expiring reset mark
+    from app.modules.assist_render import reset_scope_of
+    _reset_mark = reset_scope_of(note_text)
     if dedupe:
         existing = (await db.execute(
             text("""
@@ -103,6 +106,8 @@ async def record_note(
             {"sid": session_id, "txt": note_text, "kind": k},
         )).first()
         if existing is not None:
+            if _reset_mark is not None:   # §17.2531 — the operator restated a rebuild: it is current again
+                await _reactivate_reset_mark(session_id=session_id, note_text=note_text, kind=k, db=db)
             return {"kind": k, "node_key": node_key, "text": note_text, "deduped": True}
     # Build the note server-side so the timestamp comes from the DB clock (no
     # datetime import here) and the append stays a single statement.
@@ -116,19 +121,65 @@ async def record_note(
                        'kind', CAST(:kind AS text),
                        'node_key', CAST(:nk AS text),
                        'text', CAST(:txt AS text)
-                     )),
+                     ) || CAST(:extra AS jsonb)),
                    last_activity_at = NOW(),
                    updated_at = NOW()
              WHERE id = :sid
          RETURNING id
         """),
-        {"sid": session_id, "kind": k, "nk": node_key, "txt": note_text},
+        {"sid": session_id, "kind": k, "nk": node_key, "txt": note_text,
+         "extra": json.dumps({"reset": _reset_mark} if _reset_mark else {})},
     )).first()
     if res is None:
         await db.rollback()
         return None
     await db.commit()
-    return {"kind": k, "node_key": node_key, "text": note_text}
+    out = {"kind": k, "node_key": node_key, "text": note_text}
+    if _reset_mark:
+        out["reset"] = _reset_mark
+    return out
+
+
+async def _reactivate_reset_mark(*, session_id: str, note_text: str, kind: str, db) -> None:
+    """§17.2531 — re-arm the reset mark of an existing identical note (the operator said it again)."""
+    await db.execute(
+        text("""
+            UPDATE assist_sessions
+               SET notes = (SELECT jsonb_agg(CASE WHEN t.n->>'text' = :txt AND t.n->>'kind' = :kind
+                                                       AND (t.n->'reset') IS NOT NULL
+                                                  THEN jsonb_set(t.n, '{reset,active}', 'true'::jsonb)
+                                                  ELSE t.n END ORDER BY t.i)
+                              FROM jsonb_array_elements(notes) WITH ORDINALITY AS t(n, i)),
+                   updated_at = NOW()
+             WHERE id = :sid AND jsonb_array_length(COALESCE(notes, '[]'::jsonb)) > 0
+        """),
+        {"sid": session_id, "txt": note_text, "kind": kind},
+    )
+    await db.commit()
+
+
+async def clear_reset_marks(*, session_id: str, db) -> bool:
+    """§17.2531 — end reset mode: the next committed step / fact capture describes the system as it is
+    NOW, so the rebuild note stops demoting the facts. One statement (no read-modify-write of the notes
+    array, so a note appended concurrently is never lost). True when a mark was cleared."""
+    res = await db.execute(
+        text("""
+            UPDATE assist_sessions
+               SET notes = (SELECT jsonb_agg(CASE WHEN (t.n->'reset'->>'active') = 'true'
+                                                  THEN jsonb_set(t.n, '{reset,active}', 'false'::jsonb)
+                                                  ELSE t.n END ORDER BY t.i)
+                              FROM jsonb_array_elements(notes) WITH ORDINALITY AS t(n, i))
+             WHERE id = :sid
+               AND EXISTS (SELECT 1 FROM jsonb_array_elements(COALESCE(notes, '[]'::jsonb)) AS e
+                            WHERE (e->'reset'->>'active') = 'true')
+        """),
+        {"sid": session_id},
+    )
+    await db.commit()
+    cleared = bool(getattr(res, "rowcount", 0))
+    if cleared:
+        logger.info("assist_reset_mode_cleared session_id=%s", session_id)
+    return cleared
 
 
 async def add_step(

@@ -1300,6 +1300,14 @@ async def submit_impl(session_id: str, body: AssistSubmitInput, db, *, auto_hand
             skip_divergence_replan=_via_alt,
             db=db,
         )
+        # §17.2531 — a committed step describes the system as it is now: reset mode (a rebuild note's
+        # demotion of the facts) ends here instead of riding every later prompt of the session.
+        if isinstance(result, dict) and result.get("status") == "committed":
+            try:
+                from app.modules.assist_notes import clear_reset_marks
+                await clear_reset_marks(session_id=session_id, db=db)
+            except Exception as exc:
+                logger.warning("assist_reset_clear_failed sid=%s err=%r", session_id, exc)
         # §17.1152 — a recipe/repair step commits → back to the step it ran before
         if _recipe_verdict is not None and result.get("status") == "committed":
             try:

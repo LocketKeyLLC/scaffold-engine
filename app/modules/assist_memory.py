@@ -289,6 +289,9 @@ async def capture_session_facts(
             "assist_captured_facts session_id=%s node_key=%s n=%d retracted=%d",
             session_id, node_key, len(facts), len(superseded),
         )
+        if facts:   # §17.2531 — fresh observations end reset mode (the rebuild note stops demoting facts)
+            from app.modules.assist_notes import clear_reset_marks
+            await clear_reset_marks(session_id=session_id, db=db)
         # §17.727 — a fold that pushed the ledger past the threshold triggers a
         # background consolidation pass (debounced inside).
         schedule_consolidate_facts(
