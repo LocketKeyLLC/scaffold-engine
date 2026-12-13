@@ -33,6 +33,7 @@ from sqlalchemy import text
 
 from app.config import settings
 from app.providers.base import Tool
+from app.utils.savepoint import savepoint
 
 logger = logging.getLogger("scaffold.execution_compile")
 
@@ -352,11 +353,12 @@ async def _resolve_synthesis_enabled(job_id: str, db) -> bool:
     fail-open pattern that already governs synthesis itself.
     """
     try:
-        row = await db.execute(
-            text("SELECT compile_synthesis_override FROM jobs WHERE id = :jid"),
-            {"jid": job_id},
-        )
-        override = row.scalar()
+        async with savepoint(db):   # §17.2578 — a failure here leaves the session usable
+            row = await db.execute(
+                text("SELECT compile_synthesis_override FROM jobs WHERE id = :jid"),
+                {"jid": job_id},
+            )
+            override = row.scalar()
     except Exception as exc:
         logger.debug(
             "synthesis_override_read_failed: job=%s error=%s "
@@ -425,12 +427,13 @@ async def _job_given(job_id: str, db=None) -> tuple[dict, str]:
     The caller's session when given (own session otherwise), fail-soft to empty."""
     q = text("SELECT refined_brief, input_text FROM jobs WHERE id = :jid")
     try:
-        if db is not None:
-            row = (await db.execute(q, {"jid": job_id})).mappings().first()
-        else:
-            from app.database import async_session
-            async with async_session() as mdb:
-                row = (await mdb.execute(q, {"jid": job_id})).mappings().first()
+        async with savepoint(db):   # §17.2578 — a failure here leaves the session usable
+            if db is not None:
+                row = (await db.execute(q, {"jid": job_id})).mappings().first()
+            else:
+                from app.database import async_session
+                async with async_session() as mdb:
+                    row = (await mdb.execute(q, {"jid": job_id})).mappings().first()
     except Exception as exc:
         logger.warning("compile_value_check_job_read_failed: job=%s err=%s", job_id, exc)
         return {}, ""

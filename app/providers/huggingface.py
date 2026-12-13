@@ -54,7 +54,8 @@ class HuggingFaceProvider(OpenAIProvider):
     @staticmethod
     def _auth_headers() -> dict[str, str]:
         from app.config import settings
-        key = settings.huggingface_api_key.get_secret_value()
+        from app.modules.provider_connections import key_for_send
+        key = key_for_send("huggingface")   # §17.2559 — refused for an endpoint it was not entered for
         if not key:
             raise ProviderUnavailableError(
                 "huggingface_api_key is empty. Add a HuggingFace token in "

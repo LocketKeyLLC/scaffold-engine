@@ -364,5 +364,6 @@ class TestModelRouterWiring:
             provider="ollama", model="m", text="t", success=True,
         )
         out = await model_router._record_call(resp)
+        await model_router.drain_telemetry()          # §17.2564 — written by the telemetry writer
         assert out is resp
         assert called["resp"] is resp

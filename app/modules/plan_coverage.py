@@ -87,9 +87,13 @@ def subjects(title: str) -> set[str]:
 def uncovered(nodes: list[dict]) -> list[dict]:
     """``[{node_key, title, subject}]`` for each install with no configuration.
 
-    `nodes` are the plan's steps in execution order.
+    `nodes` are the plan's steps in execution order, as stored rows (``node_key``/``title``) or as the planner's
+    normalised tasks (``id``/``name``). §17.2571 — the plan-time call passed the tasks under the stored names, so
+    every title read None, every row was dropped and the check never fired; it reads either shape now.
     """
-    rows = [n for n in (nodes or []) if (n.get("title") or "").strip()]
+    rows = [{"node_key": n.get("node_key") or n.get("id"), "title": n.get("title") or n.get("name") or ""}
+            for n in (nodes or [])]
+    rows = [n for n in rows if (n.get("title") or "").strip()]
     configured: set[str] = set()
     for n in rows:
         t = n.get("title") or ""

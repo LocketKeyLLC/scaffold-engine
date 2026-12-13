@@ -1288,8 +1288,10 @@ def converge_terminal_leaves(tasks: list[dict]) -> tuple[str | None, list[str]]:
 # to the operator out of order ("Document the setup" as step 2). detect_dead_ends
 # misses it because a depless leaf counts as a deliverable (it is trivially
 # "covered"), so this is a separate, narrow backstop.
+# §17.2570 — stems take their endings (`summar\w*`): with the trailing \b, "summar", "verif" and "validat" matched
+# nothing ("Verify Pi-hole DNS", "Summarize the build" were never seen).
 _TERMINAL_REPORT_RE = re.compile(
-    r"\b(document|documentation|summar|verif|validat|review|write[- ]?up|"
+    r"\b(document\w*|summar\w*|verif\w*|validat\w*|review\w*|write[- ]?up|"
     r"final report)\b",
     re.IGNORECASE,
 )
@@ -1302,8 +1304,12 @@ def wire_orphan_terminal_nodes(tasks: list[dict]) -> list[str]:
     Only touches a node that (a) has empty depends_on, (b) has a
     terminal-reporting name, and (c) is not the graph's only real work — it is
     wired to depend on every current leaf (node nothing depends on) that is not
-    itself a depless terminal-reporting node. Cycle-safe: the node was depless,
-    and leaves do not reference it, so no back-edge can exist.
+    itself a depless terminal-reporting node.
+
+    §17.2569 — only a node that is ALSO a leaf (nothing depends on it): a depless ROOT named "Review …" with
+    dependents was wired onto the leaves it feeds -- a cycle, after which break_cycles dropped a real planner
+    edge. Predecessors that descend from the node are excluded too, and the pass reverts any rewire that would
+    leave the graph cyclic rather than hand break_cycles a cycle it made.
     """
     ids = [t["id"] for t in tasks if t.get("id")]
     if len(ids) < 2:
@@ -1316,7 +1322,23 @@ def wire_orphan_terminal_nodes(tasks: list[dict]) -> list[str]:
 
     def _is_depless_terminal(t: dict) -> bool:
         return (not (t.get("depends_on") or [])
+                and t.get("id") not in referenced                           # §17.2569 — a leaf, not a root
                 and bool(_TERMINAL_REPORT_RE.search(t.get("name") or "")))
+
+    def _descendants(start: str) -> set[str]:
+        kids: dict[str, list[str]] = {}
+        for x in tasks:
+            for d in (x.get("depends_on") or []):
+                kids.setdefault(d, []).append(x.get("id"))
+        seen: set[str] = set()
+        stack = list(kids.get(start, []))
+        while stack:
+            k = stack.pop()
+            if k in seen:
+                continue
+            seen.add(k)
+            stack.extend(kids.get(k, []))
+        return seen
 
     depless_terminal = {t["id"] for t in tasks if t.get("id") and _is_depless_terminal(t)}
     if not depless_terminal:
@@ -1327,12 +1349,29 @@ def wire_orphan_terminal_nodes(tasks: list[dict]) -> list[str]:
             continue
         # Predecessors = leaves other than this node and other depless terminal
         # nodes (so two orphan reporting nodes don't wire to each other only).
-        preds = [l for l in leaves if l != t["id"] and l not in depless_terminal]
+        below = _descendants(t["id"])
+        preds = [l for l in leaves if l != t["id"] and l not in depless_terminal and l not in below]
         if not preds:
             continue
         t["depends_on"] = sorted(preds)
+        if _has_cycle(tasks):                                              # §17.2569 — never create one
+            t["depends_on"] = []
+            logger.warning("orphan_terminal_rewire_reverted node=%s (would create a cycle)", t["id"])
+            continue
         rewired.append(t["id"])
     return rewired
+
+
+def _has_cycle(tasks: list[dict]) -> bool:
+    import graphlib
+    ids = {t.get("id") for t in tasks if t.get("id")}
+    ts = graphlib.TopologicalSorter({t["id"]: [d for d in (t.get("depends_on") or []) if d in ids]
+                                     for t in tasks if t.get("id")})
+    try:
+        ts.prepare()
+    except graphlib.CycleError:
+        return True
+    return False
 
 
 _NUM_WORDS = {2: "two", 3: "three", 4: "four", 5: "five", 6: "six", 7: "seven", 8: "eight", 9: "nine",
@@ -2164,8 +2203,7 @@ async def generate_dag(
     # inferred from what is missing.
     try:
         from app.modules.plan_coverage import uncovered as _uncovered
-        for _g in _uncovered([{"node_key": n.get("node_key"), "title": n.get("title")}
-                              for n in normalized]):
+        for _g in _uncovered(normalized):                 # §17.2571 — the tasks as they are (id/name)
             warnings.append(
                 f"{_g['node_key']} installs {_g['subject']} and no step configures it — "
                 f"the operator will have to set it up themselves")
@@ -3138,8 +3176,11 @@ async def regenerate_subgraph(
         return {"regenerated": 0, "errors": ["schema_mismatch"]}
 
     affected_set = set(affected_keys)
+    before_tpl = {r["node_key"]: r.get("prompt_template") for r in rows}
     regenerated = 0
     skipped: list[str] = []
+    held: list[str] = []
+    from app.modules.node_editor import _audit
     for raw in raw_updates:
         if not isinstance(raw, dict):
             continue
@@ -3150,14 +3191,23 @@ async def regenerate_subgraph(
         if nk not in affected_set:
             skipped.append(nk)
             continue
-        await db.execute(
+        # §17.2572 — a step a live executor holds (running) or the operator settled (skipped) is not rewritten under
+        # them, and every rewrite leaves its pre-image in dag_node_edits (it was the one prompt edit with no ledger).
+        moved = (await db.execute(
             text("""
                 UPDATE dag_nodes
                    SET prompt_template = :tpl, updated_at = NOW()
                  WHERE job_id = :jid AND node_key = :nk
+                   AND status NOT IN ('running', 'skipped')
+                RETURNING node_key
             """),
             {"tpl": new_template, "jid": job_id, "nk": nk},
-        )
+        )).first()
+        if not moved:
+            held.append(nk)
+            continue
+        await _audit(db, job_id, nk, "regen", {"prompt_template": before_tpl.get(nk)},
+                     {"prompt_template": new_template, "root": root_node_key}, "assist_replan")
         regenerated += 1
 
     if regenerated:
@@ -3166,6 +3216,8 @@ async def regenerate_subgraph(
     errors: list[str] = []
     if skipped:
         errors.append(f"ignored_unaffected_nodes: {','.join(sorted(set(skipped)))}")
+    if held:
+        errors.append(f"left_running_or_skipped: {','.join(sorted(set(held)))}")
     logger.info(
         "regen_subgraph_complete: job=%s root=%s affected=%d regenerated=%d skipped=%d",
         job_id, root_node_key, len(affected_keys), regenerated, len(skipped),

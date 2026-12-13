@@ -1028,7 +1028,13 @@ async def searxng_search(
     (§17.729) and the caller's ``keep`` → ONE retry on the widest net when
     nothing the caller would keep survived (§17.712 / §17.1435) → the outage
     line when still empty (§17.983). Never raises."""
+    from app.modules.redaction import mask_secret_formats
     from app.utils.http_clients import get_searxng_client
+
+    # §17.2557 — a query distilled from an operator's paste must not carry a credential to the search engines.
+    query, _masked_kinds = mask_secret_formats(query or "")
+    if _masked_kinds:
+        logger.warning("searxng_query_secret_masked kinds=%s", sorted(set(_masked_kinds)))
 
     def _kept(raw: list[dict]) -> list[dict]:
         out = relevant_search_results(query, raw) if relevance else list(raw)

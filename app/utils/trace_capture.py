@@ -94,6 +94,16 @@ def set_current_request(
         logger.debug("set_current_request_escape", exc_info=True)
 
 
+def _masked(value: str | None) -> str | None:
+    if not value:
+        return value
+    try:
+        from app.modules.redaction import mask_secret_formats
+        return mask_secret_formats(value)[0]
+    except Exception:                                    # pragma: no cover - defensive
+        return value
+
+
 def _int_or_none(v) -> int | None:
     return int(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
 
@@ -217,7 +227,9 @@ async def record_trace(resp) -> None:
         "model": model,
         "system_prompt": _truncate((snapshot or {}).get("system"), limit),
         "request_content": _truncate(_serialize_request(snapshot), limit),
-        "response_content": _truncate(getattr(resp, "text", None), limit),
+        # §17.2557 — the request was masked at the model_router chokepoint; a reply that echoes a credential-shaped
+        # value is masked before it is stored too (the caller still gets the reply as the model wrote it).
+        "response_content": _truncate(_masked(getattr(resp, "text", None)), limit),
         "tool_calls": _serialize_tool_calls(resp),
         "temperature": (snapshot or {}).get("temperature"),
         "max_tokens": (snapshot or {}).get("max_tokens"),
