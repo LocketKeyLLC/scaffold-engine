@@ -720,3 +720,37 @@ async def test_the_redo_of_a_finished_job_ledgers_what_it_reset(seeded_job):
     assert out["reopened"] is True
     assert [r["node_key"] for r in rows] == ["T1", "T2", "T3"] and all(r["op"] == "reset" for r in rows)
     assert "did T1" in (rows[0]["before"]["output_text"] or "") and "did T1" in (rows[0]["before"]["step_evidence"] or "")
+
+
+@pytest.mark.validate
+@pytest.mark.asyncio
+async def test_finalize_compiles_with_the_job_row_unlocked_and_completed(seeded_job, monkeypatch):
+    """§17.2492 — the completed flip is committed BEFORE the compile's model
+    calls, so no writer waits on the jobs row for the length of a synthesis
+    (the §17.1052 deadlock shape)."""
+    from app.modules import execution_compile
+    seen: dict = {}
+
+    async def _probing_compile(job_id, db, assist_completed=False):
+        # another connection must be able to lock the row right now, and see it completed
+        async with async_session() as other:
+            await other.execute(text("SET LOCAL lock_timeout = '1s'"))
+            st = (await other.execute(text("SELECT status FROM jobs WHERE id = :j FOR UPDATE NOWAIT"),
+                                      {"j": job_id})).scalar()
+            await other.rollback()
+        seen["status"] = st
+        return "## built it", False
+
+    monkeypatch.setattr(execution_compile, "_compile_output", _probing_compile)
+    job_id = seeded_job
+    async with async_session() as db:
+        sid = (await assist_agent.start_assist_session(job_id=job_id, replan_policy="disabled", db=db))["session_id"]
+    for nk in ("T1", "T2", "T3"):
+        async with async_session() as db:
+            await assist_agent.get_next_step(session_id=sid, db=db)
+            await assist_agent.submit_step(session_id=sid, node_key=nk, evidence=f"did {nk}",
+                                           evidence_kind="text", action="submit", db=db)
+    assert seen.get("status") == "completed", seen
+    async with async_session() as db:
+        co = (await db.execute(text("SELECT compiled_output FROM jobs WHERE id = :j"), {"j": job_id})).scalar()
+    assert co == "## built it"

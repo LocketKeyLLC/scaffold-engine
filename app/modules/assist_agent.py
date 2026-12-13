@@ -4299,6 +4299,9 @@ async def _resolve_live_node_key(
 # exemplar grounding floor by construction (unlike unverified autonomous LLM
 # output, which the 0.85 floor exists to filter). High but not 1.0 so a stricter
 # floor can still be set to opt assist work out.
+# §17.2492 — the assist deliverable's compile (synthesis + grounding + CoVe) is
+# bounded: a hung model call must not keep finalization open indefinitely.
+_ASSIST_COMPILE_TIMEOUT_S = 900.0
 _ASSIST_EXEMPLAR_GROUNDING = 0.9
 
 
@@ -4359,25 +4362,43 @@ async def _maybe_finalize_session(*, session_id: str, db) -> None:
             """),
             {"jid": sess["job_id"]},
         )
+    # §17.2492 — COMMIT the completed flip before compiling. The compile below
+    # makes model calls (synthesis, faithfulness, CoVe) that take minutes on a
+    # slow cloud model; with the UPDATE above uncommitted, this transaction held
+    # the jobs row lock for all of it and every other writer to the row (the
+    # reaper's single transaction, job_state transitions, metadata writes)
+    # waited — the deadlock shape §17.1052 recorded. Now: commit, compile with
+    # no lock held (bounded), then write the deliverable in a short transaction.
+    await db.commit()
     # §17.516 — synthesize a deliverable from the mirrored per-node evidence so
-    # the default /results shows a "here's what you built" summary. Before this,
-    # the assist path never called _compile_output, leaving compiled_output NULL
-    # (the deliverable was only reachable via `/results <id> nodes`).
+    # the default /results shows a "here's what you built" summary.
     # assist_completed=True suppresses the §17.506 PLAN-NOT-EXECUTED banner (the
     # operator DID execute these steps) and prepends a positive assist header.
     # Best-effort: a compile failure must not block session finalization.
+    compiled = synthesized = kind = None
     try:
-        async with savepoint(db):  # §17.1132 — a failure here rolls back ONLY this optional work
+        async with savepoint(db):  # §17.1132 — reads only; a failure rolls back ONLY this
             from app.modules.execution_compile import (
                 _compile_output, compute_deliverable_kind,
             )
-            compiled, synthesized = await _compile_output(
-                str(sess["job_id"]), db, assist_completed=True,
+            compiled, synthesized = await asyncio.wait_for(
+                _compile_output(str(sess["job_id"]), db, assist_completed=True),
+                timeout=_ASSIST_COMPILE_TIMEOUT_S,
             )
             if compiled:
                 kind = await compute_deliverable_kind(  # §17.519 → 'assist_completed'
                     str(sess["job_id"]), db, assist_completed=True,
                 )
+        await db.commit()   # end the read transaction the compile opened
+    except Exception as e:  # incl. asyncio.TimeoutError
+        compiled = None
+        logger.warning(
+            "assist_compile_failed session_id=%s job_id=%s err=%r",
+            session_id, sess["job_id"], e,
+        )
+    if compiled:
+        try:
+            async with savepoint(db):  # §17.1132
                 await db.execute(
                     text(
                         "UPDATE jobs SET compiled_output = :co, "
@@ -4393,43 +4414,39 @@ async def _maybe_finalize_session(*, session_id: str, db) -> None:
                 await persist_job_artifacts(
                     str(sess["job_id"]), db, deliverable_kind=kind,
                 )
-                # §17.702 — feed the learning flywheel from ASSIST too. A component
-                # finished in assist mode is OPERATOR-EXECUTED on real systems — the
-                # strongest kind of "proven solution" the exemplar corpus wants — but
-                # the flywheel hook lived ONLY on the autonomous execution path
-                # (execution_agent), so the operator's whole workflow never became a
-                # reusable exemplar even with the valve on. Operator-grounded ⇒ pass a
-                # high grounding score; maybe_ingest_exemplar still gates on the opt-in
-                # valve + plan_only/empty-output. Gate on ≥1 committed step so a
-                # walk that was entirely skipped (no real executed work) isn't learned.
-                try:
-                    async with savepoint(db):  # §17.1132 — a failure here rolls back ONLY this optional work
-                        committed = (await db.execute(
-                            text("SELECT count(*) FROM assist_steps "
-                                 "WHERE session_id = :sid AND status = 'committed'"),
-                            {"sid": session_id},
-                        )).scalar() or 0
-                        if committed:
-                            _dom = (await db.execute(
-                                text("SELECT refined_brief->>'domain' FROM jobs WHERE id = :jid"),
-                                {"jid": sess["job_id"]},
-                            )).scalar() or "eng"
-                            from app.modules.flywheel import maybe_ingest_exemplar
-                            await maybe_ingest_exemplar(
-                                job_id=str(sess["job_id"]), compiled_output=compiled,
-                                deliverable_kind=kind,
-                                grounding_score=_ASSIST_EXEMPLAR_GROUNDING, domain=_dom,
-                            )
-                except Exception as e:
-                    logger.warning(
-                        "assist_exemplar_ingest_failed job_id=%s err=%s",
-                        sess["job_id"], e,
-                )
-    except Exception as e:
-        logger.warning(
-            "assist_compile_failed session_id=%s job_id=%s err=%s",
-            session_id, sess["job_id"], e,
-        )
+            await db.commit()   # §17.2492 — the row lock is held for this write only
+        except Exception as e:
+            logger.warning(
+                "assist_compile_store_failed session_id=%s job_id=%s err=%r",
+                session_id, sess["job_id"], e,
+            )
+        # §17.702 — feed the learning flywheel from ASSIST too. A component
+        # finished in assist mode is OPERATOR-EXECUTED on real systems — the
+        # strongest kind of "proven solution" the exemplar corpus wants. Gate on
+        # ≥1 committed step so a walk that was entirely skipped isn't learned.
+        try:
+            async with savepoint(db):  # §17.1132 — a failure here rolls back ONLY this optional work
+                committed = (await db.execute(
+                    text("SELECT count(*) FROM assist_steps "
+                         "WHERE session_id = :sid AND status = 'committed'"),
+                    {"sid": session_id},
+                )).scalar() or 0
+                if committed:
+                    _dom = (await db.execute(
+                        text("SELECT refined_brief->>'domain' FROM jobs WHERE id = :jid"),
+                        {"jid": sess["job_id"]},
+                    )).scalar() or "eng"
+                    from app.modules.flywheel import maybe_ingest_exemplar
+                    await maybe_ingest_exemplar(
+                        job_id=str(sess["job_id"]), compiled_output=compiled,
+                        deliverable_kind=kind,
+                        grounding_score=_ASSIST_EXEMPLAR_GROUNDING, domain=_dom,
+                    )
+        except Exception as e:
+            logger.warning(
+                "assist_exemplar_ingest_failed job_id=%s err=%s",
+                sess["job_id"], e,
+            )
     # §17.701 — a component finished via assist must roll its umbrella up. The
     # umbrella parked at 'awaiting_assist' when its children reached the hands-on
     # gate; without this it stays there forever once every component is done via
