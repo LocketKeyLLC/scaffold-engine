@@ -174,6 +174,14 @@ async def test_decide_crash_still_reaches_fallback_guidance():
 # ── §17.869 — detached turn runs ─────────────────────────────────────────────
 
 
+def _as_db_slices(r, params):
+    """§17.2530 — the tail asks the DATABASE for the frames after `sent`; emulate that slice."""
+    if isinstance(r, dict) and "frames" in r and isinstance(params, dict) and "sent" in params:
+        fr = r.get("frames") or []
+        return {**r, "n": len(fr), "fresh": fr[int(params["sent"]):]}
+    return r
+
+
 def _fake_async_session(rows):
     """Context-manager factory yielding a db whose execute() pops from rows."""
     from unittest.mock import MagicMock
@@ -182,7 +190,7 @@ def _fake_async_session(rows):
         db = AsyncMock()
 
         async def _exec(sql, params=None):
-            r = rows.pop(0)
+            r = _as_db_slices(rows.pop(0), params)
             m = MagicMock()
             m.mappings.return_value.first.return_value = r
             m.scalar.return_value = r.get("_scalar") if isinstance(r, dict) else r
@@ -744,3 +752,93 @@ async def test_a_note_that_changes_nothing_here_does_not_re_guide():
          patch("app.routers.assist.assist_note", new=AsyncMock(return_value={"recorded": True})):
         ev = await _collect(message="the router is in the hallway closet", node_key="ADD128")
     assert "assist_guide_done" not in _names(ev)
+
+
+async def test_explain_plan_renders_the_session_steps():
+    """§17.2517 — 'show me the plan' lists every step (title + status, current marked); it rendered
+    the bare header because it read the inputs checklist under keys it never had."""
+    steps = [{"node_key": "T1", "title": "Create the container", "step_status": "committed"},
+             {"node_key": "T2", "title": "Install Caddy", "step_status": "presented"},
+             {"node_key": "T3", "title": "Open the firewall port", "step_status": "pending"}]
+    with patch("app.modules.assist_agent.ingest_turn", new=AsyncMock()), \
+         patch("app.modules.assist_decide.decide_turn",
+               new=AsyncMock(return_value={"action": "explain_plan", "confidence": "high"})), \
+         patch("app.modules.assist_agent.list_steps", new=AsyncMock(return_value=steps)):
+        ev = await _collect(message="show me the whole plan", node_key="T2")
+    ans = next(d for n, d in ev if n == "assist_answer")["text"]
+    assert "✅ T1: Create the container" in ans and "👉 T2: Install Caddy" in ans
+    assert "· T3: Open the firewall port" in ans and "(1 of 3 done)" in ans
+    assert ev[-1][1]["handled"] == "explain_plan"
+
+
+async def test_a_cancelled_turn_is_finalized_as_an_error_with_a_terminal_frame():
+    """§17.2526 — a shutdown cancels the driver mid-turn: CancelledError (a BaseException) skipped
+    `except Exception` and the finally wrote status 'done' with no terminal frame. Control: a turn
+    that completes is still 'done'."""
+    import contextlib
+
+    @contextlib.asynccontextmanager
+    async def fake_session():
+        db = AsyncMock()
+        db.execute = AsyncMock(return_value=MagicMock(scalar=MagicMock(return_value=None)))
+        yield db
+
+    started = asyncio.Event()
+
+    async def hanging_turn(**kw):
+        yield ("assist_turn_status", {"text": "Thinking…"})
+        started.set()
+        await asyncio.sleep(3600)
+        yield ("assist_turn_done", {})
+
+    async def quick_turn(**kw):
+        yield ("assist_turn_done", {"handled": "x"})
+
+    for turn, cancel, want in ((hanging_turn, True, "error"), (quick_turn, False, "done")):
+        fin, dead = AsyncMock(), AsyncMock()
+        started.clear()
+        with patch("app.database.async_session", fake_session), \
+             patch.object(assist_turn, "run_turn", turn), \
+             patch.object(assist_turn, "_append_frames", AsyncMock()), \
+             patch.object(assist_turn, "_finalize_run", fin), \
+             patch.object(assist_turn, "_append_dead_frames", dead):
+            task = asyncio.create_task(assist_turn._drive_turn_run(
+                run_id="r1", session_id=_SID, message="hi", command="message", node_key=None, history=[]))
+            if cancel:
+                await started.wait()
+                task.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await task
+            else:
+                await task
+        assert fin.await_args.args[1] == want
+        if cancel:
+            dead.assert_awaited_once()
+            assert dead.await_args.args[2] == "cancelled"
+        else:
+            dead.assert_not_awaited()
+
+
+
+async def test_tail_asks_only_for_frames_it_has_not_sent():
+    """§17.2530 — each poll passes how many frames were already sent, and only the new ones come back."""
+    f = [{"e": "assist_turn_status", "d": {"text": str(i)}} for i in range(4)]
+    rows = [{"status": "running", "frames": f[:2]}, {"status": "running", "frames": f[:3]},
+            {"status": "done", "frames": f + [{"e": "assist_turn_done", "d": {}}]}]
+    seen_sent = []
+    base = _fake_async_session(rows)
+
+    def _mk():
+        cm = base()
+        inner = cm.__aenter__.return_value
+        orig = inner.execute.side_effect
+
+        async def _spy(sql, params=None):
+            seen_sent.append((params or {}).get("sent"))
+            return await orig(sql, params)
+        inner.execute.side_effect = _spy
+        return cm
+    with patch("app.database.async_session", new=_mk), patch("asyncio.sleep", new=AsyncMock()):
+        out = [ev async for ev in assist_turn.tail_turn_run("run-1", session_id="s-1")]
+    assert seen_sent == [0, 2, 3]
+    assert [d.get("text") for n, d in out if n == "assist_turn_status"] == ["0", "1", "2", "3"]

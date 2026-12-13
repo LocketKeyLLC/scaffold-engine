@@ -571,6 +571,15 @@ async def call_tool(
         _cmd = without_lookup_builtins(args["command"])        # §17.1475
         if _cmd != args["command"]:
             args = {**args, "command": _cmd}
+        # §17.2354 — and the ONE gate every unsigned read passes, whoever built it. `service_truth`,
+        # `machine_truth`, `runbook_preconditions`, `address_watch` and `your_systems` sent their reads straight
+        # here; a guest-reported path with a quote in it (`WorkingDirectory=/opt/x'&id&'`) turned a
+        # `pct exec N -- sh -c 'ls …'` read into a host command, and nothing on the engine side judged it.
+        from app.modules.assist_state_check import read_only_command
+        if not read_only_command(_cmd):
+            raise McpToolError(
+                f"mcp server {spec.name!r} tool 'run_readonly': the engine refused to send a command that is not "
+                f"read-only: {_cmd[:200]!r}")
 
     async def _call(session: Any) -> McpToolResult:
         result = await session.call_tool(tool_name, args)
@@ -601,6 +610,15 @@ async def call_tool(
 
     try:
         out = await asyncio.wait_for(_do(), timeout=settings.mcp_call_timeout + 10.0)
+    except asyncio.CancelledError:
+        # §17.2576 — CancelledError is a BaseException: none of the handlers below saw it, `finished` never ran and
+        # the runner read "N running now" for good. The cancelled call is closed (no result to record), then re-raised.
+        if _act is not None:
+            try:
+                _act[0].finished(_act[1])
+            except Exception:                               # never mask the cancel
+                pass
+        raise
     except asyncio.TimeoutError as exc:
         _note_failure(_act, spec, tool_name, args, exc)
         raise McpError(

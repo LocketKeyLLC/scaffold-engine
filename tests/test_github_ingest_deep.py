@@ -339,7 +339,8 @@ async def test_fetch_repo_releases_404_returns_empty():
 async def test_fetch_repo_issues_and_prs_reaction_gate():
     from app.utils import github_ingest
     mock_client = MagicMock()
-    mock_client.get = AsyncMock(return_value=_make_response(json_data=[
+    # §17.2649 — the Search API's shape: {"total_count", "items": [...]}
+    mock_client.get = AsyncMock(return_value=_make_response(json_data={"total_count": 3, "items": [
         # Gated out: 0 positive reactions
         {"number": 1, "title": "low", "body": "x",
          "reactions": {"+1": 0, "heart": 0, "hooray": 0},
@@ -355,11 +356,16 @@ async def test_fetch_repo_issues_and_prs_reaction_gate():
          "pull_request": {"url": "..."},
          "state": "closed", "closed_at": "2026-05-01T00:00:00Z",
          "html_url": "https://github.com/o/r/pull/99"},
-    ]))
+    ]}))
     with patch("app.utils.github_ingest.get_github_client", return_value=mock_client):
         items = await github_ingest.fetch_repo_issues_and_prs(
             "o", "r", limit=10, min_reactions=2,
         )
+    # §17.2649 — the reaction sort is the Search API's (list-issues ignores it)
+    (path,), kw = mock_client.get.await_args
+    assert path == "/search/issues"
+    assert kw["params"]["q"] == "repo:o/r is:closed" and kw["params"]["sort"] == "reactions-+1"
+    assert kw["params"]["order"] == "desc"
     by_ref = {it["source_ref"]: it for it in items}
     assert "issue-42" in by_ref
     assert "pr-99" in by_ref
@@ -385,12 +391,12 @@ async def test_fetch_repo_issues_and_prs_respects_limit_after_filter():
     from app.utils import github_ingest
     # Over-fetch (limit*2) returns 6, but limit=2 caps post-filter.
     mock_client = MagicMock()
-    mock_client.get = AsyncMock(return_value=_make_response(json_data=[
+    mock_client.get = AsyncMock(return_value=_make_response(json_data={"items": [
         {"number": i, "title": f"t{i}", "body": "body",
          "reactions": {"+1": 10, "heart": 0, "hooray": 0},
          "state": "closed", "closed_at": "", "html_url": ""}
         for i in range(6)
-    ]))
+    ]}))
     with patch("app.utils.github_ingest.get_github_client", return_value=mock_client):
         items = await github_ingest.fetch_repo_issues_and_prs(
             "o", "r", limit=2, min_reactions=1,

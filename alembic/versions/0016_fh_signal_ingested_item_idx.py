@@ -1,7 +1,7 @@
 """paper lab: index signal(ingested_item_id) and ingested_item(published_ts) (§17.2706)
 
-Revision ID: 0015_fh_signal_ingested_item_idx
-Revises: 0014_llm_call_fields
+Revision ID: 0016_fh_signal_ingested_item_idx
+Revises: 0015_ff_spec_confirmations
 Create Date: 2026-12-12
 
 The daily batch looked up ``signal`` by ``ingested_item_id`` once per item with only ``signal_pkey`` to use (live
@@ -13,8 +13,8 @@ from __future__ import annotations
 
 from alembic import op
 
-revision = "0015_fh_signal_ingested_item_idx"
-down_revision = "0014_llm_call_fields"
+revision = "0016_fh_signal_ingested_item_idx"
+down_revision = "0015_ff_spec_confirmations"
 branch_labels = None
 depends_on = None
 

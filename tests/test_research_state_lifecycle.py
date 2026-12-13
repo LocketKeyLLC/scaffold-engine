@@ -37,7 +37,7 @@ class TestRunWithSessionLifecycle:
 
         finalize_calls = []
 
-        async def _stub_finalize(sid, status, dur, summary=None, error_message=None):
+        async def _stub_finalize(sid, status, dur, summary=None, error_message=None, **_kw):
             finalize_calls.append((sid, status, error_message))
 
         with patch.object(rs, "_ra") as mock_ra:
@@ -63,7 +63,7 @@ class TestRunWithSessionLifecycle:
 
         finalize_calls = []
 
-        async def _stub_finalize(sid, status, dur, summary=None, error_message=None):
+        async def _stub_finalize(sid, status, dur, summary=None, error_message=None, **_kw):
             finalize_calls.append((sid, status, error_message))
 
         with patch.object(rs, "_ra") as mock_ra:
@@ -98,7 +98,7 @@ class TestRunWithSessionLifecycle:
         # Slow finalize: simulates a real DB await. Without shield,
         # the cancellation propagated by aclose would hit this await
         # before it completes.
-        async def _slow_finalize(sid, status, dur, summary=None, error_message=None):
+        async def _slow_finalize(sid, status, dur, summary=None, error_message=None, **_kw):
             await asyncio.sleep(0.05)
             finalize_calls.append((sid, status, error_message))
 
@@ -136,7 +136,7 @@ class TestRunWithSessionLifecycle:
             yield "x"
             await asyncio.sleep(10000)
 
-        async def _slow_finalize(sid, status, dur, summary=None, error_message=None):
+        async def _slow_finalize(sid, status, dur, summary=None, error_message=None, **_kw):
             await asyncio.sleep(0.05)
 
         with patch.object(rs, "_ra") as mock_ra, \

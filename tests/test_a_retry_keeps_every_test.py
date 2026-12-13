@@ -101,8 +101,9 @@ def test_the_executor_records_tests_at_a_refusal_reads_them_at_a_retry_and_the_g
     assert 'node_snapshot["prior_tests"] = await prior_tests(db, job_id, str(node_id))' in src
     assert xa._ec_written_tests(ATTEMPT_1) == written_tests(ATTEMPT_1) and xa._ec_written_tests(None) == {}      # type: ignore[arg-type]
     g = inspect.getsource(es.engine_findings)
-    assert '_prior = await prior_tests(db, job_id, str(me["node_id"]))' in g      # §17.1992 named, then
-    assert "found += dropped_tests(output, _prior)" in g
+    assert 'prior = await prior_tests(db, job_id, str(me["node_id"]))' in g      # §17.1992 named, then
+    # §17.2400 — the gates run in `_static_findings`, each through the isolated runner
+    assert "found += g.run(dropped_tests, output, prior)" in inspect.getsource(es._static_findings)
 
 
 @pytest.mark.integration

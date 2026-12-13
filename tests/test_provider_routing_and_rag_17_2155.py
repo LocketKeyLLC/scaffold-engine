@@ -193,7 +193,8 @@ async def test_ollama_tag_writers_pin_ollama(monkeypatch):
     assert seen == [{"provider": "ollama"}]
     import inspect
     from app.modules import profiles
-    assert 'set_override(role, tag, db, provider="ollama")' in inspect.getsource(profiles.apply_profile)
+    assert 'set_override(role, tag, db, provider=PROFILE_PROVIDER)' in inspect.getsource(profiles.apply_profile)
+    assert profiles.PROFILE_PROVIDER == "ollama"
 
 
 # ── §17.2159 — hosted calls are priced ────────────────────────────────────

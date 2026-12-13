@@ -87,6 +87,21 @@ def failed_tests(stdout: str) -> list[str]:
     return list(dict.fromkeys(_FAILED_RE.findall(stdout or "")))
 
 
+_SUMMARY_COUNT_RE = re.compile(r"\b(\d+) (passed|skipped|xfailed|xpassed)\b")
+_SKIPPED_LINE_RE = re.compile(r"^(?:SKIPPED|XFAIL)\b", re.M)
+
+
+def all_skipped(stdout: str) -> bool:
+    """§17.2405 — a pytest run that passed nothing and skipped (or expected to fail) something: pytest exits 0 when
+    every test is skipped, and that read as "tests passed" -- a step whose tests never ran was recorded done."""
+    counts: dict[str, int] = {}
+    for n, kind in _SUMMARY_COUNT_RE.findall(stdout or ""):
+        counts[kind] = max(counts.get(kind, 0), int(n))
+    if counts.get("passed", 0) or passed_tests(stdout):
+        return False
+    return bool(counts.get("skipped", 0) or counts.get("xfailed", 0) or _SKIPPED_LINE_RE.search(stdout or ""))
+
+
 def passed_tests(stdout: str) -> list[str]:
     """The node ids pytest reported PASSED, in order, each once."""
     return list(dict.fromkeys(_PASSED_RE.findall(stdout or "")))
@@ -177,6 +192,8 @@ def files_of(row: dict) -> dict[str, str]:
             continue
         if "/" not in path:
             path = f"tests/{path}" if _TEST_NAME_RE.search(path) else f"app/modules/{path}"
+        if any(seg in ("", ".", "..") for seg in path.split("/")):
+            continue                                        # §17.2401 — `# app/../../x.py` names no file of the tree
         if path.split("/")[0] not in ("app", "tests") and not path.startswith("alembic/versions/"):
             continue                                        # a script: not imported by a test
         # §17.1783 — a job's Alembic revision IS carried: the sandbox applies it to the run's scratch database
@@ -529,7 +546,8 @@ async def check(output: str, node: dict, siblings: list[dict]) -> EngineTestResu
         return EngineTestResult("skip", f"engine-test sandbox holds another engine ({there} vs {here})", [])
     tests = sorted(p for p in mine if is_test(p))
     if tests:
-        command = ["python", "-m", "pytest", "-q", "-rA", "--tb=short", "-p", "no:cacheprovider", "-o", "asyncio_mode=auto",
+        command = ["python", "-m", "pytest", "-q", "-rA", "--tb=short", "-p", "no:cacheprovider", "-o", "xfail_strict=true",
+                   "-o", "asyncio_mode=auto",
                    "-o", "asyncio_default_fixture_loop_scope=function", "--timeout=20", "-c", "/dev/null",
                    "--rootdir", ".", "-W", "ignore::DeprecationWarning", *tests]
     else:
@@ -545,6 +563,12 @@ async def check(output: str, node: dict, siblings: list[dict]) -> EngineTestResu
     ran = tests or [p for p in mine if p.startswith("app/")]
     if res.error is not None:
         return EngineTestResult("skip", f"engine-test sandbox: {res.error}", ran)
+    if res.ok and tests and all_skipped(res.stdout):                                   # §17.2405
+        return EngineTestResult("fail", (
+            "§17.1765 engine-test sandbox: every test was skipped (or marked to fail) -- none of them ran, and a "
+            "skipped test proves nothing. Remove the skip / skipif / xfail marks and the pytest.skip / importorskip "
+            "calls, and make the tests pass.\n\n" + _tail(res.stdout + "\n" + res.stderr, 20)), ran,
+            passed=[], failed=[], imports=[])
     if res.ok:
         return EngineTestResult("pass", ("tests passed" if tests else "imports cleanly") + f" ({', '.join(ran)})", ran)
     if res.timed_out:

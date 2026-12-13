@@ -123,3 +123,29 @@ def test_the_strip_counts_come_from_the_same_truth():
     blk = src[src.index("const _o = session.outstanding;"):][:500]
     assert "(_o && _o.known) ? _o.done" in blk, blk
     assert "handed_off" in blk, "the roll-up stays as the fallback"
+
+
+# ── §17.2558 — finished is an allow-list; the top blockers are chosen from every failure ──
+
+def _n(k, s, deps=()):
+    return {"node_key": k, "title": k, "status": s, "depends_on": list(deps), "last_verification_reason": ""}
+
+
+def test_a_running_or_held_step_is_not_finished():
+    from app.modules import job_outstanding as jo
+    for st in ("running", "needs_approval", "blocked"):
+        out = jo.summarize([_n("A", "done"), _n("B", st), _n("C", "skipped")])
+        assert out["finished"] is False, st
+        assert out["in_progress"] == ["B"]
+        assert "in progress" in jo.headline(out)
+    assert jo.summarize([_n("A", "done"), _n("C", "skipped")])["finished"] is True
+
+
+def test_the_failure_holding_up_the_most_is_named_even_past_the_first_six():
+    from app.modules import job_outstanding as jo
+    nodes = [_n(f"F{i}", "failed") for i in range(8)]                     # F0..F6 hold up nothing
+    nodes += [_n(f"P{i}", "pending", ["F7"]) for i in range(5)]           # F7, the 8th, holds up five
+    out = jo.summarize(nodes)
+    assert out["blockers"][0]["node_key"] == "F7" and out["blockers"][0]["unblocks"] == 5
+    assert len(out["blockers"]) == jo.MAX_BLOCKERS
+    assert [b["node_key"] for b in out["blockers"][1:]] == ["F0", "F1", "F2", "F3", "F4"]   # ties by key

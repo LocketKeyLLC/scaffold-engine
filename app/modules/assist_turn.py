@@ -77,6 +77,7 @@ import time
 import json as _json
 
 from sqlalchemy import text as _sqltext
+from app.utils.savepoint import savepoint  # §17.2578
 from app.utils.cost_tracking import current_job_id
 
 
@@ -138,7 +139,22 @@ async def start_turn_run(
     node_key: str | None, history: list[dict],
 ) -> str:
     """Create the durable run row and spawn the background driver. Returns the
-    run id immediately — the caller tails it.
+    run id immediately — the caller tails it. (= `reserve_turn_run` +
+    `drive_reserved_run`.)"""
+    run_id = await reserve_turn_run(session_id)
+    drive_reserved_run(run_id, session_id=session_id, message=message, command=command,
+                       node_key=node_key, history=history)
+    return run_id
+
+
+async def reserve_turn_run(session_id: str) -> str:
+    """Insert the session's ONE running turn row, or raise `TurnAlreadyRunning`.
+
+    §17.2521 — split out of `start_turn_run` so /run can hold the session
+    BEFORE it executes an approved block (it used to run the block first and
+    reserve after, so a concurrent /run ran the writes twice, or the post-run
+    start 409'd and the record of what ran was lost). The caller either hands
+    the row to `drive_reserved_run` or closes it with `release_reserved_run`.
 
     §17.2145 — ONE running turn per session. Nothing stopped a second one:
     Stop only detaches the tail, /run could start a turn while /message's
@@ -176,7 +192,14 @@ async def start_turn_run(
                 await db.rollback()
                 raise TurnAlreadyRunning(await get_active_run(session_id)) from None
         break
-    run_id = str(run_id)
+    return str(run_id)
+
+
+def drive_reserved_run(
+    run_id: str, *, session_id: str, message: str | None, command: str,
+    node_key: str | None, history: list[dict],
+) -> None:
+    """Spawn the background driver on a row `reserve_turn_run` created."""
     note_turn_started(session_id, run_id, message, command)   # §17.2202
     # §17.888 (audit #13) — hold a STRONG reference: a bare create_task can be
     # GC'd mid-turn (never reaching its finalizer → §17.875-style zombie run).
@@ -186,7 +209,44 @@ async def start_turn_run(
     ))
     _TURN_TASKS.add(task)
     task.add_done_callback(_TURN_TASKS.discard)
-    return run_id
+
+
+async def release_reserved_run(run_id: str, detail: str) -> None:
+    """§17.2521 — close a reserved row no driver will take (the approved block
+    raised before its record existed): an honest error + done frame, so tails
+    end and the session is free again. Never raises."""
+    from app.database import async_session
+    frames = _json.dumps([{"e": "error", "d": {"detail": detail}},
+                          {"e": ASSIST_TURN_DONE, "d": {"handled": "run_block_failed"}}])
+    try:
+        async with async_session() as db:
+            await db.execute(
+                _sqltext("UPDATE assist_turn_runs SET status = 'error', finished_at = now(), "
+                         "frames = frames || CAST(:f AS jsonb) WHERE id = :rid AND status = 'running'"),
+                {"rid": run_id, "f": frames})
+            await db.commit()
+    except Exception:
+        logger.exception("turn_run_release_failed run_id=%s", run_id)
+
+
+# §17.2521 — an approval sent twice (double-click, a client retry) attaches to the run the first one reserved instead
+# of executing the block again. Keyed per session on the block's hash; process memory, like _RECENT_SENDS.
+_RECENT_BLOCKS: dict[str, tuple[str, str, float]] = {}   # sid → (run_id, block hash, monotonic start)
+
+
+def note_block_run(session_id: str, block_key: str, run_id: str) -> None:
+    now = time.monotonic()
+    for sid in [s for s, rec in _RECENT_BLOCKS.items() if now - rec[2] > _DUPLICATE_SEND_WINDOW_S]:
+        _RECENT_BLOCKS.pop(sid, None)
+    _RECENT_BLOCKS[str(session_id)] = (str(run_id), block_key, now)
+
+
+def duplicate_block_run(session_id: str, block_key: str) -> str | None:
+    """The run the same approval of this block already reserved, within the duplicate window, else None."""
+    rec = _RECENT_BLOCKS.get(str(session_id))
+    if rec and rec[1] == block_key and time.monotonic() - rec[2] <= _DUPLICATE_SEND_WINDOW_S:
+        return rec[0]
+    return None
 
 
 async def _append_frames(run_id: str, frames: list[_Event], db,
@@ -319,6 +379,18 @@ async def _drive_turn_run(
                 if _note_tasks:   # §17.2201
                     await asyncio.gather(*list(_note_tasks), return_exceptions=True)
                 await _append_frames(run_id, buf, db, stamps=stamps)
+    except asyncio.CancelledError:
+        # §17.2526 — CancelledError is a BaseException: it skipped `except Exception`, so a turn cut by a
+        # shutdown was finalized 'done' with no terminal frame — the startup zombie sweep skipped it, a tail
+        # ended on nothing, and the wait medians counted the truncated run. It is an error, said honestly.
+        status = "error"
+        logger.warning("turn_run_cancelled run_id=%s (engine stopping mid-turn)", run_id)
+        try:
+            await asyncio.shield(_append_dead_frames(
+                run_id, "The engine restarted mid-turn — please resend your message.", "cancelled"))
+        except BaseException:
+            pass
+        raise
     except Exception as exc:
         status = "error"
         logger.exception("turn_run_failed run_id=%s", run_id)
@@ -338,15 +410,27 @@ async def _drive_turn_run(
         logger.info("assist_turn_timing: run_id=%s session_id=%s status=%s %s",
                     run_id, session_id, status, timer.summary_line(timings))
         try:
-            async with async_session() as db:
-                await db.execute(
-                    _sqltext("UPDATE assist_turn_runs SET status = :st, finished_at = now(), "
-                             "timings = CAST(:tm AS jsonb) WHERE id = :rid"),
-                    {"rid": run_id, "st": status, "tm": _json.dumps(timings)},
-                )
-                await db.commit()
-        except Exception:
+            await asyncio.shield(_finalize_run(run_id, status, timings))
+        except BaseException:
             logger.exception("turn_run_finalize_failed run_id=%s", run_id)
+
+
+async def _finalize_run(run_id: str, status: str, timings) -> None:
+    from app.database import async_session
+    async with async_session() as db:
+        await db.execute(
+            _sqltext("UPDATE assist_turn_runs SET status = :st, finished_at = now(), "
+                     "timings = CAST(:tm AS jsonb) WHERE id = :rid"),
+            {"rid": run_id, "st": status, "tm": _json.dumps(timings)},
+        )
+        await db.commit()
+
+
+async def _append_dead_frames(run_id: str, detail: str, handled: str) -> None:
+    """§17.2526 — the error + terminal done frame a run that will never finish gets (own session)."""
+    from app.database import async_session
+    async with async_session() as db:
+        await _append_frames(run_id, [("error", {"detail": detail}), (ASSIST_TURN_DONE, {"handled": handled})], db)
 
 
 async def tail_turn_run(run_id: str, *, session_id: str) -> AsyncIterator[_Event]:
@@ -366,25 +450,32 @@ async def tail_turn_run(run_id: str, *, session_id: str) -> AsyncIterator[_Event
     last_pulse = started
     stage = _PulseStage()   # §17.2201
     while True:
+        # §17.2530 — read only the frames this tail has not sent (the database slices the array): the
+        # whole JSONB was re-read every 0.6 s per open tail, O(n²) bytes over a long streamed guide.
         async with async_session() as db:
             row = (await db.execute(
-                _sqltext("SELECT status, frames, "
+                _sqltext("SELECT status, jsonb_array_length(COALESCE(frames, '[]'::jsonb)) AS n, "
+                         "COALESCE((SELECT jsonb_agg(t.e ORDER BY t.i) "
+                         "            FROM jsonb_array_elements(COALESCE(frames, '[]'::jsonb)) "
+                         "                 WITH ORDINALITY AS t(e, i) WHERE t.i > :sent), '[]'::jsonb) AS fresh, "
                          "CAST(EXTRACT(EPOCH FROM (now() - created_at)) * 1000 AS bigint) AS age_ms "
                          "FROM assist_turn_runs "
                          "WHERE id = :rid AND session_id = :sid"),
-                {"rid": run_id, "sid": session_id},
+                {"rid": run_id, "sid": session_id, "sent": sent},
             )).mappings().first()
         if not row:
             yield _ev("error", {"detail": f"turn run not found: {run_id}"})
             return
-        frames = row["frames"] or []
-        if len(frames) > sent:
+        fresh = row["fresh"] or []
+        if isinstance(fresh, str):
+            fresh = _json.loads(fresh)
+        if fresh:
             last_growth = asyncio.get_event_loop().time()
         _polled = asyncio.get_event_loop().time()
-        for f in frames[sent:]:
+        for f in fresh:
             stage.see(f, _polled)
             yield _ev(f.get("e") or "error", f.get("d") or {})
-        sent = len(frames)
+        sent += len(fresh)
         if row["status"] != "running":
             return
         # §17.1082 — liveness pulse: the row is still 'running' and nothing
@@ -496,6 +587,14 @@ async def get_active_run(session_id: str) -> str | None:
         )).scalar()
 
 
+def _mask_operator_text(text_: str | None, *, session_id: str) -> str | None:
+    """§17.2557 — the operator-paste funnel (``redact_operator_text``) on the text the turn itself works on."""
+    if not text_ or not isinstance(text_, str):
+        return text_
+    from app.modules.redaction import redact_operator_text
+    return redact_operator_text(text_, where="run_turn", session_id=session_id)
+
+
 async def run_turn(
     *, session_id: str, message: str | None, command: str,
     node_key: str | None, history: list[dict], db,
@@ -516,6 +615,12 @@ async def run_turn(
     # runner, the output re-enters the loop as the paste would have, and the
     # turn continues — at most MAX_AUTO_ROUNDS times per operator turn.
     from app.modules import assist_runner_lookup as _rl
+    # §17.2557 — the turn works on the MASKED paste. ingest_turn masked only the stored copy; the raw text went on
+    # to the decide/fix/research models, llm_traces and the search query. The client-sent history is masked too
+    # (model_router masks every request again, by shape, as the backstop).
+    message = _mask_operator_text(message, session_id=session_id)
+    history = [({**h, "content": _mask_operator_text(h.get("content"), session_id=session_id)}
+                if isinstance(h, dict) and isinstance(h.get("content"), str) else h) for h in (history or [])]
     msg, cmd, rounds = message, command, 0
     capture_nk: str | None = None      # §17.1166 — set only on a runner re-entry
     ran: set = set()      # §17.1152 — a look-up already run this turn is not run again (the model repeating itself ends the loop)
@@ -548,6 +653,7 @@ async def run_turn(
         _asked = tail.text()
         if _asked:
             history = [*(history or []), {"role": "assistant", "kind": tail.kind(), "content": _asked}]
+        record = _mask_operator_text(record, session_id=session_id)                     # §17.2557
         msg, cmd, rounds = record, "message", rounds + 1
         # §17.1166 — ROUTING still resolves from the pointer (a repair commit
         # re-points, §17.1152), but the look-up turn must still be FILED
@@ -591,9 +697,10 @@ async def _current_node_key(db, session_id: str) -> str | None:
     behaviour rather than breaking the loop."""
     from sqlalchemy import text as _t
     try:
-        row = (await db.execute(
-            _t("SELECT current_node_key FROM assist_sessions WHERE id = :sid"),
-            {"sid": session_id})).mappings().first()
+        async with savepoint(db):
+            row = (await db.execute(
+                _t("SELECT current_node_key FROM assist_sessions WHERE id = :sid"),
+                {"sid": session_id})).mappings().first()
         return (row or {}).get("current_node_key")
     except Exception as exc:
         logger.warning("current_node_key_failed sid=%s err=%r", session_id, exc)
@@ -633,7 +740,9 @@ async def _auto_lookup(session_id: str, reply_text: str, db, ran: set | None = N
             logger.info("runner_lookup_skipped_location sid=%s where=%r", session_id, (_where or "")[:100])
             return
     except Exception as exc:
-        logger.warning("runner_lookup_location_check_failed sid=%s err=%r", session_id, exc)
+        # §17.2532 — fail CLOSED: a location that could not be checked may be a guest console.
+        logger.warning("runner_lookup_location_check_failed sid=%s err=%r (look-up skipped)", session_id, exc)
+        return
     if ran is not None:
         key = tuple(commands)
         if key in ran:
@@ -655,7 +764,9 @@ async def _auto_lookup(session_id: str, reply_text: str, db, ran: set | None = N
                         session_id, _bad[0]["command"][:80], _bad[0]["id"], _bad[0]["used"], _bad[0]["correct"])
             return
     except Exception as exc:
-        logger.warning("runner_lookup_kind_check_failed sid=%s err=%r", session_id, exc)
+        # §17.2532 — fail CLOSED: an unchecked resource kind may be the §17.1182 wrong-kind look-up.
+        logger.warning("runner_lookup_kind_check_failed sid=%s err=%r (look-up skipped)", session_id, exc)
+        return
     try:
         from app.modules import assist_local_runner as _lr
         spec = await _lr.runner_spec(db)
@@ -1337,13 +1448,26 @@ async def _run_turn_inner(
         from app.routers.assist import AssistSubmitInput, assist_submit
         try:
             yield _ev(ASSIST_TURN_STATUS, {"text": "⏩ Skipping this step (recorded — you can revisit it later)…"})
-            await assist_submit(
+            _skip_res = await assist_submit(
                 session_id,
                 AssistSubmitInput(node_key=nk, output=text_, action="skip",
                                   history=history),
                 db=db,
             )
-            yield _ev(ASSIST_STEP_OUTCOME, {"node_key": nk, "status": "skipped"})
+            # §17.2522 — report what HAPPENED: under auto_on_skip / auto_all_remaining the skip is a handoff
+            if (_skip_res or {}).get("status") == "auto_handoff":
+                _all = _skip_res.get("handoff_mode") == "all_remaining"
+                yield _ev(ASSIST_STEP_OUTCOME, {"node_key": nk, "status": "handed_off"})
+                yield _ev(ASSIST_TURN_STATUS, {"text": (
+                    f"🤝 This session's handoff policy is **{_skip_res.get('handoff_policy')}**, so skipping "
+                    + ("handed **the rest of the plan** to the engine to run on its own." if _all else
+                       f"handed **{nk}** to the engine to run on its own; I'll pick up with you after it.")
+                    + " Say **pause** if that is not what you wanted.")})
+                if _all:
+                    handled["v"] = "skip"
+                    return
+            else:
+                yield _ev(ASSIST_STEP_OUTCOME, {"node_key": nk, "status": "skipped"})
             async for e in _claim_and_guide(session_id, None, history, db, orient=False):
                 yield e
         except Exception as exc:
@@ -1407,12 +1531,13 @@ async def _run_turn_inner(
         handled["v"] = "handoff"
         return
     if confident and action == "explain_plan":
-        from app.routers.assist import assist_get_checklist
+        # §17.2517 — the plan is the session's STEPS (list_steps: title + status, plan order). This read
+        # the inputs checklist under keys it never had ('steps'/'checklist' — it returns 'items', and only
+        # decision/gather rows), so the answer was always the bare header.
+        from app.modules import assist_agent as _aa_plan
         try:
-            cl = await assist_get_checklist(session_id, db=db)
-            items = (cl or {}).get("steps") or (cl or {}).get("checklist") or []
-            lines = [f"- {'✅' if (i.get('status') in ('committed','skipped')) else '👉' if i.get('node_key')==nk else '·'} {i.get('node_key')}: {(i.get('title') or '')[:70]}" for i in items[:30]]
-            yield _ev(ASSIST_ANSWER, {"kind": "ask", "text": "**The plan so far:**\n" + "\n".join(lines)})
+            steps = await _aa_plan.list_steps(session_id=session_id, db=db)
+            yield _ev(ASSIST_ANSWER, {"kind": "ask", "text": render_plan(steps, nk)})
         except Exception as exc:
             yield _ev(ASSIST_TURN_STATUS, {"text": f"Couldn't render the plan ({exc})."})
         handled["v"] = "explain_plan"
@@ -1564,6 +1689,23 @@ async def _run_turn_inner(
     async for e in _track_then_continue(session_id, text_, nk, history, db):
         yield e
     handled["v"] = "fallback"
+
+
+_PLAN_DONE = {"committed": "✅", "skipped": "⏭", "handed_off": "🤝"}
+
+
+def render_plan(steps: list[dict], current: str | None, *, limit: int = 40) -> str:
+    """§17.2517 — the 'show me the plan' answer: every step in plan order, its title, done/current marks."""
+    if not steps:
+        return "**The plan so far:** no steps yet."
+    lines = []
+    for st in steps[:limit]:
+        k = st.get("node_key")
+        mark = "👉" if k == current else _PLAN_DONE.get(str(st.get("step_status") or ""), "·")
+        lines.append(f"- {mark} {k}: {(st.get('title') or '')[:70]}")
+    done = sum(1 for st in steps if st.get("step_status") in _PLAN_DONE)
+    more = f"\n…and {len(steps) - limit} more" if len(steps) > limit else ""
+    return f"**The plan so far** ({done} of {len(steps)} done):\n" + "\n".join(lines) + more
 
 
 def _resets_current(out: dict, nk) -> bool:
@@ -1997,17 +2139,19 @@ async def _stuck_signal(session_id: str, nk, text_: str, db) -> tuple[dict | Non
         # §17.2202 — every kind the operator's words are stored under (a message the turn submitted is a
         # `submit` row now, not a second copy), legacy double records collapsed.
         from app.modules.assist_turns import recent_operator_words
-        earlier = await recent_operator_words(session_id=session_id, node_key=nk, limit=10, db=db)
+        async with savepoint(db):
+            earlier = await recent_operator_words(session_id=session_id, node_key=nk, limit=10, db=db)
         if earlier and (earlier[0] or "").strip() == text_.strip():
             earlier = earlier[1:]                    # this very message, captured at the top of the turn
         sig = _park.signal(text_, earlier[:8])
         if not sig:
             return None, None
-        prev = (await db.execute(_sqltext("""
-            SELECT content FROM assist_turns
-             WHERE session_id = :sid AND node_key = :nk AND role = 'assistant' AND kind IN ('fix', 'ask', 'guide')
-             ORDER BY id DESC LIMIT 1
-        """), {"sid": session_id, "nk": nk})).scalar()
+        async with savepoint(db):
+            prev = (await db.execute(_sqltext("""
+                SELECT content FROM assist_turns
+                 WHERE session_id = :sid AND node_key = :nk AND role = 'assistant' AND kind IN ('fix', 'ask', 'guide')
+                 ORDER BY id DESC LIMIT 1
+            """), {"sid": session_id, "nk": nk})).scalar()
         logger.info("assist_operator_stuck sid=%s nk=%s kind=%s", session_id, nk, sig["kind"])
         return sig, prev
     except Exception as exc:
@@ -2020,8 +2164,7 @@ async def _park_flow(session_id: str, nk, history, db, request: str = "") -> Asy
     and in its friction trail, and a durable reply that says how to bring it back."""
     from app.modules import assist_agent
     from app.modules import assist_park as _park
-    from app.routers.assist import AssistSubmitInput, assist_submit
-    from app.utils.savepoint import savepoint
+    from app.routers.assist import AssistSubmitInput, submit_impl
     reason = _park.park_reason(request) or ""   # §17.2204 — a reason given with the request wins
     if not reason:
         try:
@@ -2034,17 +2177,26 @@ async def _park_flow(session_id: str, nk, history, db, request: str = "") -> Asy
     reason = (reason or "set aside by the operator — it depends on something outside their control")[:400]
     try:
         yield _ev(ASSIST_TURN_STATUS, {"text": f"⏸ Parking {nk}…"})
-        await assist_submit(session_id, AssistSubmitInput(node_key=nk, output=f"Parked: {reason}", action="skip",
-                                                          history=history), db=db)
-        await db.execute(_sqltext("""
+        # §17.2522 — a park is a skip whatever the handoff policy (never the autonomous executor)
+        res = await submit_impl(session_id, AssistSubmitInput(node_key=nk, output=f"Parked: {reason}", action="skip",
+                                                              history=history), db=db, auto_handoff=False)
+        if (res or {}).get("status") not in ("skipped", None) and not (res or {}).get("no_op"):
+            raise RuntimeError(f"the skip came back {res.get('status')!r}, not skipped")
+        marked = await db.execute(_sqltext("""
             UPDATE assist_steps SET evidence_meta = evidence_meta || CAST(:m AS jsonb), updated_at = NOW()
              WHERE session_id = :sid AND node_key = :nk AND status = 'skipped'
         """), {"m": _json.dumps({"parked": {"reason": reason}}), "sid": session_id, "nk": nk})
+        if getattr(marked, "rowcount", 1) == 0:
+            raise RuntimeError("the step is not skipped")
         await assist_agent.record_friction(session_id=session_id, node_key=nk, note=f"parked: {reason}", db=db)
         await db.commit()
         logger.info("assist_step_parked sid=%s nk=%s", session_id, nk)
     except Exception as exc:
         logger.warning("assist_park_failed sid=%s nk=%s err=%r", session_id, nk, exc)
+        try:   # §17.2578 — the park's own writes failed: discard them so the turn's session stays usable
+            await db.rollback()
+        except Exception:
+            pass
         yield _ev(ASSIST_TURN_STATUS, {"text": f"Couldn't park {nk} ({exc}). It stays open."})
         return
     yield _ev(ASSIST_STEP_OUTCOME, {"node_key": nk, "status": "skipped"})
@@ -2081,7 +2233,6 @@ async def _unpark_flow(session_id: str, nk: str, history, db) -> AsyncIterator[_
         return
     logger.info("assist_step_unparked sid=%s nk=%s", session_id, nk)
     yield _ev(ASSIST_TURN_STATUS, {"text": f"↩ {nk} is back — writing a fresh walkthrough for it…"})
-    from app.utils.savepoint import savepoint
     try:   # it was parked because something changed outside; the stored walkthrough may not fit any more
         async with savepoint(db):
             await db.execute(_sqltext("""
@@ -2195,7 +2346,6 @@ CIRCLES_MARK = "We're going round in circles on"
 
 async def _last_reply_on_step(session_id: str, nk, db) -> str:
     """The engine's most recent reply on this step (fail-soft "")."""
-    from app.utils.savepoint import savepoint
     try:
         async with savepoint(db):
             v = (await db.execute(_sqltext("""
@@ -2354,7 +2504,6 @@ async def _confirm_offer_state(session_id: str, nk, db) -> tuple[int, bool]:
     unprompted."""
     if not nk:
         return 0, False
-    from app.utils.savepoint import savepoint
     try:
         async with savepoint(db):
             note = (await db.execute(_sqltext(

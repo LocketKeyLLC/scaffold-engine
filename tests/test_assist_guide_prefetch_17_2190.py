@@ -322,3 +322,37 @@ async def test_the_streaming_reader_the_console_uses_obeys_the_same_fingerprint(
         assert "from before your recent" not in text_out
     finally:
         await _drop(jid)
+
+
+async def test_a_prewrite_that_pinned_its_own_placeholders_is_not_stale_on_arrival(monkeypatch):
+    """§17.2489 — writing the walkthrough auto-pins substitutions_by_node[nk]
+    (resolve_placeholders). The fingerprint was taken BEFORE that, so every such
+    pre-write was judged stale on arrival and written twice. It is re-taken
+    from the environment as it stands after the write."""
+    from app.database import async_session
+    from app.modules import assist_agent
+    monkeypatch.setattr(settings, "assist_guide_prefetch_enabled", True)
+    monkeypatch.setattr(settings, "assist_placeholder_resolver_enabled", False)
+    monkeypatch.setattr(model_router, "_LAST_QUOTA_HIT", 0.0)
+    jid, sid = await _seed([_T1, {"nk": "T2", "order": 2, "desc": "install caddy"}])
+    gen = AsyncMock(side_effect=lambda **kw: {"guidance": f"## 👉 Do this next\nwalk {kw['node_key']} #{gen.await_count}",
+                                             "status": "ready", "guidance_meta": {}})
+    before = {"facts": ["CT 120 is Debian 12"]}
+    pinned = dict(before, substitutions_by_node={"T2": {"CADDY_IP": "10.20.0.26"}})
+    try:
+        with patch.object(assist_agent, "_assemble_ctx_for_node",
+                          new=AsyncMock(return_value=({"description": "install caddy", "domain": "net",
+                                                       "node_type": "task"}, _ctx("T2")))), \
+             patch.object(assist_agent, "assemble_generation_memory",
+                          new=AsyncMock(side_effect=[_mem(before), _mem(pinned)])), \
+             patch.object(assist_guide, "generate_guidance", gen):
+            pf.schedule(session_id=sid, current_node_key="T1")
+            await pf.drain()
+            assert gen.await_count == 1
+            async with async_session() as db:
+                hit = await assist_guide.ensure_guidance(
+                    session_id=sid, node_key="T2", ctx=_ctx("T2"), node_description="install caddy",
+                    research=False, environment=pinned, operator_notes=list(_NOTES), db=db)
+            assert hit.get("cached") is True and gen.await_count == 1
+    finally:
+        await _drop(jid)

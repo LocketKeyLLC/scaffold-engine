@@ -116,14 +116,14 @@ async def test_refinement_stamps_the_brief_from_the_operators_words():
 @pytest.mark.asyncio
 async def test_refinement_leaves_another_jobs_brief_alone():
     with patch("app.modules.engine_source.job_targets_the_engine", new=AsyncMock(return_value=False)):
-        _, saved = await _refine("Build a CLI that tracks my stocks.", {"title": "Stock CLI", "description": "A CLI"})
+        _, saved = await _refine("Build a CLI that tracks my stocks.", {"title": "Stock CLI", "description": "A CLI", "goals": ["track stocks"]})
     assert "targets_engine" not in saved
 
 
 @pytest.mark.asyncio
 async def test_a_failed_check_does_not_fail_the_refinement():
     with patch("app.modules.engine_source.job_targets_the_engine", new=AsyncMock(side_effect=RuntimeError("db"))):
-        out, saved = await _refine("Build a CLI.", {"title": "CLI"})
+        out, saved = await _refine("Build a CLI.", {"title": "CLI", "goals": ["a CLI"]})
     assert out["status"] == "awaiting_confirmation" and "targets_engine" not in saved
 
 

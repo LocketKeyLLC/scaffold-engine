@@ -36,7 +36,7 @@ def test_the_valve_exists_and_ships_on():
 
 
 def test_the_block_covers_unclear_only_when_the_operator_is_unsure():
-    src = inspect.getsource(assist_router.assist_submit)
+    src = inspect.getsource(assist_router.submit_impl)
     assert "expresses_uncertainty(" in src, "uncertainty is never computed"
     assert "assist_block_on_unclear_when_unsure" in src, "the valve is not read"
 
@@ -63,7 +63,7 @@ def test_an_unclear_block_is_not_reported_as_a_failure():
     """The verifier did not judge the work bad — it could not tell. Telling an
     operator who just said they were unsure that their work FAILED is a third
     wrong answer in a row."""
-    src = inspect.getsource(assist_router.assist_submit)
+    src = inspect.getsource(assist_router.submit_impl)
     assert '"step_unverified"' in src
     i_unclear = src.index('"step_unverified"')
     i_failed = src.index('else "verification_failed"')
@@ -91,7 +91,7 @@ def test_every_surface_renders_the_new_status():
 def test_confirm_still_outranks_the_new_block():
     """An explicit decision commits; a hedge does not. `operator_affirmed` is
     the §17.951 confirm path and must keep lifting the block."""
-    src = inspect.getsource(assist_router.assist_submit)
+    src = inspect.getsource(assist_router.submit_impl)
     i_block = src.index("_blocked = (")
     i_affirm = src.index("_affirmed = bool(")
     assert i_affirm > i_block, "the affirm override must run after the block is computed"

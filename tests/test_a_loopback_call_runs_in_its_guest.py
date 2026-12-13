@@ -80,4 +80,4 @@ def test_frame_run_wraps_before_the_loopback_gate():
     from app.modules import supervised_runs as sr
     src = inspect.getsource(sr)
     assert "send_loopback_into_its_guest(cmds, verify, services)" in src
-    assert src.index("send_loopback_into_its_guest") < src.index("loopback_on_the_host(cmds")
+    assert src.index("send_loopback_into_its_guest") < src.index('("loopback_on_the_host", _st.loopback_on_the_host)')

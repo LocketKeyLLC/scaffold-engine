@@ -46,7 +46,7 @@ logger = logging.getLogger(__name__)
 # might override an Ollama base URL.
 _SE_BASE = "https://api.stackexchange.com/2.3"
 _HN_BASE = "https://hn.algolia.com/api/v1"
-_ARXIV_BASE = "http://export.arxiv.org/api/query"
+_ARXIV_BASE = "https://export.arxiv.org/api/query"  # §17.2650 — not plaintext: the answer is cached + hash-pinned
 _REDDIT_BASE = "https://www.reddit.com"
 _WIKI_BASE = "https://en.wikipedia.org/w/api.php"
 

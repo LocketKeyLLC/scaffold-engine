@@ -292,21 +292,25 @@ def rebuild_client(name: str) -> None:
     factory = _BUILDERS.get(name)
     if factory is None:
         return
-    old = _clients.pop(name, None)
+    # §17.2560 — build the new client FIRST and swap only on success (a failed factory used to leave no client at
+    # all), and close the old one after a grace period that outlasts any call still running on it: an immediate
+    # aclose() cut in-flight generations (up to the 1800 s local timeout) on every connection Save.
+    try:
+        new = factory()
+    except Exception as exc:
+        logger.warning("http_client_rebuild_failed name=%s err=%r (the old client stays)", name, exc)
+        return
+    old = _clients.get(name)
+    _clients[name] = new
+    logger.info("http_client_rebuilt name=%s", name)
     if old is not None and not old.is_closed:
-        # Fire-and-forget close: aclose() is async and we are on a sync path.
-        # Dropping the reference is what actually matters; the connections are
-        # reaped by keepalive_expiry.
         try:
             import asyncio
-            asyncio.get_running_loop().create_task(old.aclose())
+            loop = asyncio.get_running_loop()
+            grace = float(getattr(settings, "local_timeout", 1800) or 1800) + 60.0
+            loop.call_later(grace, lambda: loop.create_task(old.aclose()))
         except Exception:
-            pass
-    try:
-        _clients[name] = factory()
-        logger.info("http_client_rebuilt name=%s", name)
-    except Exception as exc:
-        logger.warning("http_client_rebuild_failed name=%s err=%r", name, exc)
+            pass                  # no loop: dropping the reference is enough (keepalive_expiry reaps it)
 
 
 def init_clients() -> None:

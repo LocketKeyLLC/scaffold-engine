@@ -36,8 +36,13 @@ def run_migrations_offline() -> None:
 
 
 def _do_run_migrations(connection) -> None:
+    from sqlalchemy import text
+
+    from app.migrations import migration_session_settings
     context.configure(connection=connection, target_metadata=target_metadata)
     with context.begin_transaction():
+        for stmt in migration_session_settings():     # §17.2602 — bounded lock wait, unbounded statement time
+            connection.execute(text(stmt))
         context.run_migrations()
 
 

@@ -77,3 +77,21 @@ def test_the_note_names_the_service_and_asks_rather_than_defaults():
 
 def test_no_gaps_no_note():
     assert pc.retry_note([]) == ""
+
+
+def test_the_plan_time_check_reads_the_planners_own_task_shape():
+    """§17.2571 — generate_dag passes `_normalize_tasks` output (id/name); the check read node_key/title off it,
+    dropped every row and never fired. Built from the real producer."""
+    import inspect
+
+    from app.modules import dag_generator as dg
+    raw = [{"id": r["node_key"], "name": r["title"], "type": "action", "tool": "Shell", "depends_on": []}
+           for r in PLAN]
+    normalized, errors, _w = dg._normalize_tasks(raw)
+    assert not errors and normalized[0].get("name") and "title" not in normalized[0]
+    subs = {g["subject"] for g in pc.uncovered(normalized)}
+    assert {"prowlarr", "radarr"} <= subs and "jellyfin" not in subs, subs
+    assert {g["node_key"] for g in pc.uncovered(normalized)} >= {"T14", "T16"} or \
+        {g["node_key"] for g in pc.uncovered(normalized)} >= {"T13", "T15"}
+    src = inspect.getsource(dg.generate_dag)
+    assert "_uncovered(normalized)" in src

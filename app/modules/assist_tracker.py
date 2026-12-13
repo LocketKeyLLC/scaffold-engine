@@ -24,6 +24,7 @@ from sqlalchemy import text
 
 from app.providers.base import Tool
 from app.utils.tool_call_args import read_tool_args
+from app.utils.savepoint import savepoint  # §17.2578 — optional reads never doom the caller's session
 
 logger = logging.getLogger("scaffold")
 
@@ -152,11 +153,12 @@ async def assess_progress(*, session_id: str, message: str, db,
     if not settings.assist_progress_tracker_enabled:
         return {**_NOOP, "reason": "tracker_disabled"}
     try:
-        sess = (await db.execute(
-            text("SELECT job_id, status, current_node_key, metadata "
-                 "FROM assist_sessions WHERE id = :sid"),
-            {"sid": session_id},
-        )).mappings().first()
+        async with savepoint(db):
+            sess = (await db.execute(
+                text("SELECT job_id, status, current_node_key, metadata "
+                     "FROM assist_sessions WHERE id = :sid"),
+                {"sid": session_id},
+            )).mappings().first()
         if not sess or sess["status"] not in ("active", "paused"):
             return {**_NOOP, "reason": "session_not_active"}
         job_id = str(sess["job_id"])

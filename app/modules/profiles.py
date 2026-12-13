@@ -210,10 +210,26 @@ def list_profiles() -> list[dict]:
     ]
 
 
+#: §17.2158/§17.2566 — every profile tag is an Ollama(-Cloud) tag; the backend that serves it is pinned with it, by
+#: the global apply AND the per-job --quick merge (the per-job path pinned nothing, so a role routed to a hosted
+#: provider was handed an Ollama tag).
+PROFILE_PROVIDER = "ollama"
+
+
 def quick_model_map() -> dict[str, str]:
     """The ``quick`` profile's role→model map — layered under a per-job
     ``--quick`` run's request overrides (does not touch global settings)."""
     return dict(PROFILES["quick"].models)
+
+
+def pinned_models(models: dict[str, str]) -> dict[str, str]:
+    """``{role: tag, "<role>_provider": PROFILE_PROVIDER}`` -- a profile's models with the backend that serves them."""
+    from app.config import provider_field_for
+    out: dict[str, str] = {}
+    for role, tag in models.items():
+        out[role] = tag
+        out[provider_field_for(role)] = PROFILE_PROVIDER
+    return out
 
 
 async def apply_profile(name: str, db) -> dict:
@@ -234,7 +250,27 @@ async def apply_profile(name: str, db) -> dict:
     # clear_profile()'s per-item (fail-soft, no-op-safe) revert can fully undo it
     # even if a later step raises.
     applied_knobs: dict[str, object] = dict(prof.settings)
-    snapshot = {"models": dict(prof.models), "knobs": applied_knobs}
+    # §17.2567 — the pre-image: what each touched role and knob was BEFORE the profile, so turning it off restores
+    # the operator's own overrides (a model + provider pin) instead of dropping them to the env default. A profile
+    # applied over an active one keeps the ORIGINAL pre-image (the active profile's values are not the operator's).
+    prev = (await db.execute(_SELECT_PROFILE)).mappings().first()
+    prior = _coerce_snapshot(prev["applied_settings"]).get("prior") if prev is not None else None
+    if not isinstance(prior, dict):
+        from app.modules.model_overrides import list_overrides, list_provider_overrides
+        _ov, _pv = await list_overrides(db), await list_provider_overrides(db)
+        prior = {"models": {r: ({"model": _ov[r], "provider": _pv.get(r)} if r in _ov else None) for r in prof.models},
+                 "knobs": {k: getattr(settings, k, None) for k in prof.settings}}
+    else:
+        prior.setdefault("models", {})
+        prior.setdefault("knobs", {})
+        from app.modules.model_overrides import list_overrides, list_provider_overrides
+        _ov, _pv = await list_overrides(db), await list_provider_overrides(db)
+        for r in prof.models:                       # a role only the NEW profile touches: its value now is prior
+            if r not in prior["models"]:
+                prior["models"][r] = {"model": _ov[r], "provider": _pv.get(r)} if r in _ov else None
+        for k in prof.settings:
+            prior["knobs"].setdefault(k, getattr(settings, k, None))
+    snapshot = {"models": dict(prof.models), "knobs": applied_knobs, "prior": prior}
     await db.execute(
         _UPSERT_PROFILE, {"name": name, "applied": json.dumps(snapshot)}
     )
@@ -243,7 +279,7 @@ async def apply_profile(name: str, db) -> dict:
     # Models → per-role override table (persist + startup replay for free).
     for role, tag in prof.models.items():
         # §17.2158 — profile tags are Ollama(-Cloud) tags; pin the backend that serves them.
-        await set_override(role, tag, db, provider="ollama")   # validates + commits per role
+        await set_override(role, tag, db, provider=PROFILE_PROVIDER)   # validates + commits per role
 
     # Knobs → live settings.
     for knob, value in prof.settings.items():
@@ -270,17 +306,26 @@ async def clear_profile(db) -> dict:
         return {"active": None, "reverted": {"models": [], "knobs": []}}
 
     snapshot = _coerce_snapshot(row["applied_settings"])
+    prior = snapshot.get("prior") if isinstance(snapshot.get("prior"), dict) else {}
+    prior_models = prior.get("models") or {}
+    prior_knobs = prior.get("knobs") or {}
     reverted_models: list[str] = []
     for role in snapshot.get("models", {}):
         try:
             await clear_override(role, db)   # revert to env default + drop row
+            was = prior_models.get(role)
+            if isinstance(was, dict) and was.get("model"):          # §17.2567 — the operator's own override back
+                await set_override(role, was["model"], db, provider=was.get("provider"))
             reverted_models.append(role)
         except ValueError as exc:
             logger.warning("profile_clear_skip_model role=%s err=%s", role, exc)
 
     reverted_knobs: list[str] = []
     for knob in snapshot.get("knobs", {}):
-        if knob in _KNOB_ENV_DEFAULTS:
+        if knob in prior_knobs and hasattr(settings, knob):          # §17.2567 — the live value before the profile
+            setattr(settings, knob, prior_knobs[knob])
+            reverted_knobs.append(knob)
+        elif knob in _KNOB_ENV_DEFAULTS:
             setattr(settings, knob, _KNOB_ENV_DEFAULTS[knob])
             reverted_knobs.append(knob)
         else:
@@ -349,7 +394,13 @@ _MARK_QUICK = text("UPDATE jobs SET quick_mode = TRUE WHERE id = CAST(:job_id AS
 def merge_quick_overrides(request_overrides: dict | None) -> dict:
     """The quick model map with the caller's EXPLICIT overrides layered on top
     (an explicit per-request override wins over the profile default)."""
-    return {**quick_model_map(), **(request_overrides or {})}
+    req = dict(request_overrides or {})
+    from app.config import provider_field_for
+    # §17.2566 — the quick tags carry their provider; a role the caller overrode keeps the caller's model AND
+    # whatever provider the caller (or the role's own setting) gives it -- the quick pin is not left under it.
+    base = {k: v for k, v in pinned_models(quick_model_map()).items()
+            if not (k.endswith("_provider") and k[: -len("_provider")] in req)}
+    return {**base, **req}
 
 
 async def mark_job_quick(job_id) -> None:

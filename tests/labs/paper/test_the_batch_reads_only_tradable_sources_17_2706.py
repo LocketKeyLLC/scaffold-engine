@@ -69,6 +69,6 @@ async def test_the_finra_file_stores_only_the_symbols_asked_for() -> None:
 
 
 def test_the_migration_indexes_the_lookup_columns() -> None:
-    src = (Path(__file__).resolve().parents[3] / "alembic/versions/0015_fh_signal_ingested_item_idx.py").read_text()
+    src = (Path(__file__).resolve().parents[3] / "alembic/versions/0016_fh_signal_ingested_item_idx.py").read_text()
     assert "CREATE INDEX IF NOT EXISTS ix_signal_ingested_item_id ON signal (ingested_item_id)" in src
     assert "CREATE INDEX IF NOT EXISTS ix_ingested_item_published_ts ON ingested_item (published_ts)" in src

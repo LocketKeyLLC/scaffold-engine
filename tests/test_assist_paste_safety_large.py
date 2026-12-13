@@ -445,3 +445,60 @@ def test_the_stream_repairs_before_it_persists():
     src = inspect.getsource(assist_guide.generate_guidance_stream)
     assert src.index("split_large_paste_blocks(") < src.index("await persist_guidance")
     assert src.index("promote_inline_commands(") < src.index("await persist_guidance")
+
+
+def test_a_completed_heredoc_paste_is_not_flagged_hung():
+    """§17.2515 — bash echoes each body line AND the terminator with PS2 `> `;
+    a heredoc that closed, followed by a prompt and a failing service, is a
+    real error to diagnose — never 'the terminal cut the file'."""
+    completed = ("root@pve:~# cat > /etc/caddy/Caddyfile <<'EOF'\n"
+                 "> :80 {\n"
+                 ">     reverse_proxy 10.9.8.7:3000\n"
+                 "> }\n"
+                 "> EOF\n"
+                 "root@pve:~# systemctl restart caddy\n"
+                 "Job for caddy.service failed because the control process exited with error code.\n"
+                 "root@pve:~# ")
+    assert detect_truncated_paste(completed) is None
+    # the same paste cut before its terminator IS hung
+    cut = completed.split("> EOF")[0]
+    got = detect_truncated_paste(cut)
+    assert got and got["hung"]
+
+
+# ── §17.2475 — tee writes: every chunk must APPEND to the file ─────────────
+
+def _big_tee(opener: str, n_lines=80) -> str:
+    body = "\n".join(f"route{i:03d}.example.lan {{ reverse_proxy 10.9.8.{i % 250}:80 }}"
+                     for i in range(n_lines))
+    return f"```bash\n{opener}\n{body}\nEOF\n```"
+
+
+@pytest.mark.parametrize("opener,chunk_opener,verify", [
+    ("sudo tee /etc/caddy/Caddyfile > /dev/null <<'EOF'",
+     "sudo tee -a /etc/caddy/Caddyfile > /dev/null <<'EOF'",
+     "sudo wc -c /etc/caddy/Caddyfile"),
+    ("tee /opt/app/Caddyfile <<'EOF'",
+     "tee -a /opt/app/Caddyfile <<'EOF'", "wc -c /opt/app/Caddyfile"),
+    ("cat <<'EOF' | sudo tee /etc/caddy/Caddyfile >/dev/null",
+     "cat <<'EOF' | sudo tee -a /etc/caddy/Caddyfile >/dev/null",
+     "sudo wc -c /etc/caddy/Caddyfile"),
+])
+def test_tee_chunks_append_and_are_size_checked(opener, chunk_opener, verify):
+    src = _big_tee(opener)
+    assert len(src) > _PASTE_SAFE_BYTES
+    out, notes = split_large_paste_blocks(src)
+    assert out.count("**Paste 1 of") == 1
+    assert out.count(opener) == 1                     # chunk 1 truncates once
+    assert out.count(chunk_opener) >= 1               # later chunks append
+    assert ">> /dev/null" not in out                  # the old wrong rewrite
+    assert verify in out
+    assert notes and "byte-count check" in notes[0]
+
+
+def test_an_unrecognised_large_heredoc_is_left_whole():
+    src = _big_tee("python3 - <<'EOF'")
+    out, notes = split_large_paste_blocks(src)
+    assert out == src
+    assert notes and "too large to split safely" in notes[0]
+    assert not any("byte-count" in n for n in notes)

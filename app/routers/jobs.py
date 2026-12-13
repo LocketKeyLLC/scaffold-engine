@@ -34,11 +34,13 @@ from app.authz import (
     get_principal,
     owner_filter,
     require_admin,
+    require_runner_operator,
 )
 from app.database import get_db
 from app.modules.cleanup import reap_stale_jobs
 from app.modules.execution_handler import cancel_active_job, resume_cancelled_job
 from app.modules import decision_pause, run_broker
+from app.modules.job_state import sql_status_list
 from app.modules.profiles import resolve_job_overrides
 from app.schemas import (
     AutoRunInput,
@@ -97,7 +99,9 @@ async def resume_job_endpoint(
     job_id: UuidPath,
     body: ResumeJobInput,
     request: Request,
-    db: AsyncSession = Depends(get_db),
+    # §17.2599 — function scope: the session closes when this handler returns, not when the SSE stream ends
+    # (10-25+ min). The stream only subscribes to the detached run; it never reads this session.
+    db: AsyncSession = Depends(get_db, scope="function"),
     principal: Principal = Depends(get_principal),
 ):
     """Resume a cancelled job and stream its execution.
@@ -323,8 +327,13 @@ async def set_auto_run(job_id: UuidPath, body: AutoRunInput, db: AsyncSession = 
     """§17.2307 — set this job's auto-run level. `off` asks before every hands-on step; `reads` runs steps whose
     every command only reads; `allowlisted` also runs writes the runner's allow-list permits. A question, a
     refusal, a corrected command, a needed value or a step that failed before is ALWAYS asked. `default` clears
-    the job's level. When the job is parked on a step the new level allows, it is approved now."""
+    the job's level. When the job is parked on a step the new level allows, it is approved now.
+
+    §17.2594 — 403 for a non-admin key on any level but `off`/`default`: a level lets the engine run steps on its
+    shared runner (the operator's machine) for this job, the same act as the Run button."""
     await assert_visible(db, principal, str(job_id), detail=f"Job {job_id} not found")
+    if body.level not in ("off", "default"):
+        require_runner_operator(principal)
     if body.level == "default":
         await db.execute(text("UPDATE jobs SET metadata = COALESCE(metadata, '{}'::jsonb) - 'auto_run' WHERE id = :jid"),
                          {"jid": str(job_id)})
@@ -370,9 +379,12 @@ async def get_keep_checking(job_id: UuidPath, db: AsyncSession = Depends(get_db)
 async def set_keep_checking(job_id: UuidPath, body: KeepCheckingInput, db: AsyncSession = Depends(get_db),
                             principal: Principal = Depends(get_principal)):
     """§17.2311 — re-run this finished job's own checks every `every_hours` (6, 24 or 168; 0 stops), read-only,
-    with a push when one no longer holds."""
+    with a push when one no longer holds. §17.2594 — a schedule (every_hours > 0) is admin-only: the checks run on
+    the engine's shared runner."""
     from app.modules import keep_checking
     await assert_visible(db, principal, str(job_id), detail=f"Job {job_id} not found")
+    if body.every_hours:
+        require_runner_operator(principal)
     if body.every_hours and body.every_hours not in keep_checking.EVERY_HOURS:
         raise HTTPException(status_code=422, detail={"error": "every_hours must be 0, 6, 24 or 168"})
     await db.execute(text(
@@ -387,9 +399,11 @@ async def set_keep_checking(job_id: UuidPath, body: KeepCheckingInput, db: Async
 @router.post("/jobs/{job_id}/keep_checking/run", response_model=KeepCheckingState, tags=["Management"])
 async def run_keep_checking(job_id: UuidPath, db: AsyncSession = Depends(get_db),
                             principal: Principal = Depends(get_principal)):
-    """§17.2311 — run this job's recorded checks now (read-only) and record the result."""
+    """§17.2311 — run this job's recorded checks now (read-only) and record the result.
+    §17.2594 — admin-only: the checks run on the engine's shared runner."""
     from app.modules import keep_checking
     await assert_visible(db, principal, str(job_id), detail=f"Job {job_id} not found")
+    require_runner_operator(principal)
     await keep_checking.run_checks(db, str(job_id))
     return await _keep_checking_state(db, str(job_id))
 
@@ -427,7 +441,9 @@ async def decide_endpoint(
 
     Status codes: 200 on success; 404 unknown job; 409 when the job is not
     waiting on that node (``current_status`` / ``waiting_on`` in detail);
-    422 when neither a choice nor delegate=true was given.
+    422 when neither a choice nor delegate=true was given; 428 when ``run``
+    on a parked hands-on step omits ``frame_id`` (§17.2595); 403 when a
+    non-admin key answers ``run`` there (§17.2594 — the shared runner).
     """
     try:
         parsed_id = UUID(job_id)
@@ -442,15 +458,22 @@ async def decide_endpoint(
             "error": f"this question was withdrawn ({_gone['why']}): the step changed after it was asked -- "
                      "read the job again", "node_key": body.node_key, "withdrawn": _gone})
     # §17.1681 — an approval binds to the frame the operator read, not to whatever is parked when it arrives
+    _current = await decision_pause.parked_frame_id(db, str(parsed_id))
     if body.frame_id:
-        _current = await decision_pause.parked_frame_id(db, str(parsed_id))
         if decision_pause.frame_is_stale(body.frame_id, _current):
             raise HTTPException(status_code=409, detail={
                 "error": "the step's frame changed since it was read -- read it again before approving",
                 "node_key": body.node_key, "frame_id": _current, "you_approved": body.frame_id})
+    elif _current and decision_pause.is_run_approval(body.choice, body.delegate) \
+            and await decision_pause.parked_kind(db, str(parsed_id)) == "run":
+        # §17.2595 — a `run` answer MUST name the frame it approves: one without (an older client) would run
+        # whatever is parked when it arrives, which may be a redraft the operator never read (§17.1681)
+        raise HTTPException(status_code=428, detail={
+            "error": "frame_id is required to run a parked step: send the frame_id of the frame you read",
+            "node_key": body.node_key, "frame_id": _current})
     outcome = await decision_pause.resolve_decision(
         db, str(parsed_id), body.node_key, choice=body.choice, note=body.note or "", delegate=body.delegate,
-        inputs=body.inputs, verdict=body.verdict,
+        inputs=body.inputs, verdict=body.verdict, principal=principal,   # §17.2594 — the runner chokepoint
     )
     if outcome["outcome"] == "not_found":
         raise HTTPException(status_code=404, detail=f"Job {job_id} not found")
@@ -566,7 +589,13 @@ async def cancel_job_endpoint(
     # status; the DB flip below is then the authority for everything else
     # (and still correct when there is no in-flight task to cancel).
     try:
+        # §17.2605 — and the job's detached advance chain (research → plan) when one is running
+        from app.routers.workflow import advance_key
+        await run_broker.cancel(advance_key(str(parsed_id)))
         await run_broker.cancel(str(parsed_id))
+        # §17.2495 — and an in-flight assist single-step handoff (its own detached run)
+        from app.modules.assist_handoff import cancel_handoff
+        await cancel_handoff(str(parsed_id))
     except Exception as exc:  # a cancel must never 500 on the broker
         logger.warning('event="run_broker_cancel_failed" job=%s error=%s', job_id, exc)
 
@@ -613,7 +642,8 @@ async def list_jobs(
     status: str | None = None,
     q: str | None = None,
     synthesized: bool | None = None,
-    limit: Annotated[int, Query(ge=1, le=500)] = 25,
+    # §17.2606 — the published bound IS the check (it said 500 while the handler 422'd above 100)
+    limit: Annotated[int, Query(ge=1, le=100)] = 25,
     offset: Annotated[int, Query(ge=0, le=1_000_000)] = 0,
     db: AsyncSession = Depends(get_db),
     principal: Principal = Depends(get_principal),
@@ -626,10 +656,6 @@ async def list_jobs(
     everything else (heuristic compile, unsynthesized, or not-yet-compiled).
     Omit the param to see all jobs.
     """
-    if limit < 1 or limit > 100:
-        raise HTTPException(status_code=422, detail="limit must be 1..100")
-    if offset < 0:
-        raise HTTPException(status_code=422, detail="offset must be >= 0")
 
     where_clauses = []
     params: dict = {}
@@ -828,6 +854,16 @@ async def update_brief(
     return BriefUpdateResponse(job_id=job_id, refined_brief=brief)
 
 
+#: §17.2601 — statuses in which a background task (refine, research, planning, the run, an assist turn, the
+#: aggregate) is writing the job: never deleted under it. A parked or finished job has none.
+WORKING_STATUSES = frozenset({"refining", "researching", "planning", "running", "assisted_running", "aggregating"})
+
+
+def _still_working(job_id: str, status: str) -> dict:
+    return {"error": "the job is still being worked on -- cancel it first, then delete it",
+            "current_status": status, "hint": f"POST /jobs/{job_id}/cancel"}
+
+
 @router.delete("/jobs/{job_id}", response_model=DeleteResponse, tags=["Management"])
 async def delete_job(
     job_id: UuidPath,
@@ -836,7 +872,11 @@ async def delete_job(
 ):
     """Hard-delete a job. Cascade removes dag_nodes / execution_logs / artifacts /
     error_logs (FK ON DELETE CASCADE). llm_call_logs rows are unaffected
-    (no FK; off-job calls live there too)."""
+    (no FK; off-job calls live there too).
+
+    §17.2601 — 409 while the job is being worked on (a detached run in flight, or a status whose background task
+    writes the row: ``WORKING_STATUSES``): cancel it first (POST /jobs/{id}/cancel). Deleting under a live run
+    let the in-flight step (an LLM call, an approved runner command) finish against a deleted job."""
     try:
         UUID(job_id)
     except (ValueError, AttributeError, TypeError):
@@ -845,12 +885,23 @@ async def delete_job(
     # §17.810 — owner predicate in the DELETE: a non-owner deletes zero rows and
     # gets the same 404 as a missing job.
     owner_clause, owner_params = owner_filter(principal, column="owner")
+    params = {"id": job_id, **owner_params}
+    # §17.2601 — the in-memory run first (no DB), and the status in the DELETE itself, so a job that is being
+    # worked on is never deleted; only an owner who may see it learns why (a non-owner still gets the 404)
+    if run_broker.is_running(job_id):
+        await assert_visible(db, principal, job_id, detail=f"job not found: {job_id}")
+        raise HTTPException(status_code=409, detail=_still_working(job_id, "running"))
     r = await db.execute(
-        text(f"DELETE FROM jobs WHERE id = :id{owner_clause} RETURNING id"),
-        {"id": job_id, **owner_params},
+        text(f"DELETE FROM jobs WHERE id = :id{owner_clause} "
+             f"AND status NOT IN ({sql_status_list(WORKING_STATUSES)}) RETURNING id"),
+        params,
     )
     if r.fetchone() is None:
-        raise HTTPException(status_code=404, detail=f"job not found: {job_id}")
+        row = (await db.execute(text(f"SELECT status FROM jobs WHERE id = :id{owner_clause}"), params)).fetchone()
+        await db.rollback()
+        if row is None:
+            raise HTTPException(status_code=404, detail=f"job not found: {job_id}")
+        raise HTTPException(status_code=409, detail=_still_working(job_id, str(row[0])))
     await db.commit()
     # §17.2074 — Postgres cascades; the corpus does not. The job's exemplar (its deliverable, ingested by the
     # flywheel) leaves with it -- in the background, after the commit, fail-soft: Milvus down never fails a delete.

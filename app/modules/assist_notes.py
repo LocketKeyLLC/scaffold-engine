@@ -92,6 +92,9 @@ async def record_note(
     if not note_text:
         return None
     k = kind if kind in _NOTE_KINDS else "note"
+    # §17.2531 — a note that declares a fresh start / rebuild carries an explicit, expiring reset mark
+    from app.modules.assist_render import reset_scope_of
+    _reset_mark = reset_scope_of(note_text)
     if dedupe:
         existing = (await db.execute(
             text("""
@@ -103,6 +106,8 @@ async def record_note(
             {"sid": session_id, "txt": note_text, "kind": k},
         )).first()
         if existing is not None:
+            if _reset_mark is not None:   # §17.2531 — the operator restated a rebuild: it is current again
+                await _reactivate_reset_mark(session_id=session_id, note_text=note_text, kind=k, db=db)
             return {"kind": k, "node_key": node_key, "text": note_text, "deduped": True}
     # Build the note server-side so the timestamp comes from the DB clock (no
     # datetime import here) and the append stays a single statement.
@@ -116,19 +121,65 @@ async def record_note(
                        'kind', CAST(:kind AS text),
                        'node_key', CAST(:nk AS text),
                        'text', CAST(:txt AS text)
-                     )),
+                     ) || CAST(:extra AS jsonb)),
                    last_activity_at = NOW(),
                    updated_at = NOW()
              WHERE id = :sid
          RETURNING id
         """),
-        {"sid": session_id, "kind": k, "nk": node_key, "txt": note_text},
+        {"sid": session_id, "kind": k, "nk": node_key, "txt": note_text,
+         "extra": json.dumps({"reset": _reset_mark} if _reset_mark else {})},
     )).first()
     if res is None:
         await db.rollback()
         return None
     await db.commit()
-    return {"kind": k, "node_key": node_key, "text": note_text}
+    out = {"kind": k, "node_key": node_key, "text": note_text}
+    if _reset_mark:
+        out["reset"] = _reset_mark
+    return out
+
+
+async def _reactivate_reset_mark(*, session_id: str, note_text: str, kind: str, db) -> None:
+    """§17.2531 — re-arm the reset mark of an existing identical note (the operator said it again)."""
+    await db.execute(
+        text("""
+            UPDATE assist_sessions
+               SET notes = (SELECT jsonb_agg(CASE WHEN t.n->>'text' = :txt AND t.n->>'kind' = :kind
+                                                       AND (t.n->'reset') IS NOT NULL
+                                                  THEN jsonb_set(t.n, '{reset,active}', 'true'::jsonb)
+                                                  ELSE t.n END ORDER BY t.i)
+                              FROM jsonb_array_elements(notes) WITH ORDINALITY AS t(n, i)),
+                   updated_at = NOW()
+             WHERE id = :sid AND jsonb_array_length(COALESCE(notes, '[]'::jsonb)) > 0
+        """),
+        {"sid": session_id, "txt": note_text, "kind": kind},
+    )
+    await db.commit()
+
+
+async def clear_reset_marks(*, session_id: str, db) -> bool:
+    """§17.2531 — end reset mode: the next committed step / fact capture describes the system as it is
+    NOW, so the rebuild note stops demoting the facts. One statement (no read-modify-write of the notes
+    array, so a note appended concurrently is never lost). True when a mark was cleared."""
+    res = await db.execute(
+        text("""
+            UPDATE assist_sessions
+               SET notes = (SELECT jsonb_agg(CASE WHEN (t.n->'reset'->>'active') = 'true'
+                                                  THEN jsonb_set(t.n, '{reset,active}', 'false'::jsonb)
+                                                  ELSE t.n END ORDER BY t.i)
+                              FROM jsonb_array_elements(notes) WITH ORDINALITY AS t(n, i))
+             WHERE id = :sid
+               AND EXISTS (SELECT 1 FROM jsonb_array_elements(COALESCE(notes, '[]'::jsonb)) AS e
+                            WHERE (e->'reset'->>'active') = 'true')
+        """),
+        {"sid": session_id},
+    )
+    await db.commit()
+    cleared = bool(getattr(res, "rowcount", 0))
+    if cleared:
+        logger.info("assist_reset_mode_cleared session_id=%s", session_id)
+    return cleared
 
 
 async def add_step(
@@ -193,10 +244,8 @@ async def add_step(
         )).mappings().first()
 
     # Draft the step, grounded in the project's brief + memory.
-    brief_row = (await db.execute(
-        text("SELECT refined_brief FROM jobs WHERE id = :id"), {"id": job_id},
-    )).mappings().first()
-    brief = (brief_row or {}).get("refined_brief") or {}
+    from app.modules.assist_agent import _post_confirm_brief  # §17.2488 — the confirmed brief
+    brief = await _post_confirm_brief(db=db, job_id=job_id)
     environment = _environment_from_metadata(sess.get("metadata"))
     ctx_parts: list[str] = []
     goal = (brief or {}).get("description") or (brief or {}).get("title") or ""
@@ -570,6 +619,15 @@ async def _stage_replan_proposal(
     stage through here.
     """
     from datetime import datetime, timezone
+    # §17.2516 — a proposal the sink cannot act on is the PRODUCER's bug: refuse it here, at its own
+    # call site, instead of staging a card whose Apply can only fail (live: §17.882 staged
+    # `required_change` with no `action`, so every Apply 500'd and the card never cleared).
+    bad = [a for a in (affected or []) if not isinstance(a, dict)
+           or a.get("action") not in assist_replan.KNOWN_ACTIONS or not a.get("node_key")]
+    if bad:
+        raise ValueError(
+            f"_stage_replan_proposal: {len(bad)} proposal(s) with an unknown action or no node_key "
+            f"(first: {str(bad[0])[:160]}); expected action in {sorted(assist_replan.KNOWN_ACTIONS)}")
     sig = _replan_signature(note_text, affected)
     meta_row = (await db.execute(
         text("SELECT metadata FROM assist_sessions WHERE id = :sid"),
@@ -740,23 +798,53 @@ async def apply_pending_replan(
     pipeline renders back to the operator.
     """
 
+    # §17.2525 — CLAIM the proposal atomically before acting on it: the row is locked, the key removed and
+    # the claim committed, so a second 'Apply' (double click, SPA retry, a second client) waits on the lock
+    # and then finds nothing pending. Read-apply-then-clear ran apply_note_replan twice: every 'revise'
+    # appended its '[Plan update …]' label twice and a repair proposal added its step twice.
     sess = (await db.execute(
-        text("SELECT job_id, metadata FROM assist_sessions WHERE id = :sid"),
+        text("SELECT job_id, metadata FROM assist_sessions WHERE id = :sid FOR UPDATE"),
         {"sid": session_id},
     )).mappings().first()
     if not sess:
         raise ValueError(f"assist session not found: {session_id}")
     pending = _pending_replan_from_metadata(sess.get("metadata"))
     if not pending:
+        await db.rollback()      # release the row lock
         return {"applied": False, "reason": "no_pending"}
+    await db.execute(
+        text("""
+            UPDATE assist_sessions
+               SET metadata = COALESCE(metadata, '{}'::jsonb) - 'pending_replan',
+                   updated_at = NOW()
+             WHERE id = :sid
+        """),
+        {"sid": session_id},
+    )
+    await db.commit()
 
     summary: dict
     if decision == "apply":
-        result = await assist_replan.apply_note_replan(
-            db=db, session_id=session_id, job_id=str(sess["job_id"]),
-            proposals=pending.get("proposals") or [],
-            source={k: pending.get(k) for k in ("note_kind", "note_text", "ts")},   # §17.1485
-        )
+        try:
+            result = await assist_replan.apply_note_replan(
+                db=db, session_id=session_id, job_id=str(sess["job_id"]),
+                proposals=pending.get("proposals") or [],
+                source={k: pending.get(k) for k in ("note_kind", "note_text", "ts")},   # §17.1485
+            )
+        except Exception:
+            # the claim must not lose a proposal the apply refused: put it back (unless a newer one was
+            # staged meanwhile) so the card stays and Discard can still clear it
+            await db.rollback()
+            await db.execute(
+                text("""
+                    UPDATE assist_sessions
+                       SET metadata = COALESCE(metadata, '{}'::jsonb) || CAST(:patch AS jsonb)
+                     WHERE id = :sid AND (metadata -> 'pending_replan') IS NULL
+                """),
+                {"sid": session_id, "patch": json.dumps({"pending_replan": pending})},
+            )
+            await db.commit()
+            raise
         # §17.747 — a reopened node's prior output is nulled on dag_nodes, but the
         # operator's original submission is real history worth keeping. Preserve
         # it on the step's friction trail (also recoverable from assist_turns) so
@@ -816,17 +904,7 @@ async def apply_pending_replan(
                  "patch": json.dumps({"discarded_replans": discarded})},
             )
 
-    # Clear the pending proposal regardless of outcome (apply commits inside
-    # apply_note_replan; the key-removal is a separate committed statement).
-    await db.execute(
-        text("""
-            UPDATE assist_sessions
-               SET metadata = COALESCE(metadata, '{}'::jsonb) - 'pending_replan',
-                   updated_at = NOW()
-             WHERE id = :sid
-        """),
-        {"sid": session_id},
-    )
+    # (the pending proposal was claimed — removed and committed — before acting on it, §17.2525)
     await db.commit()
     return summary
 

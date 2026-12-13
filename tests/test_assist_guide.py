@@ -536,7 +536,8 @@ def test_render_session_memory_reset_supersedes_stale_facts():
          "substitutions": {}},
         [{"kind": "decision",
           "text": "Operator has decided to abandon in-place reconfiguration and "
-                  "instead perform a fresh Proxmox VE install."}],
+                  "instead perform a fresh Proxmox VE install.",
+          "reset": {"active": True, "entity": None}}],    # §17.2531 — the explicit mark
     )
     assert out.startswith("## Session memory — the operator has CHANGED DIRECTION")
     assert "do NOT assume a fresh" not in out          # anti-fresh rule suspended
@@ -646,7 +647,8 @@ def test_render_session_memory_reset_mode_trims_facts_keeps_direction():
     facts = [f"OLD-FACT-{i:03d} " + "y" * 90 for i in range(40)]
     mem = assist_guide.render_session_memory(
         {"profile": "root@pve", "facts": facts, "substitutions": {}},
-        [{"kind": "decision", "text": "wipe it and do a clean install of Proxmox"}],
+        [{"kind": "decision", "text": "wipe it and do a clean install of Proxmox",
+          "reset": {"active": True, "entity": None}}],
         budget=3000,
     )
     assert len(mem) <= 3000
@@ -869,7 +871,8 @@ async def test_generate_fix_threads_operator_notes_and_reset_supersession():
             research=False, node_key="T14",
             environment={"profile": "root@pve", "facts": ["VM 100 boots to GRUB"]},
             operator_notes=[{"kind": "decision",
-                             "text": "delete the VM and recreate it from scratch"}],
+                             "text": "delete the VM and recreate it from scratch",
+                             "reset": {"active": True, "entity": None}}],
         )
     # the operator's pivot reached the prompt …
     assert "recreate it from scratch" in captured["user"]
@@ -2222,3 +2225,43 @@ async def test_enforce_coherence_falls_back_to_clip_when_model_fails():
         text, meta, block = await assist_guide.enforce_coherence(
             text_out=_MULTI, messages=[{"role": "user", "content": "u"}], role="r", label="assist_guide")
     assert meta["action"] == "clipped" and "Phase 2" not in text
+
+
+
+# ── §17.2531 — reset mode is explicit, scoped and expiring ───────────────────
+
+_OLD_REBUILD = {"kind": "decision", "text": "Operator has decided to rebuild VM 106 — perhaps we should start over"}
+
+
+def test_an_old_rebuild_note_without_an_active_mark_does_not_flip_the_session():
+    """Live shape (session 613dd1df): a months-old 'rebuild VM 106' note kept every later prompt in
+    CHANGED DIRECTION. The note text alone no longer does that; only an active mark does."""
+    env = {"profile": "root@pve", "facts": ["VM 106 boots from scsi0", "CT 104 runs caddy"], "substitutions": {}}
+    for mark, flipped in ((None, False), ({"active": False, "entity": {"label": "VM 106", "id": "106"}}, False),
+                          ({"active": True, "entity": {"label": "VM 106", "id": "106"}}, True)):
+        note = dict(_OLD_REBUILD, **({"reset": mark} if mark else {}))
+        out = assist_guide.render_session_memory(env, [note])
+        assert ("CHANGED DIRECTION" in out) is flipped, (mark, out[:120])
+
+
+def test_a_scoped_reset_demotes_only_the_rebuilt_guest():
+    env = {"profile": "root@pve",
+           "facts": ["VM 106 boots from scsi0", "CT 104 runs caddy on 10.9.8.7:443", "VM 1060 is a template",
+                     "bridge vmbr0 carries 10.0.106.0/24"],
+           "substitutions": {}}
+    note = dict(_OLD_REBUILD, reset={"active": True, "entity": {"label": "VM 106", "id": "106"}})
+    out = assist_guide.render_session_memory(env, [note])
+    assert "CHANGED DIRECTION for VM 106" in out
+    earlier = out.split("Earlier observations about VM 106")[1].split("**", 2)[1]
+    assert "VM 106 boots from scsi0" in earlier and "CT 104" not in earlier
+    current = out.split("Observed facts (other machines")[1]
+    for f in ("CT 104 runs caddy", "VM 1060 is a template", "10.0.106.0/24"):
+        assert f in current
+
+
+def test_reset_scope_of_names_one_entity_or_the_session():
+    from app.modules.assist_render import reset_scope_of
+    assert reset_scope_of("let's rebuild VM 106 from scratch") == {
+        "active": True, "entity": {"label": "VM 106", "id": "106"}}
+    assert reset_scope_of("rebuild CT 104 and VM 106")["entity"] is None      # two guests → whole session
+    assert reset_scope_of("only 2 NICs; prefer a clean minimal config") is None

@@ -69,7 +69,8 @@ async def test_the_owner_cancel_still_stops_the_run():
          patch.object(jobs, "cancel_active_job", AsyncMock(return_value=outcome)):
         out = await jobs.cancel_job_endpoint(JOB, db=_owner_db(("alice",)), principal=ALICE)
     assert out.cancelled is True
-    broker_cancel.assert_awaited_once_with(JOB)
+    assert [c.args for c in broker_cancel.await_args_list] == [
+        (f"advance:{JOB}",), (JOB,), (f"assist_handoff:{JOB}",)]   # §17.2605 · §17.2495 the assist handoff run
 
 
 # ── §17.2121 — observability: traces owner-only, rollups scoped, errors admin ─
@@ -383,6 +384,53 @@ def test_a_streaming_route_releases_its_session_before_the_stream(path, method):
     assert _db_scope(route.endpoint) == "function", path
 
 
+#: §17.2599 — streaming routes whose stream legitimately reads the request session (it is handed `db`), so the
+#: session must live as long as the stream. Every other streaming route closes its session first.
+STREAM_HOLDS_THE_SESSION = {
+    ("design.py", "post_advance"): "advance_design_stage(job_id, stage, db=db) runs the stage on this session",
+    ("assist.py", "assist_handoff"): "assist_agent.handoff_step(..., db=db) streams on this session",
+}
+
+
+def _streaming_routes():
+    import ast
+    import pathlib
+    routers = pathlib.Path(__file__).resolve().parents[1] / "app" / "routers"
+    for p in sorted(routers.glob("*.py")):
+        for fn in ast.parse(p.read_text(encoding="utf-8")).body:
+            if isinstance(fn, (ast.AsyncFunctionDef, ast.FunctionDef)) and any(
+                    isinstance(c, ast.Call) and ast.unparse(c.func).endswith("StreamingResponse")
+                    for c in ast.walk(fn)):
+                yield p.name, fn
+
+
+def _db_default(fn) -> str | None:
+    import ast
+    args = fn.args.args
+    for a, d in zip(args[len(args) - len(fn.args.defaults):], fn.args.defaults, strict=True):
+        if a.arg == "db":
+            return ast.unparse(d)
+    for a, d in zip(fn.args.kwonlyargs, fn.args.kw_defaults, strict=True):
+        if a.arg == "db" and d is not None:
+            return ast.unparse(d)
+    return None
+
+
+def test_every_streaming_route_releases_its_session_or_says_why_not():
+    """§17.2599 — the §17.2127 rule for EVERY StreamingResponse route, not only the three assist ones: POST
+    /jobs/{id}/resume held a pooled connection idle in transaction for the whole re-attached run."""
+    found, bad = set(), []
+    for name, fn in _streaming_routes():
+        found.add((name, fn.name))
+        dflt = _db_default(fn)
+        if dflt is None or "scope='function'" in dflt or (name, fn.name) in STREAM_HOLDS_THE_SESSION:
+            continue
+        bad.append(f"{name}:{fn.name} db={dflt}")
+    assert ("jobs.py", "resume_job_endpoint") in found and len(found) >= 10      # the scan sees the routes
+    assert bad == []
+    assert set(STREAM_HOLDS_THE_SESSION) <= found                                  # no stale exemption
+
+
 # ── §17.2126 — a turn run is tailed only through its own session ────────────
 async def test_the_tail_query_is_keyed_on_the_session_too():
     from app.modules import assist_turn
@@ -403,7 +451,7 @@ async def test_the_tail_query_is_keyed_on_the_session_too():
     with patch("app.database.async_session", lambda: _S()):
         out = [ev async for ev in assist_turn.tail_turn_run(RID, session_id=SID)]
     assert out[-1][0] == "error"
-    assert "session_id = :sid" in seen[0][0] and seen[0][1] == {"rid": RID, "sid": SID}
+    assert "session_id = :sid" in seen[0][0] and seen[0][1] == {"rid": RID, "sid": SID, "sent": 0}
 
 
 async def test_the_tail_route_404s_a_run_of_another_session():
@@ -464,6 +512,31 @@ async def test_a_user_key_sees_whether_a_runner_exists_but_not_where():
     assert admin["endpoint"] == spec.endpoint and admin["writes"]["allow"] == ["qm set"]
 
 
+async def test_a_user_key_sees_the_recipes_but_not_the_machine_behind_them():
+    """§17.2597 — GET /setup/recipes carried the runner's name, endpoint and secret names in status_detail and the
+    admin's walkthrough job id; a user key now gets the catalog and the status word only."""
+    from app.routers import setup
+    live = [
+        {"id": "local_runner", "title": "Local runner", "summary": "s", "why_off": "w", "effort": "e",
+         "requires": [], "status": "in_progress",
+         "status_detail": "a walkthrough is open (job 0a1b2c3d…, running). registered by the assist as "
+                          "'lab-runner' at http://10.99.0.7:8765/mcp", "job_id": JOB, "job_status": "running"},
+        {"id": "runner_secrets", "title": "Secrets", "summary": "s2", "why_off": "w2", "effort": "e2",
+         "requires": ["local_runner"], "status": "on", "status_detail": "the runner can supply $LAB_TOKEN",
+         "job_id": None, "job_status": None, "new_field": "x"},
+    ]
+    with patch("app.modules.engine_setup.list_recipes", AsyncMock(return_value=live)):
+        user = (await setup.list_setup_recipes(db=MagicMock(), principal=ALICE))["recipes"]
+        admin = (await setup.list_setup_recipes(db=MagicMock(), principal=ADMIN_PRINCIPAL))["recipes"]
+    assert admin == live
+    assert [r["status"] for r in user] == ["in_progress", "on"]
+    for r in user:
+        assert r["status_detail"] == "" and r["job_id"] is None and r["job_status"] is None
+        assert "new_field" not in r                       # allow-list: a new field is admin-only until listed
+    blob = repr(user)
+    assert "10.99.0.7" not in blob and "lab-runner" not in blob and "LAB_TOKEN" not in blob and JOB not in blob
+
+
 async def test_write_prefixes_reads_only_the_callers_plan():
     from app.routers import setup
     with patch("app.modules.supervised_runs.write_prefixes_for_job", AsyncMock(return_value=[])) as wp:
@@ -485,6 +558,25 @@ def test_a_spec_stage_row_is_its_jobs_owners_only(router_name, path):
     with _app_with(getattr(specs, router_name), ALICE, db=_owner_db(("bob",))) as c:
         r = c.post(path) if path.endswith("/size") else c.get(path)
     assert r.status_code == 404, (path, r.status_code, r.text)
+
+
+def test_the_sizing_loop_bounds_are_part_of_the_contract():
+    """§17.2598 — POST /topology-selections/{id}/size took any max_iterations/candidate_idx; the published bounds
+    now refuse an unbounded ask with 422 before anything runs, and pass an in-range one through."""
+    from app.routers import specs
+    sized = AsyncMock(side_effect=RuntimeError("stop after the call"))
+    with patch.object(specs, "_fetch_design_kind_for_selection", AsyncMock(return_value="analog_circuit")), \
+         patch.object(specs, "size_device", sized), \
+         _app_with(specs.sizing_router, ADMIN_PRINCIPAL, db=_owner_db(("admin",))) as c:
+        for q in ("max_iterations=100000", "max_iterations=0", "candidate_idx=-1", "candidate_idx=100000"):
+            r = c.post(f"/topology-selections/{RID}/size?{q}")
+            assert r.status_code == 422, (q, r.status_code, r.text)
+        assert sized.await_count == 0
+        try:
+            c.post(f"/topology-selections/{RID}/size?max_iterations=2&candidate_idx=1")
+        except RuntimeError:
+            pass
+    assert sized.await_args.kwargs["max_iterations"] == 2 and sized.await_args.kwargs["candidate_idx"] == 1
 
 
 def test_the_api_map_is_not_served_without_a_key():

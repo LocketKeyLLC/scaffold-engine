@@ -48,6 +48,7 @@ from app.utils.exc_text import describe_exc  # §17.2084
 from app.database import engine, async_session
 from app.logging_config import setup_logging
 from app.middleware.body_size_limit import BodySizeLimitMiddleware
+from app.middleware.rate_limit import limit_expensive
 from app.middleware.error_logging import ErrorLoggingMiddleware
 from app.middleware.performance import PerformanceMiddleware
 from app.middleware.request_id import RequestIdMiddleware
@@ -773,6 +774,11 @@ async def lifespan(app: FastAPI):
         await shutdown_scheduler()
     except Exception as exc:
         logger.warning('event="scheduler_shutdown_failed" error=%s', exc)
+    try:                                           # §17.2564 — the queued llm_call_logs / llm_traces rows
+        from app.model_router import drain_telemetry
+        await drain_telemetry(timeout=10.0)
+    except Exception as exc:
+        logger.warning('event="llm_telemetry_drain_failed" error=%s', exc)
     await close_client()
     from app.utils.http_clients import close_clients
     await close_clients()
@@ -805,7 +811,8 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(
-    dependencies=[Depends(require_api_key)],
+    # §17.2604 — limit_expensive runs after require_api_key has attached the principal
+    dependencies=[Depends(require_api_key), Depends(limit_expensive)],
     title="Scaffold Engine",
     description="Self-hosted RAG-powered workflow orchestrator",
     # §17.174 — bumped v1.1.0 → v1.2.0 to capture pre-existing OpenAPI
@@ -1089,6 +1096,7 @@ async def web_root_redirect():
 
 @app.get("/health", dependencies=[], response_model=HealthCheckResponse)
 async def health():
+    # §17.2603 — the live dependency probes inside are cached + single-flight (health.probe_cached)
     return await build_health_response(app, _MIGRATION_STATE)
 
 

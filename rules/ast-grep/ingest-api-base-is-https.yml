@@ -1,0 +1,23 @@
+# §17.2650 — an ingest module's hard-coded API base is https. arXiv's Atom API was
+# fetched over plaintext http and its answer cached as immutable (30 d) with a
+# raw_upstream_hash that verify-mode later compares against: an on-path rewrite
+# became the pinned original. A module constant named *_BASE / *_URL / *_API /
+# *_ENDPOINT whose value starts "http://" is refused (an XML namespace such as
+# _ATOM_NS is not an API base and is not matched).
+id: ingest-api-base-is-https
+language: python
+severity: error
+message: a hard-coded ingest API base uses plaintext http:// — use https:// (the answer is cached and hash-pinned)
+files:
+  - app/utils/*_ingest.py
+rule:
+  kind: assignment
+  all:
+    - has:
+        field: left
+        kind: identifier
+        regex: '(BASE|URL|API|ENDPOINT)$'
+    - has:
+        field: right
+        kind: string
+        regex: '^[rbuRBUfF]*["'']http://'

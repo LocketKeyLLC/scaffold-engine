@@ -102,6 +102,11 @@ def _prune_prefix_paths(values: list[str]) -> list[str]:
     return out
 
 
+def _literal(text: str):
+    """§17.2565 — a re.sub replacement that inserts ``text`` exactly (no backslash or group processing)."""
+    return lambda _m: text
+
+
 def _mentions(value: str, hay: str) -> bool:
     return re.search(r"(?<![\w.])" + re.escape(value) + r"(?![\w])", hay or "") is not None
 
@@ -178,12 +183,14 @@ def plan_changes(nodes: list[dict], steps: list[dict], corrections: list[dict],
                 if c["kind"] == "port":
                     # `host:container` mappings (docker -p 127.0.0.1:3001:3001): the
                     # correction names the HOST side; the container side stays.
+                    # §17.2565 — every replacement is a callable: operator/model text is a VALUE, never a re.sub
+                    # template (`C:\\Users` raised "bad escape \\U"; a literal `\\n` became a newline).
                     new_body = re.sub(r"(?<![\w.])" + re.escape(c["old"]) + ":" + re.escape(c["old"]) + r"(?![\w])",
-                                      c["new"] + ":" + c["old"], new_body)
+                                      _literal(c["new"] + ":" + c["old"]), new_body)
                     new_body = re.sub(r"(?<!" + re.escape(c["new"]) + r":)(?<![\w.])" + re.escape(c["old"]) + r"(?![\w])",
-                                      c["new"], new_body)
+                                      _literal(c["new"]), new_body)
                 else:
-                    new_body = re.sub(r"(?<![\w.])" + re.escape(c["old"]) + r"(?![\w])", c["new"], new_body)
+                    new_body = re.sub(r"(?<![\w.])" + re.escape(c["old"]) + r"(?![\w])", _literal(c["new"]), new_body)
                 applied.append(c)
         if applied:
             prov_lines.extend(
@@ -620,6 +627,10 @@ async def reconcile_after_note(*, db, session_id: str, job_id: str, note_text: s
                        entry["guidance_resets"])
         return changes
     except Exception as exc:
+        try:                                   # §17.2578 — the failed transaction is rolled back so the
+            await db.rollback()                # caller's session stays usable (a savepoint cannot span the
+        except Exception:                      # commits in the body)
+            pass
         logger.warning("plan_reconcile_note_failed session_id=%s err=%r", session_id, exc)
         return None
 
@@ -733,6 +744,10 @@ async def reconcile_after_substitution(*, db, session_id: str, job_id: str,
                        entry["nodes"], entry["guidance_resets"])
         return changes
     except Exception as exc:
+        try:                                   # §17.2578 — the failed transaction is rolled back so the
+            await db.rollback()                # caller's session stays usable (a savepoint cannot span the
+        except Exception:                      # commits in the body)
+            pass
         logger.warning("plan_reconcile_substitution_failed session_id=%s err=%r", session_id, exc)
         return None
 
@@ -782,54 +797,62 @@ async def reconcile_after_address_change(*, db, session_id: str, job_id: str,
     """The address trigger. Fail-soft; None when no pending step names an old address."""
     if not settings.plan_reconcile_enabled or not changes:
         return None
+    from app.utils.savepoint import savepoint
     try:
-        corrections = [{"kind": "ip", "old": c["old"], "new": c["new"], "key": c["label"]} for c in changes]
-        nodes = [dict(r) for r in (await db.execute(text(f"""
-            SELECT node_key, status, {STEP_TEXT_SQL} FROM dag_nodes
-             WHERE job_id = :jid ORDER BY execution_order
-        """), {"jid": job_id})).mappings().all()]
-        steps = [dict(r) for r in (await db.execute(text("""
-            SELECT node_key, status, guidance FROM assist_steps WHERE session_id = :sid
-        """), {"sid": session_id})).mappings().all()]
-        label = "the measured address of " + ", ".join(c["label"] for c in changes)
-        changes_out = plan_changes(nodes, steps, corrections, source_node_key="env", source_label=label)
-        changes_out.update({"trigger": "address", "source_node_key": "env", "corrections": corrections,
-                            "machines": changes})
-        if not (changes_out["node_updates"] or changes_out["guidance_resets"]):
-            logger.info("plan_reconcile_address_nothing_to_apply session_id=%s changes=%r", session_id,
-                        [(c["label"], c["old"], c["new"]) for c in changes])
-            return None
-        for u in changes_out["node_updates"]:
-            await db.execute(text(f"""
-                UPDATE dag_nodes SET {STEP_TEXT_SET}, updated_at = NOW()
-                 WHERE job_id = :jid AND node_key = :nk AND status = 'pending'
-            """), {"pt": u["prompt_template"], "jid": job_id, "nk": u["node_key"]})
-        for nk in changes_out["guidance_resets"]:
+        # §17.2484 — the reads and writes run inside a SAVEPOINT: a failure
+        # rolls back only this reconcile and the caller's session stays usable.
+        async with savepoint(db):
+            corrections = [{"kind": "ip", "old": c["old"], "new": c["new"], "key": c["label"]} for c in changes]
+            nodes = [dict(r) for r in (await db.execute(text(f"""
+                SELECT node_key, status, {STEP_TEXT_SQL} FROM dag_nodes
+                 WHERE job_id = :jid ORDER BY execution_order
+            """), {"jid": job_id})).mappings().all()]
+            steps = [dict(r) for r in (await db.execute(text("""
+                SELECT node_key, status, guidance FROM assist_steps WHERE session_id = :sid
+            """), {"sid": session_id})).mappings().all()]
+            label = "the measured address of " + ", ".join(c["label"] for c in changes)
+            changes_out = plan_changes(nodes, steps, corrections, source_node_key="env", source_label=label)
+            changes_out.update({"trigger": "address", "source_node_key": "env", "corrections": corrections,
+                                "machines": changes})
+            if not (changes_out["node_updates"] or changes_out["guidance_resets"]):
+                logger.info("plan_reconcile_address_nothing_to_apply session_id=%s changes=%r", session_id,
+                            [(c["label"], c["old"], c["new"]) for c in changes])
+                return None
+            for u in changes_out["node_updates"]:
+                await db.execute(text(f"""
+                    UPDATE dag_nodes SET {STEP_TEXT_SET}, updated_at = NOW()
+                     WHERE job_id = :jid AND node_key = :nk AND status = 'pending'
+                """), {"pt": u["prompt_template"], "jid": job_id, "nk": u["node_key"]})
+            for nk in changes_out["guidance_resets"]:
+                await db.execute(text("""
+                    UPDATE assist_steps
+                       SET guidance = NULL, guidance_status = 'none', guidance_generated_at = NULL, updated_at = NOW()
+                     WHERE session_id = :sid AND node_key = :nk
+                       AND status NOT IN ('committed', 'skipped', 'handed_off', 'escalated')
+                """), {"sid": session_id, "nk": nk})
+            entry = {
+                "at": datetime.now(timezone.utc).isoformat(), "trigger": "address",
+                "source_node_key": "env", "corrections": corrections,
+                "nodes": [u["node_key"] for u in changes_out["node_updates"]],
+                "changes": node_diffs(nodes, changes_out["node_updates"]),
+                "guidance_resets": changes_out["guidance_resets"],
+            }
             await db.execute(text("""
-                UPDATE assist_steps
-                   SET guidance = NULL, guidance_status = 'none', guidance_generated_at = NULL, updated_at = NOW()
-                 WHERE session_id = :sid AND node_key = :nk
-                   AND status NOT IN ('committed', 'skipped', 'handed_off', 'escalated')
-            """), {"sid": session_id, "nk": nk})
-        entry = {
-            "at": datetime.now(timezone.utc).isoformat(), "trigger": "address",
-            "source_node_key": "env", "corrections": corrections,
-            "nodes": [u["node_key"] for u in changes_out["node_updates"]],
-            "changes": node_diffs(nodes, changes_out["node_updates"]),
-            "guidance_resets": changes_out["guidance_resets"],
-        }
-        await db.execute(text("""
-            UPDATE jobs
-               SET metadata = jsonb_set(COALESCE(metadata, '{}'::jsonb), '{reconciliation}',
-                                        COALESCE(metadata->'reconciliation', '[]'::jsonb) || CAST(:e AS jsonb))
-             WHERE id = :jid
-        """), {"e": json.dumps(entry), "jid": job_id})
+                UPDATE jobs
+                   SET metadata = jsonb_set(COALESCE(metadata, '{}'::jsonb), '{reconciliation}',
+                                            COALESCE(metadata->'reconciliation', '[]'::jsonb) || CAST(:e AS jsonb))
+                 WHERE id = :jid
+            """), {"e": json.dumps(entry), "jid": job_id})
         await db.commit()
         logger.warning("plan_reconcile_address_applied session_id=%s changes=%r nodes=%r guidance_resets=%r",
                        session_id, [(c["label"], c["old"], c["new"]) for c in changes], entry["nodes"],
                        entry["guidance_resets"])
         return changes_out
     except Exception as exc:
+        try:                                   # §17.2578 — the failed transaction is rolled back so the
+            await db.rollback()                # caller's session stays usable (a savepoint cannot span the
+        except Exception:                      # commits in the body)
+            pass
         logger.warning("plan_reconcile_address_failed session_id=%s err=%r", session_id, exc)
         return None
 
@@ -1346,5 +1369,9 @@ async def reconcile_after_commit(*, db, session_id: str, job_id: str, node_key: 
             closing=closing, confirmed_facts=ledger_text(env))
         return changes
     except Exception as exc:
+        try:                                   # §17.2578 — the failed transaction is rolled back so the
+            await db.rollback()                # caller's session stays usable (a savepoint cannot span the
+        except Exception:                      # commits in the body)
+            pass
         logger.warning("plan_reconcile_failed session_id=%s node_key=%s err=%r", session_id, node_key, exc)
         return None

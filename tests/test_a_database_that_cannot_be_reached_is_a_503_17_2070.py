@@ -28,7 +28,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
 import pytest
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
+from tests._admin_caller import admin_caller
 from fastapi.testclient import TestClient
 from sqlalchemy import event, text
 from sqlalchemy import exc as sa_exc
@@ -234,7 +235,7 @@ def test_a_row_write_that_hangs_after_a_pool_timeout_is_cut_off():
 
 
 def _app_raising(exc: BaseException) -> FastAPI:
-    app = FastAPI()
+    app = FastAPI(dependencies=[Depends(admin_caller)])   # §17.2607 — the operator reads what failed
     app.add_middleware(ErrorLoggingMiddleware)
 
     @app.get("/boom")
@@ -256,7 +257,7 @@ def test_a_handlers_own_timeout_around_a_slow_connect_is_not_postgres_down(captu
     waiting: the connect is CANCELLED (a BaseException the hook lets through)
     and the TimeoutError is the handler's — not a failure to obtain a
     connection, so it is not typed as one."""
-    app = FastAPI()
+    app = FastAPI(dependencies=[Depends(admin_caller)])   # §17.2607 — the operator reads what failed
     app.add_middleware(ErrorLoggingMiddleware)
 
     @app.get("/budget")

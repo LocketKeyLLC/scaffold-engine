@@ -92,7 +92,7 @@ def test_a_consumer_gets_what_the_step_printed_not_its_command_text():
 def test_the_optimizer_is_skipped_for_a_step_that_formats_upstream():
     import inspect
     src = inspect.getsource(ea.execute_next_node)
-    i = src.index("opt_result = await optimize_prompt(")
+    i = src.index("await _rewritten_task(")                       # §17.2581 — the rewrite moved into a helper
     assert "not formats_what_came_before(" in src[i - 600:i]
 
 

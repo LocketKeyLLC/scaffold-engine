@@ -66,12 +66,47 @@ _ARRAY_ONLY_METHODS = ("find", "map", "filter", "forEach", "reduce",
 _MAX_BODY = 20000
 
 
+_HOLE = ":param"
+
+
 def _url_path(raw: str) -> str:
-    """The path portion of whatever the client wrote, template markers dropped."""
-    s = re.sub(r"\$\{[^}]*\}", "", raw or "")          # ${API_BASE}
-    s = re.sub(r"^\\?https?://[^/]*", "", s)           # scheme + host
+    """The path portion of whatever the client wrote.
+
+    §17.2478: a LEADING template hole is the base (`${API_BASE}/status` →
+    `/status`); a hole anywhere else is a path parameter and becomes a
+    wildcard segment (`/api/vm/${id}` → `/api/vm/:param`), never an empty one
+    — dropping it produced `/api/vm/`, which no `/api/vm/:id` route matched."""
+    s = (raw or "").lstrip("\\")
+    s = re.sub(r"^\$\{[^}]*\}", "", s)                  # ${API_BASE}
+    s = re.sub(r"^https?://[^/]*", "", s)               # scheme + host
     s = s.split("?")[0].rstrip("`'\"\\ ")
+    s = "/".join(_HOLE if "${" in seg else seg for seg in s.split("/"))
     return s if s.startswith("/") else ("/" + s if s else "")
+
+
+def _is_wild(seg: str) -> bool:
+    return (seg.startswith(":") or seg == "*"
+            or (seg[:1], seg[-1:]) in (("{", "}"), ("<", ">")))
+
+
+def _route_matches(call: str, route: str) -> bool:
+    """Segment-wise: a route parameter (`:id`, `{id}`, `<int:id>`, `*`) or a
+    template hole on either side matches any one segment."""
+    a = [x for x in call.split("/") if x]
+    b = [x for x in route.split("/") if x]
+    if len(a) != len(b):
+        return False
+    return all(x == y or _is_wild(x) or _is_wild(y) for x, y in zip(a, b, strict=True))
+
+
+def _served_route(call: str, routes) -> str | None:
+    """The route (exact first, then segment-wise) that serves ``call``."""
+    if call in routes:
+        return call
+    for r in routes:
+        if _route_matches(call, r):
+            return r
+    return None
 
 
 def _ports_in(text: str) -> set[str]:
@@ -92,9 +127,25 @@ def server_endpoints(text: str) -> set[str]:
         p for p in _PY_ROUTE_RE.findall(text or "")}
 
 
-def client_endpoints(text: str) -> set[str]:
+def client_endpoints(text: str, listen_ports: set[str] | None = None) -> set[str]:
+    """Paths this file calls.
+
+    §17.2478 — a file that itself DEFINES routes is a server; its own outbound
+    calls (`fetch(`${PVE}/api2/json/…`)` to the Proxmox API) are not calls to
+    this session's servers, so a server's call is kept only when its base is a
+    literal URL on a port a session server listens on. In any file, an
+    absolute URL to a port nothing in the session listens on is ignored when
+    the session's ports are known."""
+    is_server = bool(server_endpoints(text))
     out = set()
     for raw in _FETCH_RE.findall(text or ""):
+        absolute = re.match(r"^\\?https?://[^/]*", raw)
+        if absolute and listen_ports:
+            pm = re.search(r":(\d{2,5})$", absolute.group(0))
+            if not pm or pm.group(1) not in listen_ports:
+                continue
+        if is_server and not (absolute and listen_ports):
+            continue
         p = _url_path(raw)
         if p and p != "/":
             out.add(p)
@@ -236,7 +287,7 @@ def find_contract_conflicts(artefacts: dict[str, str]) -> list[dict]:
     out.extend(find_unresolved_placeholders(artefacts))
 
     for path, body in artefacts.items():
-        calls = client_endpoints(body)
+        calls = client_endpoints(body, set(listen))
         if not calls:
             continue
         # PORT — pointed at something nothing listens on.
@@ -251,7 +302,7 @@ def find_contract_conflicts(artefacts: dict[str, str]) -> list[dict]:
         # ENDPOINT — calling a path nothing serves.
         if served:
             for ep in sorted(calls):
-                if ep not in served:
+                if _served_route(ep, served) is None:
                     near = ", ".join(sorted(served)) or "none"
                     out.append({
                         "kind": "endpoint", "client": path, "endpoint": ep,
@@ -259,7 +310,10 @@ def find_contract_conflicts(artefacts: dict[str, str]) -> list[dict]:
                                    f"in this session defines (served: {near})")})
         # SHAPE — an Array method on something the server sends as an object.
         for var, ep in state_sources(body).items():
-            shape = shapes.get(ep)
+            if ep not in calls:
+                continue                       # e.g. a server's own outbound call
+            route = _served_route(ep, shapes)
+            shape = shapes.get(route) if route else None
             if not shape or shape[0] != "object":
                 continue
             ops = array_ops_on(body, var)

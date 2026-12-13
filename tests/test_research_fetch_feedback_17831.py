@@ -239,6 +239,14 @@ class TestResearchFetchEmission:
 # Summary fallback reasons
 # ---------------------------------------------------------------------------
 
+def _one_entry_state() -> ResearchState:
+    """§17.2645 — an empty corpus never reaches the model (it gets the no-sources stub), so these fallbacks
+    need a state with something to summarize."""
+    st = ResearchState(topic="t")
+    st.all_entries = [{"title": "a", "content": "A fact.", "facet": "f", "source": "https://a.test/x"}]
+    return st
+
+
 class TestSummaryFallbackReasons:
     @pytest.fixture(autouse=True)
     def _plain_summary_path(self, monkeypatch):
@@ -251,7 +259,7 @@ class TestSummaryFallbackReasons:
         async def slow(*a, **k):
             await asyncio.sleep(1)
 
-        state = ResearchState(topic="t")
+        state = _one_entry_state()
         with patch.object(research_agent.model_router, "generate",
                           side_effect=slow):
             text = await _generate_summary(state)
@@ -260,7 +268,7 @@ class TestSummaryFallbackReasons:
 
     async def test_llm_failure_stamps_reason(self):
         resp = MagicMock(success=False, error="model exploded")
-        state = ResearchState(topic="t")
+        state = _one_entry_state()
         with patch.object(research_agent.model_router, "generate",
                           AsyncMock(return_value=resp)):
             text = await _generate_summary(state)
@@ -269,7 +277,7 @@ class TestSummaryFallbackReasons:
 
     async def test_empty_twice_stamps_reason(self):
         resp = MagicMock(success=True, text="")
-        state = ResearchState(topic="t")
+        state = _one_entry_state()
         with patch.object(research_agent.model_router, "generate",
                           AsyncMock(return_value=resp)) as gen:
             text = await _generate_summary(state)

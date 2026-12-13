@@ -1,0 +1,38 @@
+# §17.2354 — a value is never pasted into `sh -c` / `bash -c` text. Live (review 2026-12-12, scripts-1): a guest's
+# `WorkingDirectory=/opt/x'&id&'` was f-string-spliced into `pct exec N -- sh -c 'ls -1d {cands} …'`, closed the
+# payload's quote, and the Proxmox host's shell ran `id`. Build the command with app.modules.remote_cmd
+# (`in_guest_sh(gid, vm, script(*argv))`, `sh_c`, `ssh`): every word `shlex.quote`d at its splice.
+# Hits: an f-string (or implicitly concatenated f-strings) whose text opens a quoted `sh -c '…`/`bash -c "…` and
+# interpolates after it, and `"… sh -c …".format(…)`. Not hit: `sh -c {quoted_word}` (the whole payload is one
+# interpolated, already-quoted word) and constant text.
+id: no-splice-into-sh-c
+language: python
+severity: error
+message: a value is spliced into `sh -c`/`bash -c` text — build it with app.modules.remote_cmd (shlex.quote at every splice)
+files:
+  - app/modules/supervised_runs.py
+  - app/modules/service_truth.py
+  - app/modules/runbook_templates.py
+  - app/modules/keep_checking.py
+  - app/modules/decision_pause.py
+  - app/modules/run_broker.py
+  - app/modules/unanswered.py
+  - app/modules/remote_cmd.py
+rule:
+  any:
+    - all:
+        - kind: string
+        - has: {kind: interpolation}
+        - not: {inside: {kind: concatenated_string}}
+        - regex: "\\b(?:sh|bash) -c +\\\\?['\"][^{]*\\{"
+    - all:
+        - kind: concatenated_string
+        - has: {kind: interpolation, stopBy: end}
+        - regex: "\\b(?:sh|bash) -c +\\\\?['\"][^{]*\\{"
+    - all:
+        - kind: call
+        - has:
+            field: function
+            kind: attribute
+            regex: "\\.format$"
+            has: {field: object, regex: "\\b(?:sh|bash) -c "}

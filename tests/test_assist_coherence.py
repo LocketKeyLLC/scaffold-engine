@@ -183,13 +183,17 @@ import pytest
 def test_the_stream_replaces_the_draft_instead_of_appending_it():
     from pathlib import Path
     whole = (Path(__file__).resolve().parents[1] / "app" / "modules" / "assist_guide.py").read_text(encoding="utf-8")
-    src = whole[whole.index("async def generate_guidance_stream("):]
-    coh = src[src.index("§17.1098 — single-action"):src.index("§17.887(#8)")]
+    # §17.2482 — the stream's corrections run in the shared draft pipeline
+    # (apply_draft_gates, stream=True); the stream yields its events.
+    stream = whole[whole.index("async def generate_guidance_stream("):]
+    assert "apply_draft_gates(" in stream and "stream=True" in stream and "yield _ev" in stream
+    src = whole[whole.index("async def apply_draft_gates("):whole.index("def guide_integrity_warning(")]
+    coh = src[src.index("# 1. one coherent action"):src.index("# 2./3. banned values")]
     assert '"type": "replace"' in coh, "the coherence correction must replace the streamed draft"
-    assert coh.index('"type": "replace"') < coh.index("elif _coh_block:"), "replace is the primary path; the append block is the fallback"
-    assert "Rewritten as ONE action" in coh
-    # the banned-value redraw on the stream path replaces too
-    assert '"type": "replace"' in src[src.index("§17.893 — banned-value"):src.index("§17.887(#8)")]
+    assert coh.index('"type": "replace"') < coh.index("elif coh_block:"), "replace is the primary path; the append block is the fallback"
+    assert "Rewritten as ONE action" in whole[whole.index("_STREAM_REASONS = {"):]
+    # the banned-value / resource-kind redraw on the stream path replaces too
+    assert '"type": "replace"' in src[src.index("# 2./3. banned values"):src.index("# 4. presupposed")]
 
 
 def test_the_transcript_keeps_only_the_correction():
@@ -238,3 +242,18 @@ async def test_enforce_coherence_returns_only_the_rewrite_as_durable():
     assert "Phase 2" not in durable and "apt install caddy" not in durable
     assert meta.get("action") == "regenerated" and meta["issues"].get("multi_action")
     assert block.startswith("\n\n---\n♻️") and one in block      # the legacy append block still exists for non-stream callers
+
+
+def test_the_clip_never_cuts_at_a_second_spelling_of_the_same_machine():
+    """§17.2481 — _first_split_point used a raw normaliser while
+    execution_contexts used _ctx_key, so the clip cut at the repeated banner
+    of ONE shell. The clip must cut at the genuinely different context."""
+    text = ("📍 On: the Proxmox host shell (root@pve) — all commands below run here\n"
+            "```bash\npct set 120 --memory 1024\n```\n\n"
+            "📍 On: the Proxmox host shell (root@pve)\n```bash\npct start 120\n```\n\n"
+            "📍 On: the caddy container console (pct enter 120)\n"
+            "```bash\nnano /etc/caddy/Caddyfile\n```\n")
+    clipped, did = first_action_only(text)
+    assert did
+    assert "pct start 120" in clipped           # same shell — kept
+    assert "nano /etc/caddy/Caddyfile" not in clipped

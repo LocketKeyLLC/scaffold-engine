@@ -469,6 +469,14 @@ async def _propagate_address_changes(session_id: str, before: dict, after: dict 
                                           kind="note", content=note, db=db)
     except Exception as exc:
         logger.warning("assist_address_propagation_failed sid=%s err=%r", session_id, exc)
+        # §17.2484 — a failed statement leaves the CALLER's session aborted
+        # (InFailedSQLTransaction on its next statement). The caller's own write
+        # was committed one line before this ran, so a rollback discards only
+        # the propagation's partial work and hands back a usable session.
+        try:
+            await db.rollback()
+        except Exception as rb_exc:
+            logger.warning("assist_address_propagation_rollback_failed sid=%s err=%r", session_id, rb_exc)
 
 
 # §17.701 — a pasted interactive-shell prompt (e.g. `root@pve:~#`) reveals the

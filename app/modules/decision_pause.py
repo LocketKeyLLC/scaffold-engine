@@ -25,17 +25,21 @@ engine's to make.
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
 from datetime import datetime, timezone
-from typing import Optional, Any
+from typing import TYPE_CHECKING, Optional, Any
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.modules.job_state import transition
+
+if TYPE_CHECKING:
+    from app.authz import Principal
 
 logger = logging.getLogger("scaffold")
 
@@ -294,6 +298,18 @@ def frame_is_stale(given: Optional[str], current: Optional[str]) -> bool:
     return bool(given) and bool(current) and str(given) != str(current)
 
 
+def is_run_approval(choice: Optional[str], delegate: bool = False) -> bool:
+    """§17.2595 — is this answer the one that executes a parked hands-on step's block (`run`)?"""
+    return not delegate and (choice or "").strip().lower() == "run"
+
+
+async def parked_kind(db: AsyncSession, job_id: str) -> str:
+    """§17.2595 — the parked frame's kind (``run`` for a hands-on step), "" when nothing is parked."""
+    row = (await db.execute(text("SELECT metadata->'awaiting_decision'->>'kind' FROM jobs WHERE id = :jid"),
+                            {"jid": job_id})).first()
+    return str(row[0] or "") if row else ""
+
+
 async def parked_frame_id(db: AsyncSession, job_id: str) -> str:
     row = (await db.execute(text("SELECT metadata->'awaiting_decision'->>'frame_id' FROM jobs WHERE id = :jid"),
                             {"jid": job_id})).first()
@@ -450,6 +466,7 @@ def decision_record(choice: str, note: str, frame: dict | None) -> str:
 async def resolve_decision(
     db: AsyncSession, job_id: str, node_key: str, *, choice: str | None, note: str = "", delegate: bool = False,
     inputs: dict | None = None, verdict: str | None = None, by: str = "operator",
+    principal: Principal | None = None,
 ) -> dict:
     """Record the operator's answer (or their delegation) and put the job back
     to ``executing`` so the run can be restarted. Returns ``{"outcome": …}``:
@@ -549,6 +566,16 @@ async def resolve_decision(
     elif waiting.get("kind") == "run":
         # §17.1186 — a hands-on step parked with its commands: run / myself / skip
         from app.modules import supervised_runs
+        if is_run_approval(choice, delegate) and not (principal and principal.is_admin):
+            # §17.2594 — THE runner chokepoint: a `run` answer executes the block on the engine's shared runner
+            # (the operator's machine). Only an admin principal may give it; a caller that names none is refused
+            # (fail closed). The Run button (POST /jobs/{id}/decide) passes the request's principal; the auto_run
+            # policy passes the admin's, whose level (set admin-only) or engine default authorised it.
+            from app.authz import ROLE_USER, Principal as _P, require_runner_operator
+            await db.rollback()
+            logger.warning("decision_run_refused_not_admin job=%s node=%s who=%s", job_id, node_key,
+                           getattr(principal, "identity", None))
+            require_runner_operator(principal or _P(identity="(none)", role=ROLE_USER))
         try:
             res = await supervised_runs.resolve_run(db, job_id, node_key, ("myself" if delegate else (choice or "")),
                                                     waiting, inputs=inputs, note=note or "",   # §17.1614c
@@ -557,6 +584,14 @@ async def resolve_decision(
             # §17.1496 — the run claimed the node and then died (runner error, the client
             # dropping this request, a restart): record it on the node before the error
             # goes up, so nothing is left at `running` under a job still waiting.
+            # §17.2374 — release THIS session's row lock first: resolve_run's uncommitted `status='done'` UPDATE
+            # holds the node's row while it awaits the after-run probes, and settle_interrupted's own-session UPDATE
+            # of the same row would wait on it forever (no lock_timeout anywhere). Shielded: a cancelled request
+            # still rolls back.
+            try:
+                await asyncio.shield(db.rollback())
+            except BaseException as rb_exc:          # noqa: BLE001 — the original error is what goes up
+                logger.warning("resolve_run_rollback_failed job=%s node=%s err=%r", job_id, node_key, rb_exc)
             await supervised_runs.settle_interrupted(job_id, node_key, exc)
             raise
         if res["outcome"] in ("bad_choice", "not_runnable", "no_channel", "node_gone", "inputs_missing"):

@@ -37,6 +37,7 @@ from sqlalchemy import text
 
 from app.providers.base import Tool
 from app.utils.tool_call_args import read_tool_args
+from app.utils.savepoint import savepoint  # §17.2578 — optional reads never doom the caller's session
 
 logger = logging.getLogger("scaffold.assist.replan")
 
@@ -293,6 +294,8 @@ being rebuilt) stays DONE — do NOT reopen it. When unsure, leave it done."""
 #: from code, not from the model). Kept beside the tool so the two are read
 #: together and the difference stays deliberate.
 _KNOWN_ACTIONS = frozenset({"revise", "drop", "reopen", "repair", "rewrite"})
+#: §17.2516 — public name: `assist_notes._stage_replan_proposal` validates every proposal against it.
+KNOWN_ACTIONS = _KNOWN_ACTIONS
 
 RECORD_PLAN_IMPACT_TOOL = Tool(
     name="record_plan_impact",
@@ -421,11 +424,8 @@ async def analyze_note_impact(
     )
     # Brief goals/constraints ground the model in the project's intent.
     brief = ""
-    job = (await db.execute(
-        text("SELECT refined_brief FROM jobs WHERE id = :jid"),
-        {"jid": job_id},
-    )).mappings().first()
-    rb = (job or {}).get("refined_brief") if job else None
+    from app.modules.assist_agent import _post_confirm_brief  # §17.2488 — the confirmed brief
+    rb = await _post_confirm_brief(db=db, job_id=job_id)
     if isinstance(rb, str):
         try:
             rb = json.loads(rb)
@@ -546,16 +546,17 @@ async def capture_preimages(*, db, session_id: str, node_keys: list[str]) -> lis
     if not node_keys:
         return []
     try:
-        rows = (await db.execute(
-            text("""
-                SELECT s.node_key, s.status, s.evidence, s.evidence_kind, s.committed_at,
-                       n.output_text, n.completed_at
-                  FROM assist_steps s
-                  JOIN dag_nodes n ON n.job_id = s.job_id AND n.node_key = s.node_key
-                 WHERE s.session_id = :sid AND s.node_key = ANY(:keys)
-            """),
-            {"sid": session_id, "keys": list(node_keys)},
-        )).mappings().all()
+        async with savepoint(db):
+            rows = (await db.execute(
+                text("""
+                    SELECT s.node_key, s.status, s.evidence, s.evidence_kind, s.committed_at,
+                           n.output_text, n.completed_at
+                      FROM assist_steps s
+                      JOIN dag_nodes n ON n.job_id = s.job_id AND n.node_key = s.node_key
+                     WHERE s.session_id = :sid AND s.node_key = ANY(:keys)
+                """),
+                {"sid": session_id, "keys": list(node_keys)},
+            )).mappings().all()
     except Exception as exc:
         logger.warning("preimage_capture_failed sid=%s err=%r", session_id, exc)
         return []
@@ -1104,6 +1105,12 @@ async def apply_selective_replan(
                 "these were executing when the replan applied and were left alone",
                 session_id, job_id, skipped_in_flight,
             )
+    # §17.2524 — the assist_steps reset must leave the SAME in-flight nodes alone the dag_nodes reset did:
+    # it used `affected` and so wiped a handed-off step (evidence, guidance, status → pending) whose node the
+    # executor was still running — the mirror invariant broken and the step claimable twice. Not
+    # `reset_keys` alone: a node already 'pending' with a presented step still needs its stale walkthrough
+    # cleared (its prompt_template was just regenerated). The NOT EXISTS re-asserts it at write time.
+    step_keys = [k for k in affected if k not in set(skipped_in_flight)]
     await db.execute(
         text("""
             UPDATE assist_steps
@@ -1126,8 +1133,11 @@ async def apply_selective_replan(
              WHERE session_id = :sid
                AND node_key = ANY(:keys)
                AND status <> 'skipped'
+               AND NOT EXISTS (SELECT 1 FROM dag_nodes n
+                                WHERE n.job_id = :jid AND n.node_key = assist_steps.node_key
+                                  AND n.status = 'running')
         """),
-        {"sid": session_id, "keys": affected},
+        {"sid": session_id, "keys": step_keys, "jid": job_id},
     )
     await store_preimages(db=db, session_id=session_id, preimages=_pre)
     await db.commit()

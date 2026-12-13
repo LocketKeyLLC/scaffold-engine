@@ -388,17 +388,23 @@ async def sweep_llm_traces(db: AsyncSession) -> int:
     return n
 
 
-async def _run_once() -> None:
-    """One sweep: reap stale jobs + run TTL staleness sweep."""
+async def _run_once() -> dict:
+    """One sweep: every pass the cleanup runs. §17.2577 — the ONE list both schedulers run: the in-process loop
+    and the queue task (`app.queue.cleanup_sweep`, which had its own copy and dropped the llm_traces retention and
+    the cloud role-tag probe). Returns what each pass did. A reap failure raises (the queue retries it); every
+    other pass is fail-soft."""
+    out: dict = {}
     async with async_session() as db:
-        await reap_stale_jobs(db)
+        out["reaped"] = await reap_stale_jobs(db)
     try:
         async with async_session() as db:
-            await sweep_llm_traces(db)
+            out["traces"] = await sweep_llm_traces(db)
     except Exception:
         logger.warning("llm_traces_sweep_failed", exc_info=True)
+        out["traces"] = {"error": True}
     try:
         result = await sweep_expired()
+        out["swept"] = result
         if result.get("expired_count", 0) > 0:
             logger.info("staleness_sweep expired=%d", result["expired_count"])
     except Exception:
@@ -406,20 +412,22 @@ async def _run_once() -> None:
         # persistently-broken Milvus TTL sweep failed silently. WARNING +
         # exc_info surfaces it without aborting the reaper cycle.
         logger.warning("staleness_sweep_failed", exc_info=True)
+        out["swept"] = {"error": True}
     # §17.2076 — exemplars whose job is gone (self-throttled to its own interval;
     # fail-soft inside, logs its own INFO/WARNING line).
     try:
         from app.modules.flywheel import sweep_orphan_exemplars
-        await sweep_orphan_exemplars()
+        out["exemplar_orphans"] = await sweep_orphan_exemplars()
     except Exception:
         logger.warning("exemplar_orphan_sweep_failed", exc_info=True)
     # §17.1624 — re-probe the cloud role tags (self-throttled to hourly; the
     # eager first sweep is the startup check). A retired model stays LISTED.
     try:
         from app.modules.cloud_role_tags import check_cloud_role_tags
-        await check_cloud_role_tags()
+        out["cloud_role_tags"] = await check_cloud_role_tags()
     except Exception:
         logger.warning("cloud_role_tags_check_failed", exc_info=True)
+    return out
 
 
 async def _cleanup_loop() -> None:

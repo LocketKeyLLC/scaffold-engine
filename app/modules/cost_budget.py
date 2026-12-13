@@ -41,6 +41,7 @@ from sqlalchemy import text
 
 from app.config import settings
 from app.modules.cost_rollup import get_job_cost_totals
+from app.utils.savepoint import savepoint
 
 logger = logging.getLogger("scaffold.cost_budget")
 
@@ -108,11 +109,12 @@ async def _load_job_budget(db, job_id: str) -> Optional[tuple[Optional[int], Opt
     caller falls back to the settings defaults rather than raising.
     """
     try:
-        row = await db.execute(
-            text("SELECT token_budget, cost_budget_usd FROM jobs WHERE id = :jid"),
-            {"jid": str(job_id)},
-        )
-        rec = row.mappings().first()
+        async with savepoint(db):   # §17.2578 — a failure here leaves the session usable
+            row = await db.execute(
+                text("SELECT token_budget, cost_budget_usd FROM jobs WHERE id = :jid"),
+                {"jid": str(job_id)},
+            )
+            rec = row.mappings().first()
     except Exception as exc:
         logger.debug("load_job_budget_failed: job=%s error=%s", job_id, exc)
         return (None, None)

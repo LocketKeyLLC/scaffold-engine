@@ -91,3 +91,18 @@ def test_a_saved_walkthrough_with_the_promise_is_not_re_served():
     assert _cached_sends_to_done_early({"guidance": CLICK_PATH}) is False
     src = pathlib.Path("app/modules/assist_guide.py").read_text()
     assert src.count("or _cached_sends_to_done_early(cached) or _cached_predates_rules(cached)") == 2, "both cache paths"
+
+
+@pytest.mark.asyncio
+async def test_a_regenerated_walkthrough_is_held_to_the_done_rule_too():
+    """§17.2486 — the redraw used to be accepted on coherence_issues alone, so a
+    regenerated copy ending "press ✓ Done and I'll give you the rest" was persisted."""
+    from unittest.mock import MagicMock
+    from app.modules import assist_guide
+    redraw = ("📍 On: the Proxmox host shell (root@pve)\n```bash\napt-get install -y caddy\n```\n"
+              "Then press ✓ Done and I'll give you the config for the next part.")
+    r = MagicMock(success=True, text=redraw)
+    with patch.object(assist_guide, "chat_until_nonempty", new=AsyncMock(return_value=r)):
+        out, meta, _ = await assist_guide.enforce_coherence(text_out=SHELL_PHASES, messages=[], role="r", label="t")
+    assert meta["action"] == "regenerated"
+    assert coh.premature_done_issue(out) == [] and "I'll give you the config" not in out

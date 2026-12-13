@@ -136,6 +136,27 @@ REFINE_PROMPT = """Analyze this idea and produce a structured brief:
 # coaxing internally on non-native providers, so callers always read via
 # resp.tool_calls[0].arguments. Replaces the legacy "OUTPUT FORMAT (strict
 # JSON, no markdown fences):..." prose block in REFINE_SYSTEM.
+#: §17.2573 — what a refined brief must carry for a plan to be built from it.
+BRIEF_REQUIRED = ("title", "goals")
+
+
+def missing_brief_fields(brief) -> list[str]:
+    """The required fields a refined brief lacks (absent, blank, or an empty list); every field when it is not a
+    dict at all."""
+    if not isinstance(brief, dict):
+        return list(BRIEF_REQUIRED)
+    out = []
+    for f in BRIEF_REQUIRED:
+        v = brief.get(f)
+        if isinstance(v, str):
+            v = v.strip()
+        elif isinstance(v, list):
+            v = [x for x in v if str(x or "").strip()]
+        if not v:
+            out.append(f)
+    return out
+
+
 REFINE_BRIEF_TOOL = Tool(
     name="emit_refined_brief",
     description=(
@@ -383,7 +404,12 @@ async def refine_idea(
     # (args parsed from JSON-text by model_router._tool_call_via_coaxing),
     # so this read path is provider-agnostic.
     brief = read_tool_args(resp)
-    if brief is None:
+    # §17.2573 — an EMPTY brief is not a brief: `read_tool_args` returns `{}` verbatim and the guard was `is None`,
+    # so a tool call with no arguments became `refined_brief = {}` and planning ran on the raw idea. The brief must
+    # carry what a plan is built from -- a title and at least one goal (the feasibility/compile guards were made
+    # falsy for the same reason, §17.582).
+    if missing_brief_fields(brief):
+        logger.warning("refine_brief_incomplete job=%s missing=%s", job_id, missing_brief_fields(brief))
         await _fail_job(db, job_id, "Failed to parse refined brief from tool_call")
         return {
             "job_id": str(job_id),

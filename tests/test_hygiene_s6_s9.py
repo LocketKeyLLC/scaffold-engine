@@ -46,8 +46,12 @@ async def test_touch_only_bumps_a_job_that_is_mid_run():
 
 
 def test_both_claim_paths_heartbeat():
+    # §17.2555 — the behaviour (the heartbeat survives the session) is in
+    # tests/test_a_serial_claim_heartbeat_is_committed_17_2555.py; this pins both claim paths carry it.
     src = _src("app/modules/execution_agent.py")
-    assert src.count('await touch(db, job_id, reason="node_claim")') == 2, "serial claim AND parallel frontier"
+    for fn in ("async def _get_next_node(", "async def _claim_frontier("):
+        body = src.split(fn)[1].split("\nasync def ")[0]
+        assert 'await touch(db, job_id, reason="node_claim")' in body, fn
     assert "touch, transition" in src or "touch," in src.split("from app.modules.job_state import")[1].split("\n")[0]
 
 

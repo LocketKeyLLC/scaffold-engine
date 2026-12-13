@@ -1099,9 +1099,12 @@ async def research_one(
                         node_key, _pending_prompt.get("kind"))
         if _gui_question:
             logger.info("assist_gui_question_detected node_key=%s", node_key)
-        resp = await chat_until_nonempty(
-            model_router.chat,
-            [
+        # §17.2529 — the system prompt and the user message are built ONCE and every call reuses them
+        # (the main answer, the GUI retry, the grounding regeneration), appending only its notice. The
+        # two retries had drifted: the GUI retry put the project context FIRST and dropped the closing
+        # question (undoing §17.1024/1031), and the grounding regen carried only apply_next_callout — so
+        # a GUI answer it regenerated came back as shell commands, the §17.959 dodge just fixed.
+        _research_messages = [
                 # §17.897 — the ask path now carries the SAME output contract as
                 # guide/fix. It previously applied only two of the five
                 # directives, and the missing one mattered most: the mandate
@@ -1154,7 +1157,12 @@ async def research_one(
                     f"---\nAnswer THIS question (not an earlier one in the "
                     f"conversation): {question}"
                 )},
-            ],
+        ]
+        _synth_system = _research_messages[0]["content"]
+        _user_msg = _research_messages[1]["content"]
+        resp = await chat_until_nonempty(
+            model_router.chat,
+            _research_messages,
             {"role": role},
             temperature=0.2,
             # Generous budget: the cloud thinking model spends num_predict on
@@ -1178,12 +1186,9 @@ async def research_one(
                 _retry = await chat_until_nonempty(
                     model_router.chat,
                     [
-                        {"role": "system", "content": apply_interface_fidelity(
-                            _RESEARCH_SYNTH_SYSTEM, gui=True)},
+                        {"role": "system", "content": _synth_system},
                         {"role": "user", "content": (
-                            f"{ctx_block}"
-                            f"Question: {question}\n\n"
-                            f"{_render_research_block(sources)}\n\n"
+                            _user_msg + "\n\n"
                             "---\nREGENERATION NOTICE: your previous answer "
                             "contained no navigation of the interface the "
                             "operator asked about — no screen, no menu, no "
@@ -1206,14 +1211,6 @@ async def research_one(
                 # annotate what still cannot be traced. The corpus is the
                 # UNTRIMMED project context on purpose: provenance is anything
                 # this session knows, even the part the prompt could not fit.
-                _synth_system = apply_next_callout(
-                    _RESEARCH_SYNTH_SYSTEM, is_decision=False,
-                    enabled=settings.assist_next_callout_enabled)
-                _user_msg = (f"Question: {question}\n\n"
-                             f"{_render_research_block(sources)}\n\n{ctx_block}"
-                             f"---\nAnswer THIS question (not an earlier one in the "
-                             f"conversation): {question}")
-
                 async def _regen(notice: str) -> str:
                     r = await chat_until_nonempty(
                         model_router.chat,

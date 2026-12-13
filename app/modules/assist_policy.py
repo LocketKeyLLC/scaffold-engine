@@ -24,6 +24,8 @@ from __future__ import annotations
 
 import re
 
+from app.modules.assist_paste import heredoc_left_open
+
 # §17.692 — fold smart punctuation (curly quotes / dashes / ellipsis / nbsp) to
 # ASCII first so every gate below (which matches straight apostrophes only) sees
 # a normal apostrophe. Verbatim from `_assist_handlers._SMART_PUNCT`.
@@ -1265,7 +1267,7 @@ _ABORTED_PASTE_RE = re.compile(r"(?:^|\n)\s*\^C")
 # the terminator never arrives on a line of its own, so bash stays inside the
 # heredoc at its `>` continuation prompt — no error, no exit, just a shell that
 # looks hung. Ctrl-C is the only way out, and it leaves the file half-written.
-_CONTINUATION_PROMPT_RE = re.compile(r"(?:^|\n)>\s?\S", re.MULTILINE)
+# §17.2515: read by the shared heredoc tracker (assist_paste.heredoc_left_open).
 
 
 def detect_truncated_paste(text: str) -> dict | None:
@@ -1285,8 +1287,10 @@ def detect_truncated_paste(text: str) -> dict | None:
         return None
     spliced = _TRUNCATED_PASTE_RE.search(text)
     aborted = bool(_ABORTED_PASTE_RE.search(text))
-    # Two or more: one `>` line is ordinary output (`> npx`, diff context).
-    hung = len(_CONTINUATION_PROMPT_RE.findall(text)) >= 2
+    # §17.2515 — hung only when the shared paste tracker says the paste ENDS inside a heredoc
+    # whose terminator never arrived (and no prompt came back). Counting `>` lines flagged
+    # every COMPLETED heredoc: bash echoes each body line and the terminator with its PS2 `> `.
+    hung = heredoc_left_open(text)
     if not (spliced or aborted or hung):
         return None
     if spliced:
