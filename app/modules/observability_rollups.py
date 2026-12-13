@@ -108,7 +108,7 @@ async def llm_rollup(
         )
         records = rows.mappings().all()
     except Exception as exc:
-        logger.debug(
+        logger.warning(
             "llm_rollup_failed: window=%dm provider=%s model=%s err=%s "
             "(returning empty)", window_minutes, provider, model, exc,
         )
@@ -191,7 +191,7 @@ async def recent_errors(
         )
         records = rows.mappings().all()
     except Exception as exc:
-        logger.debug(
+        logger.warning(
             "recent_errors_failed: resolved=%s since=%s limit=%d err=%s "
             "(returning empty)", resolved, since_minutes, limit, exc,
         )
@@ -339,7 +339,7 @@ async def quality_rollup(
         )
         grounding_row = grow.mappings().first()
     except Exception as exc:
-        logger.debug(
+        logger.warning(
             "quality_rollup_failed: window=%dm err=%s (returning empty)",
             window_minutes, exc,
         )
@@ -399,7 +399,7 @@ async def recent_jobs_costs(
         )
         records = rows.mappings().all()
     except Exception as exc:
-        logger.debug(
+        logger.warning(
             "recent_jobs_costs_failed: window=%dm limit=%d err=%s "
             "(returning empty)", window_minutes, limit, exc,
         )
@@ -487,7 +487,7 @@ async def get_job_traces(
         )
         records = rows.mappings().all()
     except Exception as exc:
-        logger.debug(
+        logger.warning(
             "get_job_traces_failed: job=%s kind=%s err=%s (returning empty)",
             job_id, kind, exc,
         )
