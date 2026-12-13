@@ -5366,9 +5366,24 @@ class Pipeline:
             f"{marker}"
         )
 
+    #: §17.2810 — the depths research and schedules accept; anything else is medium.
+    _NL_DEPTHS = ("shallow", "medium", "deep")
+    _NL_ID_RE = re.compile(r"^[0-9A-Za-z][0-9A-Za-z-]{0,63}$")
+    _NL_NODE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
+
+    def _nl_depth(self, value) -> str:
+        v = str(value or "").strip().lower()
+        return v if v in self._NL_DEPTHS else "medium"
+
+    def _nl_token(self, value, pattern) -> str | None:
+        """§17.2810 — a slot value that may be placed in a command: one token of
+        the expected shape, never text that could carry another flag or word."""
+        v = str(value or "").strip()
+        return v if pattern.match(v) else None
+
     def _confirm_research(self, data: dict) -> str:
         topic = (data.get("topic") or "").strip()
-        depth = (data.get("depth") or "").strip() or "medium"
+        depth = self._nl_depth(data.get("depth"))       # §17.2810 — the card shows what will run
         eta = self._DEPTH_ETA.get(depth, "~40–60 min")
         summary = (
             f"🔬 **Research this?**\n\n"
@@ -5381,7 +5396,7 @@ class Pipeline:
 
     def _confirm_schedule(self, data: dict) -> str:
         topic = (data.get("topic") or "").strip()
-        depth = (data.get("depth") or "").strip() or "medium"
+        depth = self._nl_depth(data.get("depth"))
         cron = (data.get("cron") or "").strip()
         tz = (data.get("tz") or "").strip() or "UTC"
         summary = (
@@ -5767,48 +5782,65 @@ class Pipeline:
         """Fire a confirmed expensive write. Generator — research streams SSE."""
         intent = pending.get("intent")
         slots = pending.get("slots") or {}
+        # §17.2810 — the confirmed card IS the human gate, so each intent calls
+        # the TYPED action with the typed slot values. It used to rebuild a
+        # slash string and re-enter the slash parser: a short research topic got
+        # the "/research vs /rag?" question after the operator had said go, an
+        # apostrophe ("what's new …") failed shlex parsing, slot text could carry
+        # flags, and a confirmed delete hit the slash form's 5-minute preview gate
+        # the NL card never armed ("No recent preview"), so it never deleted.
         if intent == "research_topic":
             topic = (slots.get("topic") or "").strip()
-            depth = (slots.get("depth") or "medium").strip()
-            yield from self._handle_research(f"/research {topic} --depth={depth}")
+            depth = self._nl_depth(slots.get("depth"))
+            if not topic or _is_placeholder(topic):
+                yield "⚠️ That research card had no topic — please ask again with the topic."
+                return
+            yield f"🔬 Researching: **{topic}** (depth: {depth})\n\n"
+            yield from self._research_and_stream(topic, depth)
             return
         if intent == "schedule_add":
-            topic = (slots.get("topic") or "").strip()
-            depth = (slots.get("depth") or "medium").strip()
-            cron = (slots.get("cron") or "").strip()
-            tz = (slots.get("tz") or "UTC").strip()
-            cmd = f'/schedule add "{cron}" --depth={depth} --tz={tz} {topic}'
-            yield self._handle_schedule(cmd)
+            yield self._schedule_add(
+                (slots.get("topic") or "").strip(), (slots.get("cron") or "").strip(),
+                self._nl_depth(slots.get("depth")), (slots.get("tz") or "UTC").strip() or "UTC",
+            )
             return
         # §17.656 — research ingest variants. `source` is already mode-prefixed
-        # (url / github:<repo> / openapi:<url>); --confirm skips the short-query
-        # disambiguation (prefixed sources never trigger it, but explicit is safe).
+        # (url / github:<repo> / openapi:<url>).
         if intent in ("research_url", "research_github", "research_openapi"):
             source = (slots.get("source") or "").strip()
-            yield from self._handle_research(f"/research {source} --confirm")
+            if not source:
+                yield "⚠️ That ingest card had no source — please ask again."
+                return
+            yield f"🔬 Researching: **{source}** (depth: medium)\n\n"
+            yield from self._research_and_stream(source, "medium")
             return
         # §17.657 — workflow control. The NL confirm card was the human gate;
         # fire the underlying command now (confirm/execute stream a long run).
+        # §17.2810 — ids and node keys are checked to be one token of their own
+        # shape before they are placed in a command.
+        jid = self._nl_token(slots.get("id"), self._NL_ID_RE)
+        nk = self._nl_token(slots.get("node_key"), self._NL_NODE_RE)
+        if intent in ("confirm_job", "execute_job", "cancel_job", "skip_node", "retry_node",
+                      "jobs_delete", "research_delete") and not jid:
+            yield "⚠️ That card did not name a valid id — please ask again."
+            return
+        if intent in ("skip_node", "retry_node") and not nk:
+            yield "⚠️ That card did not name a valid step — please ask again."
+            return
         if intent == "confirm_job":
-            yield from self._handle_confirm(f"/confirm {slots.get('id', '')}")
+            yield from self._handle_confirm(f"/confirm {jid}")
             return
         if intent == "execute_job":
-            yield from self._handle_execute(
-                f"/execute {slots.get('id', '')}", chat_id=chat_id)
+            yield from self._handle_execute(f"/execute {jid}", chat_id=chat_id)
             return
         if intent == "cancel_job":
-            yield self._handle_command(
-                f"/cancel {slots.get('id', '')}", chat_id=chat_id)
+            yield self._handle_command(f"/cancel {jid}", chat_id=chat_id)
             return
         if intent == "skip_node":
-            yield self._handle_command(
-                f"/skip {slots.get('id', '')} {slots.get('node_key', '')}",
-                chat_id=chat_id)
+            yield self._handle_command(f"/skip {jid} {nk}", chat_id=chat_id)
             return
         if intent == "retry_node":
-            yield self._handle_command(
-                f"/exec retry {slots.get('id', '')} {slots.get('node_key', '')}",
-                chat_id=chat_id)
+            yield self._handle_command(f"/exec retry {jid} {nk}", chat_id=chat_id)
             return
         if intent == "cleanup":
             yield self._handle_command("/cleanup", chat_id=chat_id)
@@ -5822,20 +5854,19 @@ class Pipeline:
         if intent == "model_proposal_apply":
             yield self._apply_model_proposal(slots)
             return
-        # §17.630 — destructive: fire the underlying delete WITH its confirm
-        # token (the NL confirm card was the human gate).
+        # §17.630 — destructive: the NL confirm card was the human gate.
+        # §17.2810 — call the delete itself; the slash form's preview gate is
+        # for the slash flow (the card replaced the preview).
         if intent == "jobs_delete":
-            yield self._handle_command(
-                f"/jobs delete {slots.get('id', '')} confirm", chat_id=chat_id,
-            )
+            yield self._delete_job(jid)
             return
         if intent == "schedule_delete":
-            yield self._handle_schedule(f"/schedule delete {slots.get('id', '')}")
+            sid = str(slots.get("id") or "").strip()
+            yield (self._schedule_delete(int(sid)) if sid.isdigit()
+                   else "⚠️ That card did not name a valid schedule — please ask again.")
             return
         if intent == "research_delete":
-            yield from self._handle_research_mgmt(
-                f"/research/delete {slots.get('id', '')} confirm",
-            )
+            yield self._delete_research(jid)
             return
         yield "⚠️ That confirmation expired — please ask again."
 
@@ -6222,6 +6253,28 @@ class Pipeline:
             return f"⚠️ Job rename: orchestrator reply not a dict; raw: {str(d)[:200]}"
         return f"✅ Renamed `{(d.get('id') or '')[:8]}`: **{d.get('title')}**"
 
+    def _delete_job(self, job_id: str) -> str:
+        """§17.2810 — the job delete itself (DELETE /jobs/{id}); the slash flow
+        gates it behind its preview, the NL flow behind its confirm card."""
+        self._ensure_pending_deletes()
+        try:
+            r = _HTTP_SESSION.delete(
+                f"{self.valves.orchestrator_url}/jobs/{job_id}",
+                headers=self._auth_headers(),
+                timeout=self.valves.request_timeout,
+            )
+        except requests.exceptions.RequestException as e:
+            return f"⚠️ {e}"
+        if r.status_code == 404:
+            return (
+                f"Job not found: `{job_id}`.\n\n"
+                f"💡 Use `/jobs` to list active jobs and copy a real job_id."
+            )
+        if r.status_code >= 400:
+            return self._fmt(r)
+        self._pending_deletes.pop(("job", job_id), None)
+        return f"🗑️ Deleted job `{job_id[:8]}`."
+
     def _jobs_delete_action(self, job_id: str, confirm: bool) -> str:
         self._ensure_pending_deletes()
         if confirm:
@@ -6230,23 +6283,7 @@ class Pipeline:
             if not pending or time.time() - pending > 300:
                 return (f"⚠️ No recent preview for `{job_id[:8]}`. "
                         f"Run `/jobs delete {job_id}` first.")
-            try:
-                r = _HTTP_SESSION.delete(
-                    f"{self.valves.orchestrator_url}/jobs/{job_id}",
-                    headers=self._auth_headers(),
-                    timeout=self.valves.request_timeout,
-                )
-            except requests.exceptions.RequestException as e:
-                return f"⚠️ {e}"
-            if r.status_code == 404:
-                return (
-                    f"Job not found: `{job_id}`.\n\n"
-                    f"💡 Use `/jobs` to list active jobs and copy a real job_id."
-                )
-            if r.status_code >= 400:
-                return self._fmt(r)
-            self._pending_deletes.pop(("job", job_id), None)
-            return f"🗑️ Deleted job `{job_id[:8]}`."
+            return self._delete_job(job_id)
         # Preview path
         try:
             r = _HTTP_SESSION.get(
@@ -6365,6 +6402,27 @@ class Pipeline:
         d = r.json()
         return f"✅ Renamed `{(d.get('id') or '')[:8]}`: **{d.get('topic')}**"
 
+    def _delete_research(self, session_id: str) -> str:
+        """§17.2810 — the research-session delete itself (see `_delete_job`)."""
+        self._ensure_pending_deletes()
+        try:
+            r = _HTTP_SESSION.delete(
+                f"{self.valves.orchestrator_url}/research/sessions/{session_id}",
+                headers=self._auth_headers(),
+                timeout=self.valves.request_timeout,
+            )
+        except requests.exceptions.RequestException as e:
+            return f"⚠️ {e}"
+        if r.status_code == 404:
+            return (
+                f"Research session not found: `{session_id}`.\n\n"
+                f"💡 Use `/research/list` to see active sessions and copy a real session_id."
+            )
+        if r.status_code >= 400:
+            return self._fmt(r)
+        self._pending_deletes.pop(("research", session_id), None)
+        return f"🗑️ Deleted research session `{session_id[:8]}`."
+
     def _research_delete_action(self, session_id: str, confirm: bool) -> str:
         self._ensure_pending_deletes()
         import time
@@ -6373,23 +6431,7 @@ class Pipeline:
             if not pending or time.time() - pending > 300:
                 return (f"⚠️ No recent preview for `{session_id[:8]}`. "
                         f"Run `/research/delete {session_id}` first.")
-            try:
-                r = _HTTP_SESSION.delete(
-                    f"{self.valves.orchestrator_url}/research/sessions/{session_id}",
-                    headers=self._auth_headers(),
-                    timeout=self.valves.request_timeout,
-                )
-            except requests.exceptions.RequestException as e:
-                return f"⚠️ {e}"
-            if r.status_code == 404:
-                return (
-                    f"Research session not found: `{session_id}`.\n\n"
-                    f"💡 Use `/research/list` to see active sessions and copy a real session_id."
-                )
-            if r.status_code >= 400:
-                return self._fmt(r)
-            self._pending_deletes.pop(("research", session_id), None)
-            return f"🗑️ Deleted research session `{session_id[:8]}`."
+            return self._delete_research(session_id)
         # Preview
         try:
             r = _HTTP_SESSION.get(
@@ -8052,35 +8094,45 @@ class Pipeline:
 
             cron_expr = positional[0]
             topic = " ".join(positional[1:])
-            if _is_placeholder(topic):
-                return ("It looks like the topic is missing or a placeholder. "
-                        "Try `/schedule add \"0 9 * * 1\" kubernetes news`.")
-            depth = args.depth
-            try:
-                r = _HTTP_SESSION.post(
-                    f"{base}/schedule", headers=hdr,
-                    timeout=self.valves.request_timeout,
-                    json={"topic": topic, "cron_expression": cron_expr,
-                          "depth": depth,
-                          "timezone": args.tz,
-                          "model_overrides": self._model_overrides()},
-                )
-                if r.status_code == 422:
-                    return f"❌ {r.json().get('detail', 'validation failed')}"
-                r.raise_for_status()
-                s = r.json()
-                return (f"✅ Scheduled **#{s['id']}**: {s['topic']}\n"
-                        f"Cron: `{s['cron_expression']}` ({s.get('timezone','UTC')}) — depth: {s['depth']}")
-            except Exception as exc:
-                return f"❌ Failed to create schedule: {exc}"
+            return self._schedule_add(topic, cron_expr, args.depth, args.tz)
 
         # delete
         if len(parts) < 3 or not parts[2].strip().isdigit():
             return "Usage: `/schedule delete <id>`"
-        sid = int(parts[2].strip())
+        return self._schedule_delete(int(parts[2].strip()))
+
+    def _schedule_add(self, topic: str, cron_expr: str, depth: str, tz: str) -> str:
+        """§17.2810 — POST /schedule with typed values (the slash parser and the
+        NL card both end here; the server validates the cron and timezone)."""
+        if _is_placeholder(topic):
+            return ("It looks like the topic is missing or a placeholder. "
+                    "Try `/schedule add \"0 9 * * 1\" kubernetes news`.")
+        if not cron_expr:
+            return "Usage: `/schedule add \"<cron>\" [--depth=<level>] [--tz=<IANA>] <topic>`"
         try:
-            r = _HTTP_SESSION.delete(f"{base}/schedule/{sid}", headers=hdr,
-                                timeout=self.valves.request_timeout)
+            r = _HTTP_SESSION.post(
+                f"{self.valves.orchestrator_url}/schedule", headers=self._auth_headers(),
+                timeout=self.valves.request_timeout,
+                json={"topic": topic, "cron_expression": cron_expr,
+                      "depth": depth,
+                      "timezone": tz,
+                      "model_overrides": self._model_overrides()},
+            )
+            if r.status_code == 422:
+                return f"❌ {r.json().get('detail', 'validation failed')}"
+            r.raise_for_status()
+            s = r.json()
+            return (f"✅ Scheduled **#{s['id']}**: {s['topic']}\n"
+                    f"Cron: `{s['cron_expression']}` ({s.get('timezone','UTC')}) — depth: {s['depth']}")
+        except Exception as exc:
+            return f"❌ Failed to create schedule: {exc}"
+
+    def _schedule_delete(self, sid: int) -> str:
+        """§17.2810 — DELETE /schedule/{id} (slash and NL card both end here)."""
+        try:
+            r = _HTTP_SESSION.delete(f"{self.valves.orchestrator_url}/schedule/{sid}",
+                                     headers=self._auth_headers(),
+                                     timeout=self.valves.request_timeout)
             if r.status_code == 404:
                 return (
                     f"❌ Schedule #{sid} not found.\n\n"

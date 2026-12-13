@@ -444,23 +444,37 @@ class TestConfirmFollowup:
         triage.assert_not_called()
         ex.assert_not_called()          # nothing executed
 
-    def test_execute_research_fires_handle_research(self, pipe):
-        pend = {"intent": "research_topic", "slots": {"topic": "zfs", "depth": "deep"}}
-        with patch.object(pipe, "_handle_research",
-                          side_effect=lambda cmd: iter([f"RUN::{cmd}"])) as hr:
+    # §17.2810 — a confirmed card calls the typed action; it never re-enters the
+    # slash parser (a short topic got the /rag question, an apostrophe failed shlex).
+    @pytest.mark.parametrize("topic,depth,want_depth", [
+        ("zfs", "deep", "deep"),                                   # 1 word: used to get the /rag prompt
+        ("what's new in proxmox 9", "medium", "medium"),           # apostrophe: used to fail shlex
+        ("zfs tuning --depth=shallow", "ultra", "medium"),         # flag-looking text stays topic text
+    ])
+    def test_execute_research_starts_the_run(self, pipe, topic, depth, want_depth):
+        pend = {"intent": "research_topic", "slots": {"topic": topic, "depth": depth}}
+        with patch.object(pipe, "_research_and_stream",
+                          side_effect=lambda t, d: iter([f"RUN::{t}::{d}"])) as rs, \
+             patch.object(pipe, "_handle_research") as slash:
             out = "".join(pipe._execute_nl_action(pend))
-        assert "RUN::/research zfs --depth=deep" in out
-        hr.assert_called_once()
+        assert f"RUN::{topic}::{want_depth}" in out
+        assert "did you mean" not in out and "Could not parse" not in out
+        rs.assert_called_once()
+        slash.assert_not_called()
 
-    def test_execute_schedule_fires_handle_schedule(self, pipe):
+    @pytest.mark.parametrize("topic", ["ai news", "what's new in k8s"])
+    def test_execute_schedule_posts_typed_values(self, pipe, topic):
         pend = {"intent": "schedule_add",
-                "slots": {"topic": "ai news", "cron": "0 9 * * 1", "tz": "UTC", "depth": "medium"}}
-        with patch.object(pipe, "_handle_schedule", return_value="SCHEDULED") as hs:
+                "slots": {"topic": topic, "cron": "0 9 * * 1", "tz": "UTC", "depth": "medium"}}
+        resp = _make_response(200, {"id": 7, "topic": topic, "cron_expression": "0 9 * * 1",
+                                    "timezone": "UTC", "depth": "medium"})
+        with patch.object(_mod._HTTP_SESSION, "post", return_value=resp) as post:
             out = "".join(pipe._execute_nl_action(pend))
-        assert out == "SCHEDULED"
-        cmd = hs.call_args[0][0]
-        assert cmd.startswith('/schedule add "0 9 * * 1"')
-        assert "--depth=medium" in cmd and "ai news" in cmd
+        assert "Scheduled **#7**" in out
+        body = post.call_args.kwargs["json"]
+        assert body["topic"] == topic and body["cron_expression"] == "0 9 * * 1"
+        assert body["depth"] == "medium" and body["timezone"] == "UTC"
+        assert post.call_args[0][0].endswith("/schedule")
 
 
 @pytest.mark.smoke
@@ -487,10 +501,10 @@ class TestPipeConfirmFlow:
         with patch.object(pipe, "_assist_recall", return_value=None), \
              patch.object(pipe, "_call_triage", return_value="TRIAGE") as triage, \
              patch.object(pipe, "_classify_command") as clf2, \
-             patch.object(pipe, "_handle_research",
-                          side_effect=lambda cmd: iter([f"RUN::{cmd}"])) as launch2:
+             patch.object(pipe, "_research_and_stream",
+                          side_effect=lambda t, d: iter([f"RUN::{t}::{d}"])) as launch2:
             out = "".join(pipe.pipe("go", "m", history, {}))
-        assert "RUN::/research zfs tuning --depth=deep" in out
+        assert "RUN::zfs tuning::deep" in out           # §17.2810 — the typed run, no /rag detour
         triage.assert_not_called()
         clf2.assert_not_called()             # affirmative short-circuits classification
 
@@ -657,36 +671,51 @@ class TestDeleteResolvers:
 @pytest.mark.smoke
 class TestExecuteDelete:
     """Only after an affirmative does _execute_nl_action fire the underlying
-    delete — and it must carry the handler's own confirm token."""
-    def test_jobs_delete_uses_confirm_token(self, pipe):
-        pend = {"intent": "jobs_delete", "slots": {"id": "job-3", "label": "old"}}
-        with patch.object(pipe, "_handle_command", return_value="DELETED") as hc:
+    delete. §17.2810 — through the REAL delete action (only the HTTP session is
+    mocked): the slash form's 5-minute preview gate, which the NL card never
+    armed, answered "No recent preview" to every NL delete."""
+    def test_jobs_delete_deletes(self, pipe):
+        pend = {"intent": "jobs_delete", "slots": {"id": "33333333-3333-4333-8333-333333333333", "label": "old"}}
+        with patch.object(_mod._HTTP_SESSION, "delete", return_value=_make_response(200, {})) as d:
             out = "".join(pipe._execute_nl_action(pend, chat_id="c1"))
-        assert out == "DELETED"
-        hc.assert_called_once_with("/jobs delete job-3 confirm", chat_id="c1")
+        assert "Deleted job `33333333`" in out and "No recent preview" not in out
+        assert d.call_args[0][0].endswith("/jobs/33333333-3333-4333-8333-333333333333")
 
-    def test_schedule_delete_dispatches(self, pipe):
+    def test_schedule_delete_deletes(self, pipe):
         pend = {"intent": "schedule_delete", "slots": {"id": "9"}}
-        with patch.object(pipe, "_handle_schedule", return_value="GONE") as hs:
+        with patch.object(_mod._HTTP_SESSION, "delete", return_value=_make_response(200, {})) as d:
             out = "".join(pipe._execute_nl_action(pend))
-        assert out == "GONE"
-        hs.assert_called_once_with("/schedule delete 9")
+        assert "Deleted schedule #9" in out
+        assert d.call_args[0][0].endswith("/schedule/9")
 
-    def test_research_delete_uses_confirm_token(self, pipe):
-        pend = {"intent": "research_delete", "slots": {"id": "sess-1"}}
-        with patch.object(pipe, "_handle_research_mgmt",
-                          side_effect=lambda cmd: iter([f"R::{cmd}"])) as hr:
+    def test_research_delete_deletes(self, pipe):
+        pend = {"intent": "research_delete", "slots": {"id": "44444444-4444-4444-8444-444444444444"}}
+        with patch.object(_mod._HTTP_SESSION, "delete", return_value=_make_response(200, {})) as d:
             out = "".join(pipe._execute_nl_action(pend))
-        assert "R::/research/delete sess-1 confirm" in out
-        hr.assert_called_once()
+        assert "Deleted research session `44444444`" in out and "No recent preview" not in out
+        assert d.call_args[0][0].endswith("/research/sessions/44444444-4444-4444-8444-444444444444")
+
+    @pytest.mark.parametrize("intent,slots", [
+        ("jobs_delete", {"id": "33333333-3333-4333-8333-333333333333 --all"}),
+        ("cancel_job", {"id": ""}),
+        ("skip_node", {"id": "33333333-3333-4333-8333-333333333333", "node_key": "T1 T2"}),
+        ("schedule_delete", {"id": "9; 10"}),
+    ])
+    def test_a_malformed_slot_never_reaches_a_command(self, pipe, intent, slots):
+        with patch.object(_mod._HTTP_SESSION, "delete") as d, \
+             patch.object(pipe, "_handle_command") as hc:
+            out = "".join(pipe._execute_nl_action({"intent": intent, "slots": slots}))
+        assert "please ask again" in out
+        d.assert_not_called()
+        hc.assert_not_called()
 
 
 @pytest.mark.smoke
 class TestPipeDeleteFlow:
     def test_delete_shows_confirm_then_affirmative_removes(self, pipe):
         clf = {"intent": "jobs_delete", "confidence": "high", "target_ref": "kube"}
-        resolved = ({"job_id": "job-3", "title": "kubernetes job"}, False,
-                    [{"job_id": "job-3", "title": "kubernetes job"}])
+        resolved = ({"job_id": "33333333-3333-4333-8333-333333333333", "title": "kubernetes job"}, False,
+                    [{"job_id": "33333333-3333-4333-8333-333333333333", "title": "kubernetes job"}])
         # Turn 1: NL delete request → confirm card, nothing removed.
         with patch.object(pipe, "_assist_recall", return_value=None), \
              patch.object(pipe, "_call_triage", return_value="TRIAGE"), \
@@ -707,12 +736,12 @@ class TestPipeDeleteFlow:
         with patch.object(pipe, "_assist_recall", return_value=None), \
              patch.object(pipe, "_call_triage", return_value="TRIAGE") as triage, \
              patch.object(pipe, "_classify_command") as clf2, \
-             patch.object(pipe, "_handle_command", return_value="DELETED") as hc2:
+             patch.object(_mod._HTTP_SESSION, "delete", return_value=_make_response(200, {})) as d:
             out = "".join(pipe.pipe("yes", "m", history, {}))
-        assert "DELETED" in out
+        assert "Deleted job" in out and "No recent preview" not in out   # §17.2810
         triage.assert_not_called()
         clf2.assert_not_called()
-        hc2.assert_called_once_with("/jobs delete job-3 confirm", chat_id=None)
+        assert d.call_args[0][0].endswith("/jobs/33333333-3333-4333-8333-333333333333")
 
     def test_delete_confirm_then_no_does_not_remove(self, pipe):
         card = pipe._render_nl_confirm(
@@ -861,18 +890,17 @@ class TestIngestConfirmCards:
 @pytest.mark.smoke
 class TestIngestExecute:
     @pytest.mark.parametrize("intent,slots,expected", [
-        ("research_url", {"source": "https://x/p"}, "/research https://x/p --confirm"),
-        ("research_github", {"source": "github:o/r"}, "/research github:o/r --confirm"),
-        ("research_openapi", {"source": "openapi:https://x/o.json"},
-         "/research openapi:https://x/o.json --confirm"),
+        ("research_url", {"source": "https://x/p"}, "https://x/p"),
+        ("research_github", {"source": "github:o/r"}, "github:o/r"),
+        ("research_openapi", {"source": "openapi:https://x/o.json"}, "openapi:https://x/o.json"),
     ])
-    def test_execute_fires_handle_research(self, pipe, intent, slots, expected):
+    def test_execute_starts_the_ingest(self, pipe, intent, slots, expected):
         pend = {"intent": intent, "slots": slots}
-        with patch.object(pipe, "_handle_research",
-                          side_effect=lambda cmd: iter([f"RUN::{cmd}"])) as hr:
+        with patch.object(pipe, "_research_and_stream",
+                          side_effect=lambda t, d: iter([f"RUN::{t}::{d}"])) as rs:
             out = "".join(pipe._execute_nl_action(pend))
-        assert f"RUN::{expected}" in out
-        hr.assert_called_once()
+        assert f"RUN::{expected}::medium" in out
+        rs.assert_called_once()
 
     def test_ingest_cancel_message(self, pipe):
         msg = pipe._render_confirm_cancelled(
