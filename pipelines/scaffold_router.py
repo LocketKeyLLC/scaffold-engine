@@ -970,11 +970,15 @@ class Pipeline:
             )
             self.valves.stream_timeout = self.valves.dag_timeout
         self._warn_timeout_drift()
-        # Embedder dimension probe (strict)
-        ok, msg = self._probe_embedder_dim()
-        if not ok:
-            raise RuntimeError(f"Embedder probe failed: {msg}")
-        self.logger.info("Embedder probe OK: %s", msg)
+        # §17.2807 — no embedder probe here. It raised RuntimeError whenever
+        # Ollama was unreachable at pipelines start (a host reboot, an Ollama
+        # restart), and the pipelines loader then quarantined (or, under the :ro
+        # bind mount, failed to rename) the primary chat pipeline — chat down for
+        # a probe of a model this router never sends (model_embedder is display
+        # only; the orchestrator owns embeddings and enforces the dimension).
+        # The probe runs in on_startup, after the valves merge, warn-only and
+        # short; `/model probe` stays the strict check.
+        self._embedder_probe: tuple | None = None
 
     # ------------------------------------------------------------------
     # Helpers
@@ -1175,14 +1179,33 @@ class Pipeline:
 
     _EMBEDDER_EXPECTED_DIM = 512
 
-    def _probe_embedder_dim(self, model: str = None) -> tuple:
+    #: §17.2807 — the startup probe never holds pipelines start longer than this.
+    _STARTUP_PROBE_TIMEOUT = 5
+
+    async def on_startup(self):
+        """§17.2807 — the embedder-dimension probe, warn-only, after the server
+        has merged valves.json (so it probes the configured ollama_url, not the
+        class default). Never raises: chat must load whether or not Ollama is up."""
+        import asyncio
+        try:
+            ok, msg = await asyncio.get_running_loop().run_in_executor(
+                None, lambda: self._probe_embedder_dim(timeout=self._STARTUP_PROBE_TIMEOUT))
+        except Exception as e:  # noqa: BLE001 — a probe failure is a warning, never a load failure
+            ok, msg = False, f"{type(e).__name__}: {e}"
+        self._embedder_probe = (ok, msg)
+        if ok:
+            self.logger.info("Embedder probe OK: %s", msg)
+        else:
+            self.logger.warning("Embedder probe failed (chat still loads; `/model probe` re-checks): %s", msg)
+
+    def _probe_embedder_dim(self, model: str = None, timeout: float | None = None) -> tuple:
         """POST /api/embeddings; verify dim == 512. Returns (ok, msg)."""
         target = model or self.valves.model_embedder
         try:
             r = _HTTP_SESSION.post(
                 f"{self.valves.ollama_url}/api/embeddings",
                 json={"model": target, "prompt": "dimension probe"},
-                timeout=self.valves.request_timeout,
+                timeout=timeout or self.valves.request_timeout,
             )
             r.raise_for_status()
             emb = r.json().get("embedding") or []
@@ -7583,7 +7606,11 @@ class Pipeline:
     def _model_probe(self) -> str:
         ok, msg = self._probe_embedder_dim()
         status = "OK" if ok else "FAIL"
-        return f"**Embedder probe: {status}**\n`{msg}`"
+        out = f"**Embedder probe: {status}**\n`{msg}`"
+        boot = getattr(self, "_embedder_probe", None)
+        if boot is not None:   # §17.2807 — what the warn-only startup probe saw
+            out += f"\n\n_At pipelines start: {'OK' if boot[0] else 'FAIL'} — {boot[1]}_"
+        return out
 
     def _model_help(self) -> str:
         return """**Model Commands**
