@@ -1411,7 +1411,7 @@ async def run_step_research(
     # with §17.714 supersession) every other prompt site grounds on.
     context_parts.extend(
         assist_guide._render_memory_or_legacy(mem.environment, mem.operator_notes,
-                                              node_key=node_key)  # §17.2048
+                                              node_key=nk)  # §17.2048 · §17.2487 the resolved step
     )
     if mem.job_digest:
         context_parts.append(mem.job_digest)
@@ -2488,7 +2488,7 @@ async def run_step_fix(
     if (res.get("fix") or "").strip() and _settings.assist_placeholder_resolver_enabled:
         resolved, _rmap = await assist_guide.resolve_placeholders(
             text=res["fix"], session_id=session_id, environment=mem.environment,
-            step_title=ctx.title, db=db, node_key=node_key,  # §17.892
+            step_title=ctx.title, db=db, node_key=nk,  # §17.892 · §17.2487 the resolved step
         )
         res["fix"] = resolved
     # §17.726 — record the corrective steps the engine gave the operator.
