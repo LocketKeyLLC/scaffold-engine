@@ -29,11 +29,11 @@ const host = { address: 'h', user: 'u' };
 
 def _node() -> list[str]:
     if shutil.which("docker") is None:
-        pytest.skip("needs docker to run Node 20")
-    if subprocess.run(["docker", "image", "inspect", "node:20-alpine"], capture_output=True).returncode != 0:
-        pytest.skip("needs the node:20-alpine image")
+        pytest.skip("needs docker to run Node 24")
+    if subprocess.run(["docker", "image", "inspect", "node:24-alpine"], capture_output=True).returncode != 0:
+        pytest.skip("needs the node:24-alpine image")
     return ["docker", "run", "--rm", "-v", f"{KIT}:/k:ro", "-v", f"{STUB}:/stub:ro", "-e", "PATH=/stub:/usr/local/bin:/usr/bin:/bin",
-            "node:20-alpine", "node", "-e", _PROG]
+            "node:24-alpine", "node", "-e", _PROG]
 
 
 def test_a_stopped_unit_is_its_state_and_a_dead_ssh_still_throws():
