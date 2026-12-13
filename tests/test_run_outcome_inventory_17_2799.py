@@ -96,6 +96,17 @@ def test_spa_terminal_set_is_within_the_table():
     assert spa <= set(_load(SDK_TABLE).RUN_TERMINAL_EVENTS)
 
 
+def test_owui_handler_renders_every_ending():
+    """§17.2801 — the OWUI execute handler names every ending (``done`` is the
+    legacy completion alias the tail treats like pipeline_complete)."""
+    router = ROOT / "pipelines" / "scaffold_router.py"
+    tree = ast.parse(router.read_text(encoding="utf-8"))
+    fn = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "_handle_sse_event")
+    named = {c.value for c in ast.walk(fn) if isinstance(c, ast.Constant) and isinstance(c.value, str)}
+    missing = set(_load(SDK_TABLE).RUN_TERMINAL_EVENTS) - {"done"} - named
+    assert not missing, f"scaffold_router._handle_sse_event drops: {sorted(missing)}"
+
+
 def test_cli_chain_breaks_on_the_table_not_a_literal_list():
     src = CLI_MAIN.read_text(encoding="utf-8")
     assert "if name in RUN_TERMINAL_EVENTS:" in src

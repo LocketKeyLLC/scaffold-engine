@@ -162,21 +162,20 @@ class TestSourceShapeRegressionGuard:
         )
 
     def test_renderer_called_after_compiled_output(self):
-        """Pin that the renderer is invoked at every terminal yield
-        in _execute_and_stream — both the happy path (compiled_output
-        present) and the four fallback branches."""
+        """Pin that the completion renderer is invoked on both COMPLETED
+        terminals of _execute_and_stream: the compiled output carried by
+        pipeline_complete, and the /exec/status fallback when the job says
+        completed. §17.2801 — the other fallback branches (non-200, exception,
+        a decision/assist/budget/failure ending) used to print "All steps
+        completed" + this block; they now print the run's real ending and its
+        own next step (tests/test_scaffold_router_run_ending_17_2801.py)."""
         src = self._src()
-        # ≥ 5 call sites: 1 happy + 4 fallbacks (compiled_output
-        # available, success fallback, non-200, exception path,
-        # and the fetch-status branch).
         count = src.count("self._render_completion_next_block(job_id")
-        assert count >= 5, (
+        assert count >= 2, (
             f"§17.304 regression: only {count} call sites invoke the "
-            f"completion Next-block. Expected ≥ 5 — one per terminal "
-            f"yield in _execute_and_stream. Operators on a fallback "
-            f"branch would lose the Next-block while happy-path "
-            f"operators see it."
+            f"completion Next-block; both completed terminals need it."
         )
+        assert 'outcome["completed"]' in src
 
     def test_exec_retry_template_anchored(self):
         """The /exec retry template that pre-fills both job_id and

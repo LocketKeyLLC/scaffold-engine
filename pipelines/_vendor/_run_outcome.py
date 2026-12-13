@@ -66,7 +66,7 @@ _STILL_RUNNING = frozenset({"executing", "running", "planning", "assisted_execut
 def _detail(event: str, data: Any) -> str:
     d = data if isinstance(data, dict) else {}
     if event == "awaiting_decision":
-        return str(d.get("question") or d.get("framed") or d.get("title") or "").strip()
+        return str(d.get("question") or d.get("title") or "").strip()
     if event == "awaiting_assist":
         n, total = d.get("hands_on_nodes"), d.get("total_nodes")
         return f"{n} of {total} steps are yours to carry out." if n is not None and total else ""

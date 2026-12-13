@@ -54,6 +54,9 @@ def _load_vendor(modname: str, filename: str):
 
 _SSE = _load_vendor("scaffold_router_sse_events", "_sse_events.py")
 _next_actions = _load_vendor("scaffold_router_next_actions", "_next_actions.py")
+# §17.2801 — the one table of how a run stream ends (vendored byte-equal from
+# sdk/scaffold_client/run_outcome.py; the CLI imports the SDK copy).
+_run_outcome = _load_vendor("scaffold_router_run_outcome", "_run_outcome.py")
 # §17.296 — vendored /assist command handlers (~600 LOC lifted from
 # scaffold_router.py). Mirrors the §17.190 + §17.195 vendor pattern.
 # Loaded after `_SSE` because `_assist_handlers.stream_sse_with_keepalive`
@@ -4157,6 +4160,8 @@ class Pipeline:
         compiled_output = None
         compile_status = None
         stalled = False
+        terminal_event: str | None = None
+        terminal_payload: dict = {}
 
         try:
             while True:
@@ -4196,6 +4201,13 @@ class Pipeline:
                     continue
 
                 yield from self._handle_sse_event(event_type, data, failed_nodes)
+
+                if event_type in _run_outcome.RUN_TERMINAL_EVENTS:     # §17.2801 — how this run ended
+                    terminal_event = event_type
+                    try:
+                        terminal_payload = json.loads(data) if data else {}
+                    except json.JSONDecodeError:
+                        terminal_payload = {}
 
                 if event_type == "pipeline_complete":
                     try:
@@ -4246,28 +4258,42 @@ class Pipeline:
             # don't have to remember `/cost` / `/results` from /help.
             yield self._render_completion_next_block(job_id, failed_nodes)
         else:
-            yield "\n⏳ Fetching final output...\n"
-            time.sleep(3)
+            # §17.2801 — "All steps completed" is said only when the JOB says
+            # completed (/exec/status job_status). It was printed on every branch
+            # here — after a decision park, a hands-on park, the budget gate, an
+            # execution failure, an HTTP error and an exception alike.
+            if terminal_event in (None, "pipeline_complete", "done"):
+                yield "\n⏳ Fetching final output...\n"
+                time.sleep(3)
+            status_body: dict = {}
+            job_status: str | None = None
             try:
                 sr = _HTTP_SESSION.get(
                     f"{self.valves.orchestrator_url}/exec/status/{job_id}",
                     headers=self._auth_headers(),
                     timeout=self.valves.request_timeout,
                 )
-                if sr.status_code == 200:
-                    fallback = sr.json().get("compiled_output", "")
-                    if fallback:
-                        yield fallback
-                        yield self._render_completion_next_block(job_id, failed_nodes)
-                    else:
-                        yield "✅ All steps completed."
-                        yield self._render_completion_next_block(job_id, failed_nodes)
-                else:
-                    yield "✅ All steps completed."
-                    yield self._render_completion_next_block(job_id, failed_nodes)
-            except Exception:
-                yield "✅ All steps completed."
+                if sr.status_code == 200 and isinstance(sr.json(), dict):
+                    status_body = sr.json()
+                    job_status = status_body.get("job_status") or status_body.get("status") or None
+            except Exception as exc:
+                self.logger.warning("execute_tail_status_read_failed job=%s err=%r", job_id, exc)
+            outcome = _run_outcome.describe_run_end(terminal_event, terminal_payload,
+                                                    job_id=job_id, job_status=job_status)
+            if outcome["completed"]:
+                fallback = status_body.get("compiled_output", "")
+                yield fallback if fallback else "✅ All steps completed."
                 yield self._render_completion_next_block(job_id, failed_nodes)
+            else:
+                if outcome["event"] != terminal_event or terminal_event is None:
+                    # the frame did not say this (or there was none): say what the job says
+                    yield self._render_run_ending(outcome["event"] if outcome["event"] in
+                                                  _run_outcome.RUN_TERMINAL_EVENTS else None,
+                                                  terminal_payload, job_id=job_id, job_status=job_status)
+                if status_body.get("next_actions"):
+                    yield self._render_next_actions(status_body)
+                else:
+                    yield f"\n**Next:** `{outcome['chat_hint']}`\n"
 
     # §17.304 — post-execution Next-block. Mirrors §17.303's /idea
     # Next-block at the OTHER end of the operator journey: after
@@ -4455,6 +4481,36 @@ class Pipeline:
             failed_nodes.append(payload)
         elif event_type == "pipeline_complete":
             pass  # final output handled after loop
+        elif event_type in ("awaiting_decision", "awaiting_assist", "budget_exhausted", "execution_failed"):
+            # §17.2801 — the run's other endings. They were dropped here, and the
+            # tail then printed "✅ All steps completed." for a run that stopped
+            # to ask a question, parked for Assist Mode, ran out of budget or crashed.
+            yield self._render_run_ending(event_type, payload)
+            if event_type in ("budget_exhausted", "execution_failed"):
+                failed_nodes.append(payload)
+        elif event_type == "warning":
+            msg = payload.get("message") if isinstance(payload, dict) else None
+            if msg:
+                yield f"\n⚠️ {msg}\n"
+
+    @staticmethod
+    def _render_run_ending(event_type: str | None, payload, *, job_id: str = "",
+                           job_status: str | None = None) -> str:
+        """§17.2801 — one chat block for how a run ended (the shared
+        ``_run_outcome`` table: headline, detail, next step)."""
+        out = _run_outcome.describe_run_end(event_type, payload, job_id=job_id, job_status=job_status)
+        icon = {"completed": "✅", "waiting": "❓" if out["event"] == "awaiting_decision" else "🙋",
+                "failed": "❌", "blocked": "⏸️", "cancelled": "🛑", "running": "⏳"}.get(out["state"], "⚠️")
+        lines = [f"\n{icon} **{out['headline']}**"]
+        if out.get("detail"):
+            lines.append(f"\n{out['detail']}")
+        opts = payload.get("options") if isinstance(payload, dict) else None
+        if out["event"] == "awaiting_decision" and isinstance(opts, list):
+            for o in opts:
+                label = o.get("label") if isinstance(o, dict) else o
+                if label:
+                    lines.append(f"\n- {label}")
+        return "".join(lines) + "\n"
 
     # ------------------------------------------------------------------
     # Recovery / polling
