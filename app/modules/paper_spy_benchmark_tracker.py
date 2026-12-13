@@ -113,6 +113,17 @@ def _turnover(prices: list[dict[str, Any]]) -> float:
     return 0.0
 
 
+async def get_spy_series(
+    start_date: datetime,
+    end_date: datetime,
+    *,
+    db: Optional[Any] = None,
+) -> list[tuple[datetime, float]]:
+    """§17.2688 — SPY's daily closes as ``(timestamp, close)``, oldest first: the series the dashboard draws beside
+    the account (it was handed `get_spy_benchmark`'s summary dict, coerced it to [] and drew nothing)."""
+    return [(p["timestamp"], float(p["close"])) for p in await _fetch_spy_prices(start_date, end_date, db=db)]
+
+
 async def get_spy_benchmark(
     start_date: datetime,
     end_date: datetime,

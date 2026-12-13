@@ -128,18 +128,19 @@ def compute_series(
     filtered_view = filter_by_span(view, span, timestamp_key="as_of_ts")
     filtered_spy = _filter_spy_by_span(spy, span)
 
-    if not filtered_view or not filtered_spy:
-        # No data for requested span; return empty series and zeros
+    if not filtered_view:
+        # §17.2688 -- no snapshot in the span: nothing measured (None), never a measured +0.00%
         return {
             "dates": [],
             "account_values": [],
             "spy_values": [],
-            "net_return": 0.0,
-            "gross_return": 0.0,
-            "costs": 0.0,
-            "max_drawdown": 0.0,
+            "net_return": None,
+            "gross_return": None,
+            "costs": None,
+            "max_drawdown": None,
             "sharpe_ratio": None,   # §17.2045 — no data is not a measured 0
-            "turnover": 0.0,
+            "turnover": None,
+            "spy_available": bool(filtered_spy),
         }
 
     # Sort by timestamp
@@ -161,39 +162,29 @@ def compute_series(
         d = ts.date()
         spy_by_date[d] = price
 
-    # Align dates: intersection of both sets
-    common_dates = sorted(set(view_by_date.keys()) & set(spy_by_date.keys()))
-    if not common_dates:
-        return {
-            "dates": [],
-            "account_values": [],
-            "spy_values": [],
-            "net_return": 0.0,
-            "gross_return": 0.0,
-            "costs": 0.0,
-            "max_drawdown": 0.0,
-            "sharpe_ratio": None,   # §17.2045 — no data is not a measured 0
-            "turnover": 0.0,
-        }
+    # §17.2688 -- the account's own days are the series; SPY is drawn beside it where it has a close (a gap is None).
+    # Without SPY the account is still drawn and its metrics still read (they were all dropped to zeros).
+    account_dates = sorted(view_by_date)
+    dates = [d.isoformat() for d in account_dates]
+    account_values = [float(_get_attr(view_by_date[d], "account_value")) for d in account_dates]
+    spy_values = ([float(spy_by_date[d]) if d in spy_by_date else None for d in account_dates]
+                  if spy_by_date else [])
 
-    dates = [d.isoformat() for d in common_dates]
-    account_values = [float(_get_attr(view_by_date[d], "account_value")) for d in common_dates]
-    spy_values = [float(spy_by_date[d]) for d in common_dates]
+    def _num(value: Any) -> Any:
+        return None if value is None else float(value)
 
-    # Summary metrics from the latest view row among filtered (last date)
-    latest_item = view_by_date[common_dates[-1]]
-    net_return = float(_get_attr(latest_item, "cumulative_return") or 0.0)
+    latest_item = view_by_date[account_dates[-1]]
+    net_return = _num(_get_attr(latest_item, "cumulative_return"))
     costs = float(_get_attr(latest_item, "costs") or 0.0)
     gross_return = _get_attr(latest_item, "gross_return")
     if gross_return is None:
-        gross_return = net_return + costs
+        gross_return = None if net_return is None else net_return + costs
     else:
         gross_return = float(gross_return)
-    max_drawdown = float(_get_attr(latest_item, "max_drawdown") or 0.0)
+    max_drawdown = _num(_get_attr(latest_item, "max_drawdown"))
     # §17.2045 — a Sharpe ratio the calculator could not compute (too few daily returns) stays None, not 0
-    _sharpe = _get_attr(latest_item, "sharpe_ratio")
-    sharpe_ratio = None if _sharpe is None else float(_sharpe)
-    turnover = float(_get_attr(latest_item, "turnover") or 0.0)
+    sharpe_ratio = _num(_get_attr(latest_item, "sharpe_ratio"))
+    turnover = _num(_get_attr(latest_item, "turnover"))
 
     return {
         "dates": dates,
@@ -205,4 +196,5 @@ def compute_series(
         "max_drawdown": max_drawdown,
         "sharpe_ratio": sharpe_ratio,
         "turnover": turnover,
+        "spy_available": bool(spy_by_date),
     }

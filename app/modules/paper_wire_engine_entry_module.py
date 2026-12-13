@@ -39,7 +39,7 @@ from app.modules.paper_lab_schedule import (
 from app.modules.paper_operator_view import get_operator_view
 from app.modules.paper_serve_static_asset_under import install as install_static_assets
 from app.modules.paper_serve_static_asset_under import vendor_url, vendored_files
-from app.modules.paper_spy_benchmark_tracker import get_spy_benchmark
+from app.modules.paper_spy_benchmark_tracker import get_spy_series
 from app.scheduler import get_scheduler
 
 logger = logging.getLogger("scaffold")
@@ -59,6 +59,10 @@ SPY_UNAVAILABLE_NOTE = (
     "(ALPACA_API_KEY_ID, ALPACA_API_SECRET_KEY). Store them on the Machines page "
     "\u2192 Secrets; the rest of the page is unaffected."
 )
+
+#: §17.2688 — the keys are stored but Alpaca returned no SPY close for the span
+SPY_NO_BARS_NOTE = ("The SPY benchmark is unavailable for this span: Alpaca returned no SPY closes for it. The account "
+                    "series and its figures are drawn without it.")
 
 _TEMPLATES_DIR = Path(__file__).resolve().parent.parent / "templates"
 templates = Jinja2Templates(directory=str(_TEMPLATES_DIR))
@@ -375,16 +379,12 @@ def _make_router() -> APIRouter:
         view_data = await get_operator_view()
         if not isinstance(view_data, dict):
             view_data = {}
+        # §17.2688 -- the keys get_operator_view returns (it returned none of these, so every table was empty)
         summary: Dict[str, Any] = {
             key: view_data.get(key) or []
             for key in ("open_positions", "recent_orders", "fills", "proposals")
         }
-        raw_audit: Any = (
-            view_data.get("audit")
-            or view_data.get("audit_entries")
-            or view_data.get("audit_trail")
-            or []
-        )
+        raw_audit: Any = view_data.get("audit") or []
         audit: List[Dict[str, Any]] = raw_audit if isinstance(raw_audit, list) else []
 
         start, end = _series_window(series)
@@ -397,7 +397,8 @@ def _make_router() -> APIRouter:
         spy_unavailable = False
         try:
             async with read_only_session() as ro:
-                spy = await get_spy_benchmark(start_date=start, end_date=end, db=_raw_session(ro))
+                # §17.2688 -- the closes (a list), not the summary dict the page coerced to [] and drew nothing from
+                spy = await get_spy_series(start_date=start, end_date=end, db=_raw_session(ro))
         except Exception:
             logger.info("SPY benchmark unavailable on the dashboard", exc_info=True)
             spy = []
@@ -413,6 +414,10 @@ def _make_router() -> APIRouter:
             context["spy_unavailable_note"] = SPY_UNAVAILABLE_NOTE
             context["spy_unavailable_reason"] = SPY_UNAVAILABLE_REASON
             context["spy_unavailable_secrets"] = list(SPY_SECRET_NAMES)
+        elif not spy and series:
+            # §17.2688 -- read, but no SPY close in the span: said, never drawn as a flat benchmark
+            context["spy_unavailable"] = True
+            context["spy_unavailable_note"] = SPY_NO_BARS_NOTE
         return _render_dashboard(request, context)
 
     return router

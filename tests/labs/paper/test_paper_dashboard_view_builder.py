@@ -171,12 +171,9 @@ def test_empty_data_returns_zero_metrics_and_empty_lists():
     assert ctx["chart"]["dates"] == []
     assert ctx["chart"]["account_values"] == []
     assert ctx["chart"]["spy_values"] == []
-    assert ctx["net_return"] == 0.0
-    assert ctx["gross_return"] == 0.0
-    assert ctx["costs"] == 0.0
-    assert ctx["drawdown"] == 0.0
+    # §17.2688 -- nothing measured is None (the page shows a dash), never +0.00%
+    assert [ctx[k] for k in ("net_return", "gross_return", "costs", "drawdown", "turnover")] == [None] * 5
     assert ctx["sharpe"] == "not enough data"   # §17.2045
-    assert ctx["turnover"] == 0.0
     assert ctx["open_positions"] == []
     assert ctx["recent_orders"] == []
     assert ctx["fills"] == []

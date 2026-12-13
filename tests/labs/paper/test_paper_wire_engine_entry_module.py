@@ -313,7 +313,7 @@ def alpaca_secrets():
 def spy_benchmark():
     """The SPY benchmark is the one thing on this page that leaves the engine."""
     mock = AsyncMock(return_value=SPY_ROWS)
-    with patch.object(entry, "get_spy_benchmark", mock):
+    with patch.object(entry, "get_spy_series", mock):
         yield mock
 
 
@@ -509,7 +509,7 @@ def test_dashboard_requires_auth(spy_benchmark):
 
 def test_dashboard_route_returns_200_html():
     app = _lab_app()
-    with patch("app.modules.paper_spy_benchmark_tracker.get_spy_benchmark", _make_mock_spy()):
+    with patch("app.modules.paper_spy_benchmark_tracker.get_spy_series", _make_mock_spy()):
         with TestClient(app) as c:
             response = c.get(DASHBOARD_PATH)
     assert response.status_code == 200
@@ -528,7 +528,7 @@ def test_dashboard_renders_html_without_the_template_file(spy_benchmark):
 
 def test_dashboard_empty_data_returns_200():
     app = _lab_app()
-    with patch("app.modules.paper_spy_benchmark_tracker.get_spy_benchmark", _make_mock_spy()):
+    with patch("app.modules.paper_spy_benchmark_tracker.get_spy_series", _make_mock_spy()):
         with TestClient(app) as c:
             response = c.get(DASHBOARD_PATH)
     assert response.status_code == 200
@@ -536,7 +536,7 @@ def test_dashboard_empty_data_returns_200():
 
 def test_dashboard_all_valid_spans_return_200():
     app = _lab_app()
-    with patch("app.modules.paper_spy_benchmark_tracker.get_spy_benchmark", _make_mock_spy()):
+    with patch("app.modules.paper_spy_benchmark_tracker.get_spy_series", _make_mock_spy()):
         with TestClient(app) as c:
             for span in DASHBOARD_SPANS:
                 response = c.get(DASHBOARD_PATH, params={"span": span})
@@ -545,7 +545,7 @@ def test_dashboard_all_valid_spans_return_200():
 
 def test_dashboard_invalid_span_returns_400():
     app = _lab_app()
-    with patch("app.modules.paper_spy_benchmark_tracker.get_spy_benchmark", _make_mock_spy()):
+    with patch("app.modules.paper_spy_benchmark_tracker.get_spy_series", _make_mock_spy()):
         with TestClient(app) as c:
             response = c.get(DASHBOARD_PATH, params={"span": "bogus"})
     assert response.status_code == 400
@@ -560,7 +560,7 @@ def test_dashboard_route_invalid_span():
 
 def test_dashboard_offers_one_week_one_month_three_month_and_all():
     app = _lab_app()
-    with patch("app.modules.paper_spy_benchmark_tracker.get_spy_benchmark", _make_mock_spy()):
+    with patch("app.modules.paper_spy_benchmark_tracker.get_spy_series", _make_mock_spy()):
         with TestClient(app) as c:
             response = c.get(DASHBOARD_PATH)
     body = response.text
@@ -570,7 +570,7 @@ def test_dashboard_offers_one_week_one_month_three_month_and_all():
 
 def test_dashboard_plots_account_value_against_spy():
     app = _lab_app()
-    with patch("app.modules.paper_spy_benchmark_tracker.get_spy_benchmark", _make_mock_spy()):
+    with patch("app.modules.paper_spy_benchmark_tracker.get_spy_series", _make_mock_spy()):
         with TestClient(app) as c:
             response = c.get(DASHBOARD_PATH)
     body = response.text
@@ -600,7 +600,7 @@ def test_dashboard_route_is_get_only():
 
 def test_dashboard_does_not_refresh_itself():
     app = _lab_app()
-    with patch("app.modules.paper_spy_benchmark_tracker.get_spy_benchmark", _make_mock_spy()):
+    with patch("app.modules.paper_spy_benchmark_tracker.get_spy_series", _make_mock_spy()):
         with TestClient(app) as c:
             response = c.get(DASHBOARD_PATH)
     body = response.text.lower()
@@ -643,7 +643,7 @@ def test_dashboard_refusal_does_not_leak_the_page(spy_benchmark):
 
 def test_dashboard_uses_the_vendored_chartjs_not_a_cdn():
     app = _lab_app()
-    with patch("app.modules.paper_spy_benchmark_tracker.get_spy_benchmark", _make_mock_spy()):
+    with patch("app.modules.paper_spy_benchmark_tracker.get_spy_series", _make_mock_spy()):
         with TestClient(app) as c:
             response = c.get(DASHBOARD_PATH)
     body = response.text
@@ -664,7 +664,7 @@ def test_dashboard_lists_positions_orders_and_fills(spy_benchmark, monkeypatch):
 
 def test_dashboard_shows_drawdown_sharpe_and_turnover():
     app = _lab_app()
-    with patch("app.modules.paper_spy_benchmark_tracker.get_spy_benchmark", _make_mock_spy()):
+    with patch("app.modules.paper_spy_benchmark_tracker.get_spy_series", _make_mock_spy()):
         with TestClient(app) as c:
             response = c.get(DASHBOARD_PATH)
     body = response.text
@@ -686,7 +686,7 @@ def test_dashboard_shows_proposals_and_the_audit_trail(spy_benchmark, monkeypatc
 
 def test_dashboard_shows_net_beside_gross_and_the_costs():
     app = _lab_app()
-    with patch("app.modules.paper_spy_benchmark_tracker.get_spy_benchmark", _make_mock_spy()):
+    with patch("app.modules.paper_spy_benchmark_tracker.get_spy_series", _make_mock_spy()):
         with TestClient(app) as c:
             response = c.get(DASHBOARD_PATH)
     body = response.text
@@ -725,7 +725,7 @@ def test_start_stream_consumer_outside_a_loop_returns_none():
 
 def test_dashboard_reads_through_the_read_only_session(spy_benchmark):
     app = _lab_app()
-    with patch("app.modules.paper_spy_benchmark_tracker.get_spy_benchmark", spy_benchmark):
+    with patch("app.modules.paper_spy_benchmark_tracker.get_spy_series", spy_benchmark):
         with TestClient(app) as c:
             response = c.get(DASHBOARD_PATH)
     assert response.status_code == 200
@@ -733,7 +733,7 @@ def test_dashboard_reads_through_the_read_only_session(spy_benchmark):
 
 def test_valid_span_builds_context_and_renders(spy_benchmark):
     app = _lab_app()
-    with patch("app.modules.paper_spy_benchmark_tracker.get_spy_benchmark", spy_benchmark):
+    with patch("app.modules.paper_spy_benchmark_tracker.get_spy_series", spy_benchmark):
         with TestClient(app) as c:
             response = c.get(DASHBOARD_PATH, params={"span": "1m"})
     assert response.status_code == 200
@@ -746,7 +746,7 @@ def test_missing_view_keys_default_to_empty(spy_benchmark, monkeypatch):
 
     monkeypatch.setattr("app.modules.paper_operator_view.get_operator_view", _view)
     app = _lab_app()
-    with patch("app.modules.paper_spy_benchmark_tracker.get_spy_benchmark", spy_benchmark):
+    with patch("app.modules.paper_spy_benchmark_tracker.get_spy_series", spy_benchmark):
         with TestClient(app) as c:
             response = c.get(DASHBOARD_PATH)
     body = response.text
@@ -802,7 +802,7 @@ def test_dashboard_still_renders_the_rest_without_the_spy_secret(
     async def _boom(**kwargs):
         raise RuntimeError("ALPACA_API_KEY_ID: the operator secret is not stored yet")
 
-    monkeypatch.setattr("app.modules.paper_spy_benchmark_tracker.get_spy_benchmark", _boom)
+    monkeypatch.setattr("app.modules.paper_spy_benchmark_tracker.get_spy_series", _boom)
     app = _lab_app()
     with TestClient(app) as c:
         response = c.get(DASHBOARD_PATH)
@@ -823,7 +823,7 @@ def test_dashboard_marks_spy_unavailable_in_the_context(monkeypatch):
     async def _boom(**kwargs):
         raise RuntimeError("ALPACA_API_KEY_ID: the operator secret is not stored yet")
 
-    monkeypatch.setattr("app.modules.paper_spy_benchmark_tracker.get_spy_benchmark", _boom)
+    monkeypatch.setattr("app.modules.paper_spy_benchmark_tracker.get_spy_series", _boom)
     with _render_captures() as captures:
         app = _lab_app()
         with TestClient(app) as c:
@@ -851,7 +851,7 @@ def test_dashboard_reraises_a_benchmark_failure_that_is_not_the_missing_secret(
 ):
     app = _lab_app()
     spy_benchmark.side_effect = RuntimeError("benchmark blew up")
-    with patch.object(entry, "get_spy_benchmark", spy_benchmark):
+    with patch.object(entry, "get_spy_series", spy_benchmark):
         with patch(
             f"{_ALPACA}.values_for",
             AsyncMock(return_value={"ALPACA_API_KEY_ID": "k", "ALPACA_API_SECRET_KEY": "s"}),
@@ -903,7 +903,7 @@ def test_builtin_dashboard_renders_the_unavailable_note():
 
 def test_dashboard_serves_html_with_the_real_template(spy_benchmark):
     app = _lab_app()
-    with patch("app.modules.paper_spy_benchmark_tracker.get_spy_benchmark", spy_benchmark):
+    with patch("app.modules.paper_spy_benchmark_tracker.get_spy_series", spy_benchmark):
         with TestClient(app) as c:
             response = c.get(DASHBOARD_PATH)
     assert response.status_code == 200
@@ -927,7 +927,7 @@ def test_dashboard_real_page_answers_200_when_the_benchmark_raises():
     app = _lab_app()
     with patch.object(
         entry,
-        "get_spy_benchmark",
+        "get_spy_series",
         new=AsyncMock(side_effect=RuntimeError("boom")),
     ):
         with patch(
