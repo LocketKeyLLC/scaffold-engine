@@ -826,7 +826,7 @@ check-ast-grep: ## §17.1057 — structural rules in rules/ast-grep (errors fail
 	@python3 scripts/ast_grep_gate.py
 
 lint-imports: ## §17.1057 — module-boundary contracts (.importlinter); grimp parses source, no app deps. Part of ci-tier-0.
-	@command -v lint-imports >/dev/null 2>&1 || { printf '\033[1;31m✗ import-linter not installed — pip install import-linter==2.15\033[0m\n'; exit 1; }
+	@command -v lint-imports >/dev/null 2>&1 || { printf '\033[1;31m✗ import-linter not installed — pip install import-linter==2.17\033[0m\n'; exit 1; }
 	@PYTHONPATH=$(CURDIR) lint-imports >/tmp/lint-imports.out 2>&1 && printf '\033[1;32m✓ import contracts kept\033[0m\n' || { cat /tmp/lint-imports.out; exit 1; }
 
 check-openapi-breaking: ## §17.1057 — breaking-change diff of docs/openapi.json against origin/main (oasdiff). Part of ci-tier-0; skips when origin/main is unavailable.
