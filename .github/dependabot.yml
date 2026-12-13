@@ -59,7 +59,11 @@ updates:
       sidecar-deps:
         patterns: ["*"]
 
-  # ── Container base images — Dockerfile + docker-compose.yml digest pins ───
+  # ── Container base images — Dockerfile FROM digest pins ───────────────────
+  # §17.2836 — the "docker" ecosystem reads Dockerfiles ONLY. Until 2026-12-12 this header said it also kept the
+  # docker-compose.yml digests current; it never did (postgres/redis sat on their 2026-04-28 digests). The
+  # compose pins have their own "docker-compose" block below. tests/test_dependabot_covers_every_image_17_2836.py
+  # fails when a directory with a Dockerfile or a compose file is missing from these lists.
   - package-ecosystem: "docker"
     directories:
       - "/"
@@ -67,6 +71,7 @@ updates:
       - "/docker/verilator"
       - "/docker/symbiyosys"
       - "/docker/coderunner"
+      - "/docker/rehearsal"
     schedule:
       interval: "weekly"
       day: "monday"
@@ -92,6 +97,21 @@ updates:
     ignore:
       - dependency-name: "python"
         versions: [">=3.15"]
+
+  # ── Compose service images — docker-compose*.yml digest pins (§17.2836) ────
+  # postgres, redis, milvus, searxng, phoenix, ntfy, open-webui … are pinned by @sha256 in the compose files;
+  # this is the only updater that reads them. Grouped: one weekly PR for the whole stack.
+  - package-ecosystem: "docker-compose"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    open-pull-requests-limit: 3
+    commit-message:
+      prefix: "deps(compose)"
+    groups:
+      compose-images:
+        patterns: ["*"]
 
   # ── GitHub Actions used by the three workflows ───────────────────────────
   - package-ecosystem: "github-actions"
