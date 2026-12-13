@@ -815,6 +815,8 @@ a.strip-item:hover { background: var(--bg-elev-2); }
 .reply-q { display: flex; gap: 9px; align-items: baseline; }
 .reply-row { gap: 8px; }
 .reply-row .input { margin-top: 0; }
+.reply-err { color: var(--err); font-size: var(--fs-sm); }  /* §17.2763 */
+.reply-err.hidden { display: none; }
 .research-summary { display: flex; flex-direction: column; gap: 12px; padding-top: 6px; border-top: 1px solid var(--border); }
 .research-summary-md { background: var(--bg-inset); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 12px; max-height: 40vh; overflow-y: auto; font-size: 13px; }
 .src-list { display: flex; flex-direction: column; gap: 4px; }
