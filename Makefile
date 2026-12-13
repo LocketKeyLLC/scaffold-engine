@@ -345,7 +345,7 @@ ci-tier-0: check-schemas check-sse-events check-next-actions check-run-outcome c
 			tests/test_route_ownership_inventory.py tests/test_no_public_ipv4_literals.py \
 			tests/test_client_contract_parity_17_2183.py tests/test_ci_shard_17_2248.py \
 			tests/test_dependabot_covers_every_image_17_2836.py tests/test_ci_supply_chain_is_pinned_17_2839.py \
-			tests/test_requirements_lock_is_fresh_17_2840.py \
+			tests/test_requirements_lock_is_fresh_17_2840.py tests/test_ci_tool_versions_match_the_image_17_2843.py \
 			--noconftest -o addopts="" -p no:cacheprovider -q || exit 1; \
 	else \
 		printf '\033[1;33m⚠ host pytest not found — skipped the inventory scans (byte-equal gates above still ran). Full coverage: make test\033[0m\n'; \

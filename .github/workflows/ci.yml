@@ -62,11 +62,12 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  # §17.854 (audit H3) — match the runtime image (Dockerfile `python:3.14.7`).
+  # §17.854 (audit H3) — match the runtime image (Dockerfile `python:X.Y.Z`; §17.2843: a ci-tier-0 test now
+  # fails when they differ — this said 3.14.7 while the images ran 3.14.10).
   # The smoke lane previously ran 3.12.13 while prod ran 3.14.7, so a
   # 3.14-only regression could pass the fast PR gate and only surface in the
   # heavy image lane. Aligned so the fast gate tests the interpreter prod uses.
-  PYTHON_VERSION: "3.14.7"
+  PYTHON_VERSION: "3.14.10"
 
 # ──────────────────────────────────────────────────────────
 # Tier 1: Cloud-safe smoke tests (no Milvus, no Postgres, no Ollama)
@@ -110,7 +111,6 @@ jobs:
       - name: Install test dependencies
         run: |
           pip install --upgrade pip
-          pip install pytest==9.1.1 pytest-timeout==2.4.0 structlog==26.1.0
 
           # Install app dependencies needed by unit tests (no torch; pymilvus IS
           # in requirements-ci.txt — §17.854 audit H11 fixed the stale "no
@@ -161,10 +161,11 @@ jobs:
       # commit the regenerated vendor file. `app/__init__.py` is empty and
       # §17.1057 — ci-tier-0 now also runs the ast-grep rules, the import
       # contracts and the OpenAPI breaking-change diff; those need three tools
-      # the runner does not have. Pinned to the versions on the operator's box.
+      # the runner does not have. §17.2843 — pinned to requirements-dev.txt (the dev image's versions; a ci-tier-0
+      # test fails on drift). The operator's host copies are upgraded separately.
       - name: Install ci-tier-0 tools (ast-grep, import-linter, oasdiff)
         run: |
-          pip install ast-grep-cli==0.45.3 import-linter==2.15
+          pip install ast-grep-cli==0.51.3 import-linter==2.17
           # §17.1180f — retry. A bare `curl` here turned main RED on 2026-09-26
           # with `curl: (35) Recv failure: Connection reset by peer` fetching a
           # release tarball; the code was fine and a re-run passed. A gate that
