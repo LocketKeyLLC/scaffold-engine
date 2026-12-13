@@ -362,3 +362,29 @@ async def test_apply_logs_upsert_failure_but_continues(caplog):
         if "flatten_upsert_failed" in r.getMessage()
     ]
     assert upsert_err, f"expected flatten_upsert_failed log; got: {caplog.records}"
+
+
+@pytest.mark.asyncio
+async def test_a_relinked_sibling_whose_new_parent_has_a_child_makes_no_new_branch():
+    """§17.2851 — A → {B1, B2}, B1 → D. The old walk re-pointed B2 at B1 without updating its index, leaving
+    B1 → {D, B2}: a NEW branch, and a second run had work to do. Now one chain, and the second run is a no-op."""
+    rows = [
+        _row("A", version=1, supersedes_id="", created_at=100),
+        _row("B1", version=2, supersedes_id="A", created_at=200),
+        _row("B2", version=2, supersedes_id="A", created_at=210),
+        _row("D", version=3, supersedes_id="B1", created_at=220),
+    ]
+    collection = _make_stateful_collection(rows)
+    session = _mock_session_for_lock()
+    with patch("app.modules.rag_pipeline.async_session", return_value=session):
+        from scripts.flatten_branched_chains import flatten_domain
+        br, rw = await flatten_domain(collection, "eng", apply_mode=True)
+        state = collection._rows_by_eid
+        chain = {e: (state[e]["supersedes_id"], state[e]["version"]) for e in ("B1", "B2", "D")}
+        assert chain == {"B1": ("A", 2), "B2": ("B1", 3), "D": ("B2", 4)}, chain
+        parents = [state[e]["supersedes_id"] for e in state if state[e]["supersedes_id"]]
+        assert len(parents) == len(set(parents)), f"a parent still has two children: {parents}"
+        assert br == 1
+        collection._upserted_rows.clear()
+        br2, rw2 = await flatten_domain(collection, "eng", apply_mode=True)
+    assert (br2, rw2) == (0, 0) and collection._upserted_rows == []
