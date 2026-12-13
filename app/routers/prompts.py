@@ -24,13 +24,14 @@ from app.authz import Principal, get_principal
 from app.database import get_db
 from app.modules.prompt_inspector import list_prompts, get_prompt, update_prompt, get_history
 from app.routers.nodes import _guard
-from app.schemas import PromptUpdateInput
+from app.schemas import (PromptDetailResponse, PromptHistoryResponse, PromptListResponse, PromptUpdateInput,
+                         PromptUpdateResponse)
 from app.utils.ids import UuidPath
 
 router = APIRouter()
 
 
-@router.get("/prompts/{job_id}")
+@router.get("/prompts/{job_id}", response_model=PromptListResponse)   # §17.2804
 async def prompts_list(
     job_id: UuidPath, db: AsyncSession = Depends(get_db),
     principal: Principal = Depends(get_principal),
@@ -46,7 +47,7 @@ async def prompts_list(
         raise HTTPException(status_code=400, detail="Invalid job_id format")
 
 
-@router.get("/prompts/{job_id}/{node_key}")
+@router.get("/prompts/{job_id}/{node_key}", response_model=PromptDetailResponse)
 async def prompts_detail(
     job_id: UuidPath, node_key: str, db: AsyncSession = Depends(get_db),
     principal: Principal = Depends(get_principal),
@@ -62,7 +63,7 @@ async def prompts_detail(
         raise HTTPException(status_code=400, detail="Invalid job_id format")
 
 
-@router.get("/prompts/{job_id}/{node_key}/history")
+@router.get("/prompts/{job_id}/{node_key}/history", response_model=PromptHistoryResponse)
 async def prompts_history(
     job_id: UuidPath, node_key: str, db: AsyncSession = Depends(get_db),
     principal: Principal = Depends(get_principal),
@@ -81,7 +82,7 @@ async def prompts_history(
     return result
 
 
-@router.post("/prompts/{job_id}/{node_key}")
+@router.post("/prompts/{job_id}/{node_key}", response_model=PromptUpdateResponse)
 async def prompts_update(
     job_id: UuidPath,
     node_key: str,

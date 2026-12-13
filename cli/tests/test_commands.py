@@ -777,8 +777,12 @@ def test_schedule_delete_with_yes_skips_confirmation(runner):
 
 
 def test_rag_posts_query_with_top_k(runner):
+    # §17.2804 — RagResultDict (app/modules/_rag_protocol.py): content + scores.final.
     response = {"results": [
-        {"score": 0.91, "domain": "rag", "text": "Milvus uses HNSW_SQ8 by default..."},
+        {"content": "Milvus uses HNSW_SQ8 by default...", "title": "Milvus index", "domain": "rag",
+         "confidence_score": 0.7, "entry_id": "e1", "version": 1, "source_type": "doc",
+         "scores": {"vector": 0.8, "keyword": 0.2, "rrf": 0.03, "rerank": 0.91, "final": 0.91,
+                    "quality_bump": 1.0}},
     ]}
     with patch("scaffold_cli.main.Client") as ClientCls:
         ClientCls.return_value.__enter__.return_value.post.return_value = response
@@ -788,7 +792,8 @@ def test_rag_posts_query_with_top_k(runner):
     assert kwargs["json"]["query"] == "milvus index"
     assert kwargs["json"]["top_k"] == 10
     assert res.exit_code == 0
-    assert "0.910" in res.output or "0.91" in res.output
+    assert "score=0.910" in res.output
+    assert "Milvus uses HNSW_SQ8" in res.output
 
 
 def test_optimize_posts_prompt_and_renders_result(runner):
@@ -1586,11 +1591,23 @@ def test_rag_default_invocation_backwards_compatible(runner):
 # ---------------------------------------------------------------------------
 
 
+# §17.2804 — the /prompts fixtures are built from the route's response models
+# (vendored app/schemas.py), so a fixture cannot carry a key the engine never sends.
+from scaffold_client.schemas import (  # noqa: E402
+    PromptDetailResponse,
+    PromptHistoryResponse,
+    PromptListResponse,
+    PromptUpdateResponse,
+)
+
+
 def test_prompts_list_renders_table(runner):
-    response = {"job_id": "abc", "node_count": 2, "nodes": [
-        {"node_key": "T1", "revision": 1, "prompt": "Plan the refactor"},
-        {"node_key": "T2", "revision": 3, "prompt": "Implement it"},
-    ]}
+    response = PromptListResponse(job_id="abc", node_count=2, nodes=[
+        {"node_key": "T1", "title": "Plan", "status": "done", "has_template": True,
+         "template_preview": "Plan the refactor"},
+        {"node_key": "T2", "title": "Build", "status": "pending", "has_template": True, "has_optimized": True,
+         "template_preview": "Implement it", "optimized_preview": "Implement it, tests first"},
+    ]).model_dump(mode="json")
     with patch("scaffold_cli.main.Client") as ClientCls:
         get = ClientCls.return_value.__enter__.return_value.get
         get.return_value = response
@@ -1598,6 +1615,7 @@ def test_prompts_list_renders_table(runner):
     assert res.exit_code == 0
     assert "T1" in res.output and "T2" in res.output
     assert "Plan the refactor" in res.output
+    assert "Implement it, tests first" in res.output      # the optimized prompt is the one that runs
     args, _ = get.call_args
     assert args[0] == "/prompts/abc"
 
@@ -1614,28 +1632,30 @@ def test_prompts_list_handles_empty(runner):
 
 def test_prompts_get_prints_full_prompt(runner):
     with patch("scaffold_cli.main.Client") as ClientCls:
-        ClientCls.return_value.__enter__.return_value.get.return_value = {
-            "job_id": "abc", "node_key": "T2", "revision": 3,
-            "prompt": "Multi-line\nprompt body",
-        }
+        ClientCls.return_value.__enter__.return_value.get.return_value = PromptDetailResponse(
+            job_id="abc", node_key="T2", status="pending",
+            prompt_template="template text", optimized_prompt="Multi-line\nprompt body",
+        ).model_dump(mode="json")
         res = runner.invoke(cli, ["prompts", "get", "abc", "T2"])
     assert res.exit_code == 0
     assert "Multi-line" in res.output
     assert "prompt body" in res.output
-    assert "revision: 3" in res.output
+    assert "source: optimized_prompt" in res.output
+    assert "template text" not in res.output
 
 
 def test_prompts_history_renders_revisions(runner):
-    response = {"revisions": [
-        {"revision": 1, "created_at": "2026-05-01T10:00", "prompt": "v1"},
-        {"revision": 2, "created_at": "2026-05-02T10:00", "prompt": "v2"},
-    ]}
+    response = PromptHistoryResponse(job_id="abc", node_key="T2", current_prompt="v3", revision_count=2, revisions=[
+        {"revision_number": 2, "edited_at": "2026-05-02T10:00:00Z", "edited_by": "ops", "prompt_text": "v2 text"},
+        {"revision_number": 1, "edited_at": "2026-05-01T10:00:00Z", "prompt_text": "v1 text"},
+    ]).model_dump(mode="json")
     with patch("scaffold_cli.main.Client") as ClientCls:
         get = ClientCls.return_value.__enter__.return_value.get
         get.return_value = response
         res = runner.invoke(cli, ["prompts", "history", "abc", "T2"])
     assert res.exit_code == 0
     assert "2 revision" in res.output
+    assert "v2 text" in res.output and "2026-05-02" in res.output and "ops" in res.output
     args, _ = get.call_args
     assert args[0] == "/prompts/abc/T2/history"
 
@@ -1645,7 +1665,8 @@ def test_prompts_update_reads_file_and_posts(runner, tmp_path):
     f.write_text("Refactored prompt\nwith two lines\n")
     with patch("scaffold_cli.main.Client") as ClientCls:
         post = ClientCls.return_value.__enter__.return_value.post
-        post.return_value = {"revision": 4}
+        post.return_value = PromptUpdateResponse(job_id="abc", node_key="T2", updated=True, revision_number=4,
+                                                 old_length=10, new_length=30).model_dump(mode="json")
         res = runner.invoke(cli, [
             "prompts", "update", "abc", "T2", "--file", str(f),
         ])
@@ -1653,7 +1674,7 @@ def test_prompts_update_reads_file_and_posts(runner, tmp_path):
     args, kwargs = post.call_args
     assert args[0] == "/prompts/abc/T2"
     assert kwargs["json"]["prompt"].startswith("Refactored prompt")
-    assert "new revision: 4" in res.output
+    assert "previous prompt saved as revision 4" in res.output
 
 
 def test_prompts_update_rejects_empty_text(runner, tmp_path):
@@ -1736,8 +1757,10 @@ def test_gt_detail_prints_full_entry(runner):
 
 
 def test_gt_extract_posts_topic_and_queries(runner):
-    response = {"extracted": 7, "ingested": 6, "rejected": 1,
-                "target_file": "ground_truths/k8s.toon"}
+    # §17.2804 — gt_extractor.extract_ground_truths' real result shape.
+    response = {"status": "extracted", "topic": "kubernetes", "entry_count": 7, "entries": [],
+                "toon_rows": "", "target_file": "knowledge/k8s.toon", "search_results_used": 12,
+                "model_used": "m", "duration_ms": 900}
     with patch("scaffold_cli.main.Client") as ClientCls:
         post = ClientCls.return_value.__enter__.return_value.post
         post.return_value = response
@@ -1752,6 +1775,20 @@ def test_gt_extract_posts_topic_and_queries(runner):
     assert kwargs["json"]["topic"] == "kubernetes"
     assert kwargs["json"]["queries"] == ["lifecycle hooks", "init containers"]
     assert "extracted 7" in res.output
+
+
+@pytest.mark.parametrize("response,expect,code", [
+    ({"status": "empty", "topic": "k", "error": "LLM returned an empty entry array"}, "no entries extracted (empty)", 0),
+    ({"status": "parse_failed", "topic": "k", "error": "LLM did not produce a valid entries array",
+      "raw_output": "x"}, "no entries extracted (parse_failed)", 1),
+])
+def test_gt_extract_failure_is_not_green(runner, response, expect, code):
+    with patch("scaffold_cli.main.Client") as ClientCls:
+        ClientCls.return_value.__enter__.return_value.post.return_value = response
+        res = runner.invoke(cli, ["gt", "extract", "k"])
+    assert res.exit_code == code, res.output
+    assert expect in res.output and response["error"] in res.output
+    assert "extracted 0" not in res.output
 
 
 # ---------------------------------------------------------------------------

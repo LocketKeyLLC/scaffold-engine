@@ -2157,10 +2157,15 @@ def _run_rag_query(
         click.echo("(no results)")
         return
     for i, r in enumerate(results, 1):
-        score = r.get("score", 0.0)
+        # §17.2804 — RagResultDict (app/modules/_rag_protocol.py): the text is
+        # `content`, the score `scores.final` (confidence_score is the entry's
+        # stored confidence). The CLI read `score` / `text`: 0.000 and blank.
+        scores = r.get("scores") if isinstance(r.get("scores"), dict) else {}
+        score = scores.get("final", r.get("confidence_score", 0.0)) or 0.0
         click.secho(f"#{i}  ", fg="cyan", nl=False)
-        click.echo(f"score={score:.3f}  domain={r.get('domain','?')}")
-        text_preview = (r.get("text") or "")[:200].replace("\n", " ")
+        click.echo(f"score={float(score):.3f}  domain={r.get('domain','?')}"
+                   + (f"  {r['title']}" if r.get("title") else ""))
+        text_preview = (r.get("content") or "")[:200].replace("\n", " ")
         click.echo(f"     {text_preview}…")
 
 
@@ -3284,15 +3289,17 @@ def prompts_list(ctx: click.Context, job_id: str, as_json: bool) -> None:
     if not nodes:
         click.echo("(no nodes — job may not have a DAG yet)")
         return
-    click.echo(f"{'key':<10} {'rev':>4}  preview")
+    # §17.2804 — the route sends template_preview / optimized_preview (the
+    # prompt that runs is the optimized one when set); it never sent `prompt`,
+    # `text` or `revision`, so every row printed blank.
+    click.echo(f"{'key':<10} {'src':<4}  preview")
     click.echo("-" * 90)
     for n in nodes:
         key = str(n.get("node_key", ""))[:9]
-        rev = n.get("revision")
-        rev_s = f"{rev:>4}" if isinstance(rev, int) else f"{'-':>4}"
-        prompt = (n.get("prompt") or n.get("text") or "")
-        preview = prompt[:60].replace("\n", " ")
-        click.echo(f"{key:<10} {rev_s}  {preview}")
+        opt = n.get("optimized_preview") or ""
+        src = "opt" if opt else ("tpl" if n.get("template_preview") else "-")
+        preview = (opt or n.get("template_preview") or "")[:60].replace("\n", " ")
+        click.echo(f"{key:<10} {src:<4}  {preview}")
 
 
 @prompts.command("get", help="Show one node's full current prompt.")
@@ -3314,11 +3321,13 @@ def prompts_get(
         click.echo(_json.dumps(data, indent=2))
         return
     if isinstance(data, dict):
-        click.echo(f"job: {data.get('job_id', job_id)}  node: {data.get('node_key', node_key)}")
-        if (rev := data.get("revision")) is not None:
-            click.echo(f"revision: {rev}")
+        click.echo(f"job: {data.get('job_id', job_id)}  node: {data.get('node_key', node_key)}"
+                   + (f"  ({data['status']})" if data.get("status") else ""))
+        # §17.2804 — the prompt that runs: optimized_prompt when set, else prompt_template.
+        optimized = data.get("optimized_prompt") or ""
+        click.echo("source: " + ("optimized_prompt" if optimized else "prompt_template"))
         click.echo("---")
-        click.echo(data.get("prompt") or data.get("text") or "")
+        click.echo(optimized or data.get("prompt_template") or "")
 
 
 @prompts.command("history", help="Show revision history for a node's prompt.")
@@ -3343,15 +3352,17 @@ def prompts_history(
     if not revs:
         click.echo("(no revisions)")
         return
+    # §17.2804 — PromptRevision: revision_number / edited_at / prompt_text.
     click.echo(f"{len(revs)} revision(s) for {node_key}:")
-    click.echo(f"{'rev':>4}  {'created_at':<24} preview")
+    click.echo(f"{'rev':>4}  {'edited_at':<24} {'by':<12} preview")
     click.echo("-" * 90)
     for r in revs:
-        rev = r.get("revision")
+        rev = r.get("revision_number")
         rev_s = f"{rev:>4}" if isinstance(rev, int) else f"{'-':>4}"
-        ts = str(r.get("created_at") or "")[:23]
-        prompt = (r.get("prompt") or r.get("text") or "")[:50].replace("\n", " ")
-        click.echo(f"{rev_s}  {ts:<24} {prompt}")
+        ts = str(r.get("edited_at") or "")[:23]
+        who = str(r.get("edited_by") or "-")[:12]
+        prompt = (r.get("prompt_text") or "")[:50].replace("\n", " ")
+        click.echo(f"{rev_s}  {ts:<24} {who:<12} {prompt}")
 
 
 @prompts.command("update", help="Set a node's prompt (creates a new revision).")
@@ -3378,8 +3389,9 @@ def prompts_update(
         click.secho(str(exc), fg="red", err=True)
         sys.exit(1)
     click.secho(f"updated prompt for {node_key}", fg="green")
-    if isinstance(data, dict) and (rev := data.get("revision")) is not None:
-        click.echo(f"  new revision: {rev}")
+    # §17.2804 — revision_number is the revision holding the PREVIOUS prompt (0: there was none).
+    if isinstance(data, dict) and (rev := data.get("revision_number")):
+        click.echo(f"  previous prompt saved as revision {rev}")
 
 
 # ---- gt group ------------------------------------------------------------
@@ -3598,10 +3610,24 @@ def gt_extract(
         click.echo(_json.dumps(data, indent=2))
         return
     if isinstance(data, dict):
-        click.secho(f"extracted {data.get('extracted', 0)} entries", fg="green", bold=True)
-        for k in ("ingested", "rejected", "superseded", "target_file"):
+        # §17.2804 — gt_extractor.extract_ground_truths answers status
+        # (extracted | empty | parse_failed | …) + entry_count; it never sent
+        # `extracted`, so every run printed a green "extracted 0 entries".
+        status = data.get("status") or "?"
+        if status == "extracted":
+            click.secho(f"extracted {data.get('entry_count', 0)} entries", fg="green", bold=True)
+        else:
+            click.secho(f"no entries extracted ({status})", fg="yellow" if status == "empty" else "red", bold=True)
+            if data.get("error"):
+                click.echo(f"  {data['error']}")
+        for k in ("target_file", "search_results_used", "model_used"):
             if (v := data.get(k)) is not None:
                 click.echo(f"  {k}: {v}")
+        if isinstance(data.get("github"), dict):
+            gh = data["github"]
+            click.echo(f"  github: {gh.get('pr_url') or gh.get('status') or gh}")
+        if status not in ("extracted", "empty"):
+            sys.exit(1)
 
 
 # ---------------------------------------------------------------------------
