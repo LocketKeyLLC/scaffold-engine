@@ -743,6 +743,12 @@ async def lifespan(app: FastAPI):
             await _mcp_ctx.__aexit__(None, None, None)
         except Exception as exc:
             logger.warning('event="mcp_session_manager_exit_failed" error=%s', exc)
+    # §17.2692 — the labs' background tasks (the paper fill stream) end before the pools close
+    try:
+        from app.labs import shutdown_labs
+        await shutdown_labs()
+    except Exception as exc:
+        logger.warning('event="labs_shutdown_failed" error=%s', exc)
     # §17.1007 — stop every detached run so each generator's finally moves its
     # job out of `running` here, instead of leaving it for the stale-job reaper.
     try:

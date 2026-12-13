@@ -423,12 +423,35 @@ def _make_router() -> APIRouter:
     return router
 
 
+#: §17.2692 — the lab's background tasks, held here: asyncio keeps only a weak reference to a task, so the fill
+#: stream (whose return value install() discarded) could be collected mid-run, and nothing cancelled it at shutdown
+_TASKS: set[asyncio.Task] = set()
+
+
 def _start_stream_consumer() -> Optional[asyncio.Task]:
     try:
         loop = asyncio.get_running_loop()
     except RuntimeError:
         return None
-    return loop.create_task(run_fill_tracker())   # §17.2042 — supervised: no keys is a logged wait, not a crash
+    task = loop.create_task(run_fill_tracker())   # §17.2042 — supervised: no keys is a logged wait, not a crash
+    _TASKS.add(task)
+    task.add_done_callback(_TASKS.discard)
+    return task
+
+
+async def shutdown() -> None:
+    """§17.2692 — cancel the lab's background tasks and wait for them: the fill stream's `finally` writes the fills
+    it buffered before the engine closes its database pool."""
+    tasks = list(_TASKS)
+    for task in tasks:
+        task.cancel()
+    for task in tasks:
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+        except Exception as exc:  # noqa: BLE001 - shutdown goes on
+            logger.warning('event="paper_task_shutdown_failed" error=%r', exc)
 
 
 def install(app: FastAPI) -> None:

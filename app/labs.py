@@ -39,3 +39,16 @@ def install_labs(app, labs: tuple[str, ...] | None = None) -> dict[str, str]:
             logger.error('event="lab_install_failed" lab=%s error=%r', lab, exc)
     INSTALLED.update(out)
     return out
+
+
+async def shutdown_labs(labs: tuple[str, ...] | None = None) -> None:
+    """§17.2692 — at engine shutdown, each installed lab's optional ``async shutdown()`` (its background tasks are
+    cancelled and awaited, not destroyed pending). One lab's failure never stops the others."""
+    for lab in LABS if labs is None else labs:
+        try:
+            mod = importlib.import_module(f"app.modules.{lab}")
+            stop = getattr(mod, "shutdown", None)
+            if callable(stop):
+                await stop()
+        except Exception as exc:  # noqa: BLE001 - shutdown goes on
+            logger.warning('event="lab_shutdown_failed" lab=%s error=%r', lab, exc)
