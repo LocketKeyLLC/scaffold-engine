@@ -329,7 +329,34 @@ async def after_run(db, spec, job_id: str, node_key: str, guests: dict, before: 
         return None
     try:
         moved = moves(before, await measure(spec, {g: guests[g] for g in before}))
-        return await carry(db, job_id, node_key, moved, guests, spec) if moved else None
     except Exception as exc:
         logger.warning("address_watch_after_failed job=%s node=%s err=%r", job_id, node_key, exc)
         return None
+    if not moved:
+        return None
+    # §17.2442 — the caller's own write (resolve_run's `status='done'`) is open on this session and uncommitted. The
+    # watch is optional work: a DB error in it must roll back only the watch, never leave the caller's transaction
+    # aborted (InFailedSqlTransaction on its next statement, the `done` lost). A SAVEPOINT around it; and when the
+    # watch had already committed (carry / insert_node commit) before failing, the failed remainder is rolled back so
+    # the session is usable again -- the caller's write went out with that commit.
+    sp = None
+    try:
+        sp = await db.begin_nested()
+    except Exception as exc:
+        logger.warning("address_watch_savepoint_failed job=%s node=%s err=%r", job_id, node_key, exc)
+        return None
+    try:
+        out = await carry(db, job_id, node_key, moved, guests, spec)
+    except Exception as exc:
+        logger.warning("address_watch_after_failed job=%s node=%s err=%r", job_id, node_key, exc)
+        try:
+            if getattr(sp, "is_active", False) is True:
+                await sp.rollback()
+            else:
+                await db.rollback()
+        except Exception as rb_exc:
+            logger.warning("address_watch_rollback_failed job=%s node=%s err=%r", job_id, node_key, rb_exc)
+        return None
+    if getattr(sp, "is_active", False) is True:
+        await sp.commit()                                        # release the savepoint; the caller commits
+    return out
