@@ -759,6 +759,13 @@ async def _claim_ready_nodes_sql(
     return rows
 
 
+def _no_nul(v):
+    """§17.2563 (backstop) — Postgres refuses U+0000 in text and jsonb. model_router strips it from every reply;
+    the terminal writes strip it again so text that reached them another way (a runner's output, a file read)
+    cannot raise there and leave the step `running`."""
+    return v.replace("\x00", "") if isinstance(v, str) else v
+
+
 async def _set_node_status(
     db: AsyncSession,
     node_id: str,
@@ -826,9 +833,9 @@ async def _set_node_status(
         {
             "id": str(node_id),
             "status": status,
-            "output": output,
-            "optimized_prompt": optimized_prompt,
-            "verification_reason": verification_reason,
+            "output": _no_nul(output),
+            "optimized_prompt": _no_nul(optimized_prompt),
+            "verification_reason": _no_nul(verification_reason),
             "confidence": confidence,
             "set_confidence": set_confidence,
             **({"expected": expected_status} if isinstance(expected_status, str) else {}),
@@ -860,8 +867,8 @@ async def _log_execution(
             "job_id": job_id,
             "node_id": str(node_id),
             "level": level,
-            "message": message,
-            "details": json.dumps(details or {}),
+            "message": _no_nul(message),
+            "details": json.dumps(model_router._strip_nul_obj(details or {})),   # jsonb refuses \\u0000 too
         },
     )
     await db.commit()
