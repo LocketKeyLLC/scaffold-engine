@@ -47,6 +47,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app import model_router
 from app.config import settings
 from app.utils.llm_retry import chat_until_nonempty
+from app.sim._measure import drop_unmeasured, literal_lets
 from app.sim.ngspice import run_ngspice
 from app.sim.spec_store import (
     SpecNotConfirmedError,
@@ -718,7 +719,8 @@ async def size_device(
         if sim.sim_run_id is not None:
             sim_run_ids.append(sim.sim_run_id)
 
-        measurements = sim.measurements
+        # §17.2696 -- a vector the netlist sets to a constant with `let` is not a measurement
+        measurements, faked_gaps = drop_unmeasured(sim.measurements, literal_lets(netlist))
         last_measurements = measurements
         ngspice_ok = sim.ok
         stderr_tail = (sim.stderr or "")[-_FEEDBACK_TRUNCATE:]
@@ -729,7 +731,7 @@ async def size_device(
                 f"ngspice exit={sim.exit_code} timed_out={sim.timed_out}"
             )
         else:
-            gaps = _check_constraints(spec_json, measurements)
+            gaps = faked_gaps + _check_constraints(spec_json, measurements)
 
         history.append(IterationRecord(
             iteration=i,

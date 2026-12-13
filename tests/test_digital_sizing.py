@@ -398,3 +398,31 @@ async def test_size_digital_redraws_past_empty_llm_draw(monkeypatch):
     assert result.ok is True
     assert result.converged is True
     assert chat.await_count == 2  # re-drew past the empty draw
+
+
+# ---------------------------------------------------------------------------
+# §17.2696 — a KPI printed as a constant is not a measurement
+# ---------------------------------------------------------------------------
+
+async def test_a_constant_kpi_never_converges_and_a_measured_one_does(monkeypatch):
+    faked = 'module tb; initial begin $display("KPI wrap_count=16"); $finish; end endmodule\n'
+    measured = ('module tb; int wrap_count; initial begin $display("KPI wrap_count=%0d", wrap_count); $finish; '
+                'end endmodule\n')
+    _patch_topology_fetch(monkeypatch)
+    _patch_require_confirmed(monkeypatch, _spec_row())
+    _patch_chat(monkeypatch, [_llm_proposal({"WIDTH": "4"}, sv=faked), _llm_proposal({"WIDTH": "4"}, sv=measured)])
+    _patch_verilator(monkeypatch, [_verilator_ok({"wrap_count": 16.0}), _verilator_ok({"wrap_count": 16.0})])
+    _patch_insert(monkeypatch)
+    result = await size_digital_device(SEL_ID, db=make_mock_db(), max_iterations=2)
+    assert result.converged is True and result.iterations == 2
+    assert any("printed as a constant" in g for g in result.iteration_history[0].gaps)
+
+
+def test_literal_measurements_are_found_in_hdl_and_netlists():
+    from app.sim._measure import drop_unmeasured, literal_kpis, literal_lets
+    sv = ('$display("KPI a=10"); $display("KPI b=%0d", b); $display( "KPI c = 3.3e-9" );')
+    assert literal_kpis(sv) == {"a", "c"}
+    net = ".control\nrun\nlet fc_3db = 1000\nlet gain = 2.5k\nlet bw = vecmax(v(out))\nprint fc_3db gain bw\n.endc\n"
+    assert literal_lets(net) == {"fc_3db", "gain"}
+    kept, gaps = drop_unmeasured({"fc_3db": 1000.0, "bw": 5.0}, literal_lets(net))
+    assert kept == {"bw": 5.0} and len(gaps) == 1 and "fc_3db" in gaps[0]

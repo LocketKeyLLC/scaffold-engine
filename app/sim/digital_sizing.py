@@ -50,6 +50,7 @@ from app.sim.spec_store import (
     SpecNotConfirmedError,
     require_confirmed_spec,
 )
+from app.sim._measure import drop_unmeasured, literal_kpis
 from app.sim.verilator import run_verilator
 from app.utils.llm_parsing import parse_json_object
 
@@ -98,6 +99,7 @@ _SYSTEM_PROMPT = (
     "\n"
     "    module tb;\n"
     "        localparam WIDTH = 4;\n"
+    "        localparam int CLK_PERIOD_NS = 10;  // drives the clock below\n"
     "        logic clk = 0, rst_n = 0;\n"
     "        logic [WIDTH-1:0] count;\n"
     "        int wrap_count = 0;\n"
@@ -105,7 +107,7 @@ _SYSTEM_PROMPT = (
     "        counter #(.WIDTH(WIDTH)) dut (.clk(clk), .rst_n(rst_n), "
     ".count(count));\n"
     "\n"
-    "        always #5 clk = ~clk;  // 10 ns period\n"
+    "        always #(CLK_PERIOD_NS / 2) clk = ~clk;\n"
     "\n"
     "        initial begin\n"
     "            rst_n = 0;\n"
@@ -125,7 +127,7 @@ _SYSTEM_PROMPT = (
     "                if (count == 0) break;\n"
     "            end\n"
     "            $display(\"KPI wrap_count=%0d\", wrap_count);\n"
-    "            $display(\"KPI clk_period_ns=10\");\n"
+    "            $display(\"KPI clk_period_ns=%0d\", CLK_PERIOD_NS);\n"
     "            $finish;\n"
     "        end\n"
     "    endmodule\n"
@@ -515,7 +517,8 @@ async def size_digital_device(
         if sim.sim_run_id is not None:
             sim_run_ids.append(sim.sim_run_id)
 
-        measurements = sim.measurements
+        # §17.2696 -- a KPI the testbench prints as a constant is not a measurement
+        measurements, faked_gaps = drop_unmeasured(sim.measurements, literal_kpis(sv_source))
         last_measurements = measurements
         verilator_ok = sim.ok
         stderr_tail = (sim.stderr or "")[-_FEEDBACK_TRUNCATE:]
@@ -527,7 +530,7 @@ async def size_digital_device(
                 f"build_failed={sim.build_failed}"
             )
         else:
-            gaps = _check_constraints(spec_json, measurements)
+            gaps = faked_gaps + _check_constraints(spec_json, measurements)
 
         history.append(DigitalIterationRecord(
             iteration=i,
