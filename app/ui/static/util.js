@@ -56,6 +56,28 @@ export function remountKeepingFocus(parent, ...nodes) {
   return parent;
 }
 
+/** §17.2764 (review-1212 clients3-15) — "the last request wins". Each begin() aborts the previous
+ *  request (pass `signal` to the api call) and returns `current()`, true only while no newer begin()
+ *  or abort() has happened — check it before rendering, so an older answer that arrives late never
+ *  shows under a newer query. abort() cancels the in-flight one (a view's dispose). */
+export function latestRequest() {
+  let ctl = null;
+  let seq = 0;
+  return {
+    begin() {
+      if (ctl) ctl.abort();
+      ctl = new AbortController();
+      const mine = ++seq;
+      return { signal: ctl.signal, current: () => mine === seq };
+    },
+    abort() {
+      if (ctl) ctl.abort();
+      ctl = null;
+      seq += 1;
+    },
+  };
+}
+
 export function clear(node) {
   node.replaceChildren();
   return node;
