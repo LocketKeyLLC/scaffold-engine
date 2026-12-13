@@ -460,6 +460,13 @@ export function helpControlLabels() {
   return Object.keys(ASSIST_HELP.controls);
 }
 
+/** §17.2733: close every overlay a view registered (each close removes itself from the set). */
+export function closeViewOverlays(set) {
+  for (const close of [...(set || [])]) {
+    try { close(); } catch (e) { console.debug("assist: overlay close failed", e); }
+  }
+}
+
 /** Pure (§17.2732): a failed send — drop its hold, and put the text back in the box unless the box has new text. */
 export function releaseHeld(pendingOps, op, box, text) {
   return {
@@ -675,6 +682,10 @@ export function renderChat(container, sessionId, opts = {}) {
   // does the same — what they had just typed silently disappeared mid-session.
   // Nothing told them whether it had been sent, ignored, or lost.
   let pendingOps = [];
+  // §17.2733 (review-1212 clients3-21) — every overlay this view appends to <body> (the ▶ run approval, the
+  // plan-change modal, ack popups), as its close function. The view's cleanup closes them: they used to
+  // outlive a Back navigation, focus trap and all, and Apply still POSTed for a session no longer shown.
+  const viewOverlays = new Set();
 
   const transcript = el("div", { class: "chat-transcript" }, loading("Loading conversation…"));
   // §17.1185 — ▶ run on a block: the approval dialog shows the exact commands
@@ -694,7 +705,8 @@ export function renderChat(container, sessionId, opts = {}) {
     const allow = (runnerState.writes && runnerState.writes.allow) || [];
     await new Promise((resolve) => {
       let shell, overlay;
-      const finish = () => { shell && shell.close(); overlay && overlay.remove(); resolve(); };
+      const finish = () => { viewOverlays.delete(finish); shell && shell.close(); overlay && overlay.remove(); resolve(); };
+      viewOverlays.add(finish);   // §17.2733 — removed with the view
       const approve = el("button", { class: "btn btn-sm btn-primary", text: `Approve and run on ${runnerState.name || "the runner"}` });
       const cancel = el("button", { class: "btn btn-sm btn-ghost", text: "Cancel", onClick: finish });
       const node = el("div", { class: "card card-pad run-approve" },
@@ -706,6 +718,7 @@ export function renderChat(container, sessionId, opts = {}) {
         el("p", { class: "dim faint", text: `Allowed prefixes on this runner: ${allow.join("; ") || "(none)"}. Anything else — and anything destructive — is refused before it is sent.` }),
         el("div", { class: "row row-wrap" }, approve, cancel));
       approve.addEventListener("click", async () => {
+        if (disposed) { finish(); return; }   // §17.2733 — never run for a session no longer on screen
         approve.disabled = cancel.disabled = true;
         approve.textContent = "Running…";
         try {
@@ -2160,9 +2173,11 @@ export function renderChat(container, sessionId, opts = {}) {
         el("span", { class: "ack-icon", text: icon }),
         el("strong", { text: title }),
         body ? el("p", { class: "dim", text: body }) : null));
-    overlay.addEventListener("click", () => overlay.remove());
+    const drop = () => { viewOverlays.delete(drop); overlay.remove(); };
+    viewOverlays.add(drop);
+    overlay.addEventListener("click", drop);
     document.body.append(overlay);
-    setTimeout(() => overlay.remove(), 2600);
+    setTimeout(drop, 2600);
   };
 
   function renderReplanProposal(p, { open = false, background = false } = {}) {
@@ -2184,11 +2199,13 @@ export function renderChat(container, sessionId, opts = {}) {
 
     let overlay = null, dialog = null;
     const closeModal = () => {
+      viewOverlays.delete(closeModal);
       if (dialog) { dialog.close(); dialog = null; }      // §17.1118 — restore focus
       if (overlay) { overlay.remove(); overlay = null; }
     };
 
     const resolve = async (decision) => {
+      if (disposed) { closeModal(); return; }   // §17.2733 — no /replan/apply for a session no longer on screen
       const n = changes.length;
       resolvedReplanSigs.add(sig);   // §17.1093 — never resurface this exact set
       closeModal();
@@ -2261,6 +2278,7 @@ export function renderChat(container, sessionId, opts = {}) {
         if (ev.target === overlay) { closeModal(); renderChip(); }
       });
       document.body.append(overlay);
+      viewOverlays.add(closeModal);   // §17.2733 — removed with the view
       // §17.1118 (ledger U-11) — a real dialog: role, focus moved in, Tab
       // kept inside, Escape closes, focus returned to the Review chip.
       dialog = openDialog(overlay.firstElementChild, {
@@ -2628,6 +2646,7 @@ export function renderChat(container, sessionId, opts = {}) {
     unregisterPalette();
     if (helpDialog) helpDialog.close();
     helpOverlay.remove();
+    closeViewOverlays(viewOverlays);   // §17.2733 — the ▶ run approval, the replan modal, ack popups
     clearInterval(idlePoll);
     document.removeEventListener("selectionchange", onSelChange);  // §17.890
     document.removeEventListener("click", onDocClick);  // §17.1055

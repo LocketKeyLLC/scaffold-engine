@@ -291,6 +291,16 @@ export function openDialog(node, { label, onClose, trap = true, initialFocus } =
 // null. Both are real dialogs: role, focus moved in, Tab trapped, Escape
 // cancels, focus returned to the opener — the §17.1118 contract `openDialog`
 // already implements.
+// §17.2733 (review-1212 clients3-21) — every open ask* dialog, so a view change can cancel them: a
+// confirm left open across Back used to sit over the next view with its focus trap, and answering it
+// acted for a page no longer on screen.
+const _openShells = new Set();
+
+/** Cancel every open askConfirm/askChoice/askText (each resolves as if Cancel was pressed). */
+export function cancelOpenDialogs() {
+  for (const s of [..._openShells]) s.cancel();
+}
+
 function _modalShell(title, body, actions, label) {
   const card = el("div", { class: "modal-card" },
     el("h3", { class: "modal-title", text: title }),
@@ -299,11 +309,15 @@ function _modalShell(title, body, actions, label) {
   const overlay = el("div", { class: "modal-overlay" }, card);
   document.body.append(overlay);
   let dialog = null;
+  const entry = { cancel: () => close() };
+  _openShells.add(entry);
   const close = () => {
+    _openShells.delete(entry);
     if (dialog) dialog.close();
     overlay.remove();
   };
   return { overlay, card, close, arm(onCancel) {
+    entry.cancel = onCancel;
     overlay.addEventListener("click", (ev) => { if (ev.target === overlay) onCancel(); });
     dialog = openDialog(card, { label: label || title, onClose: onCancel });
   } };

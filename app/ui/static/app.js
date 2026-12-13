@@ -5,7 +5,7 @@ import * as router from "./router.js";
 import { INITIAL as HEALTH_INITIAL, nextHealth, healthText as healthLabel, dotState, pillVisible } from "./health_state.js";
 import { placeholder } from "./views/placeholder.js";
 import { mountCommandPalette } from "./command_palette.js";
-import { toast, askConfirm } from "./components.js";
+import { toast, askConfirm, cancelOpenDialogs } from "./components.js";
 import { adoptPairingKey } from "./pairing.js";
 import { NAV, placeOf } from "./nav.js";
 import * as notify from "./notify.js";
@@ -516,6 +516,7 @@ function renderView(viewFn, params, path) {
     /* ignore */
   }
   cleanup = () => {};
+  cancelOpenDialogs();   // §17.2733 — a confirm from the old view never outlives it
   highlightNav(path);
   outlet.scrollTop = 0;
   const ret = viewFn(outlet, params);
