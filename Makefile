@@ -93,7 +93,7 @@ _TEST_MOUNTS = -v $(CURDIR)/app:/code/app:ro -v $(CURDIR)/tests:/code/tests:ro -
 	-v $(CURDIR)/requirements-ci.txt:/code/requirements-ci.txt:ro -v $(CURDIR)/requirements-torch.txt:/code/requirements-torch.txt:ro \
 	-v $(CURDIR)/requirements.lock:/code/requirements.lock:ro -v $(CURDIR)/requirements-torch.lock:/code/requirements-torch.lock:ro \
 	-v $(CURDIR)/requirements-dev.lock:/code/requirements-dev.lock:ro -v $(CURDIR)/requirements-ci.lock:/code/requirements-ci.lock:ro \
-	-v $(CURDIR)/.dockerignore:/code/.dockerignore:ro
+	-v $(CURDIR)/.dockerignore:/code/.dockerignore:ro -v $(CURDIR)/.trivyignore:/code/.trivyignore:ro
 _TEST_RUN_PRE = docker run --rm --network ai-network --env-file .env -e LOG_FILE= -e DATABASE_URL="$(TEST_DB_URL)" \
 	-e ALERT_WEBHOOK_URL= -e ALERT_FILE_PATH= \
 	-e SCAFFOLD_RUN_MIGRATIONS_ON_STARTUP=false -e HOME=/tmp -e COVERAGE_FILE=/tmp/.coverage \
@@ -348,6 +348,7 @@ ci-tier-0: check-schemas check-sse-events check-next-actions check-run-outcome c
 			tests/test_dependabot_covers_every_image_17_2836.py tests/test_ci_supply_chain_is_pinned_17_2839.py \
 			tests/test_requirements_lock_is_fresh_17_2840.py tests/test_ci_tool_versions_match_the_image_17_2843.py \
 			tests/test_dockerignore_keeps_secrets_out_17_2844.py tests/test_security_policy_is_current_17_2845.py \
+			tests/test_trivyignore_entries_expire_17_2846.py \
 			--noconftest -o addopts="" -p no:cacheprovider -q || exit 1; \
 	else \
 		printf '\033[1;33m⚠ host pytest not found — skipped the inventory scans (byte-equal gates above still ran). Full coverage: make test\033[0m\n'; \

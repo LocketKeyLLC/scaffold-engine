@@ -37,7 +37,7 @@ jobs:
           # can't silently change behavior and the gate runs the interpreter
           # prod uses. (The old comment claimed 3.12.13 matched the Dockerfile —
           # it didn't; the Dockerfile was already 3.14.7.)
-          python-version: '3.14.10'   # §17.2843 — the images' python (parity-tested)
+          python-version: '3.14.11'   # §17.2843 — the images' python (parity-tested)
 
       # §17.432 — install requirements-ci.txt, not a bare `pytest pytest-asyncio`.
       # Both target tests import the app (conftest.py eager-imports

@@ -114,7 +114,8 @@ def test_the_one_off_lanes_run_in_exactly_one_shard():
     steps = _jobs("test.yml")["unit-tests"]["steps"]
     for name in ("Integration lane (tests/integration/*_db, Postgres only)",
                  "Pipelines lane (test_scaffold_router_*, --noconftest)", "CLI suite (cli/tests)",
-                 "SDK suite (sdk/tests)", "Trivy image scan (report-only)"):
+                 "SDK suite (sdk/tests)", "Trivy image scan",
+                 "Trivy gate — HIGH/CRITICAL, fixable, not in .trivyignore (§17.2846)"):
         st = next(s for s in steps if s.get("name") == name)
         assert "matrix.shard == 1" in str(st.get("if")), name
 

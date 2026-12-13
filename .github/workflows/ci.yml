@@ -67,7 +67,7 @@ env:
   # The smoke lane previously ran 3.12.13 while prod ran 3.14.7, so a
   # 3.14-only regression could pass the fast PR gate and only surface in the
   # heavy image lane. Aligned so the fast gate tests the interpreter prod uses.
-  PYTHON_VERSION: "3.14.10"
+  PYTHON_VERSION: "3.14.11"
 
 # ──────────────────────────────────────────────────────────
 # Tier 1: Cloud-safe smoke tests (no Milvus, no Postgres, no Ollama)
