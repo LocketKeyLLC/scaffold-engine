@@ -786,9 +786,12 @@ def test_resolve_candidate_pick_by_name(pipe):
 
 @pytest.mark.smoke
 def test_candidate_list_embeds_hidden_marker(pipe):
+    # full UUIDs: a 2-char id like "j1" turns up inside the random nonce ~9% of runs (flaked #1364)
+    j1 = "11111111-1111-1111-1111-111111111111"
+    j2 = "22222222-2222-2222-2222-222222222222"
     out = _ah.render_candidate_list([
-        {"job_id": "j1", "title": "A", "status": "planning"},
-        {"job_id": "j2", "title": "B", "status": "planning"},
+        {"job_id": j1, "title": "A", "status": "planning"},
+        {"job_id": j2, "title": "B", "status": "planning"},
     ], pipe)
     # §17.660 — reference-link definition (invisible in OWUI), NOT an HTML
     # comment (which OWUI renders as visible literal text). §17.2809 — the
@@ -798,8 +801,8 @@ def test_candidate_list_embeds_hidden_marker(pipe):
     assert "[apick]: ASSIST_PICK:" in out
     assert "<!--" not in out                      # no visible comment marker
     nonce = re.search(r"ASSIST_PICK:([A-Za-z0-9_-]+)", out).group(1)
-    assert "j1" not in nonce and "j2" not in nonce
-    assert pipe._extract_pending_candidates([{"role": "assistant", "content": out}]) == ["j1", "j2"]
+    assert j1 not in nonce and j2 not in nonce
+    assert pipe._extract_pending_candidates([{"role": "assistant", "content": out}]) == [j1, j2]
     # without a pipe there is no marker to honour
     assert "ASSIST_PICK" not in _ah.render_candidate_list([{"job_id": "j1", "title": "A"}])
 
