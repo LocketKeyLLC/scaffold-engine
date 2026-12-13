@@ -284,14 +284,17 @@ jobs:
           else
             echo "::warning::the orjson ignore expired on $ORJSON_IGNORE_UNTIL: re-check OSV (§17.2287)"
           fi
-          for f in requirements.txt requirements-ci.txt requirements-dev.txt; do
+          for f in requirements.txt requirements-ci.txt requirements-dev.txt requirements-torch.txt; do
             printf '\n== pip-audit -r %s ==\n' "$f"
             pip-audit --strict "${ign[@]}" -r "$f"
           done
-          # §17.2840 — and the hash-locked graphs the images actually install (every transitive dep, exact)
+          # §17.2840 — and the hash-locked graphs the images actually install (every transitive dep, exact). torch is
+          # the CPU build (2.14.0+cpu), a local version PyPI's advisory lookup cannot resolve, so --strict would fail
+          # on it: its entry is dropped here and its version is audited through requirements-torch.txt above.
           for f in requirements.lock requirements-dev.lock requirements-ci.lock; do
             printf '\n== pip-audit -r %s (locked) ==\n' "$f"
-            pip-audit --strict "${ign[@]}" --require-hashes --no-deps --disable-pip -r "$f"
+            awk '/^torch==/{skip=1; next} skip && /^ /{next} {skip=0; print}' "$f" > "/tmp/audit-$f"
+            pip-audit --strict "${ign[@]}" --require-hashes --no-deps --disable-pip -r "/tmp/audit-$f"
           done
 
   # ──────────────────────────────────────────────────────────
