@@ -26,4 +26,4 @@ import-linter==2.17
 # structural rules gate (make check-ast-grep / tests/test_ast_grep_rules.py)
 ast-grep-cli==0.51.3
 # §17.1068 — property tests over the phrase gates (tests/test_assist_policy_properties.py)
-hypothesis==6.170.28
+hypothesis==6.170.40
