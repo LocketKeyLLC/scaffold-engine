@@ -2656,119 +2656,39 @@ async def generate_guidance(
     # a still-dirty draft gets the visible flag below.
     # §17.1098 — single-action + coherence enforcement (non-stream): regenerate
     # once or clip to the first action; the durable text carries the result.
-    coherence_meta: dict = {}
-    if text_out:
-        text_out, coherence_meta, _ = await enforce_coherence(
-            text_out=text_out, messages=gen_messages, role=role, label="assist_guide")
-    banned_meta: list[dict] = []
-    reskind_meta: list[dict] = []  # §17.898
-    if text_out:
-        text_out, banned_meta, _redrew = await enforce_banned_values(
-            text_out=text_out, environment=environment, messages=gen_messages,
-            role=role, label="assist_guide",
-        )
-        if banned_meta:
-            text_out += banned_values_warning(banned_meta)
-        # §17.898 — a VM addressed with `pct` (or a container with `qm`) is
-        # always wrong and the confirmed facts already say which is which.
-        text_out, reskind_meta, _rk = await enforce_resource_kinds(
-            text_out=text_out, environment=environment, messages=gen_messages,
-            role=role, label="assist_guide",
-        )
-        if reskind_meta:
-            text_out += resource_kind_warning(reskind_meta)
-    # §17.771 (deferred, now done) — render-path suggestion validation: on a
-    # DECISION step, guarantee a recommendation. If the model laid out options but
-    # dropped the "## My suggestion" lean, generate just that block from the
-    # options it produced and append it. Only on a miss; fail-soft (append is ""
-    # → ship the un-enforced walkthrough). Off by default (tests/fresh installs).
-    # §17.919 — a walkthrough that presupposes its own step is done is not a
-    # flag-worthy imperfection, it is the wrong document: it sends the operator
-    # to verify work they have not performed. Guides are flag-don't-regen
-    # (§17.887) as a rule; this violation earns the one exception, because the
-    # §17.917 prompt invariant was VERIFIED present in the prompt and the model
-    # produced it anyway.
-    # §17.919/921 — a walkthrough that presupposes its own step is done is not a
-    # flag-worthy imperfection, it is the wrong document: it sends the operator
-    # to verify work they have not performed. Guides are flag-don't-regen
-    # (§17.887) as a rule; this earns the exception, because the §17.917 prompt
-    # invariant was VERIFIED present in the prompt and the model produced the
-    # violation anyway.
-    #
-    # §17.921 — RETRY, don't redraw once. Across four live draws on the same
-    # step the model produced install guidance twice and post-install guidance
-    # twice: the failure is NON-DETERMINISTIC, so a single regeneration is a
-    # coin flip. The detector, by contrast, is reliable — so use it as an
-    # ACCEPTANCE TEST and keep the first clean draw. That is the whole gate-stack
-    # philosophy applied to variance rather than to a systematic error.
-    presupposed = find_presupposed_completion(text_out, ctx.title) if text_out else []
-    if presupposed:
-        logger.warning(
-            "assist_guide_presupposes_completion node_key=%s title=%r sentence=%r",
-            node_key, ctx.title, presupposed[0]["sentence"][:120])
-        directive = (
-            "\n\n---\nREGENERATION NOTICE:\n"
-            f"Your previous draft asserted that \"{ctx.title}\" has ALREADY been "
-            "done, and wrote the steps that come AFTER it. It has NOT been done "
-            "— that is why the operator is on this step. Offending text:\n"
-            + "\n".join(f"- \"{h['sentence']}\"" for h in presupposed[:3])
-            + "\nWrite the walkthrough that ACHIEVES the step, from where the "
-              "operator actually is. Configuration values in the prompt describe "
-              "how a resource is set up; they do NOT mean the work inside it has "
-              "been performed. Do not add a 'Prerequisites' line asserting the "
-              "step is already complete.")
-        for attempt in range(settings.assist_guide_presupposed_retries):
-            try:
-                regen = await chat_until_nonempty(
-                    model_router.chat,
-                    [
-                        {"role": "system", "content": system},
-                        {"role": "user", "content": user + directive},
-                    ],
-                    {"role": role},
-                    temperature=0.3,
-                    max_tokens=settings.assist_guide_max_tokens,
-                    draws=2,
-                    label="assist_guide_presupposed_regen",
-                    think_off_rescue=True,
-                )
-            except Exception as exc:
-                logger.warning("assist_guide_presupposed_regen_failed: %s", exc)
-                break
-            regen_text = (regen.text or "").strip() if (regen and regen.success) else ""
-            if not regen_text:
-                continue
-            still = find_presupposed_completion(regen_text, ctx.title)
-            if not still:
-                logger.info(
-                    "assist_guide_presupposed_cleared node_key=%s attempt=%d",
-                    node_key, attempt + 1)
-                text_out, presupposed = regen_text, []
-                break
-            text_out, presupposed = regen_text, still
-        if presupposed:
-            text_out = (
-                "⚠️ **Caution:** this walkthrough reads as though \""
-                + (ctx.title or "this step") + "\" is already done, and it is "
-                "not — treat its steps as unverified and tell me where you "
-                "actually are.\n\n" + text_out)
-    if text_out:
-        warn = guide_integrity_warning(text_out, user, failed_commands, runner_ledger)
-        if warn:
-            logger.warning("assist_guide_integrity_flag node_key=%s", node_key)
-            text_out += warn
-    suggestion_enforced = False
-    if (is_decision and text_out
-            and settings.assist_decision_suggestion_enforce
-            and not _has_decision_suggestion(text_out)):
-        block = await _generate_decision_suggestion(
-            title=ctx.title, task_prompt=ctx.base_prompt, options_text=text_out,
-            environment=environment, role=role, operator_notes=operator_notes,  # §17.1137
-        )
-        if block:
-            text_out = f"{text_out}\n\n{block}"
-            suggestion_enforced = True
-            logger.info("assist_decision_suggestion_enforced node_key=%s", node_key)
+    # §17.2482 — every post-draft gate (coherence, banned values, resource
+    # kind, presupposed completion) runs through ONE pipeline shared with the
+    # stream generator, so the two paths cannot drift again (the stream used to
+    # skip resource-kind enforcement and the presupposed-completion gate).
+    text_out, _draft_meta, _ = await apply_draft_gates(
+        text_out=text_out, messages=gen_messages, role=role, label="assist_guide",
+        environment=environment, title=ctx.title, node_key=node_key, stream=False)
+    banned_meta: list[dict] = _draft_meta["banned_value_violations"]
+    reskind_meta: list[dict] = _draft_meta["resource_kind_violations"]  # §17.898
+    async def _post_enforce(txt: str) -> tuple[str, bool]:
+        """The integrity flag and the decision-suggestion block. Run on the
+        draft, and again on a grounding-regenerated replacement (§17.2482 —
+        verify_answer's candidate used to replace the text WITH these lost)."""
+        enforced = False
+        if txt:
+            warn = guide_integrity_warning(txt, user, failed_commands, runner_ledger)
+            if warn:
+                logger.warning("assist_guide_integrity_flag node_key=%s", node_key)
+                txt += warn
+        if (is_decision and txt
+                and settings.assist_decision_suggestion_enforce
+                and not _has_decision_suggestion(txt)):
+            block = await _generate_decision_suggestion(
+                title=ctx.title, task_prompt=ctx.base_prompt, options_text=txt,
+                environment=environment, role=role, operator_notes=operator_notes,  # §17.1137
+            )
+            if block:
+                txt = f"{txt}\n\n{block}"
+                enforced = True
+                logger.info("assist_decision_suggestion_enforced node_key=%s", node_key)
+        return txt, enforced
+
+    text_out, suggestion_enforced = await _post_enforce(text_out)
     # §17.1029 — VERIFY the walkthrough against its grounding. This lifts the
     # §17.1027 exemption, after measuring: on 43 stored walkthroughs the check
     # flags LAN addresses absent from the facts, unsourced install URLs and a
@@ -2793,8 +2713,13 @@ async def generate_guidance(
                 label="assist_guide_grounding_regen", think_off_rescue=True,
             )
             cand = (r.text or "").strip() if (r and r.success) else ""
-            if cand and find_presupposed_completion(cand, ctx.title):
-                return ""  # a candidate that trips the §17.887 gate is not better
+            # §17.2482 — the same acceptance test generate_fix's _regen_grounded
+            # applies: a candidate that trips ANY draft gate (presupposed,
+            # banned value, resource kind, coherence) is not better.
+            _hits = draft_candidate_hits(cand, environment=environment, title=ctx.title)
+            if cand and _hits:
+                logger.info("assist_guide_grounding_regen_rejected node_key=%s gates=%s", node_key, _hits)
+                return ""
             return cand
 
         from app.modules.assist_evidence import (
@@ -2811,6 +2736,10 @@ async def generate_guidance(
             prerequisite_env=environment,  # §17.1091
         )
         _sourced_meta_guide = list(_vreport_guide.get("sourced_now") or [])
+        if _vreport_guide.get("regenerated"):
+            # §17.2482 — the replacement lacks the flag/suggestion appended above.
+            text_out, _enf2 = await _post_enforce(text_out)
+            suggestion_enforced = suggestion_enforced or _enf2
     # §17.897 — every command the operator is handed must be copy-pasteable,
     # whichever path produced it. The fenced-block mandate is a prompt rule and
     # prompt rules get ignored; only a fenced block gets a ⧉ copy button.
@@ -3874,8 +3803,9 @@ async def enforce_resource_kinds(
     """§17.898 — redraw-once enforcement of the VM/container verb against the
     confirmed facts. Same contract as ``enforce_banned_values``: returns
     ``(text, remaining_hits, redrew)`` and fail-soft on any model failure."""
+    from app.modules.assist_gates import run_gate
     kinds = resource_kinds_from_facts(environment)
-    hits = find_resource_kind_violations(text_out, kinds)
+    hits = run_gate("resource_kind", find_resource_kind_violations, text_out, kinds, default=[])
     if not hits:
         return text_out, [], False
     logger.warning(
@@ -3910,7 +3840,7 @@ async def enforce_resource_kinds(
         new = ""
     if not new:
         return text_out, hits, False
-    return new, find_resource_kind_violations(new, kinds), True
+    return new, run_gate("resource_kind", find_resource_kind_violations, new, kinds, default=[]), True
 
 
 
@@ -3924,8 +3854,9 @@ async def enforce_banned_values(
     remaining hits for the caller to flag visibly. Returns
     ``(text, remaining_hits, redrew)``. Fail-soft: any model failure keeps the
     original draft with its hits."""
+    from app.modules.assist_gates import run_gate
     banned = (environment or {}).get("banned_values") or []
-    hits = find_banned_values(text_out, banned)
+    hits = run_gate("banned_values", find_banned_values, text_out, banned, default=[])
     if not hits:
         return text_out, [], False
     logger.warning("assist_banned_value_violation label=%s values=%s (regenerating)",
@@ -3955,7 +3886,7 @@ async def enforce_banned_values(
         new = ""
     if not new:
         return text_out, hits, False
-    return new, find_banned_values(new, banned), True
+    return new, run_gate("banned_values", find_banned_values, new, banned, default=[]), True
 
 
 async def enforce_coherence(
@@ -4022,6 +3953,14 @@ async def enforce_coherence(
     except Exception:
         new = ""
 
+    if new and run_gate("no_premature_done", coh.premature_done_issue, new, default=[]):
+        # §17.2486 — the redraw is held to the same ✓Done rule as the draft:
+        # it used to be accepted on coherence_issues alone (which does not
+        # include premature_done), so "press ✓ Done and I'll give you the rest"
+        # came back in the regenerated copy and was persisted.
+        new, _d2 = coh.defuse_premature_done(new)
+        defused += _d2
+        logger.warning("assist_premature_done_defused label=%s n=%d (redraw)", label, _d2)
     if new:
         redo = coh.coherence_issues(new)
         if not redo:
@@ -4045,6 +3984,171 @@ async def enforce_coherence(
     # (3) can't cleanly clip (single-block contradiction) — flag it visibly.
     warn = coh.contradiction_warning(issues)
     return text_out + warn, {"action": "flagged", "issues": issues}, warn
+
+
+# ── §17.2482 — the post-draft gate pipeline, declared ONCE ────────────────
+#
+# generate_guidance and generate_guidance_stream each listed their own
+# post-draft gates, and they drifted for the seventh time: the stream (the SPA
+# path) ran coherence + banned values only, so a walkthrough that presupposed
+# its own step was done (§17.919) or drove a VM with `pct` (§17.898) streamed,
+# persisted and replayed uncorrected. Both now call apply_draft_gates; the
+# gate list and order live here, every detector runs through run_gate, and
+# tests/test_assist_gates_registry.py holds both callers to it.
+from app.modules.assist_gates import DRAFT_GATES  # noqa: E402 — the list lives in the registry
+
+_STREAM_REASONS = {
+    "multi_action": "♻️ Rewritten as ONE action — the first draft asked for several commands at once.",
+    "defused_done": "♻️ Corrected — ✓ Done closes this step, so the next part comes when you tell me.",
+    "contradiction": "♻️ Rewritten — the first draft contradicted itself.",
+    "banned": "♻️ Rewritten — the first draft used a value you ruled out.",
+    "reskind": "♻️ Rewritten — the first draft addressed a VM or container with the wrong tool.",
+}
+
+
+def presupposed_caution(title: str) -> str:
+    """The flag for a walkthrough that still reads as if its step is done."""
+    return ("⚠️ **Caution:** this walkthrough reads as though \""
+            + (title or "this step") + "\" is already done, and it is "
+            "not — treat its steps as unverified and tell me where you "
+            "actually are.")
+
+
+def _presupposed_directive(title: str, hits: list[dict]) -> str:
+    return (
+        "\n\n---\nREGENERATION NOTICE:\n"
+        f"Your previous draft asserted that \"{title}\" has ALREADY been "
+        "done, and wrote the steps that come AFTER it. It has NOT been done "
+        "— that is why the operator is on this step. Offending text:\n"
+        + "\n".join(f"- \"{h['sentence']}\"" for h in hits[:3])
+        + "\nWrite the walkthrough that ACHIEVES the step, from where the "
+          "operator actually is. Configuration values in the prompt describe "
+          "how a resource is set up; they do NOT mean the work inside it has "
+          "been performed. Do not add a 'Prerequisites' line asserting the "
+          "step is already complete.")
+
+
+def draft_candidate_hits(text_out: str, *, environment: Optional[dict], title: str) -> list[str]:
+    """§17.2482 — the DRAFT_GATES a candidate text trips (deterministic, no
+    model). A regenerated candidate that trips any of them is not "better"
+    than the draft it would replace — the guide grounding regen used to check
+    presupposed completion only."""
+    from app.modules import assist_coherence as coh
+    from app.modules.assist_gates import run_gate
+
+    if not (text_out or "").strip():
+        return []
+    checks = {
+        "no_premature_done": (coh.premature_done_issue, (text_out,)),
+        "single_action": (coh.multi_action_issue, (text_out,)),
+        "no_self_contradiction": (coh.self_contradictions, (text_out,)),
+        "banned_values": (find_banned_values, (text_out, (environment or {}).get("banned_values") or [])),
+        "resource_kind": (find_resource_kind_violations, (text_out, resource_kinds_from_facts(environment))),
+        "presupposed_completion": (find_presupposed_completion, (text_out, title)),
+    }
+    return [name for name in DRAFT_GATES
+            if name in checks and run_gate(name, checks[name][0], *checks[name][1], default=None)]
+
+
+async def apply_draft_gates(
+    *, text_out: str, messages: list[dict], role: str, label: str,
+    environment: Optional[dict], title: str, node_key: str, stream: bool,
+) -> tuple[str, dict, list[dict]]:
+    """§17.2482 — run every DRAFT_GATES gate on a fresh walkthrough draft.
+
+    Returns ``(text, meta, events)``. ``meta`` carries ``coherence``,
+    ``banned_value_violations``, ``resource_kind_violations`` and
+    ``presupposed``. ``events`` are the stream frames (``replace`` for a
+    correction, ``delta`` for a flag) — empty when ``stream`` is False.
+
+    Non-stream: regenerate (coherence, banned values, resource kind) and RETRY
+    the presupposed-completion redraw (§17.921), keeping the first clean draw.
+    Stream: the operator already watched the draft, so a clean redraw REPLACES
+    it, a surviving violation is flagged as a final delta, and presupposed
+    completion is annotated (the §17.919 caution), not regenerated.
+    """
+    from app.modules.assist_gates import run_gate
+
+    meta: dict[str, Any] = {"coherence": {}, "banned_value_violations": [],
+                            "resource_kind_violations": [], "presupposed": []}
+    events: list[dict] = []
+    if not text_out:
+        return text_out, meta, events
+
+    # 1. one coherent action (no_premature_done, single_action, no_self_contradiction)
+    before = text_out
+    text_out, coh_meta, coh_block = await enforce_coherence(
+        text_out=text_out, messages=messages, role=role, label=label)
+    meta["coherence"] = coh_meta
+    if stream:
+        if coh_meta and text_out != before:
+            reason = (_STREAM_REASONS["multi_action"] if (coh_meta.get("issues") or {}).get("multi_action")
+                      else _STREAM_REASONS["defused_done"] if coh_meta.get("action") == "defused_done"
+                      else _STREAM_REASONS["contradiction"])
+            events.append({"type": "replace", "text": text_out, "reason": reason})
+        elif coh_block:
+            events.append({"type": "delta", "text": coh_block})
+
+    # 2./3. banned values (§17.893) and resource kind (§17.898): same contract
+    for key, enforce, warn_fn, reason in (
+        ("banned_value_violations", enforce_banned_values, banned_values_warning, _STREAM_REASONS["banned"]),
+        ("resource_kind_violations", enforce_resource_kinds, resource_kind_warning, _STREAM_REASONS["reskind"]),
+    ):
+        new, hits, redrew = await enforce(
+            text_out=text_out, environment=environment, messages=messages, role=role, label=label)
+        if stream:
+            if redrew and new != text_out and not hits:
+                text_out = new
+                events.append({"type": "replace", "text": new, "reason": reason})
+            elif hits:
+                w = warn_fn(hits)
+                text_out += w
+                events.append({"type": "delta", "text": w})
+        else:
+            text_out = new
+            if hits:
+                text_out += warn_fn(hits)
+        meta[key] = hits
+
+    # 4. presupposed completion (§17.919 / §17.921)
+    presupposed = run_gate("presupposed_completion", find_presupposed_completion,
+                           text_out, title, default=[]) or []
+    if presupposed:
+        logger.warning(
+            "assist_guide_presupposes_completion node_key=%s title=%r sentence=%r%s",
+            node_key, title, presupposed[0]["sentence"][:120], " (stream)" if stream else "")
+    if presupposed and not stream:
+        directive = _presupposed_directive(title, presupposed)
+        retry_messages = list(messages[:-1]) + [
+            {"role": "user", "content": (messages[-1].get("content") or "") + directive}]
+        for attempt in range(settings.assist_guide_presupposed_retries):
+            try:
+                regen = await chat_until_nonempty(
+                    model_router.chat, retry_messages, {"role": role},
+                    temperature=0.3, max_tokens=settings.assist_guide_max_tokens,
+                    draws=2, label="assist_guide_presupposed_regen", think_off_rescue=True,
+                )
+            except Exception as exc:
+                logger.warning("assist_guide_presupposed_regen_failed: %s", exc)
+                break
+            regen_text = (regen.text or "").strip() if (regen and regen.success) else ""
+            if not regen_text:
+                continue
+            still = run_gate("presupposed_completion", find_presupposed_completion,
+                             regen_text, title, default=[]) or []
+            text_out, presupposed = regen_text, still
+            if not still:
+                logger.info("assist_guide_presupposed_cleared node_key=%s attempt=%d",
+                            node_key, attempt + 1)
+                break
+        if presupposed:
+            text_out = presupposed_caution(title) + "\n\n" + text_out
+    elif presupposed:
+        caution = "\n\n---\n" + presupposed_caution(title)
+        text_out += caution
+        events.append({"type": "delta", "text": caution})
+    meta["presupposed"] = [h.get("sentence", "")[:160] for h in presupposed]
+    return text_out, meta, events
 
 
 def guide_integrity_warning(text_out: str, user_prompt: str, failed_commands: str,
@@ -5832,45 +5936,17 @@ async def generate_guidance_stream(
         if text_out:
             yield {"type": "delta", "text": text_out}
 
-    # §17.1098 — single-action + coherence enforcement FIRST, so a regenerated
-    # or clipped walkthrough is what banned-values and every downstream guard
-    # (and the persisted/reloaded copy) operate on.
-    # §17.1165 — the correction REPLACES the streamed draft (it used to be
-    # appended below it, so the operator read the rejected multi-command draft
-    # and never noticed the one-action rewrite under it).
-    coherence_meta: dict = {}
-    if text_out:
-        _before = text_out
-        text_out, coherence_meta, _coh_block = await enforce_coherence(
-            text_out=text_out, messages=messages, role=role, label="assist_guide_stream")
-        if coherence_meta and text_out != _before:
-            yield {"type": "replace", "text": text_out,
-                   "reason": ("♻️ Rewritten as ONE action — the first draft asked for several commands at once."
-                              if (coherence_meta.get("issues") or {}).get("multi_action")
-                              else "♻️ Corrected — ✓ Done closes this step, so the next part comes when you tell me."
-                              if coherence_meta.get("action") == "defused_done"
-                              else "♻️ Rewritten — the first draft contradicted itself.")}
-        elif _coh_block:
-            yield {"type": "delta", "text": _coh_block}
-
-    # §17.893 — banned-value enforcement on the stream path: the operator
-    # already watched the dirty draft stream, so a successful redraw is shown
-    # as an explicit correction block (and becomes the durable copy the client
-    # reloads); a still-dirty redraw gets the visible flag.
-    banned_meta: list[dict] = []
-    if text_out:
-        _new, banned_meta, _redrew = await enforce_banned_values(
-            text_out=text_out, environment=environment, messages=messages,
-            role=role, label="assist_guide_stream",
-        )
-        if _redrew and _new != text_out and not banned_meta:
-            text_out = _new
-            yield {"type": "replace", "text": _new,   # §17.1165 — replace, don't append
-                   "reason": "♻️ Rewritten — the first draft used a value you ruled out."}
-        elif banned_meta:
-            _bwarn = banned_values_warning(banned_meta)
-            text_out += _bwarn
-            yield {"type": "delta", "text": _bwarn}
+    # §17.2482 — the SAME post-draft gate pipeline as generate_guidance
+    # (coherence → banned values → resource kind → presupposed completion).
+    # The operator has watched the draft stream, so a correction is a
+    # `replace` frame (§17.1165) and a surviving violation a final delta.
+    text_out, _draft_meta, _draft_events = await apply_draft_gates(
+        text_out=text_out, messages=messages, role=role, label="assist_guide_stream",
+        environment=environment, title=ctx.title, node_key=node_key, stream=True)
+    for _ev in _draft_events:
+        yield _ev
+    banned_meta: list[dict] = _draft_meta["banned_value_violations"]
+    reskind_meta: list[dict] = _draft_meta["resource_kind_violations"]
 
     # §17.887(#8) — guide integrity gate on the stream path too.
     if text_out:
@@ -5968,6 +6044,7 @@ async def generate_guidance_stream(
         "generated_at": _utcnow_iso(),
         "placeholders_resolved": resolved_map,
         "banned_value_violations": banned_meta,  # §17.893
+        "resource_kind_violations": reskind_meta,  # §17.2482 — parity with the non-stream guide
         # §17.854 (audit C3) — scan runs on the POST-resolution text (matches the
         # ensure_guidance rescan on the non-stream path), so substituted values
         # that introduce a destructive command are caught.
