@@ -11,6 +11,7 @@ schedule_derive_turn_memory call uses a patch-safe late import.)
 from __future__ import annotations
 
 import logging
+from app.utils.savepoint import savepoint  # §17.2578 — optional reads never doom the caller's session
 from typing import Optional
 
 from sqlalchemy import text
@@ -313,14 +314,15 @@ async def history_from_turns(
     operator turn when it IS the current message (it's threaded separately as
     the refine/question/error). Fail-soft → []."""
     try:
-        rows = (await db.execute(
-            text("""
-                SELECT role, content FROM assist_turns
-                 WHERE session_id = :sid AND kind <> 'skip'
-                 ORDER BY created_at DESC, id DESC LIMIT :lim
-            """),
-            {"sid": session_id, "lim": int(limit)},
-        )).mappings().all()
+        async with savepoint(db):
+            rows = (await db.execute(
+                text("""
+                    SELECT role, content FROM assist_turns
+                     WHERE session_id = :sid AND kind <> 'skip'
+                     ORDER BY created_at DESC, id DESC LIMIT :lim
+                """),
+                {"sid": session_id, "lim": int(limit)},
+            )).mappings().all()
     except Exception as e:
         logger.debug("history_from_turns_failed session_id=%s err=%r", session_id, e)
         return []

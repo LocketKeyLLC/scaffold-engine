@@ -27,6 +27,7 @@ from app.database import async_session
 from app.modules import assist_guide
 
 from app.utils.cost_tracking import tagged_calls
+from app.utils.savepoint import savepoint  # §17.2578 — optional reads never doom the caller's session
 
 logger = logging.getLogger("scaffold.assist")
 
@@ -88,16 +89,17 @@ async def _sibling_facts(*, job_id: str, db) -> list[str]:
     if not settings.assist_cross_component_facts_enabled:
         return []
     try:
-        parent = (await db.execute(
-            text("SELECT parent_job_id FROM jobs WHERE id = :jid"), {"jid": job_id},
-        )).scalar()
-        if not parent:
-            return []
-        rows = (await db.execute(
-            text("SELECT s.id, s.metadata FROM assist_sessions s JOIN jobs j ON j.id = s.job_id "
-                 "WHERE j.parent_job_id = :p AND s.job_id <> :jid"),
-            {"p": str(parent), "jid": job_id},
-        )).mappings().all()
+        async with savepoint(db):
+            parent = (await db.execute(
+                text("SELECT parent_job_id FROM jobs WHERE id = :jid"), {"jid": job_id},
+            )).scalar()
+            if not parent:
+                return []
+            rows = (await db.execute(
+                text("SELECT s.id, s.metadata FROM assist_sessions s JOIN jobs j ON j.id = s.job_id "
+                     "WHERE j.parent_job_id = :p AND s.job_id <> :jid"),
+                {"p": str(parent), "jid": job_id},
+            )).mappings().all()
     except Exception as e:
         logger.debug("assist_sibling_facts_failed job_id=%s err=%r", job_id, e)
         return []
@@ -990,11 +992,12 @@ async def sweep_superseded_facts(*, session_id: str, note_text: str, db) -> dict
     if not settings.assist_reset_facts_sweep_enabled:
         return {"retracted": []}
     try:
-        sess = (await db.execute(
-            text("SELECT metadata FROM assist_sessions WHERE id = :sid"),
-            {"sid": session_id},
-        )).mappings().first()
-        env = _environment_from_metadata((sess or {}).get("metadata"))
+        async with savepoint(db):
+            sess = (await db.execute(
+                text("SELECT metadata FROM assist_sessions WHERE id = :sid"),
+                {"sid": session_id},
+            )).mappings().first()
+            env = _environment_from_metadata((sess or {}).get("metadata"))
         facts = [str(f).strip() for f in (env.get("facts") or []) if str(f).strip()]
         if len(facts) < 3:  # nothing meaningful to sweep
             return {"retracted": []}

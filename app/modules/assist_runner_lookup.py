@@ -26,6 +26,7 @@ from __future__ import annotations
 import ipaddress
 import logging
 import re
+from app.utils.savepoint import savepoint  # §17.2578 — optional reads never doom the caller's session
 from typing import Any, Optional
 
 logger = logging.getLogger("scaffold")
@@ -331,12 +332,13 @@ async def recent_lookups(db, session_id: str, *, minutes: int = 180,
     newest first; one entry per command (the newest wins)."""
     from sqlalchemy import text as _t
     try:
-        rows = (await db.execute(_t("""
-            SELECT content, created_at FROM assist_turns
-             WHERE session_id = :sid AND role = 'operator' AND content LIKE '[local-runner]%'
-               AND created_at > now() - make_interval(mins => :m)
-             ORDER BY created_at DESC LIMIT :n
-        """), {"sid": session_id, "m": int(minutes), "n": int(limit_turns)})).mappings().all()
+        async with savepoint(db):
+            rows = (await db.execute(_t("""
+                SELECT content, created_at FROM assist_turns
+                 WHERE session_id = :sid AND role = 'operator' AND content LIKE '[local-runner]%'
+                   AND created_at > now() - make_interval(mins => :m)
+                 ORDER BY created_at DESC LIMIT :n
+            """), {"sid": session_id, "m": int(minutes), "n": int(limit_turns)})).mappings().all()
     except Exception as exc:
         logger.warning("recent_lookups_failed sid=%s err=%r", session_id, exc)
         return []

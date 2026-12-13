@@ -37,6 +37,7 @@ from sqlalchemy import text
 
 from app.providers.base import Tool
 from app.utils.tool_call_args import read_tool_args
+from app.utils.savepoint import savepoint  # §17.2578 — optional reads never doom the caller's session
 
 logger = logging.getLogger("scaffold.assist.replan")
 
@@ -548,16 +549,17 @@ async def capture_preimages(*, db, session_id: str, node_keys: list[str]) -> lis
     if not node_keys:
         return []
     try:
-        rows = (await db.execute(
-            text("""
-                SELECT s.node_key, s.status, s.evidence, s.evidence_kind, s.committed_at,
-                       n.output_text, n.completed_at
-                  FROM assist_steps s
-                  JOIN dag_nodes n ON n.job_id = s.job_id AND n.node_key = s.node_key
-                 WHERE s.session_id = :sid AND s.node_key = ANY(:keys)
-            """),
-            {"sid": session_id, "keys": list(node_keys)},
-        )).mappings().all()
+        async with savepoint(db):
+            rows = (await db.execute(
+                text("""
+                    SELECT s.node_key, s.status, s.evidence, s.evidence_kind, s.committed_at,
+                           n.output_text, n.completed_at
+                      FROM assist_steps s
+                      JOIN dag_nodes n ON n.job_id = s.job_id AND n.node_key = s.node_key
+                     WHERE s.session_id = :sid AND s.node_key = ANY(:keys)
+                """),
+                {"sid": session_id, "keys": list(node_keys)},
+            )).mappings().all()
     except Exception as exc:
         logger.warning("preimage_capture_failed sid=%s err=%r", session_id, exc)
         return []

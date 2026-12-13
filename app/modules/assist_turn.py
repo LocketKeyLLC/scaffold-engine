@@ -77,6 +77,7 @@ import time
 import json as _json
 
 from sqlalchemy import text as _sqltext
+from app.utils.savepoint import savepoint  # §17.2578
 from app.utils.cost_tracking import current_job_id
 
 
@@ -696,9 +697,10 @@ async def _current_node_key(db, session_id: str) -> str | None:
     behaviour rather than breaking the loop."""
     from sqlalchemy import text as _t
     try:
-        row = (await db.execute(
-            _t("SELECT current_node_key FROM assist_sessions WHERE id = :sid"),
-            {"sid": session_id})).mappings().first()
+        async with savepoint(db):
+            row = (await db.execute(
+                _t("SELECT current_node_key FROM assist_sessions WHERE id = :sid"),
+                {"sid": session_id})).mappings().first()
         return (row or {}).get("current_node_key")
     except Exception as exc:
         logger.warning("current_node_key_failed sid=%s err=%r", session_id, exc)
@@ -2137,17 +2139,19 @@ async def _stuck_signal(session_id: str, nk, text_: str, db) -> tuple[dict | Non
         # §17.2202 — every kind the operator's words are stored under (a message the turn submitted is a
         # `submit` row now, not a second copy), legacy double records collapsed.
         from app.modules.assist_turns import recent_operator_words
-        earlier = await recent_operator_words(session_id=session_id, node_key=nk, limit=10, db=db)
+        async with savepoint(db):
+            earlier = await recent_operator_words(session_id=session_id, node_key=nk, limit=10, db=db)
         if earlier and (earlier[0] or "").strip() == text_.strip():
             earlier = earlier[1:]                    # this very message, captured at the top of the turn
         sig = _park.signal(text_, earlier[:8])
         if not sig:
             return None, None
-        prev = (await db.execute(_sqltext("""
-            SELECT content FROM assist_turns
-             WHERE session_id = :sid AND node_key = :nk AND role = 'assistant' AND kind IN ('fix', 'ask', 'guide')
-             ORDER BY id DESC LIMIT 1
-        """), {"sid": session_id, "nk": nk})).scalar()
+        async with savepoint(db):
+            prev = (await db.execute(_sqltext("""
+                SELECT content FROM assist_turns
+                 WHERE session_id = :sid AND node_key = :nk AND role = 'assistant' AND kind IN ('fix', 'ask', 'guide')
+                 ORDER BY id DESC LIMIT 1
+            """), {"sid": session_id, "nk": nk})).scalar()
         logger.info("assist_operator_stuck sid=%s nk=%s kind=%s", session_id, nk, sig["kind"])
         return sig, prev
     except Exception as exc:
@@ -2161,7 +2165,6 @@ async def _park_flow(session_id: str, nk, history, db, request: str = "") -> Asy
     from app.modules import assist_agent
     from app.modules import assist_park as _park
     from app.routers.assist import AssistSubmitInput, submit_impl
-    from app.utils.savepoint import savepoint
     reason = _park.park_reason(request) or ""   # §17.2204 — a reason given with the request wins
     if not reason:
         try:
@@ -2190,6 +2193,10 @@ async def _park_flow(session_id: str, nk, history, db, request: str = "") -> Asy
         logger.info("assist_step_parked sid=%s nk=%s", session_id, nk)
     except Exception as exc:
         logger.warning("assist_park_failed sid=%s nk=%s err=%r", session_id, nk, exc)
+        try:   # §17.2578 — the park's own writes failed: discard them so the turn's session stays usable
+            await db.rollback()
+        except Exception:
+            pass
         yield _ev(ASSIST_TURN_STATUS, {"text": f"Couldn't park {nk} ({exc}). It stays open."})
         return
     yield _ev(ASSIST_STEP_OUTCOME, {"node_key": nk, "status": "skipped"})
@@ -2226,7 +2233,6 @@ async def _unpark_flow(session_id: str, nk: str, history, db) -> AsyncIterator[_
         return
     logger.info("assist_step_unparked sid=%s nk=%s", session_id, nk)
     yield _ev(ASSIST_TURN_STATUS, {"text": f"↩ {nk} is back — writing a fresh walkthrough for it…"})
-    from app.utils.savepoint import savepoint
     try:   # it was parked because something changed outside; the stored walkthrough may not fit any more
         async with savepoint(db):
             await db.execute(_sqltext("""
@@ -2340,7 +2346,6 @@ CIRCLES_MARK = "We're going round in circles on"
 
 async def _last_reply_on_step(session_id: str, nk, db) -> str:
     """The engine's most recent reply on this step (fail-soft "")."""
-    from app.utils.savepoint import savepoint
     try:
         async with savepoint(db):
             v = (await db.execute(_sqltext("""
@@ -2499,7 +2504,6 @@ async def _confirm_offer_state(session_id: str, nk, db) -> tuple[int, bool]:
     unprompted."""
     if not nk:
         return 0, False
-    from app.utils.savepoint import savepoint
     try:
         async with savepoint(db):
             note = (await db.execute(_sqltext(
