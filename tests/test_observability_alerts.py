@@ -102,6 +102,8 @@ class TestEmit:
             "app.observability.alerts.settings.alert_webhook_url",
             "http://ntfy.local/alerts", raising=False,
         )
+        # §17.2834 — the JSON shape is the default; the live .env picks "ntfy" (§17.2280), which this test is not about
+        monkeypatch.setattr("app.observability.alerts.settings.alert_webhook_format", "json", raising=False)
         client = MagicMock()
         client.post = AsyncMock(return_value=MagicMock(status_code=200))
         db = _mock_db(insert_id="00000000-0000-0000-0000-000000000002")
@@ -150,6 +152,7 @@ class TestEmit:
             "app.observability.alerts.settings.alert_webhook_url",
             "http://receiver.invalid/hook", raising=False,
         )
+        monkeypatch.setattr("app.observability.alerts.settings.alert_webhook_format", "json", raising=False)
         posted: dict = {}
 
         class _OneShot:

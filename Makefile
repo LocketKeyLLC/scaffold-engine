@@ -89,6 +89,7 @@ _TEST_MOUNTS = -v $(CURDIR)/app:/code/app:ro -v $(CURDIR)/tests:/code/tests:ro -
 	-v $(CURDIR)/docker-compose.yml:/code/docker-compose.yml:ro -v $(CURDIR)/docker-compose.lan.yml:/code/docker-compose.lan.yml:ro \
 	-v $(CURDIR)/Makefile:/code/Makefile:ro
 _TEST_RUN_PRE = docker run --rm --network ai-network --env-file .env -e LOG_FILE= -e DATABASE_URL="$(TEST_DB_URL)" \
+	-e ALERT_WEBHOOK_URL= -e ALERT_FILE_PATH= \
 	-e SCAFFOLD_RUN_MIGRATIONS_ON_STARTUP=false -e HOME=/tmp -e COVERAGE_FILE=/tmp/.coverage \
 	-e SCAFFOLD_PREWARM_RERANKER=false -e HF_HUB_OFFLINE=1 \
 	--user $$(id -u):$$(id -g) $(_TEST_MOUNTS) -w /code
@@ -105,7 +106,9 @@ _TEST_RUN = $(_TEST_RUN_PRE) -e MILVUS_URI=$(DEAD_MILVUS_URI) -e REDIS_URL=$(DEA
 # corpus, so it cannot take the dead Milvus; instead every pymilvus write method raises (tests/_corpus_guard_site/
 # sitecustomize.py installs the §17.2082 corpus guard at interpreter start, before `app`), and Redis is dead (its
 # users are fail-soft; nothing an eval does belongs in the live caches). The nightly runs only these.
-_EVAL_GUARD_ENV = -e SCAFFOLD_CORPUS_WRITE_GUARD=1 -e PYTHONPATH=/code/tests/_corpus_guard_site:/code:/code/sdk -e REDIS_URL=$(DEAD_REDIS_URL)
+# §17.2834 — every lane blanks the alert sinks: the live .env points ALERT_WEBHOOK_URL at the LAN ntfy, and the
+# unit tests sent 14 fixture pushes to the operator's phone in 72 h (tests/conftest.py blanks them too).
+_EVAL_GUARD_ENV = -e ALERT_WEBHOOK_URL= -e ALERT_FILE_PATH= -e SCAFFOLD_CORPUS_WRITE_GUARD=1 -e PYTHONPATH=/code/tests/_corpus_guard_site:/code:/code/sdk -e REDIS_URL=$(DEAD_REDIS_URL)
 
 _ensure_dev_image:
 	@docker image inspect scaffold-engine:dev >/dev/null 2>&1 \

@@ -29,6 +29,9 @@ if _live_milvus:
 # §17.2188 — and never the live Redis: the run-broker tests wrote their frames into it. Re-pointed, not refused
 # (every Redis user is fail-soft and no lane needs the live one); subprocesses inherit the dead URL.
 _db_guard.pin_dead_redis()
+# §17.2834 — and never the operator's phone: the alert webhook/file sinks and the cloud search key are blanked
+# (the lanes run with the live .env, whose ALERT_WEBHOOK_URL is the LAN ntfy).
+_db_guard.pin_quiet_sinks()
 # §17.2180d — the corpus write guard is in place BEFORE any test module is collected: a module's imports run at
 # collection, and `scripts/create_toon_v2.py` (on main) dropped the live toon_v2 from its module body. The
 # autouse fixture below re-installs it per test (idempotent) and fails the test that tried.
@@ -275,12 +278,22 @@ def _block_live_engine_writes(request):
     # ingest/withdraw/sweeps) are recorded and fail the test that made them.
     _live_write_guard.install_corpus_guard()
     _live_write_guard.take_corpus_write_attempts()
+    _live_write_guard.take_egress_attempts()
     # §17.2085 — exempt from the network guard is not exempt from the ENGINE:
     # an integration test asks an engine on its own (test) database, never the
     # running orchestrator on :8000.
     _live_write_guard.guard_for_test(
         integration=bool(request.node.get_closest_marker("integration")))
     yield
+    egress = _live_write_guard.take_egress_attempts()
+    if egress:
+        pytest.fail(
+            "§17.2834: this test opened a real connection off the unit-lane egress allow-list (blocked; "
+            "production code may have swallowed the error): "
+            + "; ".join(f"{a['method']} {a['url']}" for a in egress)
+            + ". Stub the transport or pin the setting that turns the egress off.",
+            pytrace=False,
+        )
     attempts = _live_write_guard.take_corpus_write_attempts()
     if attempts:
         pytest.fail(
