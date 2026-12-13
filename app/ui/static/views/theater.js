@@ -289,9 +289,12 @@ export function renderTheater(container, jobId, ctx = {}) {
   // §17.1007 — call the operator back when a run ends while they are looking
   // elsewhere. announce() is a no-op on a focused tab (they watched it happen)
   // and dedupes per transition, so a reconnect cannot re-announce.
+  // §17.2756 — keyed by the run (the broker's `id: <epoch>-<seq>` epoch): a reconnect replaying the
+  // same run stays silent, the next run announces again.
   function announceTerminal(label, body) {
+    const epoch = String(lastEventId || "").split("-")[0] || `local${runSeq}`;
     notify.announce({
-      key: `${jobId}:theater:${label}`,
+      key: `${jobId}:theater:${epoch}:${label}`,
       count: 1,
       label,
       title: `${jobTitle || "Job"} — ${label}`,
@@ -638,6 +641,7 @@ export function renderTheater(container, jobId, ctx = {}) {
   // replay buffer also held keepalive comments and wrapped at 2000 frames, so
   // the count skipped live events.)
   let lastEventId = null;
+  let runSeq = 0;   // §17.2756 — names a run in a notice key when no frame id has arrived
   let stopping = false;
 
   async function startRun({ attach = false, resume = false } = {}) {
@@ -650,6 +654,7 @@ export function renderTheater(container, jobId, ctx = {}) {
       // detached server-side.)
       log("queued", "This run keeps going if you close the tab — reopen it any time to watch. ⚑ Alerts will tell you when it ends.", "ok");
       lastEventId = null;
+      runSeq += 1;
     }
     stopping = false;
     runBtn.textContent = "■ Stop";
