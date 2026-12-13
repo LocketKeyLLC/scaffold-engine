@@ -13,7 +13,6 @@ is migrated into stream_timeout on pipeline init.
 """
 
 from typing import Generator, List
-import base64
 import json
 import os
 import logging
@@ -23,6 +22,7 @@ import argparse
 import difflib
 import unicodedata
 import shlex
+import secrets
 import threading
 import time
 
@@ -54,6 +54,9 @@ def _load_vendor(modname: str, filename: str):
 
 _SSE = _load_vendor("scaffold_router_sse_events", "_sse_events.py")
 _next_actions = _load_vendor("scaffold_router_next_actions", "_next_actions.py")
+# §17.2801 — the one table of how a run stream ends (vendored byte-equal from
+# sdk/scaffold_client/run_outcome.py; the CLI imports the SDK copy).
+_run_outcome = _load_vendor("scaffold_router_run_outcome", "_run_outcome.py")
 # §17.296 — vendored /assist command handlers (~600 LOC lifted from
 # scaffold_router.py). Mirrors the §17.190 + §17.195 vendor pattern.
 # Loaded after `_SSE` because `_assist_handlers.stream_sse_with_keepalive`
@@ -967,11 +970,15 @@ class Pipeline:
             )
             self.valves.stream_timeout = self.valves.dag_timeout
         self._warn_timeout_drift()
-        # Embedder dimension probe (strict)
-        ok, msg = self._probe_embedder_dim()
-        if not ok:
-            raise RuntimeError(f"Embedder probe failed: {msg}")
-        self.logger.info("Embedder probe OK: %s", msg)
+        # §17.2807 — no embedder probe here. It raised RuntimeError whenever
+        # Ollama was unreachable at pipelines start (a host reboot, an Ollama
+        # restart), and the pipelines loader then quarantined (or, under the :ro
+        # bind mount, failed to rename) the primary chat pipeline — chat down for
+        # a probe of a model this router never sends (model_embedder is display
+        # only; the orchestrator owns embeddings and enforces the dimension).
+        # The probe runs in on_startup, after the valves merge, warn-only and
+        # short; `/model probe` stays the strict check.
+        self._embedder_probe: tuple | None = None
 
     # ------------------------------------------------------------------
     # Helpers
@@ -1150,6 +1157,11 @@ class Pipeline:
             self._api_key_drift_detected = False
 
     def _auth_headers(self) -> dict:
+        """One engine key for every OWUI user. §17.2812 — this pipeline forwards
+        no OWUI user identity, so the OWUI front door is SINGLE-OPERATOR: every
+        OWUI account acts with this key (normally the admin key), outside the
+        §17.810 ownership/RBAC layer. `make doctor` warns when OWUI has more than
+        one account or open sign-up; per-user access belongs on the /ui SPA."""
         key = self.valves.api_key or os.getenv("SCAFFOLD_API_KEY", "")
         return {"X-API-Key": key}
 
@@ -1172,14 +1184,33 @@ class Pipeline:
 
     _EMBEDDER_EXPECTED_DIM = 512
 
-    def _probe_embedder_dim(self, model: str = None) -> tuple:
+    #: §17.2807 — the startup probe never holds pipelines start longer than this.
+    _STARTUP_PROBE_TIMEOUT = 5
+
+    async def on_startup(self):
+        """§17.2807 — the embedder-dimension probe, warn-only, after the server
+        has merged valves.json (so it probes the configured ollama_url, not the
+        class default). Never raises: chat must load whether or not Ollama is up."""
+        import asyncio
+        try:
+            ok, msg = await asyncio.get_running_loop().run_in_executor(
+                None, lambda: self._probe_embedder_dim(timeout=self._STARTUP_PROBE_TIMEOUT))
+        except Exception as e:  # noqa: BLE001 — a probe failure is a warning, never a load failure
+            ok, msg = False, f"{type(e).__name__}: {e}"
+        self._embedder_probe = (ok, msg)
+        if ok:
+            self.logger.info("Embedder probe OK: %s", msg)
+        else:
+            self.logger.warning("Embedder probe failed (chat still loads; `/model probe` re-checks): %s", msg)
+
+    def _probe_embedder_dim(self, model: str = None, timeout: float | None = None) -> tuple:
         """POST /api/embeddings; verify dim == 512. Returns (ok, msg)."""
         target = model or self.valves.model_embedder
         try:
             r = _HTTP_SESSION.post(
                 f"{self.valves.ollama_url}/api/embeddings",
                 json={"model": target, "prompt": "dimension probe"},
-                timeout=self.valves.request_timeout,
+                timeout=timeout or self.valves.request_timeout,
             )
             r.raise_for_status()
             emb = r.json().get("embedding") or []
@@ -1349,11 +1380,11 @@ class Pipeline:
     # (`render_candidate_list`), recovered on the next turn to resolve a short
     # selector reply ("1" / "the proxmox one") back to a job. Mirrors the
     # §17.444 pending-brief marker recovery pattern.
-    # §17.660 — reference-link definition (invisible in OWUI) + legacy HTML-
-    # comment form (pre-§17.660, still recovered so a pending pick-list resolves
-    # across the upgrade). See _render_nl_confirm for why the comment form leaked.
+    # §17.660 — reference-link definition (invisible in OWUI).
+    # §17.2809 — the destination is a random NONCE for a pick-list the pipeline
+    # holds itself (`_issue_action_marker`), no longer the job ids; the
+    # pre-§17.660 HTML-comment form is no longer read.
     _ASSIST_PICK_RE = re.compile(r"\[apick\]:\s*ASSIST_PICK:([A-Za-z0-9_-]+)")
-    _ASSIST_PICK_LEGACY_RE = re.compile(r"<!--ASSIST_PICK:([0-9a-fA-F,\-]+)-->")
 
     _ASSIST_NUDGE = (
         "💡 **Looking for Assist Mode?** Typing \"assist\" / \"help me "
@@ -1750,6 +1781,19 @@ class Pipeline:
         messages: List[dict],
         body: dict,
     ) -> Generator[str, None, None]:
+        """§17.2809 — every chunk of the reply passes the action-marker guard: a
+        hidden `[nlc]:`/`[apick]:` marker reaches the chat only when the
+        pipeline issued it for this reply (a model answer cannot plant one)."""
+        for chunk in self._pipe_turn(user_message, model_id, messages, body):
+            yield self._guard_action_markers(chunk) if isinstance(chunk, str) else chunk
+
+    def _pipe_turn(
+        self,
+        user_message: str,
+        model_id: str,
+        messages: List[dict],
+        body: dict,
+    ) -> Generator[str, None, None]:
         if self.valves.log_pipe_inputs:
             self._log_pipe_inputs(user_message, messages, body)
         msg = user_message.strip()
@@ -1949,11 +1993,13 @@ class Pipeline:
             pend = self._extract_pending_nl_confirm(messages)
             if pend:
                 if self._is_affirmative(msg):
+                    self._consume_action_marker(pend.get("_nonce"))     # §17.2809 single use
                     yield from self._execute_nl_action(
                         pend, chat_id=self._chat_id_from_body(body),
                     )
                     return
                 if self._is_negative(msg):
+                    self._consume_action_marker(pend.get("_nonce"))
                     yield self._render_confirm_cancelled(pend)
                     return
 
@@ -2891,7 +2937,7 @@ class Pipeline:
                     f"{max(1, int(mins or 0))} min ago — which one did you mean?"
                 )
                 return iter([header + "\n\n"
-                             + _assist.render_candidate_list(cands)])
+                             + _assist.render_candidate_list(cands, self)])
             self.logger.info("continuity: reconnect (strong topic match) job=%s",
                              match.get("job_id"))
             return _assist.assist_start(self, match["job_id"], chat_id=chat_id)
@@ -2910,7 +2956,7 @@ class Pipeline:
                 return _assist.assist_start(self, cands[0]["job_id"], chat_id=chat_id)
             self.logger.info("continuity: resume phrasing, %d candidates → pick-list",
                              len(cands))
-            return iter([_assist.render_candidate_list(cands)])
+            return iter([_assist.render_candidate_list(cands, self)])
         # §17.635 — a WEAK/ambiguous topic touch with NO resume phrasing is NOT
         # a reconnect signal. It is usually a COMMAND that merely mentions an
         # in-progress job's topic ("research the latest on proxmox…", "delete
@@ -2970,18 +3016,13 @@ class Pipeline:
             content = m.get("content")
             if not isinstance(content, str):
                 continue
-            match = self._ASSIST_PICK_RE.search(content)
-            if match:
-                try:
-                    enc = match.group(1)
-                    enc += "=" * (-len(enc) % 4)  # restore base64 padding
-                    ids = base64.urlsafe_b64decode(enc.encode()).decode()
-                    return [x for x in ids.split(",") if x]
-                except (ValueError, UnicodeDecodeError):
-                    pass
-            legacy = self._ASSIST_PICK_LEGACY_RE.search(content)  # pre-§17.660
-            if legacy:
-                return [x for x in legacy.group(1).split(",") if x]
+            # §17.2809 — the ids come from the pick-list the pipeline holds for
+            # this nonce, never from the marker text.
+            marks = self._ASSIST_PICK_RE.findall(content)
+            if len(marks) == 1:
+                ids = self._redeem_action_marker("apick", marks[0], content)
+                if isinstance(ids, list):
+                    return [x for x in ids if isinstance(x, str) and x]
         return []
 
     def _get_assist_session(self, session_id: str) -> dict | None:
@@ -4157,6 +4198,8 @@ class Pipeline:
         compiled_output = None
         compile_status = None
         stalled = False
+        terminal_event: str | None = None
+        terminal_payload: dict = {}
 
         try:
             while True:
@@ -4196,6 +4239,13 @@ class Pipeline:
                     continue
 
                 yield from self._handle_sse_event(event_type, data, failed_nodes)
+
+                if event_type in _run_outcome.RUN_TERMINAL_EVENTS:     # §17.2801 — how this run ended
+                    terminal_event = event_type
+                    try:
+                        terminal_payload = json.loads(data) if data else {}
+                    except json.JSONDecodeError:
+                        terminal_payload = {}
 
                 if event_type == "pipeline_complete":
                     try:
@@ -4246,28 +4296,42 @@ class Pipeline:
             # don't have to remember `/cost` / `/results` from /help.
             yield self._render_completion_next_block(job_id, failed_nodes)
         else:
-            yield "\n⏳ Fetching final output...\n"
-            time.sleep(3)
+            # §17.2801 — "All steps completed" is said only when the JOB says
+            # completed (/exec/status job_status). It was printed on every branch
+            # here — after a decision park, a hands-on park, the budget gate, an
+            # execution failure, an HTTP error and an exception alike.
+            if terminal_event in (None, "pipeline_complete", "done"):
+                yield "\n⏳ Fetching final output...\n"
+                time.sleep(3)
+            status_body: dict = {}
+            job_status: str | None = None
             try:
                 sr = _HTTP_SESSION.get(
                     f"{self.valves.orchestrator_url}/exec/status/{job_id}",
                     headers=self._auth_headers(),
                     timeout=self.valves.request_timeout,
                 )
-                if sr.status_code == 200:
-                    fallback = sr.json().get("compiled_output", "")
-                    if fallback:
-                        yield fallback
-                        yield self._render_completion_next_block(job_id, failed_nodes)
-                    else:
-                        yield "✅ All steps completed."
-                        yield self._render_completion_next_block(job_id, failed_nodes)
-                else:
-                    yield "✅ All steps completed."
-                    yield self._render_completion_next_block(job_id, failed_nodes)
-            except Exception:
-                yield "✅ All steps completed."
+                if sr.status_code == 200 and isinstance(sr.json(), dict):
+                    status_body = sr.json()
+                    job_status = _run_outcome.job_status_of(status_body)
+            except Exception as exc:
+                self.logger.warning("execute_tail_status_read_failed job=%s err=%r", job_id, exc)
+            outcome = _run_outcome.describe_run_end(terminal_event, terminal_payload,
+                                                    job_id=job_id, job_status=job_status)
+            if outcome["completed"]:
+                fallback = status_body.get("compiled_output", "")
+                yield fallback if fallback else "✅ All steps completed."
                 yield self._render_completion_next_block(job_id, failed_nodes)
+            else:
+                if outcome["event"] != terminal_event or terminal_event is None:
+                    # the frame did not say this (or there was none): say what the job says
+                    yield self._render_run_ending(outcome["event"] if outcome["event"] in
+                                                  _run_outcome.RUN_TERMINAL_EVENTS else None,
+                                                  terminal_payload, job_id=job_id, job_status=job_status)
+                if status_body.get("next_actions"):
+                    yield self._render_next_actions(status_body)
+                else:
+                    yield f"\n**Next:** `{outcome['chat_hint']}`\n"
 
     # §17.304 — post-execution Next-block. Mirrors §17.303's /idea
     # Next-block at the OTHER end of the operator journey: after
@@ -4455,6 +4519,36 @@ class Pipeline:
             failed_nodes.append(payload)
         elif event_type == "pipeline_complete":
             pass  # final output handled after loop
+        elif event_type in ("awaiting_decision", "awaiting_assist", "budget_exhausted", "execution_failed"):
+            # §17.2801 — the run's other endings. They were dropped here, and the
+            # tail then printed "✅ All steps completed." for a run that stopped
+            # to ask a question, parked for Assist Mode, ran out of budget or crashed.
+            yield self._render_run_ending(event_type, payload)
+            if event_type in ("budget_exhausted", "execution_failed"):
+                failed_nodes.append(payload)
+        elif event_type == "warning":
+            msg = payload.get("message") if isinstance(payload, dict) else None
+            if msg:
+                yield f"\n⚠️ {msg}\n"
+
+    @staticmethod
+    def _render_run_ending(event_type: str | None, payload, *, job_id: str = "",
+                           job_status: str | None = None) -> str:
+        """§17.2801 — one chat block for how a run ended (the shared
+        ``_run_outcome`` table: headline, detail, next step)."""
+        out = _run_outcome.describe_run_end(event_type, payload, job_id=job_id, job_status=job_status)
+        icon = {"completed": "✅", "waiting": "❓" if out["event"] == "awaiting_decision" else "🙋",
+                "failed": "❌", "blocked": "⏸️", "cancelled": "🛑", "running": "⏳"}.get(out["state"], "⚠️")
+        lines = [f"\n{icon} **{out['headline']}**"]
+        if out.get("detail"):
+            lines.append(f"\n{out['detail']}")
+        opts = payload.get("options") if isinstance(payload, dict) else None
+        if out["event"] == "awaiting_decision" and isinstance(opts, list):
+            for o in opts:
+                label = o.get("label") if isinstance(o, dict) else o
+                if label:
+                    lines.append(f"\n- {label}")
+        return "".join(lines) + "\n"
 
     # ------------------------------------------------------------------
     # Recovery / polling
@@ -4476,7 +4570,7 @@ class Pipeline:
                 if r.status_code != 200:
                     continue
                 data = r.json()
-                status = (data.get("status") or data.get("job_status") or "").lower()
+                status = (_run_outcome.job_status_of(data) or "").lower()     # §17.2805
                 last_status = status or last_status
                 if status in ("completed", "done"):
                     compiled = data.get("compiled_output", "")
@@ -4712,8 +4806,10 @@ class Pipeline:
     #      AND a satisfied required slot. Everything else → None (triage).
     # §17.629 (Phase 2) adds mutating/expensive intents: the two that commit
     # real cost (research_topic, schedule_add) render a confirm card and fire
-    # only on an affirmative follow-up; the cheap/reversible ones (model_set/
-    # reset, optimize, jobs_rename) run directly.
+    # only on an affirmative follow-up; the cheap/reversible ones (optimize,
+    # jobs_rename) run directly. §17.2811 — model_set / model_reset are no longer
+    # "cheap/reversible": since §17.813/§17.2181 they change the ENGINE's roles
+    # for every job, so they render a confirm card too.
     # ------------------------------------------------------------------
 
     # Required slots per intent — an intent with an unsatisfied slot falls
@@ -4760,12 +4856,14 @@ class Pipeline:
     # comment: OWUI's markdown renderer (v0.11) shows `<!--…-->` as visible
     # literal text but renders an unused `[label]: dest` definition as NOTHING —
     # while both survive verbatim in the assistant content OWUI replays to the
-    # pipeline. The `NL_CONFIRM:` token is kept inside the destination (payload
-    # is base64url, no `{`/quotes/spaces) so it stays greppable. The legacy HTML-
-    # comment form is still recognized so a confirm pending across the upgrade
-    # still fires.
+    # pipeline. The `NL_CONFIRM:` token is kept inside the destination so it
+    # stays greppable.
+    # §17.2809 — the destination is a random NONCE; the action itself is held by
+    # the pipeline (`_issue_action_marker`). It used to be the unsigned base64
+    # {intent, slots} — so ANY assistant text carrying `[nlc]: NL_CONFIRM:…`
+    # (a prompt-injected research/RAG answer) fired cancel/execute/delete on the
+    # operator's next "yes". The pre-§17.660 HTML-comment form is no longer read.
     _NL_CONFIRM_MARKER_RE = re.compile(r"\[nlc\]:\s*NL_CONFIRM:([A-Za-z0-9_-]+)")
-    _NL_CONFIRM_LEGACY_RE = re.compile(r"<!--NL_CONFIRM:(\{.*?\})-->", re.DOTALL)
     _NL_AFFIRMATIVE: frozenset = frozenset({
         "go", "yes", "y", "yep", "yeah", "yup", "ok", "okay", "sure",
         "do it", "run it", "run", "confirm", "confirmed", "proceed",
@@ -4832,11 +4930,11 @@ class Pipeline:
         """Translate a resolved intent to its canonical slash string and run it
         through the existing handler. Generator: yields the rendered reply.
 
-        Reads + cheap/reversible writes run immediately. The two expensive
-        writes (research_topic, schedule_add) instead render a confirm card
-        (`_render_nl_confirm`) and fire only on the affirmative follow-up
-        handled in `pipe()` — so a one-sentence misfire never launches a 40-min
-        run or a recurring schedule."""
+        Reads run immediately. Writes — research_topic, schedule_add, deletes,
+        workflow control and (§17.2811) model_set / model_reset — instead render
+        a confirm card (`_render_nl_confirm`) and fire only on the affirmative
+        follow-up handled in `pipe()` — so a one-sentence misfire never launches
+        a 40-min run, a recurring schedule, or an engine-wide model change."""
         query = (data.get("query") or "").strip()
 
         # (intent → canonical slash command) for the direct, single-shot cases.
@@ -4847,7 +4945,6 @@ class Pipeline:
             "model_list": "/model list",
             "model_available": "/model available",
             "model_probe": "/model probe",
-            "model_reset": "/model reset",
             # §17.655 (Phase 4) — no-slot reads that route through _handle_command.
             "schedule_list": "/schedule list",
             "health": "/health",
@@ -4857,13 +4954,19 @@ class Pipeline:
             "rag_query": f"/rag {query}",
             "jobs_find": f"/jobs find {query}",
             "optimize": f"/optimize {(data.get('prompt') or '').strip()}",
-            "model_set": (
-                f"/model set {(data.get('model_role') or '').strip()} "
-                f"{(data.get('model_name') or '').strip()}"
-            ),
         }
         if intent in simple:
             yield self._handle_command(simple[intent], chat_id=chat_id)
+            return
+        # §17.2811 — model_set / model_reset are ENGINE-WIDE writes since
+        # §17.813/§17.2181 (PUT/DELETE /models/roles): every job, not just this
+        # chat. They ran on one classification; now they show what would change
+        # and wait for a yes.
+        if intent == "model_reset":
+            yield self._confirm_model_reset()
+            return
+        if intent == "model_set":
+            yield self._confirm_model_set(data)
             return
 
         if intent == "results":
@@ -5182,24 +5285,118 @@ class Pipeline:
 
     _DEPTH_ETA = {"shallow": "~20–30 min", "medium": "~40–60 min", "deep": "60+ min"}
 
+    # ---- §17.2809 — action markers the pipeline issued, and only those ----
+    #: how long a confirm card / pick-list stays answerable
+    _ACTION_MARKER_TTL = 900
+    #: an issued marker must reach the chat within this window, once
+    _ACTION_MARKER_PUBLISH_WINDOW = 120
+    _ACTION_MARKER_ANY_RE = re.compile(
+        r"\[(?:nlc|apick)\]:\s*(?:NL_CONFIRM|ASSIST_PICK):([A-Za-z0-9_-]+)[ \t]*\n?")
+    _ACTION_MARKER_KIND = {"nlc": "NL_CONFIRM", "apick": "ASSIST_PICK"}
+
+    def _action_store(self) -> tuple:
+        store = self.__dict__.get("_action_markers")
+        if store is None:
+            store = self.__dict__.setdefault("_action_markers", {})
+            self.__dict__.setdefault("_action_markers_lock", threading.Lock())
+        return store, self.__dict__["_action_markers_lock"]
+
+    @staticmethod
+    def _visible_norm(text: str) -> str:
+        return " ".join(str(text or "").split())
+
+    def _issue_action_marker(self, kind: str, payload, visible: str) -> str:
+        """Hold ``payload`` under a fresh random nonce and return the hidden
+        marker line that refers to it. ``visible`` is the text the operator
+        sees with it: the marker is only honoured in a message that still
+        shows that text (what you confirm is what fires)."""
+        store, lock = self._action_store()
+        nonce = secrets.token_urlsafe(18)
+        now = time.time()
+        with lock:
+            for k in [k for k, v in store.items() if v["exp"] < now]:
+                store.pop(k, None)
+            store[nonce] = {"kind": kind, "payload": payload, "exp": now + self._ACTION_MARKER_TTL,
+                            "issued": now, "published": False, "visible": self._visible_norm(visible)}
+        return f"[{kind}]: {self._ACTION_MARKER_KIND[kind]}:{nonce}"
+
+    def _redeem_action_marker(self, kind: str, nonce: str, message: str, *, consume: bool = False):
+        """The payload held for ``nonce`` — only when the pipeline issued it as
+        ``kind``, it has not expired or been used, and ``message`` (the assistant
+        turn carrying the marker) still shows the text it was issued with. A
+        forged, replayed, stale or relocated marker yields None."""
+        store, lock = self._action_store()
+        with lock:
+            ent = store.get(nonce)
+            if (not ent or ent["kind"] != kind or ent["exp"] < time.time()
+                    or ent["visible"] not in self._visible_norm(message)):
+                return None
+            if consume:
+                store.pop(nonce, None)
+            return ent["payload"]
+
+    def _consume_action_marker(self, nonce: str | None) -> None:
+        if nonce:
+            store, lock = self._action_store()
+            with lock:
+                store.pop(nonce, None)
+
+    def _guard_action_markers(self, chunk: str) -> str:
+        """Output guard on every chunk ``pipe()`` yields: a marker survives only
+        if the pipeline issued it moments ago and it has not been shown before.
+        A model answer that carries a marker — invented, or copied from an
+        earlier card in its context — is stripped before it reaches the chat."""
+        if "]:" not in chunk or not self._ACTION_MARKER_ANY_RE.search(chunk):
+            return chunk
+        store, lock = self._action_store()
+
+        def _keep(m):
+            with lock:
+                ent = store.get(m.group(1))
+                fresh = (ent is not None and not ent["published"]
+                         and time.time() - ent["issued"] <= self._ACTION_MARKER_PUBLISH_WINDOW)
+                if fresh:
+                    ent["published"] = True
+                    return m.group(0)
+            self.logger.warning("action_marker_stripped nonce=%s… (not issued for this reply)", m.group(1)[:6])
+            return ""
+        return self._ACTION_MARKER_ANY_RE.sub(_keep, chunk)
+
     def _render_nl_confirm(self, intent: str, slots: dict, summary: str) -> str:
         """A confirm card: human summary + a hidden action marker recovered on
         the affirmative follow-up. `slots` must be JSON-serializable + minimal
-        (only what `_execute_nl_action` needs)."""
-        payload = json.dumps({"intent": intent, "slots": slots})
-        enc = base64.urlsafe_b64encode(payload.encode()).decode().rstrip("=")
+        (only what `_execute_nl_action` needs). §17.2809 — the action is held by
+        the pipeline under a nonce; the card carries only the nonce."""
+        prompt = "_Reply **go** (or **yes**) to run it, or tell me what to change._"
         # Reference-link definition on its own block → invisible in OWUI; the
-        # `NL_CONFIRM:<base64>` destination is recovered by `_NL_CONFIRM_MARKER_RE`.
-        marker = f"[nlc]: NL_CONFIRM:{enc}"
+        # `NL_CONFIRM:<nonce>` destination is recovered by `_NL_CONFIRM_MARKER_RE`.
+        marker = self._issue_action_marker("nlc", {"intent": intent, "slots": slots},
+                                           f"{summary}\n\n{prompt}")
         return (
             f"{summary}\n\n"
-            "_Reply **go** (or **yes**) to run it, or tell me what to change._\n\n"
+            f"{prompt}\n\n"
             f"{marker}"
         )
 
+    #: §17.2810 — the depths research and schedules accept; anything else is medium.
+    _NL_DEPTHS = ("shallow", "medium", "deep")
+    _NL_ID_RE = re.compile(r"^[0-9A-Za-z][0-9A-Za-z-]{0,63}$")
+    _NL_NODE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
+    _NL_MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:/@+-]{0,127}$")
+
+    def _nl_depth(self, value) -> str:
+        v = str(value or "").strip().lower()
+        return v if v in self._NL_DEPTHS else "medium"
+
+    def _nl_token(self, value, pattern) -> str | None:
+        """§17.2810 — a slot value that may be placed in a command: one token of
+        the expected shape, never text that could carry another flag or word."""
+        v = str(value or "").strip()
+        return v if pattern.match(v) else None
+
     def _confirm_research(self, data: dict) -> str:
         topic = (data.get("topic") or "").strip()
-        depth = (data.get("depth") or "").strip() or "medium"
+        depth = self._nl_depth(data.get("depth"))       # §17.2810 — the card shows what will run
         eta = self._DEPTH_ETA.get(depth, "~40–60 min")
         summary = (
             f"🔬 **Research this?**\n\n"
@@ -5212,7 +5409,7 @@ class Pipeline:
 
     def _confirm_schedule(self, data: dict) -> str:
         topic = (data.get("topic") or "").strip()
-        depth = (data.get("depth") or "").strip() or "medium"
+        depth = self._nl_depth(data.get("depth"))
         cron = (data.get("cron") or "").strip()
         tz = (data.get("tz") or "").strip() or "UTC"
         summary = (
@@ -5335,6 +5532,55 @@ class Pipeline:
             f"I couldn't find a job matching “{ref}”. Try `/jobs list` to see "
             f"recent jobs, or `/jobs find {ref}` to search."
         )
+
+    def _engine_role_rows(self) -> list | None:
+        """GET /models/roles → its rows, or None when the engine cannot say."""
+        try:
+            r = _HTTP_SESSION.get(f"{self.valves.orchestrator_url}/models/roles",
+                                  headers=self._auth_headers(), timeout=self.valves.request_timeout)
+            r.raise_for_status()
+            rows = r.json().get("roles", [])
+            return [x for x in rows if isinstance(x, dict)] if isinstance(rows, list) else None
+        except Exception:
+            return None
+
+    def _confirm_model_reset(self) -> str:
+        """§17.2811 — show every engine override and chat pin a reset would
+        clear (with its current model, so the operator can put it back) before
+        anything is deleted."""
+        rows = self._engine_role_rows()
+        if rows is None:
+            return ("I can't read the engine's model roles right now (`/models/roles`), so I "
+                    "won't reset them blind. Try again, or run `/model list`.")
+        overrides = [x for x in rows if x.get("source") == "override"]
+        pins = {r: getattr(self.valves, r, "") for r in self._MODEL_ROLES
+                if r not in self._SINGLETON_ROLES and (getattr(self.valves, r, "") or "").strip()}
+        if not overrides and not pins:
+            return "All roles are already at the engine's defaults (no overrides, no pins). Nothing to reset."
+        lines = ["♻️ **Reset the engine's model roles?** This applies to EVERY job, not just this chat.\n"]
+        if overrides:
+            lines.append("Engine overrides that would be cleared (back to the env defaults):")
+            lines += [f"- `{str(x.get('role', '')).replace('model_', '')}`: `{x.get('model', '?')}`"
+                      + (f" → `{x['env_default']}`" if x.get("env_default") else "") for x in overrides]
+        if pins:
+            lines.append("\nChat pins that would be removed:")
+            lines += [f"- `{r.replace('model_', '')}`: `{v}`" for r, v in pins.items()]
+        lines.append("\n_Note the values above if you may want them back — `/model set <role> <model>` restores one._")
+        return self._render_nl_confirm("model_reset", {}, "\n".join(lines))
+
+    def _confirm_model_set(self, data: dict) -> str:
+        """§17.2811 — one engine-wide role change, shown before it is made."""
+        role_in = (data.get("model_role") or "").strip().lower()
+        model = (data.get("model_name") or "").strip()
+        role_key = role_in if role_in.startswith("model_") else f"model_{role_in}"
+        if role_key not in set(self._MODEL_ROLES) | set(self._SERVER_ONLY_ROLES) or not model:
+            return (f"I couldn't tell which role and model you meant (`{role_in or '?'}` → "
+                    f"`{model or '?'}`). Use `/model set <role> <model>`, e.g. `/model set coder qwen3:8b`.")
+        before = self._engine_role_model(self._orch_role(role_key)) or "(unknown)"
+        token = role_key.replace("model_", "")
+        summary = (f"🔁 **Change the engine's `{token}` model?** This applies to EVERY job.\n\n"
+                   f"- `{token}`: `{before}` → `{model}`")
+        return self._render_nl_confirm("model_set", {"role": token, "model": model}, summary)
 
     def _confirm_cleanup(self) -> str:
         summary = (
@@ -5533,25 +5779,12 @@ class Pipeline:
                 continue
             content = m.get("content", "")
             if isinstance(content, str):
-                mt = self._NL_CONFIRM_MARKER_RE.search(content)
-                if mt:
-                    try:
-                        enc = mt.group(1)
-                        enc += "=" * (-len(enc) % 4)  # restore base64 padding
-                        d = json.loads(base64.urlsafe_b64decode(enc.encode()).decode())
-                        if isinstance(d, dict) and d.get("intent"):
-                            return d
-                    except (ValueError, UnicodeDecodeError):
-                        return None
-                lm = self._NL_CONFIRM_LEGACY_RE.search(content)  # pre-§17.660
-                if lm:
-                    try:
-                        d = json.loads(lm.group(1))
-                        if isinstance(d, dict) and d.get("intent"):
-                            return d
-                    except ValueError:
-                        return None
-            return None  # most recent assistant turn had no confirm marker
+                marks = self._NL_CONFIRM_MARKER_RE.findall(content)
+                if len(marks) == 1:     # §17.2809 — one card per turn; more is not ours
+                    d = self._redeem_action_marker("nlc", marks[0], content)
+                    if isinstance(d, dict) and d.get("intent"):
+                        return {**d, "_nonce": marks[0]}
+            return None  # most recent assistant turn had no (valid) confirm marker
         return None
 
     def _is_affirmative(self, msg: str) -> bool:
@@ -5603,6 +5836,8 @@ class Pipeline:
             return "👍 Cancelled — no ground truths were extracted."
         if intent == "model_proposal_apply":
             return "👍 Cancelled — no model was swapped."
+        if intent in ("model_set", "model_reset"):
+            return "👍 Cancelled — the engine's model roles were left as they are."
         return "👍 Okay, cancelled — nothing was changed."
 
     def _execute_nl_action(
@@ -5611,51 +5846,80 @@ class Pipeline:
         """Fire a confirmed expensive write. Generator — research streams SSE."""
         intent = pending.get("intent")
         slots = pending.get("slots") or {}
+        # §17.2810 — the confirmed card IS the human gate, so each intent calls
+        # the TYPED action with the typed slot values. It used to rebuild a
+        # slash string and re-enter the slash parser: a short research topic got
+        # the "/research vs /rag?" question after the operator had said go, an
+        # apostrophe ("what's new …") failed shlex parsing, slot text could carry
+        # flags, and a confirmed delete hit the slash form's 5-minute preview gate
+        # the NL card never armed ("No recent preview"), so it never deleted.
         if intent == "research_topic":
             topic = (slots.get("topic") or "").strip()
-            depth = (slots.get("depth") or "medium").strip()
-            yield from self._handle_research(f"/research {topic} --depth={depth}")
+            depth = self._nl_depth(slots.get("depth"))
+            if not topic or _is_placeholder(topic):
+                yield "⚠️ That research card had no topic — please ask again with the topic."
+                return
+            yield f"🔬 Researching: **{topic}** (depth: {depth})\n\n"
+            yield from self._research_and_stream(topic, depth)
             return
         if intent == "schedule_add":
-            topic = (slots.get("topic") or "").strip()
-            depth = (slots.get("depth") or "medium").strip()
-            cron = (slots.get("cron") or "").strip()
-            tz = (slots.get("tz") or "UTC").strip()
-            cmd = f'/schedule add "{cron}" --depth={depth} --tz={tz} {topic}'
-            yield self._handle_schedule(cmd)
+            yield self._schedule_add(
+                (slots.get("topic") or "").strip(), (slots.get("cron") or "").strip(),
+                self._nl_depth(slots.get("depth")), (slots.get("tz") or "UTC").strip() or "UTC",
+            )
             return
         # §17.656 — research ingest variants. `source` is already mode-prefixed
-        # (url / github:<repo> / openapi:<url>); --confirm skips the short-query
-        # disambiguation (prefixed sources never trigger it, but explicit is safe).
+        # (url / github:<repo> / openapi:<url>).
         if intent in ("research_url", "research_github", "research_openapi"):
             source = (slots.get("source") or "").strip()
-            yield from self._handle_research(f"/research {source} --confirm")
+            if not source:
+                yield "⚠️ That ingest card had no source — please ask again."
+                return
+            yield f"🔬 Researching: **{source}** (depth: medium)\n\n"
+            yield from self._research_and_stream(source, "medium")
             return
         # §17.657 — workflow control. The NL confirm card was the human gate;
         # fire the underlying command now (confirm/execute stream a long run).
+        # §17.2810 — ids and node keys are checked to be one token of their own
+        # shape before they are placed in a command.
+        jid = self._nl_token(slots.get("id"), self._NL_ID_RE)
+        nk = self._nl_token(slots.get("node_key"), self._NL_NODE_RE)
+        if intent in ("confirm_job", "execute_job", "cancel_job", "skip_node", "retry_node",
+                      "jobs_delete", "research_delete") and not jid:
+            yield "⚠️ That card did not name a valid id — please ask again."
+            return
+        if intent in ("skip_node", "retry_node") and not nk:
+            yield "⚠️ That card did not name a valid step — please ask again."
+            return
         if intent == "confirm_job":
-            yield from self._handle_confirm(f"/confirm {slots.get('id', '')}")
+            yield from self._handle_confirm(f"/confirm {jid}")
             return
         if intent == "execute_job":
-            yield from self._handle_execute(
-                f"/execute {slots.get('id', '')}", chat_id=chat_id)
+            yield from self._handle_execute(f"/execute {jid}", chat_id=chat_id)
             return
         if intent == "cancel_job":
-            yield self._handle_command(
-                f"/cancel {slots.get('id', '')}", chat_id=chat_id)
+            yield self._handle_command(f"/cancel {jid}", chat_id=chat_id)
             return
         if intent == "skip_node":
-            yield self._handle_command(
-                f"/skip {slots.get('id', '')} {slots.get('node_key', '')}",
-                chat_id=chat_id)
+            yield self._handle_command(f"/skip {jid} {nk}", chat_id=chat_id)
             return
         if intent == "retry_node":
-            yield self._handle_command(
-                f"/exec retry {slots.get('id', '')} {slots.get('node_key', '')}",
-                chat_id=chat_id)
+            yield self._handle_command(f"/exec retry {jid} {nk}", chat_id=chat_id)
             return
         if intent == "cleanup":
             yield self._handle_command("/cleanup", chat_id=chat_id)
+            return
+        # §17.2811 — engine-wide model writes, gated by their cards.
+        if intent == "model_reset":
+            yield self._model_reset()
+            return
+        if intent == "model_set":
+            role = self._nl_token(slots.get("role"), self._NL_NODE_RE)
+            model = self._nl_token(slots.get("model"), self._NL_MODEL_RE)
+            if not role or not model:
+                yield "⚠️ That card did not name a valid role and model — please ask again."
+                return
+            yield self._model_set(["/model", "set", role, model])
             return
         # §17.658 — ground-truth extraction (SearXNG + LLM), gated by its card.
         if intent == "gt_extract":
@@ -5666,20 +5930,19 @@ class Pipeline:
         if intent == "model_proposal_apply":
             yield self._apply_model_proposal(slots)
             return
-        # §17.630 — destructive: fire the underlying delete WITH its confirm
-        # token (the NL confirm card was the human gate).
+        # §17.630 — destructive: the NL confirm card was the human gate.
+        # §17.2810 — call the delete itself; the slash form's preview gate is
+        # for the slash flow (the card replaced the preview).
         if intent == "jobs_delete":
-            yield self._handle_command(
-                f"/jobs delete {slots.get('id', '')} confirm", chat_id=chat_id,
-            )
+            yield self._delete_job(jid)
             return
         if intent == "schedule_delete":
-            yield self._handle_schedule(f"/schedule delete {slots.get('id', '')}")
+            sid = str(slots.get("id") or "").strip()
+            yield (self._schedule_delete(int(sid)) if sid.isdigit()
+                   else "⚠️ That card did not name a valid schedule — please ask again.")
             return
         if intent == "research_delete":
-            yield from self._handle_research_mgmt(
-                f"/research/delete {slots.get('id', '')} confirm",
-            )
+            yield self._delete_research(jid)
             return
         yield "⚠️ That confirmation expired — please ask again."
 
@@ -6066,6 +6329,28 @@ class Pipeline:
             return f"⚠️ Job rename: orchestrator reply not a dict; raw: {str(d)[:200]}"
         return f"✅ Renamed `{(d.get('id') or '')[:8]}`: **{d.get('title')}**"
 
+    def _delete_job(self, job_id: str) -> str:
+        """§17.2810 — the job delete itself (DELETE /jobs/{id}); the slash flow
+        gates it behind its preview, the NL flow behind its confirm card."""
+        self._ensure_pending_deletes()
+        try:
+            r = _HTTP_SESSION.delete(
+                f"{self.valves.orchestrator_url}/jobs/{job_id}",
+                headers=self._auth_headers(),
+                timeout=self.valves.request_timeout,
+            )
+        except requests.exceptions.RequestException as e:
+            return f"⚠️ {e}"
+        if r.status_code == 404:
+            return (
+                f"Job not found: `{job_id}`.\n\n"
+                f"💡 Use `/jobs` to list active jobs and copy a real job_id."
+            )
+        if r.status_code >= 400:
+            return self._fmt(r)
+        self._pending_deletes.pop(("job", job_id), None)
+        return f"🗑️ Deleted job `{job_id[:8]}`."
+
     def _jobs_delete_action(self, job_id: str, confirm: bool) -> str:
         self._ensure_pending_deletes()
         if confirm:
@@ -6074,23 +6359,7 @@ class Pipeline:
             if not pending or time.time() - pending > 300:
                 return (f"⚠️ No recent preview for `{job_id[:8]}`. "
                         f"Run `/jobs delete {job_id}` first.")
-            try:
-                r = _HTTP_SESSION.delete(
-                    f"{self.valves.orchestrator_url}/jobs/{job_id}",
-                    headers=self._auth_headers(),
-                    timeout=self.valves.request_timeout,
-                )
-            except requests.exceptions.RequestException as e:
-                return f"⚠️ {e}"
-            if r.status_code == 404:
-                return (
-                    f"Job not found: `{job_id}`.\n\n"
-                    f"💡 Use `/jobs` to list active jobs and copy a real job_id."
-                )
-            if r.status_code >= 400:
-                return self._fmt(r)
-            self._pending_deletes.pop(("job", job_id), None)
-            return f"🗑️ Deleted job `{job_id[:8]}`."
+            return self._delete_job(job_id)
         # Preview path
         try:
             r = _HTTP_SESSION.get(
@@ -6109,7 +6378,7 @@ class Pipeline:
             return self._fmt(r)
         d = r.json()
         title = d.get("job_title") or "(untitled)"
-        status = d.get("job_status") or "?"
+        status = _run_outcome.job_status_of(d) or "?"
         total = d.get("total_nodes") or 0
         import time
         self._pending_deletes[("job", job_id)] = time.time()
@@ -6209,6 +6478,27 @@ class Pipeline:
         d = r.json()
         return f"✅ Renamed `{(d.get('id') or '')[:8]}`: **{d.get('topic')}**"
 
+    def _delete_research(self, session_id: str) -> str:
+        """§17.2810 — the research-session delete itself (see `_delete_job`)."""
+        self._ensure_pending_deletes()
+        try:
+            r = _HTTP_SESSION.delete(
+                f"{self.valves.orchestrator_url}/research/sessions/{session_id}",
+                headers=self._auth_headers(),
+                timeout=self.valves.request_timeout,
+            )
+        except requests.exceptions.RequestException as e:
+            return f"⚠️ {e}"
+        if r.status_code == 404:
+            return (
+                f"Research session not found: `{session_id}`.\n\n"
+                f"💡 Use `/research/list` to see active sessions and copy a real session_id."
+            )
+        if r.status_code >= 400:
+            return self._fmt(r)
+        self._pending_deletes.pop(("research", session_id), None)
+        return f"🗑️ Deleted research session `{session_id[:8]}`."
+
     def _research_delete_action(self, session_id: str, confirm: bool) -> str:
         self._ensure_pending_deletes()
         import time
@@ -6217,23 +6507,7 @@ class Pipeline:
             if not pending or time.time() - pending > 300:
                 return (f"⚠️ No recent preview for `{session_id[:8]}`. "
                         f"Run `/research/delete {session_id}` first.")
-            try:
-                r = _HTTP_SESSION.delete(
-                    f"{self.valves.orchestrator_url}/research/sessions/{session_id}",
-                    headers=self._auth_headers(),
-                    timeout=self.valves.request_timeout,
-                )
-            except requests.exceptions.RequestException as e:
-                return f"⚠️ {e}"
-            if r.status_code == 404:
-                return (
-                    f"Research session not found: `{session_id}`.\n\n"
-                    f"💡 Use `/research/list` to see active sessions and copy a real session_id."
-                )
-            if r.status_code >= 400:
-                return self._fmt(r)
-            self._pending_deletes.pop(("research", session_id), None)
-            return f"🗑️ Deleted research session `{session_id[:8]}`."
+            return self._delete_research(session_id)
         # Preview
         try:
             r = _HTTP_SESSION.get(
@@ -6799,7 +7073,7 @@ class Pipeline:
 
         candidates = buckets["failed"] + buckets["blocked"] + buckets["pending"]
         if not candidates:
-            job_status = data.get("status") or data.get("job_status") or "unknown"
+            job_status = _run_outcome.job_status_of(data) or "unknown"     # §17.2805
             return (
                 f"Usage: `/skip <job_id> <node_key>`\n\n"
                 f"Job `{job_id}` (status: **{job_status}**) has no "
@@ -6990,7 +7264,7 @@ class Pipeline:
         except ValueError:
             return "⚠️ Unexpected response from orchestrator."
 
-        status = data.get("status") or data.get("job_status") or "unknown"
+        status = _run_outcome.job_status_of(data) or "unknown"     # §17.2805
 
         # §17.528 — an umbrella (task decomposition) has no DAG; show the
         # component-children rollup instead of an empty node view.
@@ -7527,7 +7801,11 @@ class Pipeline:
     def _model_probe(self) -> str:
         ok, msg = self._probe_embedder_dim()
         status = "OK" if ok else "FAIL"
-        return f"**Embedder probe: {status}**\n`{msg}`"
+        out = f"**Embedder probe: {status}**\n`{msg}`"
+        boot = getattr(self, "_embedder_probe", None)
+        if boot is not None:   # §17.2807 — what the warn-only startup probe saw
+            out += f"\n\n_At pipelines start: {'OK' if boot[0] else 'FAIL'} — {boot[1]}_"
+        return out
 
     def _model_help(self) -> str:
         return """**Model Commands**
@@ -7892,35 +8170,45 @@ class Pipeline:
 
             cron_expr = positional[0]
             topic = " ".join(positional[1:])
-            if _is_placeholder(topic):
-                return ("It looks like the topic is missing or a placeholder. "
-                        "Try `/schedule add \"0 9 * * 1\" kubernetes news`.")
-            depth = args.depth
-            try:
-                r = _HTTP_SESSION.post(
-                    f"{base}/schedule", headers=hdr,
-                    timeout=self.valves.request_timeout,
-                    json={"topic": topic, "cron_expression": cron_expr,
-                          "depth": depth,
-                          "timezone": args.tz,
-                          "model_overrides": self._model_overrides()},
-                )
-                if r.status_code == 422:
-                    return f"❌ {r.json().get('detail', 'validation failed')}"
-                r.raise_for_status()
-                s = r.json()
-                return (f"✅ Scheduled **#{s['id']}**: {s['topic']}\n"
-                        f"Cron: `{s['cron_expression']}` ({s.get('timezone','UTC')}) — depth: {s['depth']}")
-            except Exception as exc:
-                return f"❌ Failed to create schedule: {exc}"
+            return self._schedule_add(topic, cron_expr, args.depth, args.tz)
 
         # delete
         if len(parts) < 3 or not parts[2].strip().isdigit():
             return "Usage: `/schedule delete <id>`"
-        sid = int(parts[2].strip())
+        return self._schedule_delete(int(parts[2].strip()))
+
+    def _schedule_add(self, topic: str, cron_expr: str, depth: str, tz: str) -> str:
+        """§17.2810 — POST /schedule with typed values (the slash parser and the
+        NL card both end here; the server validates the cron and timezone)."""
+        if _is_placeholder(topic):
+            return ("It looks like the topic is missing or a placeholder. "
+                    "Try `/schedule add \"0 9 * * 1\" kubernetes news`.")
+        if not cron_expr:
+            return "Usage: `/schedule add \"<cron>\" [--depth=<level>] [--tz=<IANA>] <topic>`"
         try:
-            r = _HTTP_SESSION.delete(f"{base}/schedule/{sid}", headers=hdr,
-                                timeout=self.valves.request_timeout)
+            r = _HTTP_SESSION.post(
+                f"{self.valves.orchestrator_url}/schedule", headers=self._auth_headers(),
+                timeout=self.valves.request_timeout,
+                json={"topic": topic, "cron_expression": cron_expr,
+                      "depth": depth,
+                      "timezone": tz,
+                      "model_overrides": self._model_overrides()},
+            )
+            if r.status_code == 422:
+                return f"❌ {r.json().get('detail', 'validation failed')}"
+            r.raise_for_status()
+            s = r.json()
+            return (f"✅ Scheduled **#{s['id']}**: {s['topic']}\n"
+                    f"Cron: `{s['cron_expression']}` ({s.get('timezone','UTC')}) — depth: {s['depth']}")
+        except Exception as exc:
+            return f"❌ Failed to create schedule: {exc}"
+
+    def _schedule_delete(self, sid: int) -> str:
+        """§17.2810 — DELETE /schedule/{id} (slash and NL card both end here)."""
+        try:
+            r = _HTTP_SESSION.delete(f"{self.valves.orchestrator_url}/schedule/{sid}",
+                                     headers=self._auth_headers(),
+                                     timeout=self.valves.request_timeout)
             if r.status_code == 404:
                 return (
                     f"❌ Schedule #{sid} not found.\n\n"

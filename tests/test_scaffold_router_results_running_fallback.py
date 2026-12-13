@@ -145,7 +145,7 @@ class TestRunningFallback:
         with patch("scaffold_router._HTTP_SESSION.get") as mg:
             resp = MagicMock(status_code=200)
             resp.json.return_value = {
-                "status": "completed",
+                "job_status": "completed",   # §17.2805 — the real /exec/status key
                 "compiled_output": "## Final\n\nHello world.",
             }
             mg.return_value = resp

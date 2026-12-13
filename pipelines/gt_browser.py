@@ -30,113 +30,22 @@ STATUS_ICONS = _si_mod.STATUS_ICONS
 del _iu, _pl, _si_spec, _si_mod
 
 # ---------------------------------------------------------------------------
-# Valves persistence helpers (inlined per-pipeline — OWUI Pipelines auto-
-# discovers every sibling .py as a pipeline candidate, so a shared module
-# cannot live alongside).
+# §17.2808 — valve bootstrap, shared by the four small pipelines from
+# pipelines/_vendor/_valves.py (a subdirectory: the loader only scans top-level
+# pipelines/*.py). It never rewrites valves.json from code defaults — the old
+# inlined copy did, on every start, wiping values set in the OWUI valve UI —
+# and resolves api_key / orchestrator_url at call time (valve, else env).
 # ---------------------------------------------------------------------------
 import os as _vp_os
+import importlib.util as _vp_iu
 
-
-def _bootstrap_valves(pipeline_id: str) -> None:
-    here = _vp_os.path.dirname(_vp_os.path.abspath(__file__))
-    sub = _vp_os.path.join(here, pipeline_id)
-    live = _vp_os.path.join(sub, "valves.json")
-    tmpl = _vp_os.path.join(sub, "valves.template.json")
-    if not _vp_os.path.exists(tmpl):
-        raise RuntimeError(
-            f"[{pipeline_id}] valves.template.json missing at {tmpl!r}; "
-            f"the pipeline cannot bootstrap. Verify the ./pipelines volume "
-            f"mount in docker-compose.yml is present."
-        )
-    needs_seed = False
-    if not _vp_os.path.exists(live):
-        needs_seed = True
-    else:
-        try:
-            with open(live, "r") as f:
-                content = f.read().strip()
-        except OSError as e:
-            raise RuntimeError(f"[{pipeline_id}] cannot read valves.json: {e}")
-        if content in ("", "{}"):
-            needs_seed = True
-    if not needs_seed:
-        return
-    with open(tmpl, "r") as f:
-        tmpl_data = f.read()
-    with open(live, "w") as f:
-        f.write(tmpl_data)
-    print(f"[{pipeline_id}] Seeded valves.json from template.")
-
-
-_VP_ENV_MAP = {
-    "api_key": "SCAFFOLD_API_KEY",
-    "orchestrator_url": "SCAFFOLD_ORCHESTRATOR_URL",
-}
-_VP_ENV_INT_MAP = {
-    "request_timeout": "SCAFFOLD_REQUEST_TIMEOUT",
-}
-
-
-def _apply_env_fallbacks(pipeline_id: str, valves) -> bool:
-    """Returns True iff valves.json's api_key differs from the environment.
-    Caller stores the bool on the Pipeline so 401 paths can append a
-    drift hint to the user-visible response."""
-    import json as _vp_json
-    here = _vp_os.path.dirname(_vp_os.path.abspath(__file__))
-    live = _vp_os.path.join(here, pipeline_id, "valves.json")
-    try:
-        with open(live, "r") as _fh:
-            saved = _vp_json.load(_fh)
-            if not isinstance(saved, dict):
-                saved = {}
-    except Exception:
-        saved = {}
-    env_override = _vp_os.getenv("SCAFFOLD_VALVES_ENV_OVERRIDE", "").strip().lower() in (
-        "1", "true", "yes", "on",
-    )
-    changed = False
-    for valve_name, env_name in _VP_ENV_MAP.items():
-        current = getattr(valves, valve_name, None)
-        env_val = _vp_os.getenv(env_name, "")
-        if not isinstance(current, str):
-            continue
-        if not current and env_val:
-            setattr(valves, valve_name, env_val)
-            changed = True
-            print(f"[{pipeline_id}] Valve {valve_name!r} loaded from {env_name}.", flush=True)
-        elif env_override and env_val and current != env_val:
-            setattr(valves, valve_name, env_val)
-            changed = True
-            print(f"[{pipeline_id}] Valve {valve_name!r} OVERRIDE from {env_name} (env > valve precedence).", flush=True)
-    for valve_name, env_name in _VP_ENV_INT_MAP.items():
-        if valve_name in saved:
-            continue
-        env_val = _vp_os.getenv(env_name, "")
-        if not env_val:
-            continue
-        try:
-            setattr(valves, valve_name, int(env_val))
-            changed = True
-            print(f"[{pipeline_id}] Valve {valve_name!r} loaded from {env_name} (int).", flush=True)
-        except (ValueError, TypeError):
-            print(f"[{pipeline_id}] {env_name}={env_val!r} is not an int; ignoring.", flush=True)
-    # In env_override mode env already won above, so drift is resolved — no warning, no flag.
-    saved_key = saved.get("api_key", "")
-    env_key = _vp_os.getenv("SCAFFOLD_API_KEY", "")
-    drift_detected = bool(saved_key and env_key and saved_key != env_key) and not env_override
-    if drift_detected:
-        print(f"[{pipeline_id}] WARNING: api_key in valves.json differs from SCAFFOLD_API_KEY env. Using valves.json value. (Set SCAFFOLD_VALVES_ENV_OVERRIDE=true to make env win.)", flush=True)
-    if changed:
-        try:
-            here = _vp_os.path.dirname(_vp_os.path.abspath(__file__))
-            live = _vp_os.path.join(here, pipeline_id, "valves.json")
-            payload = {k: getattr(valves, k) for k in valves.model_dump().keys()}
-            with open(live, "w") as f:
-                _vp_json.dump(payload, f)
-            print(f"[{pipeline_id}] Persisted env-fallback values to {live!r}.", flush=True)
-        except Exception as e:
-            print(f"[{pipeline_id}] Persist failed: {e}", flush=True)
-    return drift_detected
+_vp_spec = _vp_iu.spec_from_file_location(
+    "pipeline_valves_helpers", _vp_os.path.join(_vp_os.path.dirname(_vp_os.path.abspath(__file__)),
+                                                "_vendor", "_valves.py"))
+_valves = _vp_iu.module_from_spec(_vp_spec)
+_vp_spec.loader.exec_module(_valves)
+_PIPELINES_DIR = _vp_os.path.dirname(_vp_os.path.abspath(__file__))
+del _vp_iu, _vp_spec
 
 
 class Pipeline:
@@ -152,11 +61,10 @@ class Pipeline:
     def __init__(self):
         self.id = "gt_browser"
         self.name = "gt_browser"
-        _bootstrap_valves("gt_browser")
+        _valves.bootstrap_valves(_PIPELINES_DIR, "gt_browser")
         self.valves = self.Valves()
-        self._api_key_drift_detected = _apply_env_fallbacks(
-            "gt_browser", self.valves,
-        )
+        _valves.apply_int_env_fallbacks(_PIPELINES_DIR, "gt_browser", self.valves)   # in memory only
+        self._api_key_drift_detected = _valves.api_key_drift(_PIPELINES_DIR, "gt_browser")
 
     def _drift_hint(self) -> str:
         """Markdown line appended to user-visible 401 responses so the
@@ -216,8 +124,8 @@ class Pipeline:
         Failure: returns ``{"_error": str, "_status_code": int | None}`` — the
         underscore prefix prevents collision with payload fields.
         """
-        url = f"{self.valves.orchestrator_url}{path}"
-        headers = {"X-API-Key": self.valves.api_key}
+        url = f"{_valves.base_url(self.valves)}{path}"
+        headers = _valves.auth_headers(self.valves)
         try:
             if method == "GET":
                 resp = _HTTP_SESSION.get(url, params=params, headers=headers, timeout=self.valves.request_timeout)

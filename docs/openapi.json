@@ -4164,6 +4164,220 @@
         "title": "ProfileApplyInput",
         "type": "object"
       },
+      "PromptDetailResponse": {
+        "description": "Response for GET /prompts/{job_id}/{node_key} (prompt_inspector.get_prompt).\nThe prompt that runs is ``optimized_prompt`` when set, else ``prompt_template``.",
+        "properties": {
+          "assigned_model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Assigned Model"
+          },
+          "execution_order": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Execution Order"
+          },
+          "has_output": {
+            "default": false,
+            "title": "Has Output",
+            "type": "boolean"
+          },
+          "job_id": {
+            "title": "Job Id",
+            "type": "string"
+          },
+          "node_key": {
+            "title": "Node Key",
+            "type": "string"
+          },
+          "optimized_prompt": {
+            "default": "",
+            "title": "Optimized Prompt",
+            "type": "string"
+          },
+          "output_preview": {
+            "default": "",
+            "title": "Output Preview",
+            "type": "string"
+          },
+          "prompt_template": {
+            "default": "",
+            "title": "Prompt Template",
+            "type": "string"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Status"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          }
+        },
+        "required": [
+          "job_id",
+          "node_key"
+        ],
+        "title": "PromptDetailResponse",
+        "type": "object"
+      },
+      "PromptHistoryResponse": {
+        "description": "Response for GET /prompts/{job_id}/{node_key}/history.",
+        "properties": {
+          "current_prompt": {
+            "title": "Current Prompt",
+            "type": "string"
+          },
+          "job_id": {
+            "title": "Job Id",
+            "type": "string"
+          },
+          "node_key": {
+            "title": "Node Key",
+            "type": "string"
+          },
+          "revision_count": {
+            "title": "Revision Count",
+            "type": "integer"
+          },
+          "revisions": {
+            "items": {
+              "$ref": "#/components/schemas/PromptRevision"
+            },
+            "title": "Revisions",
+            "type": "array"
+          }
+        },
+        "required": [
+          "job_id",
+          "node_key",
+          "current_prompt",
+          "revision_count",
+          "revisions"
+        ],
+        "title": "PromptHistoryResponse",
+        "type": "object"
+      },
+      "PromptListResponse": {
+        "description": "Response for GET /prompts/{job_id}.",
+        "properties": {
+          "job_id": {
+            "title": "Job Id",
+            "type": "string"
+          },
+          "node_count": {
+            "title": "Node Count",
+            "type": "integer"
+          },
+          "nodes": {
+            "items": {
+              "$ref": "#/components/schemas/PromptNodeSummary"
+            },
+            "title": "Nodes",
+            "type": "array"
+          }
+        },
+        "required": [
+          "job_id",
+          "node_count",
+          "nodes"
+        ],
+        "title": "PromptListResponse",
+        "type": "object"
+      },
+      "PromptNodeSummary": {
+        "description": "One node in GET /prompts/{job_id} (prompt_inspector.list_prompts).",
+        "properties": {
+          "execution_order": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Execution Order"
+          },
+          "has_optimized": {
+            "default": false,
+            "title": "Has Optimized",
+            "type": "boolean"
+          },
+          "has_template": {
+            "default": false,
+            "title": "Has Template",
+            "type": "boolean"
+          },
+          "node_key": {
+            "title": "Node Key",
+            "type": "string"
+          },
+          "optimized_preview": {
+            "default": "",
+            "title": "Optimized Preview",
+            "type": "string"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Status"
+          },
+          "template_preview": {
+            "default": "",
+            "title": "Template Preview",
+            "type": "string"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          }
+        },
+        "required": [
+          "node_key"
+        ],
+        "title": "PromptNodeSummary",
+        "type": "object"
+      },
       "PromptOptimizeInput": {
         "properties": {
           "model_optimizer": {
@@ -4291,6 +4505,47 @@
         "title": "PromptOptimizeResult",
         "type": "object"
       },
+      "PromptRevision": {
+        "description": "Single historical prompt revision (audit items #7.8, #7.9).",
+        "properties": {
+          "edited_at": {
+            "format": "date-time",
+            "title": "Edited At",
+            "type": "string"
+          },
+          "edited_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Edited By"
+          },
+          "prompt_text": {
+            "title": "Prompt Text",
+            "type": "string"
+          },
+          "revision_number": {
+            "title": "Revision Number",
+            "type": "integer"
+          },
+          "source": {
+            "default": "manual",
+            "title": "Source",
+            "type": "string"
+          }
+        },
+        "required": [
+          "revision_number",
+          "prompt_text",
+          "edited_at"
+        ],
+        "title": "PromptRevision",
+        "type": "object"
+      },
       "PromptUpdateInput": {
         "description": "Body for POST /prompts/{job_id}/{node_key} — fix-list #14.",
         "properties": {
@@ -4303,6 +4558,45 @@
           "prompt"
         ],
         "title": "PromptUpdateInput",
+        "type": "object"
+      },
+      "PromptUpdateResponse": {
+        "description": "Response for POST /prompts/{job_id}/{node_key} (prompt_inspector.update_prompt).\n``revision_number`` is the revision that holds the PREVIOUS prompt (0 when\nthere was none).",
+        "properties": {
+          "job_id": {
+            "title": "Job Id",
+            "type": "string"
+          },
+          "new_length": {
+            "title": "New Length",
+            "type": "integer"
+          },
+          "node_key": {
+            "title": "Node Key",
+            "type": "string"
+          },
+          "old_length": {
+            "title": "Old Length",
+            "type": "integer"
+          },
+          "revision_number": {
+            "title": "Revision Number",
+            "type": "integer"
+          },
+          "updated": {
+            "title": "Updated",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "job_id",
+          "node_key",
+          "updated",
+          "revision_number",
+          "old_length",
+          "new_length"
+        ],
+        "title": "PromptUpdateResponse",
         "type": "object"
       },
       "RagInput": {
@@ -13325,7 +13619,9 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/PromptListResponse"
+                }
               }
             },
             "description": "Successful Response"
@@ -13381,7 +13677,9 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/PromptDetailResponse"
+                }
               }
             },
             "description": "Successful Response"
@@ -13445,7 +13743,9 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/PromptUpdateResponse"
+                }
               }
             },
             "description": "Successful Response"
@@ -13501,7 +13801,9 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/PromptHistoryResponse"
+                }
               }
             },
             "description": "Successful Response"

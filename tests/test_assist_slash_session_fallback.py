@@ -92,3 +92,66 @@ def test_assist_next_slash_resumes_via_work_fallback(pipe):
     assert "PRESENTED-NEXT" in out
     assert "No active assist session" not in out
     assert nxt.call_args.args[1] == _SID   # resolved session id passed through
+
+
+# §17.2806 — a remembered step key is used only for the session it belongs to.
+_SID_OLD = "aaaaaaaa-1111-4222-8333-444444444444"
+
+
+class _Resp:
+    def __init__(self, code, body):
+        self.status_code, self._body = code, body
+
+    def json(self):
+        return self._body
+
+
+def test_explicit_older_session_never_takes_the_newer_sessions_step(pipe):
+    """Two active sessions: /work answers the newer one (_SID, at ADD1). `/assist
+    skip <older sid>` with no key must use the OLDER session's own current step."""
+    with patch.object(_ah, "assist_recall", return_value=None), \
+         patch.object(pipe, "_sole_active_session_via_work", return_value=_WORK), \
+         patch.object(_mod._HTTP_SESSION, "get",
+                      return_value=_Resp(200, {"session_id": _SID_OLD, "current_node_key": "T4"})) as get:
+        nk = _ah._slash_recall_node_key(pipe, None, None, _SID_OLD)
+    assert nk == "T4"
+    assert get.call_args[0][0].endswith(f"/assist/{_SID_OLD}")
+
+
+def test_chatmap_step_for_another_session_is_not_used(pipe):
+    with patch.object(_ah, "assist_recall", return_value={"session_id": _SID, "last_node_key": "ADD1"}), \
+         patch.object(pipe, "_sole_active_session_via_work", return_value=None), \
+         patch.object(_mod._HTTP_SESSION, "get",
+                      return_value=_Resp(200, {"session_id": _SID_OLD, "current_node_key": "T9"})):
+        assert _ah._slash_recall_node_key(pipe, "chat-1", None, _SID_OLD) == "T9"
+
+
+def test_remembered_step_for_the_same_session_is_used_without_a_read(pipe):
+    with patch.object(_ah, "assist_recall", return_value=None), \
+         patch.object(pipe, "_sole_active_session_via_work", return_value=_WORK), \
+         patch.object(_mod._HTTP_SESSION, "get") as get:
+        assert _ah._slash_recall_node_key(pipe, None, None, _SID) == "ADD1"
+    get.assert_not_called()
+
+
+def test_unreadable_session_yields_no_guess(pipe):
+    with patch.object(_ah, "assist_recall", return_value=None), \
+         patch.object(pipe, "_sole_active_session_via_work", return_value=_WORK), \
+         patch.object(_mod._HTTP_SESSION, "get", return_value=_Resp(404, {"detail": "nope"})):
+        assert _ah._slash_recall_node_key(pipe, None, None, _SID_OLD) is None
+
+
+def test_dispatch_skip_with_explicit_old_session_posts_its_own_step(pipe):
+    posted = {}
+
+    def _skip(p, sid, node_key, chat_id=None):
+        posted["sid"], posted["nk"] = sid, node_key
+        yield "ok"
+
+    with patch.object(_ah, "assist_recall", return_value=None), \
+         patch.object(pipe, "_sole_active_session_via_work", return_value=_WORK), \
+         patch.object(_mod._HTTP_SESSION, "get",
+                      return_value=_Resp(200, {"session_id": _SID_OLD, "current_node_key": "T4"})), \
+         patch.object(_ah, "assist_skip", _skip):
+        list(_ah.dispatch_assist_sub(pipe, "skip", [_SID_OLD], "", chat_id=None))
+    assert posted == {"sid": _SID_OLD, "nk": "T4"}

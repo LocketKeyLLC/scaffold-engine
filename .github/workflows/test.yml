@@ -483,8 +483,11 @@ jobs:
       - name: CLI suite (cli/tests)
         if: matrix.shard == 1
         run: |
+          # §17.2813 — the CLI imports scaffold_client: mount the checkout's sdk/ too,
+          # or the CLI is tested against the image's baked (main) SDK copy.
           docker run --rm \
             -v "$PWD/cli:/code/cli:ro" \
+            -v "$PWD/sdk:/code/sdk:ro" \
             -w /code/cli \
             scaffold-orchestrator:ci \
             python -m pytest tests/ --timeout=10 -q

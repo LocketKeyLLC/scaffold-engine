@@ -75,7 +75,7 @@ printf '%s│%s   6. OpenAI provider               (cloud key configured if used
     "$C_INFO" "$C_RST"
 printf '%s│%s   7. API key sync                  (.env ↔ container env ↔ bashrc ↔ valves.json)\n' \
     "$C_INFO" "$C_RST"
-printf '%s│%s   8. Auth posture                  (gate enabled / SCAFFOLD_AUTH_DISABLED honored)\n' \
+printf '%s│%s   8. Auth posture                  (gate enabled / SCAFFOLD_AUTH_DISABLED honored / OWUI single-operator)\n' \
     "$C_INFO" "$C_RST"
 printf '%s│%s   9. Schema migrations             (highest applied vs db/migrations/)\n' \
     "$C_INFO" "$C_RST"
@@ -300,6 +300,33 @@ except Exception: print("")' 2>/dev/null || true)"
         False) fail "AUTH DISABLED — every endpoint is reachable without an X-API-Key. Set SCAFFOLD_AUTH_DISABLED=false (or unset it) in .env and restart compose." ;;
         *)     warn "could not read /health.auth_enabled — orchestrator may not be ready, or running a pre-§17.96 image" ;;
     esac
+fi
+
+# §17.2812 — the OWUI chat front door is SINGLE-OPERATOR: the pipelines send one
+# engine key (the admin key) for every OWUI user and forward no user identity,
+# so a second OWUI account (or open sign-up) can do anything the admin can —
+# bypassing the §17.810 ownership/RBAC layer. Read-only: one SELECT on OWUI's
+# own user table and one printenv.
+if docker ps --format '{{.Names}}' | grep -qx open-webui; then
+    OWUI_USERS="$(docker exec open-webui python3 -c 'import sqlite3
+try:
+    print(sqlite3.connect("file:/app/backend/data/webui.db?mode=ro", uri=True).execute("select count(*) from user").fetchone()[0])
+except Exception:
+    print("")' 2>/dev/null || true)"
+    OWUI_SIGNUP="$(docker exec open-webui printenv ENABLE_SIGNUP 2>/dev/null || true)"
+    MULTI_USER="$(docker exec scaffold-orchestrator printenv MULTI_USER_ENABLED 2>/dev/null || true)"
+    OWUI_WHY="every OWUI user acts on the engine with the ONE admin key the pipelines send (no per-user identity)"
+    [[ "${MULTI_USER,,}" =~ ^(1|true|yes|on)$ ]] && OWUI_WHY="$OWUI_WHY, so multi_user_enabled ownership does not apply to them"
+    if [[ "$OWUI_USERS" =~ ^[0-9]+$ ]] && (( OWUI_USERS > 1 )); then
+        warn "Open WebUI has $OWUI_USERS accounts — $OWUI_WHY. Keep one OWUI account (the operator), or use the /ui SPA with per-user keys."
+    elif [[ -z "$OWUI_USERS" ]]; then
+        info "could not count Open WebUI accounts (webui.db unreadable) — OWUI is single-operator: $OWUI_WHY"
+    else
+        pass "Open WebUI has ${OWUI_USERS} account — single-operator, as the pipelines assume"
+    fi
+    if [[ "${OWUI_SIGNUP,,}" != "false" ]]; then
+        warn "Open WebUI sign-up is not disabled (ENABLE_SIGNUP=${OWUI_SIGNUP:-<unset, OWUI default on>}) — new accounts start pending, but one an admin approves acts with the engine's admin key. Set ENABLE_SIGNUP=false on the open-webui service."
+    fi
 fi
 
 # ---- 8. Schema migrations -------------------------------------------

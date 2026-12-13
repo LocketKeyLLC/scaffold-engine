@@ -185,10 +185,12 @@ class TestPipeRouting:
     def test_pick_resolves_when_no_active_session(self, pipe):
         # Guard the normal flow: with NO active session, a selector reply against
         # a pending pick-list still starts the chosen job (§17.652 didn't break it).
+        # §17.2809 — a pick-list the pipeline issued (the marker carries a nonce).
         msgs = [
             {"role": "user", "content": "continue the proxmox setup"},
             {"role": "assistant",
-             "content": "which job? <!--ASSIST_PICK:aaaa1111,bbbb2222-->"},
+             "content": "which job?\n\n" + pipe._issue_action_marker(
+                 "apick", ["aaaa1111", "bbbb2222"], "which job?")},
             {"role": "user", "content": "the first one"},
         ]
         with patch.object(pipe, "_assist_recall", return_value=None), \

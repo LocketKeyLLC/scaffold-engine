@@ -122,7 +122,7 @@ class TestCompletedResultsHint:
         with patch("scaffold_router._HTTP_SESSION.get") as mg:
             resp = MagicMock(status_code=200)
             resp.json.return_value = {
-                "status": "completed",
+                "job_status": "completed",   # §17.2805
                 "compiled_output": "## Final deliverable\n\nbody",
                 "total_nodes": 10,
             }
@@ -137,7 +137,7 @@ class TestCompletedResultsHint:
         with patch("scaffold_router._HTTP_SESSION.get") as mg:
             resp = MagicMock(status_code=200)
             resp.json.return_value = {
-                "status": "completed",
+                "job_status": "completed",
                 "compiled_output": "body only",
             }
             mg.return_value = resp

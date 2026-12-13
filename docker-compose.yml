@@ -181,6 +181,10 @@ services:
       - ./pipelines/_vendor/_sse_events.py:/app/pipelines/_vendor/_sse_events.py:ro
       # §17.195 — vendored next_actions formatter, same RO posture.
       - ./pipelines/_vendor/_next_actions.py:/app/pipelines/_vendor/_next_actions.py:ro
+      # §17.2796 — vendored run-ending table (what a run stream's last frame means), same RO posture.
+      - ./pipelines/_vendor/_run_outcome.py:/app/pipelines/_vendor/_run_outcome.py:ro
+      # §17.2808 — the small pipelines' shared valve bootstrap, same RO posture.
+      - ./pipelines/_vendor/_valves.py:/app/pipelines/_vendor/_valves.py:ro
     security_opt:
       - no-new-privileges:true
     cap_drop:

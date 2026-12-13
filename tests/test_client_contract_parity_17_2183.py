@@ -361,3 +361,77 @@ def test_the_spa_scan_bites(tmp_path):
     assert "query ['status_filter']" in text, text
     assert "/jobs/${id}/nope: no such engine path" in text, text
     assert len(findings) == 2, text
+
+
+# ── §17.2804 — a read off a route with NO 200 schema is unchecked: ratchet it ──
+#
+# The scan above checks response reads only where the route declares a 200
+# schema. The /prompts routes had none, so the CLI read `prompt` / `revision` /
+# `created_at` (keys the engine never sends) for months and printed blanks —
+# and its unit fixtures encoded the same wrong shapes. Every (method, path) a
+# client reads fields from without a declared 200 schema is listed here; a NEW
+# one fails (declare a response_model on the route instead), and an entry that
+# gains a schema or loses its reads must be deleted (the list only shrinks).
+
+def _schemaless_reads(files) -> set[tuple[str, str]]:
+    out: set[tuple[str, str]] = set()
+    for f in files:
+        for _line, method, ep, _call, fn, var in _py_calls(f):
+            if not var:
+                continue
+            match = [o for o in _ops_for(ep) if o.method == method]
+            if not match or match[0].resp is not None:
+                continue
+            reads = any(
+                (isinstance(sub, ast.Call) and isinstance(sub.func, ast.Attribute) and sub.func.attr == "get"
+                 and getattr(sub.func.value, "id", None) == var and sub.args
+                 and isinstance(sub.args[0], ast.Constant) and isinstance(sub.args[0].value, str))
+                or (isinstance(sub, ast.Subscript) and getattr(sub.value, "id", None) == var
+                    and isinstance(sub.slice, ast.Constant) and isinstance(sub.slice.value, str))
+                for sub in ast.walk(fn))
+            if reads:
+                out.add((method, match[0].path))
+    return out
+
+
+_SCHEMALESS_READ_ROUTES: frozenset[tuple[str, str]] = frozenset({
+    ('GET', '/assist/{session_id}'),
+    ('GET', '/assist/{session_id}/next'),
+    ('GET', '/config'),
+    ('GET', '/dag/{job_id}'),
+    ('GET', '/exec/status/{job_id}'),
+    ('GET', '/gt/detail/{entry_id}'),
+    ('GET', '/gt/stats'),
+    ('GET', '/health'),
+    ('GET', '/jobs/{job_id}/reconciliation'),
+    ('GET', '/observability/alerts'),
+    ('GET', '/observability/errors'),
+    ('GET', '/schedule'),
+    ('POST', '/assist/start'),
+    ('POST', '/dag'),
+    ('POST', '/exec/retry'),
+    ('POST', '/gt'),
+    ('POST', '/ideate/confirm'),
+    ('POST', '/ideate/start'),
+    ('POST', '/jobs/{job_id}/reconciliation/{index}/revert'),
+    ('POST', '/rag'),
+    ('POST', '/research/runs/{run_id}/cancel'),
+})
+
+
+def test_no_new_reads_off_schemaless_routes():
+    found = _schemaless_reads(_PY_FILES)
+    new = sorted(found - _SCHEMALESS_READ_ROUTES)
+    stale = sorted(_SCHEMALESS_READ_ROUTES - found)
+    assert not new, ("a client reads fields from a route with no 200 schema in docs/openapi.json — give the "
+                     "route a response_model so the scan can check the reads: " + repr(new))
+    assert not stale, f"these routes gained a schema or lost their reads — delete them from the ratchet: {stale}"
+
+
+def test_the_schemaless_ratchet_bites(tmp_path):
+    f = tmp_path / "probe_client.py"
+    f.write_text('def a(c, j):\n    data = c.get(f"/prompts/{j}/T1")\n    return data.get("prompt_template")\n'
+                 'def b(c):\n    data = c.post("/rag", json={"query": "q"})\n    return data.get("results")\n')
+    found = _schemaless_reads([f])
+    assert ("POST", "/rag") in found                      # no 200 schema → listed
+    assert not any(p.startswith("/prompts") for _m, p in found)   # §17.2804 declared one

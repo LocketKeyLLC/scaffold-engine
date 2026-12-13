@@ -69,6 +69,14 @@ class AsyncJobsResource:
     async def delete(self, job_id: str) -> dict[str, Any]:
         return await self._client.request("DELETE", f"/jobs/{job_id}")
 
+    async def cancel(self, job_id: str, *, reason: str | None = None) -> dict[str, Any]:
+        """``POST /jobs/{job_id}/cancel`` (§17.322) — stop a non-terminal job,
+        including a detached /execute/all run. 409 → ``ConflictError`` when the
+        job already completed or failed."""
+        return await self._client.request(
+            "POST", f"/jobs/{job_id}/cancel", json={"reason": reason} if reason else None,
+        )
+
     async def update(self, job_id: str, *, title: str) -> dict[str, Any]:
         return await self._client.request("PATCH", f"/jobs/{job_id}", json={"title": title})
 
