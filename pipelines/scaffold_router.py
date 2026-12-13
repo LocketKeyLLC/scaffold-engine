@@ -4801,8 +4801,10 @@ class Pipeline:
     #      AND a satisfied required slot. Everything else → None (triage).
     # §17.629 (Phase 2) adds mutating/expensive intents: the two that commit
     # real cost (research_topic, schedule_add) render a confirm card and fire
-    # only on an affirmative follow-up; the cheap/reversible ones (model_set/
-    # reset, optimize, jobs_rename) run directly.
+    # only on an affirmative follow-up; the cheap/reversible ones (optimize,
+    # jobs_rename) run directly. §17.2811 — model_set / model_reset are no longer
+    # "cheap/reversible": since §17.813/§17.2181 they change the ENGINE's roles
+    # for every job, so they render a confirm card too.
     # ------------------------------------------------------------------
 
     # Required slots per intent — an intent with an unsatisfied slot falls
@@ -4923,11 +4925,11 @@ class Pipeline:
         """Translate a resolved intent to its canonical slash string and run it
         through the existing handler. Generator: yields the rendered reply.
 
-        Reads + cheap/reversible writes run immediately. The two expensive
-        writes (research_topic, schedule_add) instead render a confirm card
-        (`_render_nl_confirm`) and fire only on the affirmative follow-up
-        handled in `pipe()` — so a one-sentence misfire never launches a 40-min
-        run or a recurring schedule."""
+        Reads run immediately. Writes — research_topic, schedule_add, deletes,
+        workflow control and (§17.2811) model_set / model_reset — instead render
+        a confirm card (`_render_nl_confirm`) and fire only on the affirmative
+        follow-up handled in `pipe()` — so a one-sentence misfire never launches
+        a 40-min run, a recurring schedule, or an engine-wide model change."""
         query = (data.get("query") or "").strip()
 
         # (intent → canonical slash command) for the direct, single-shot cases.
@@ -4938,7 +4940,6 @@ class Pipeline:
             "model_list": "/model list",
             "model_available": "/model available",
             "model_probe": "/model probe",
-            "model_reset": "/model reset",
             # §17.655 (Phase 4) — no-slot reads that route through _handle_command.
             "schedule_list": "/schedule list",
             "health": "/health",
@@ -4948,13 +4949,19 @@ class Pipeline:
             "rag_query": f"/rag {query}",
             "jobs_find": f"/jobs find {query}",
             "optimize": f"/optimize {(data.get('prompt') or '').strip()}",
-            "model_set": (
-                f"/model set {(data.get('model_role') or '').strip()} "
-                f"{(data.get('model_name') or '').strip()}"
-            ),
         }
         if intent in simple:
             yield self._handle_command(simple[intent], chat_id=chat_id)
+            return
+        # §17.2811 — model_set / model_reset are ENGINE-WIDE writes since
+        # §17.813/§17.2181 (PUT/DELETE /models/roles): every job, not just this
+        # chat. They ran on one classification; now they show what would change
+        # and wait for a yes.
+        if intent == "model_reset":
+            yield self._confirm_model_reset()
+            return
+        if intent == "model_set":
+            yield self._confirm_model_set(data)
             return
 
         if intent == "results":
@@ -5370,6 +5377,7 @@ class Pipeline:
     _NL_DEPTHS = ("shallow", "medium", "deep")
     _NL_ID_RE = re.compile(r"^[0-9A-Za-z][0-9A-Za-z-]{0,63}$")
     _NL_NODE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
+    _NL_MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:/@+-]{0,127}$")
 
     def _nl_depth(self, value) -> str:
         v = str(value or "").strip().lower()
@@ -5519,6 +5527,55 @@ class Pipeline:
             f"I couldn't find a job matching “{ref}”. Try `/jobs list` to see "
             f"recent jobs, or `/jobs find {ref}` to search."
         )
+
+    def _engine_role_rows(self) -> list | None:
+        """GET /models/roles → its rows, or None when the engine cannot say."""
+        try:
+            r = _HTTP_SESSION.get(f"{self.valves.orchestrator_url}/models/roles",
+                                  headers=self._auth_headers(), timeout=self.valves.request_timeout)
+            r.raise_for_status()
+            rows = r.json().get("roles", [])
+            return [x for x in rows if isinstance(x, dict)] if isinstance(rows, list) else None
+        except Exception:
+            return None
+
+    def _confirm_model_reset(self) -> str:
+        """§17.2811 — show every engine override and chat pin a reset would
+        clear (with its current model, so the operator can put it back) before
+        anything is deleted."""
+        rows = self._engine_role_rows()
+        if rows is None:
+            return ("I can't read the engine's model roles right now (`/models/roles`), so I "
+                    "won't reset them blind. Try again, or run `/model list`.")
+        overrides = [x for x in rows if x.get("source") == "override"]
+        pins = {r: getattr(self.valves, r, "") for r in self._MODEL_ROLES
+                if r not in self._SINGLETON_ROLES and (getattr(self.valves, r, "") or "").strip()}
+        if not overrides and not pins:
+            return "All roles are already at the engine's defaults (no overrides, no pins). Nothing to reset."
+        lines = ["♻️ **Reset the engine's model roles?** This applies to EVERY job, not just this chat.\n"]
+        if overrides:
+            lines.append("Engine overrides that would be cleared (back to the env defaults):")
+            lines += [f"- `{str(x.get('role', '')).replace('model_', '')}`: `{x.get('model', '?')}`"
+                      + (f" → `{x['env_default']}`" if x.get("env_default") else "") for x in overrides]
+        if pins:
+            lines.append("\nChat pins that would be removed:")
+            lines += [f"- `{r.replace('model_', '')}`: `{v}`" for r, v in pins.items()]
+        lines.append("\n_Note the values above if you may want them back — `/model set <role> <model>` restores one._")
+        return self._render_nl_confirm("model_reset", {}, "\n".join(lines))
+
+    def _confirm_model_set(self, data: dict) -> str:
+        """§17.2811 — one engine-wide role change, shown before it is made."""
+        role_in = (data.get("model_role") or "").strip().lower()
+        model = (data.get("model_name") or "").strip()
+        role_key = role_in if role_in.startswith("model_") else f"model_{role_in}"
+        if role_key not in set(self._MODEL_ROLES) | set(self._SERVER_ONLY_ROLES) or not model:
+            return (f"I couldn't tell which role and model you meant (`{role_in or '?'}` → "
+                    f"`{model or '?'}`). Use `/model set <role> <model>`, e.g. `/model set coder qwen3:8b`.")
+        before = self._engine_role_model(self._orch_role(role_key)) or "(unknown)"
+        token = role_key.replace("model_", "")
+        summary = (f"🔁 **Change the engine's `{token}` model?** This applies to EVERY job.\n\n"
+                   f"- `{token}`: `{before}` → `{model}`")
+        return self._render_nl_confirm("model_set", {"role": token, "model": model}, summary)
 
     def _confirm_cleanup(self) -> str:
         summary = (
@@ -5774,6 +5831,8 @@ class Pipeline:
             return "👍 Cancelled — no ground truths were extracted."
         if intent == "model_proposal_apply":
             return "👍 Cancelled — no model was swapped."
+        if intent in ("model_set", "model_reset"):
+            return "👍 Cancelled — the engine's model roles were left as they are."
         return "👍 Okay, cancelled — nothing was changed."
 
     def _execute_nl_action(
@@ -5844,6 +5903,18 @@ class Pipeline:
             return
         if intent == "cleanup":
             yield self._handle_command("/cleanup", chat_id=chat_id)
+            return
+        # §17.2811 — engine-wide model writes, gated by their cards.
+        if intent == "model_reset":
+            yield self._model_reset()
+            return
+        if intent == "model_set":
+            role = self._nl_token(slots.get("role"), self._NL_NODE_RE)
+            model = self._nl_token(slots.get("model"), self._NL_MODEL_RE)
+            if not role or not model:
+                yield "⚠️ That card did not name a valid role and model — please ask again."
+                return
+            yield self._model_set(["/model", "set", role, model])
             return
         # §17.658 — ground-truth extraction (SearXNG + LLM), gated by its card.
         if intent == "gt_extract":

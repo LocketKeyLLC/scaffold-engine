@@ -146,10 +146,8 @@ class TestDispatchMapping:
         ("model_probe", {}, "/model probe"),
         ("rag_query", {"query": "postgres tuning"}, "/rag postgres tuning"),
         ("jobs_find", {"query": "homelab"}, "/jobs find homelab"),
-        # Phase 2 direct (cheap/reversible) writes:
-        ("model_reset", {}, "/model reset"),
-        ("model_set", {"model_role": "coder", "model_name": "kimi:cloud"},
-         "/model set coder kimi:cloud"),
+        # Phase 2 direct (cheap/reversible) writes (§17.2811: model_set/reset
+        # are engine-wide now and confirm first — TestModelWritesConfirm):
         ("optimize", {"prompt": "write a haiku"}, "/optimize write a haiku"),
         # Phase 4 (§17.655) no-slot reads:
         ("schedule_list", {}, "/schedule list"),
@@ -163,6 +161,74 @@ class TestDispatchMapping:
             out = "".join(pipe._dispatch_nl_command(intent, data, "raw msg", chat_id="c1"))
         assert out == "OK"
         hc.assert_called_once_with(expected, chat_id="c1")
+
+
+_ROLES = {"roles": [
+    {"role": "model_coder", "model": "kimi-k2:cloud", "source": "override", "env_default": "qwen3:8b"},
+    {"role": "model_general", "model": "gpt-oss:120b-cloud", "source": "override", "env_default": "qwen3:8b"},
+    {"role": "model_router", "model": "qwen3:4b", "source": "env"},
+]}
+
+
+@pytest.mark.smoke
+class TestModelWritesConfirm:
+    """§17.2811 — 'reset the models' / 'use X for coding' change the ENGINE's
+    roles for every job (§17.813/§17.2181); they ran on one classification.
+    Now they render a confirm card listing what changes and fire only on yes."""
+
+    def test_reset_shows_what_it_would_clear_and_deletes_nothing(self, pipe):
+        pipe.valves.model_coder = "pinned-coder:7b"
+        with patch.object(_mod._HTTP_SESSION, "get", return_value=_make_response(200, _ROLES)), \
+             patch.object(_mod._HTTP_SESSION, "delete") as d:
+            card = "".join(pipe._dispatch_nl_command("model_reset", {}, "reset the models"))
+        assert "NL_CONFIRM:" in card
+        assert "kimi-k2:cloud" in card and "gpt-oss:120b-cloud" in card     # the pre-image is shown
+        assert "pinned-coder:7b" in card
+        assert "qwen3:4b" not in card                                       # env-sourced role untouched
+        d.assert_not_called()
+
+    def test_reset_fires_only_after_yes(self, pipe):
+        with patch.object(_mod._HTTP_SESSION, "get", return_value=_make_response(200, _ROLES)):
+            card = "".join(pipe._dispatch_nl_command("model_reset", {}, "reset the models"))
+        pend = pipe._extract_pending_nl_confirm([{"role": "assistant", "content": card}])
+        assert pend["intent"] == "model_reset"
+        with patch.object(_mod._HTTP_SESSION, "get", return_value=_make_response(200, _ROLES)), \
+             patch.object(_mod._HTTP_SESSION, "delete", return_value=_make_response(200, {})) as d:
+            out = "".join(pipe._execute_nl_action(pend))
+        assert sorted(c[0][0].rsplit("/", 1)[-1] for c in d.call_args_list) == ["model_coder", "model_general"]
+        assert "Engine overrides cleared" in out
+
+    def test_reset_with_nothing_to_clear_and_unreadable_engine(self, pipe):
+        with patch.object(_mod._HTTP_SESSION, "get", return_value=_make_response(200, {"roles": []})):
+            out = "".join(pipe._dispatch_nl_command("model_reset", {}, "reset"))
+        assert "Nothing to reset" in out and "NL_CONFIRM" not in out
+        with patch.object(_mod._HTTP_SESSION, "get", side_effect=ConnectionError("down")):
+            out = "".join(pipe._dispatch_nl_command("model_reset", {}, "reset"))
+        assert "won't reset them blind" in out and "NL_CONFIRM" not in out
+
+    def test_set_shows_before_and_after_and_puts_only_after_yes(self, pipe):
+        with patch.object(_mod._HTTP_SESSION, "get", return_value=_make_response(200, _ROLES)), \
+             patch.object(_mod._HTTP_SESSION, "put") as put:
+            card = "".join(pipe._dispatch_nl_command(
+                "model_set", {"model_role": "coder", "model_name": "qwen3-coder:30b"}, "use qwen for coding"))
+        assert "`kimi-k2:cloud` → `qwen3-coder:30b`" in card and "NL_CONFIRM:" in card
+        put.assert_not_called()
+        pend = pipe._extract_pending_nl_confirm([{"role": "assistant", "content": card}])
+        with patch.object(_mod._HTTP_SESSION, "get", return_value=_make_response(200, _ROLES)), \
+             patch.object(_mod._HTTP_SESSION, "put", return_value=_make_response(
+                 200, {"role": "model_coder", "model": "qwen3-coder:30b", "source": "override"})) as put2:
+            out = "".join(pipe._execute_nl_action(pend))
+        assert put2.call_args[0][0].endswith("/models/roles/model_coder")
+        assert put2.call_args.kwargs["json"] == {"model": "qwen3-coder:30b"}
+        assert "Updated `coder` engine-wide" in out
+
+    @pytest.mark.parametrize("data", [
+        {"model_role": "wizard", "model_name": "x"},
+        {"model_role": "coder", "model_name": ""},
+    ])
+    def test_set_with_an_unknown_role_or_no_model_makes_no_card(self, pipe, data):
+        out = "".join(pipe._dispatch_nl_command("model_set", data, "raw"))
+        assert "NL_CONFIRM" not in out and "/model set <role> <model>" in out
 
 
 # ---------------------------------------------------------------------------
