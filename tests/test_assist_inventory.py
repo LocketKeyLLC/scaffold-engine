@@ -508,3 +508,20 @@ def test_prerequisite_gate_catches_config_rewrites_while_the_router_is_unmet():
     met = _ingress_unmet_env(); met["facts"].append("Port forwarding is working and HTTPS reachable from outside.")
     assert inv.prerequisite_issues(draft, met, focus="tls error") == []
     assert inv.ingress_prerequisite({"facts": ["all good"]}) is None
+
+
+def test_a_destroyed_machine_with_an_ip_conflict_does_not_drop_the_map():
+    """§17.2479 — the conflict was built before `gone` machines were popped,
+    so rendering it raised KeyError and run_gate's default '' removed the
+    whole SYSTEM MAP from every prompt for the rest of the session."""
+    env = {"system_state": {}, "facts": [
+        "VM 106 (palworld-server) is at 10.44.0.6.",
+        "CT 130 is at 10.44.0.26.",
+        "CT 130 has IP 10.44.0.30.",
+        "CT 130 was destroyed.",
+    ]}
+    sm = inv.build_system_map(env)
+    assert "130" not in sm["machines"] and sm["gone"] == ["130"]
+    assert [c for c in sm["conflicts"] if c.get("id") == "130"] == []
+    text = inv.render_system_map(env)
+    assert "106 (palworld-server)" in text and "130" not in text

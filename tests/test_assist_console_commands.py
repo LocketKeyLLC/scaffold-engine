@@ -128,3 +128,68 @@ def test_console_rule_is_shared_by_guide_and_fix_prompts():
     assert "still needs sudo" in assist_guide._CONSOLE_TYPING_RULE or \
            "need `sudo`" in assist_guide._CONSOLE_TYPING_RULE or \
            "needs `sudo`" in assist_guide._CONSOLE_TYPING_RULE
+
+
+# ── §17.2474 — only a typed console is rewritten, and never inside a string ──
+
+_YAML_HEREDOC = (
+    "cat > ~/compose.yml <<'EOF'\n"
+    "services:\n"
+    "  jellyfin:\n"
+    "    image: jellyfin/jellyfin && true\n"
+    "    restart: unless-stopped\n"
+    "EOF"
+)
+
+
+def test_guest_shell_block_is_left_byte_for_byte():
+    """A guest SSH shell has copy-paste: an indented YAML heredoc and a quoted
+    `bash -c` chain must come out exactly as drafted."""
+    t = ("📍 On: VM 106 shell (ubuntu@media)\n```bash\n" + _YAML_HEREDOC + "\n"
+         'pct exec 111 -- bash -c "apt update && apt install -y curl"\n```')
+    out, notes = repair_console_commands(t)
+    assert out == t
+    assert not any("split" in n for n in notes)
+
+
+def test_unbannered_block_is_not_rewritten():
+    t = "```bash\nmkdir -p /opt/a && cd /opt/a\n```"
+    out, _ = repair_console_commands(t)
+    assert out == t
+
+
+def test_console_heredoc_body_keeps_indentation_and_is_not_split():
+    t = "📍 In: the VM 106 Console (noVNC)\n```bash\n" + _YAML_HEREDOC + "\n```"
+    out, notes = repair_console_commands(t)
+    assert "  jellyfin:\n    image: jellyfin/jellyfin && true\n" in out
+    assert not any("split" in n for n in notes)
+
+
+def test_console_tab_heredoc_body_survives():
+    t = ("📍 In: the VM Console\n```bash\ncat > /tmp/x <<-EOF\n"
+         "\tline one && two\n\tEOF\napt update && apt upgrade -y\n```")
+    out, _ = repair_console_commands(t)
+    assert "\tline one && two\n\tEOF\n" in out
+    assert "apt update\napt upgrade -y" in out
+
+
+def test_console_quoted_bash_c_chain_is_not_split():
+    t = ('📍 In: the VM Console\n```bash\n'
+         'sudo bash -c "apt update && apt install -y curl"\n'
+         "echo 'a && b' && ls\n```")
+    out, notes = repair_console_commands(t)
+    assert 'sudo bash -c "apt update && apt install -y curl"' in out
+    assert "echo 'a && b'\nls" in out          # top-level && still split
+    assert not any('curl"' in n for n in notes)  # no bogus half-line sudo note
+
+
+def test_console_split_keeps_leading_indentation():
+    t = "📍 In: the VM Console\n```bash\n  apt update && apt upgrade -y\n```"
+    out, _ = repair_console_commands(t)
+    assert "  apt update\n  apt upgrade -y" in out
+
+
+def test_unparseable_line_is_refused():
+    t = '📍 In: the VM Console\n```bash\necho "open && ls\n```'
+    out, _ = repair_console_commands(t)
+    assert out == t

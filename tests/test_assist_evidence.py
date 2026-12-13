@@ -891,3 +891,32 @@ def test_sourced_values_round_trip_through_the_environment_reader():
     env = _environment_from_metadata(md)
     assert env["sourced_values"] == [{"value": "7.0.4", "kind": "version", "node_key": "T2"}]
     assert _environment_from_metadata({"environment": {"sourced_values": "junk"}})["sourced_values"] == []
+
+
+def test_every_footer_the_verifier_writes_is_stripped():
+    """§17.2483 — the strip pattern is built from one tuple of headings; every
+    WRITER's real output (all grounding_footer lines, the ingress footer, the
+    prerequisite footer) must be removed by strip_verifier_footers."""
+    from app.modules import assist_inventory as inv
+
+    body = "Run the command above."
+    every = ev.grounding_footer(
+        [{"value": "9.9.9", "kind": "version"}], {"total": 3, "supported": 1},
+        off_question="where is the setting", shape=[{"command": "python3 run.sh"}],
+        plan_only=[{"value": "10.1.2.3", "kind": "ip"}], unsourced_interface=True,
+        interface_hosts=["guides.made-up-host.test"],
+        web_only=[{"value": "mirror.made-up-host.test", "kind": "host"}])
+    no_docs = ev.grounding_footer([], None, unsourced_interface=True)
+    topo = {"ingress": {"entry_id": "120", "entry_ip": "10.1.2.26"},
+            "machines": {"120": {"kind": "ct", "name": "proxy", "macs": []},
+                         "106": {"kind": "vm", "name": "game", "macs": []}}}
+    ingress = inv.ingress_footer([{"kind": "wrong_machine", "id": "106", "name": "game"},
+                                  {"kind": "mgmt_port", "port": "22"}], topo)
+    prereq = inv.prerequisite_footer([{"entry_id": "120", "entry_name": "proxy"}])
+    for footer in (every, no_docs, ingress, prereq):
+        assert footer.strip(), footer
+        assert ev.strip_verifier_footers(body + footer) == body, footer
+    # each writer's heading is in the tuple the pattern is built from
+    for line in (every + no_docs + ingress + prereq).splitlines():
+        if line.startswith(("ℹ️ **", "⚠️ **")):
+            assert any(line.split("**")[1].startswith(h) for h in ev._verifier_footer_headings()), line

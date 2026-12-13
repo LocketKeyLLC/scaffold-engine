@@ -88,6 +88,7 @@ async def test_start_session_reopens_completed_job():
             "id": "sess-9", "job_id": "job-9", "status": "active",
             "handoff_policy": "manual", "replan_policy": "context_only",
         }),
+        _result(),                          # §17.2491 INSERT dag_node_edits pre-image (re-open)
         _result(),                          # UPDATE dag_nodes reset (re-open)
         _result(),                          # UPDATE jobs status
         _result(),                          # INSERT seed assist_steps
@@ -678,22 +679,20 @@ async def test_handoff_single_restores_assist_mode(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_handoff_single_restore_survives_cancellation(monkeypatch):
-    # §17.410 — the finally restore is asyncio.shield-wrapped; a client
-    # disconnect mid-handoff (now during the per-node executor) must NOT
-    # leave the job stranded in 'executing'.
+async def test_handoff_single_survives_a_closed_tab_and_restores_on_its_own(monkeypatch):
+    # §17.2493 (was §17.410) — the single-node run is DETACHED (run_broker): a
+    # client disconnect drops only the subscriber; the node keeps running and the
+    # run's own finally restores assist mode when it ends.
     rec: list = []
-    monkeypatch.setattr(
-        assist_handoff, "async_session", _fake_session_factory(rec),
-    )
+    monkeypatch.setattr(assist_handoff, "async_session", _fake_session_factory(rec))
+    done = asyncio.Event()
 
     async def _fake_exec_next(job_id, preclaimed_node=None):
-        await asyncio.sleep(10)  # block so we can cancel mid-execution
-        return {"status": "done"}
+        await asyncio.sleep(0.3)
+        done.set()
+        return {"status": "done", "title": "Node T1"}
 
-    monkeypatch.setattr(
-        "app.modules.execution_agent.execute_next_node", _fake_exec_next,
-    )
+    monkeypatch.setattr("app.modules.execution_agent.execute_next_node", _fake_exec_next)
 
     async def _drive():
         async for _ in assist_agent.handoff_step(
@@ -702,15 +701,82 @@ async def test_handoff_single_restore_survives_cancellation(monkeypatch):
             pass
 
     task = asyncio.create_task(_drive())
-    await asyncio.sleep(0.05)  # let it reach the blocking executor call
-    task.cancel()
+    await asyncio.sleep(0.05)  # the run is executing the node
+    task.cancel()              # the tab closes
     with pytest.raises(asyncio.CancelledError):
         await task
-    # Give the shielded restore a tick to complete on the loop.
+    await asyncio.wait_for(done.wait(), timeout=2)   # the node still ran to the end
     await asyncio.sleep(0.1)
     restore = [c for c in rec if c[0] == "execute" and "assisted_executing" in c[1]]
-    assert restore, "shielded restore did not run under cancellation (E1 regression)"
-    assert any(c[0] == "commit" for c in rec)
+    assert restore, "the detached run did not restore assist mode"
+    assert not [c for c in rec if c[0] == "execute" and "started_at = NULL" in c[1]], "a finished node is not given back"
+
+
+@pytest.mark.asyncio
+async def test_an_unfinished_handoff_run_gives_the_node_back(monkeypatch):
+    # §17.2493 — a run that ends without finishing for any reason OTHER than an
+    # operator cancel (here: the executor raised) returns the node to 'pending'
+    # and its step to 'pending', and restores assist mode.
+    rec: list = []
+    monkeypatch.setattr(assist_handoff, "async_session", _fake_session_factory(rec))
+
+    async def _fake_exec_next(job_id, preclaimed_node=None):
+        raise RuntimeError("executor blew up")
+
+    monkeypatch.setattr("app.modules.execution_agent.execute_next_node", _fake_exec_next)
+    async for _ in assist_agent.handoff_step(session_id="sess-1", node_key="T1", mode="single", db=_handoff_db()):
+        pass
+    sql = [c[1] for c in rec if c[0] == "execute"]
+    assert any("UPDATE dag_nodes SET status = 'pending'" in q for q in sql)
+    assert any("UPDATE assist_steps SET status = 'pending'" in q and "handed_off" in q for q in sql)
+    assert any("assisted_executing" in q for q in sql)
+    assert not any("SET status = 'failed'" in q for q in sql)
+
+
+@pytest.mark.asyncio
+async def test_cancelling_the_job_stops_an_in_flight_handoff(monkeypatch):
+    # §17.2495 — POST /jobs/{id}/cancel must stop a detached single-step
+    # handoff (fail closed): the run's task is cancelled, the node never
+    # finishes, it ends 'failed' (not 'done', not given back), and assist mode
+    # is not restored over the cancel.
+    from app.modules import run_broker
+    from app.routers import jobs as jobs_router
+    rec: list = []
+    monkeypatch.setattr(assist_handoff, "async_session", _fake_session_factory(rec))
+    finished = asyncio.Event()
+
+    async def _fake_exec_next(job_id, preclaimed_node=None):
+        await asyncio.sleep(10)
+        finished.set()
+        return {"status": "done"}
+
+    monkeypatch.setattr("app.modules.execution_agent.execute_next_node", _fake_exec_next)
+    job_id = "6f1c2b3a-4d5e-4f60-8a7b-9c0d1e2f3a4b"
+    db = AsyncMock()
+    db.execute.side_effect = [_result(mappings_first={"id": "sess-1", "job_id": job_id}), _result()]
+
+    async def _drive():
+        async for _ in assist_agent.handoff_step(session_id="sess-1", node_key="T1", mode="single", db=db):
+            pass
+
+    task = asyncio.create_task(_drive())
+    await asyncio.sleep(0.05)
+    run = run_broker.get_run(assist_handoff.handoff_run_key(job_id))
+    assert run is not None and run.task is not None
+
+    monkeypatch.setattr(jobs_router, "assert_visible", AsyncMock(return_value=None))
+    monkeypatch.setattr(jobs_router, "cancel_active_job", AsyncMock(return_value={
+        "outcome": "cancelled", "status_before": "executing", "status_after": "cancelled"}))
+    out = await jobs_router.cancel_job_endpoint(job_id, None, db=AsyncMock(), principal=MagicMock())
+    assert out.cancelled is True
+    await asyncio.wait_for(task, timeout=3)
+
+    assert run.task.cancelled()                       # the task itself was cancelled
+    assert not finished.is_set()                      # the node never ran to completion
+    sql = [c[1] for c in rec if c[0] == "execute"]
+    assert any("UPDATE dag_nodes SET status = 'failed'" in q for q in sql)
+    assert not any("UPDATE dag_nodes SET status = 'pending'" in q for q in sql)   # not given back
+    assert not any("assisted_executing" in q for q in sql)                         # not restored over the cancel
 
 
 # ── §17.645 — one step in flight at a time (get_next_step) ──────────────────

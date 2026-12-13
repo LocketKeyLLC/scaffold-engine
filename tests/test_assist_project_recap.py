@@ -92,8 +92,7 @@ async def test_get_project_recap_refreshes_when_grown(monkeypatch):
     monkeypatch.setattr(settings, "assist_project_recap_min_nodes", 1, raising=False)
     db = AsyncMock()
     db.execute = AsyncMock(side_effect=[
-        _result(first_={"refined_brief": {"description": "build a homelab"},
-                        "project_recap": "GOAL: stale", "project_recap_nodes": 1}),
+        _result(first_={"project_recap": "GOAL: stale", "project_recap_nodes": 1}),
         _result(all_=[
             {"node_key": "T1", "title": "Install Proxmox", "status": "done",
              "output_text": "installed 8.2", "execution_order": 1},
@@ -104,6 +103,9 @@ async def test_get_project_recap_refreshes_when_grown(monkeypatch):
         ]),
         _result(first_={"notes": [{"kind": "decision", "text": "use ZFS mirror"}],
                         "metadata": {"environment": {"facts": ["2 NICs"]}}}),  # session
+        # §17.2488 — the goal comes from the CONFIRMED brief (_post_confirm_brief)
+        _result(first_={"refined_brief": {"description": "stale pre-confirm goal"},
+                        "research_data": {"brief": {"description": "build a homelab"}}}),
     ])
     db.commit = AsyncMock()
     # §17.812 — the cache persist runs on its OWN session, never the caller's.
