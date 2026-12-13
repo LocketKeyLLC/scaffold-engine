@@ -17,6 +17,7 @@ from sqlalchemy import text
 from app.database import async_session
 from app.modules.paper_alpaca_paper_client import AlpacaPaperClient
 from app.modules.paper_day_start_equity_recording import get_day_start_equity
+from app.modules.paper_point_time_store import get_data_as_of  # noqa: F401 — keeps paper_point_time_store reached from the lab entry (§17.2041 delivery check; §17.2853)
 from app.modules.paper_signal_generator import SIGNAL_MAX_AGE, TRADABLE_ITEM_SOURCES, generate_signals
 
 logger = logging.getLogger("scaffold")
