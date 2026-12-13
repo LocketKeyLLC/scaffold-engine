@@ -709,8 +709,12 @@ build: ## Rebuild scaffold-engine:${SCAFFOLD_IMAGE_TAG:-local} (prod) and restar
 #: Tagged images are NEVER touched, and neither is anything backing a container
 #: (even a stopped one) — `docker image prune` refuses both by design.
 PRUNE_UNTIL ?= 24h
+#: §17.2841 — and the BUILD CACHE: 910 entries / 15.6 GB, all reclaimable, on 2026-12-12 (it filled / once, the
+#: filesystem Postgres, Milvus and the backups live on). Entries unused for BUILDER_PRUNE_UNTIL go; a build in
+#: flight keeps its fresh layers. Belt-and-braces: the durable control is the daemon's builder GC (operator step).
+BUILDER_PRUNE_UNTIL ?= 72h
 
-prune-images: ## Remove DANGLING images older than $(PRUNE_UNTIL) (never tagged ones). Runs automatically after `make build`; SKIP_PRUNE=1 to opt out.
+prune-images: ## Remove DANGLING images older than $(PRUNE_UNTIL) (never tagged ones) and build cache unused for $(BUILDER_PRUNE_UNTIL). Runs automatically after `make build`; SKIP_PRUNE=1 to opt out.
 	@if [ -n "$$SKIP_PRUNE" ]; then \
 		printf '  (image prune skipped: SKIP_PRUNE set)\n'; \
 	else \
@@ -718,6 +722,11 @@ prune-images: ## Remove DANGLING images older than $(PRUNE_UNTIL) (never tagged 
 		case "$$out" in \
 			*"0B"|"") printf '  no dangling images older than $(PRUNE_UNTIL)\n' ;; \
 			*) printf '\033[1;32m  ✓ pruned dangling images — %s\033[0m\n' "$$out" ;; \
+		esac; \
+		bout=$$(docker builder prune -f --filter "until=$(BUILDER_PRUNE_UNTIL)" 2>/dev/null | tail -1); \
+		case "$$bout" in \
+			*[!0-9.]0B|"") printf '  no build cache older than $(BUILDER_PRUNE_UNTIL)\n' ;; \
+			*) printf '\033[1;32m  ✓ pruned build cache — %s\033[0m\n' "$$bout" ;; \
 		esac; \
 	fi
 
