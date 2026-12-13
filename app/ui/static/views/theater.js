@@ -87,6 +87,18 @@ function eventIcon(ev) {
   );
 }
 
+// §17.2722 (review-1212 clients3-20) — the run card's "Would run" preview fills each <NAME> as it
+// is typed, but never a secret one (a password field): the masked value used to appear in clear in
+// the preview, on screen and in any screenshot. A secret shows only that it is set.
+const PLACEHOLDER_RE = /<([A-Z][A-Z0-9_]{1,40})>/g;
+export function fillPreview(cmd, valueOf, secretNames) {
+  return String(cmd).replace(PLACEHOLDER_RE, (m, n) => {
+    const v = String((valueOf && valueOf(n)) || "").trim();
+    if (!v) return m;
+    return secretNames && secretNames.has(n) ? `<${n}: ••••• set>` : v;
+  });
+}
+
 // ── Theater for one job ──────────────────────────────────────────────
 // §17.859 — embedded as the job hub's Run tab (the picker + standalone
 // route died with the hub). `ctx.setNavGuard(msg|null)` tells the hub to
@@ -968,8 +980,8 @@ export function renderTheater(container, jobId, ctx = {}) {
     // waits until every value is given. Secrets are password fields.
     const inputs = Array.isArray(d.inputs) ? d.inputs : [];
     const fields = new Map();
-    const PH = /<([A-Z][A-Z0-9_]{1,40})>/g;
-    const fill = (c) => c.replace(PH, (m, n) => (fields.get(n) && fields.get(n).value.trim()) || m);
+    const secretNames = new Set(inputs.filter((i) => i.secret).map((i) => i.name));
+    const fill = (c) => fillPreview(c, (n) => fields.get(n) && fields.get(n).value, secretNames);
     const cmdPre = el("code", { text: cmds.join("\n") });
     const verifyPre = el("code", { text: verify.join("\n") });
     const needLabel = el("span", { class: "sub decision-need" });
