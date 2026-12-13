@@ -160,14 +160,19 @@ export function toast(msg, kind = "", opts = {}) {
 /** §17.1134 (ledger D-6) — render a job's `next_actions` as chips: navigation
  *  to the hub tab where the verb lives, or the id-in-path call the registry
  *  spells out (destructive ones confirm first). Noise ("wait") is filtered. */
-export function nextActionChips(actions, { jobId, limit = 3, onDone, kinds = null, omit = null } = {}) {
+export function nextActionChips(actions, { jobId, limit = 3, onDone, kinds = null, omit = null, here } = {}) {
   // `kinds`: restrict to ["call"] where a row already has its own navigation
   // button (Home) — a "Next step" chip beside "Continue →" is the same door twice.
   // `omit`: action names the surface already offers (the Run tab's flow guide
   // carries "Read the output", so its "View output" chip was the same door).
+  // §17.2725 (review-1212 clients3-19) — `here`: the page the chips render on. A nav chip to it is a
+  // dead button (an equal hash fires no hashchange): Retry/Skip/Decide on the Run tab linked to the
+  // Run tab. Those are dropped; the surface's own cards carry those verbs.
+  const at = here !== undefined ? here : (typeof location !== "undefined" ? location.hash : "");
   const list = filterRenderable(actions)
     .filter((a) => !kinds || kinds.includes(actionTarget(a, jobId).kind))
     .filter((a) => !omit || !omit.includes(a.action))
+    .filter((a) => !isSelfLink(actionTarget(a, jobId), at))
     .slice(0, limit);
   if (!list.length) return null;
   return el("div", { class: "row row-wrap next-actions" }, ...list.map((a) => {
@@ -190,6 +195,13 @@ export function nextActionChips(actions, { jobId, limit = 3, onDone, kinds = nul
       },
     });
   }));
+}
+
+/** Pure (§17.2725): is this chip target a navigation to the page it is on? */
+export function isSelfLink(target, here) {
+  if (!target || target.kind !== "nav" || !here) return false;
+  const norm = (h) => String(h || "").replace(/^#/, "").replace(/\/+$/, "");
+  return norm(target.href) === norm(here);
 }
 
 /** Extract an assist session id from a job's next_actions (endpoint /assist/<id>/...). */

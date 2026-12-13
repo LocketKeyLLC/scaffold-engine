@@ -284,7 +284,7 @@ export function renderTheater(container, jobId, ctx = {}) {
     // §17.1214 — the job hub renders this badge at the top of the page, so
     // showing it again three inches below said "Waiting for your decision"
     // twice. The next-actions are NOT duplicated, so they stay.
-    mount(statusPill, nextActionChips(actions, { jobId, limit: 3, omit: ["view_output"] }));
+    mount(statusPill, nextActionChips(actions, { jobId, limit: 3, omit: ["view_output"], here: `#/job/${jobId}/run` }));
   }
 
   // §17.1007 — call the operator back when a run ends while they are looking
