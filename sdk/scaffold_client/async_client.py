@@ -10,11 +10,24 @@ helpers for the four SSE-based endpoints:
 - ``aiter_execute_all(job_id, ...)``     → ``POST /execute/all``
 - ``aiter_resume_job(job_id, ...)``      → ``POST /jobs/{job_id}/resume``
 
-Each yields ``{"event": str, "data": Any}`` dicts. Heartbeat comments
-(``: keepalive``) are filtered by default; pass ``include_heartbeats=True``
-to surface them. Breaking out of the ``async for`` cleanly disconnects
-from the orchestrator (the keepalive watchdog finalizes the session as
-``cancelled``).
+- ``aiter_research_run(run_id, ...)``   → ``GET /research/runs/{run_id}/stream``
+  (tail a detached run started with ``start_research_run``)
+
+Each yields ``{"event": str, "data": Any}`` dicts, plus ``"id"`` once the
+stream sends event ids (§17.2797). Heartbeat comments (``: keepalive``) are
+filtered by default; pass ``include_heartbeats=True`` to surface them.
+
+§17.2796 — what breaking out of the ``async for`` (or a dropped connection)
+does depends on the endpoint:
+
+- ``aiter_execute_all`` / ``aiter_resume_job`` / ``aiter_research_run`` tail
+  a DETACHED run (§17.1007/§17.1120): disconnecting drops this subscriber and
+  the run keeps going. Re-attach with ``last_event_id=<the last event's id>``
+  to resume after it; stop the run with ``cancel_job`` /
+  ``cancel_research_run``.
+- ``aiter_research`` / ``aiter_research_reply`` / ``aiter_research_pdf`` ARE
+  the run: disconnecting finalizes the research session as ``cancelled``.
+  Prefer ``start_research_run`` + ``aiter_research_run`` for long research.
 """
 from __future__ import annotations
 
@@ -187,10 +200,44 @@ class AsyncClient:
             },
         )
 
-    async def skip(self, job_id: str, node_key: str) -> dict[str, Any]:
+    async def skip(self, job_id: str, node_key: str, reason: str | None = None) -> dict[str, Any]:
+        """``POST /skip`` — mark a node as ``skipped`` and unblock downstream work.
+
+        ``reason`` (§17.2065) is recorded on the step with the caller's identity
+        (§17.2797 — the sync ``Client.skip`` had it; this one did not)."""
+        body: dict[str, Any] = {"job_id": job_id, "node_key": node_key}
+        if reason:
+            body["reason"] = reason
+        return await self.request("POST", "/skip", json=body)
+
+    async def cancel_job(self, job_id: str, *, reason: str | None = None) -> dict[str, Any]:
+        """``POST /jobs/{job_id}/cancel`` — stop a job, including a detached run
+        that ``aiter_execute_all`` was tailing (disconnecting does not stop it)."""
+        return await self.jobs.cancel(job_id, reason=reason)
+
+    async def start_research_run(
+        self,
+        topic: str,
+        *,
+        depth: Literal["shallow", "medium", "deep"] = "medium",
+        domain: str | None = None,
+    ) -> dict[str, Any]:
+        """``POST /research/runs`` — start research as a DETACHED run; returns
+        ``{run_id, status, topic, depth}`` at once. Tail it with
+        ``aiter_research_run``; a dropped tail never cancels the run."""
+        body = _drop_none({"topic": topic, "depth": depth, "domain": domain})
+        return await self.request("POST", "/research/runs", json=body)
+
+    async def start_research_reply_run(self, session_id: str, reply: str) -> dict[str, Any]:
+        """``POST /research/runs/reply`` — answer an ``awaiting_reply`` session as a
+        detached run (same contract as ``start_research_run``)."""
         return await self.request(
-            "POST", "/skip", json={"job_id": job_id, "node_key": node_key}
+            "POST", "/research/runs/reply", json={"session_id": session_id, "reply": reply},
         )
+
+    async def cancel_research_run(self, run_id: str) -> dict[str, Any]:
+        """``POST /research/runs/{run_id}/cancel`` — stop a detached research run."""
+        return await self.request("POST", f"/research/runs/{run_id}/cancel")
 
     # ------------------------------------------------------------------
     # SSE streaming
@@ -206,8 +253,12 @@ class AsyncClient:
         files: dict[str, Any] | None = None,
         data: dict[str, Any] | None = None,
         include_heartbeats: bool = False,
+        last_event_id: str | None = None,
     ) -> AsyncIterator[dict[str, Any]]:
         """Open an SSE stream and yield parsed event dicts.
+
+        §17.2797 — ``last_event_id`` is sent as the ``Last-Event-ID`` header so a
+        run-broker stream resumes after that event instead of from the start.
 
         Errors at request time (connect/timeout) raise the usual
         ``ScaffoldError`` subclasses. Non-2xx responses are converted by
@@ -222,8 +273,9 @@ class AsyncClient:
         which leaked raw ``httpx.ConnectError`` / ``TimeoutException`` out of
         every streaming endpoint when the orchestrator was down.
         """
+        headers = {"Last-Event-ID": last_event_id} if last_event_id else None
         stream_ctx = self._http.stream(
-            method, path, params=params, json=json, files=files, data=data,
+            method, path, params=params, json=json, files=files, data=data, headers=headers,
         )
         try:
             resp = await stream_ctx.__aenter__()
@@ -315,8 +367,15 @@ class AsyncClient:
         skip_optimize: bool = False,
         skip_verify: bool = False,
         include_heartbeats: bool = False,
+        last_event_id: str | None = None,
     ) -> AsyncIterator[dict[str, Any]]:
-        """Stream ``POST /execute/all`` — full topological DAG execution."""
+        """Stream ``POST /execute/all`` — full topological DAG execution.
+
+        The run is DETACHED (§17.1007): leaving the loop or losing the
+        connection does not stop it (``cancel_job`` does). While it is still
+        running, calling this again with ``last_event_id=<last event's "id">``
+        re-attaches and resumes after that event (§17.2134/§17.2797). The
+        stream's last frame is one of ``run_outcome.RUN_TERMINAL_EVENTS``."""
         body = {
             "job_id": job_id,
             "skip_optimize": skip_optimize,
@@ -324,6 +383,7 @@ class AsyncClient:
         }
         async for event in self._stream(
             "POST", "/execute/all", json=body, include_heartbeats=include_heartbeats,
+            last_event_id=last_event_id,
         ):
             yield event
 
@@ -334,6 +394,7 @@ class AsyncClient:
         skip_optimize: bool = False,
         skip_verify: bool = False,
         include_heartbeats: bool = False,
+        last_event_id: str | None = None,
     ) -> AsyncIterator[dict[str, Any]]:
         """Stream ``POST /jobs/{job_id}/resume`` — resume a cancelled job.
 
@@ -341,6 +402,8 @@ class AsyncClient:
         ``executing`` server-side, then streams the same SSE event shape
         as ``aiter_execute_all``. Raises ``ConflictError`` if the job is
         not currently cancelled, ``NotFoundError`` if the ID is unknown.
+        Detached like ``aiter_execute_all``: disconnecting does not stop it,
+        and ``last_event_id`` resumes a tail after that event.
         """
         body = {
             "skip_optimize": skip_optimize,
@@ -349,6 +412,25 @@ class AsyncClient:
         async for event in self._stream(
             "POST", f"/jobs/{job_id}/resume",
             json=body, include_heartbeats=include_heartbeats,
+            last_event_id=last_event_id,
+        ):
+            yield event
+
+    async def aiter_research_run(
+        self,
+        run_id: str,
+        *,
+        last_event_id: str | None = None,
+        include_heartbeats: bool = False,
+    ) -> AsyncIterator[dict[str, Any]]:
+        """Tail ``GET /research/runs/{run_id}/stream`` — a detached research run
+        (backlog first, then live frames until it ends; a finished run replays
+        once). ``last_event_id`` resumes after that event (§17.2797), so a
+        dropped tail can re-attach without repeating or losing frames. Leaving
+        the loop never cancels the run (``cancel_research_run`` does)."""
+        async for event in self._stream(
+            "GET", f"/research/runs/{run_id}/stream",
+            include_heartbeats=include_heartbeats, last_event_id=last_event_id,
         ):
             yield event
 
