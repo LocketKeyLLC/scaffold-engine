@@ -239,13 +239,15 @@ def make_mock_db(rows: list[dict] | None = None, *, scalar=None, rowcount=None):
 # ---------------------------------------------------------------------------
 @pytest.fixture(autouse=True)
 def _init_shared_http_clients():
-    """Re-seed the http_clients registry per test so each httpx client is
-    bound to the current event loop (pytest-asyncio gives each test its own
-    loop; reusing a client across loops raises 'Event loop is closed')."""
+    """Re-seed the http_clients registry per test. The suite shares ONE session-scoped event loop
+    (pyproject.toml asyncio_default_*_loop_scope = "session"; §17.2842 corrected this docstring, which said
+    each test got its own loop), but fixtures in other modules close/reset clients, and a sync test's
+    TestClient runs the app in a loop of its own — a fresh registry per test keeps both from leaving a
+    closed or foreign-loop client behind for the next test."""
     from app.utils import http_clients
     # Drop any registry entries from the previous test without awaiting
-    # aclose() (previous loop is gone). These are leftover Python objects
-    # — GC will finalize them.
+    # aclose() (they may belong to another loop). These are leftover Python
+    # objects — GC will finalize them.
     http_clients._clients.clear()
     http_clients.init_clients()
     yield
@@ -303,6 +305,38 @@ def _block_live_engine_writes(request):
             + ". Give the code under test a fake client or stub the writer.",
             pytrace=False,
         )
+
+
+# ---------------------------------------------------------------------------
+# §17.2842 — a coroutine test leaves no task running on the shared session loop (tests/_leaked_tasks.py).
+# ---------------------------------------------------------------------------
+@pytest.fixture(autouse=True)
+def _no_leaked_tasks_guard(request):
+    import inspect
+
+    if inspect.iscoroutinefunction(getattr(request, "function", None)):
+        request.getfixturevalue("_no_leaked_tasks")
+    yield
+
+
+@pytest.fixture
+async def _no_leaked_tasks(request):
+    import warnings
+
+    from tests import _lane_skips, _leaked_tasks
+
+    before = _leaked_tasks.pending_tasks()
+    yield
+    leaked = _leaked_tasks.leaked_since(before)
+    if not leaked:
+        return
+    names = ", ".join(sorted(_leaked_tasks.describe(t) for t in leaked))
+    await _leaked_tasks.reap(leaked)
+    msg = (f"§17.2842: {request.node.nodeid} left {len(leaked)} task(s) running on the shared session loop "
+           f"(cancelled now): {names}. Await or cancel what the test starts, or stub the background starter.")
+    if _lane_skips.enforced():
+        pytest.fail(msg, pytrace=False)
+    warnings.warn(msg, stacklevel=1)
 
 
 # ---------------------------------------------------------------------------
