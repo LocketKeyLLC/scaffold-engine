@@ -13,7 +13,6 @@ is migrated into stream_timeout on pipeline init.
 """
 
 from typing import Generator, List
-import base64
 import json
 import os
 import logging
@@ -23,6 +22,7 @@ import argparse
 import difflib
 import unicodedata
 import shlex
+import secrets
 import threading
 import time
 
@@ -1375,11 +1375,11 @@ class Pipeline:
     # (`render_candidate_list`), recovered on the next turn to resolve a short
     # selector reply ("1" / "the proxmox one") back to a job. Mirrors the
     # §17.444 pending-brief marker recovery pattern.
-    # §17.660 — reference-link definition (invisible in OWUI) + legacy HTML-
-    # comment form (pre-§17.660, still recovered so a pending pick-list resolves
-    # across the upgrade). See _render_nl_confirm for why the comment form leaked.
+    # §17.660 — reference-link definition (invisible in OWUI).
+    # §17.2809 — the destination is a random NONCE for a pick-list the pipeline
+    # holds itself (`_issue_action_marker`), no longer the job ids; the
+    # pre-§17.660 HTML-comment form is no longer read.
     _ASSIST_PICK_RE = re.compile(r"\[apick\]:\s*ASSIST_PICK:([A-Za-z0-9_-]+)")
-    _ASSIST_PICK_LEGACY_RE = re.compile(r"<!--ASSIST_PICK:([0-9a-fA-F,\-]+)-->")
 
     _ASSIST_NUDGE = (
         "💡 **Looking for Assist Mode?** Typing \"assist\" / \"help me "
@@ -1776,6 +1776,19 @@ class Pipeline:
         messages: List[dict],
         body: dict,
     ) -> Generator[str, None, None]:
+        """§17.2809 — every chunk of the reply passes the action-marker guard: a
+        hidden `[nlc]:`/`[apick]:` marker reaches the chat only when the
+        pipeline issued it for this reply (a model answer cannot plant one)."""
+        for chunk in self._pipe_turn(user_message, model_id, messages, body):
+            yield self._guard_action_markers(chunk) if isinstance(chunk, str) else chunk
+
+    def _pipe_turn(
+        self,
+        user_message: str,
+        model_id: str,
+        messages: List[dict],
+        body: dict,
+    ) -> Generator[str, None, None]:
         if self.valves.log_pipe_inputs:
             self._log_pipe_inputs(user_message, messages, body)
         msg = user_message.strip()
@@ -1975,11 +1988,13 @@ class Pipeline:
             pend = self._extract_pending_nl_confirm(messages)
             if pend:
                 if self._is_affirmative(msg):
+                    self._consume_action_marker(pend.get("_nonce"))     # §17.2809 single use
                     yield from self._execute_nl_action(
                         pend, chat_id=self._chat_id_from_body(body),
                     )
                     return
                 if self._is_negative(msg):
+                    self._consume_action_marker(pend.get("_nonce"))
                     yield self._render_confirm_cancelled(pend)
                     return
 
@@ -2917,7 +2932,7 @@ class Pipeline:
                     f"{max(1, int(mins or 0))} min ago — which one did you mean?"
                 )
                 return iter([header + "\n\n"
-                             + _assist.render_candidate_list(cands)])
+                             + _assist.render_candidate_list(cands, self)])
             self.logger.info("continuity: reconnect (strong topic match) job=%s",
                              match.get("job_id"))
             return _assist.assist_start(self, match["job_id"], chat_id=chat_id)
@@ -2936,7 +2951,7 @@ class Pipeline:
                 return _assist.assist_start(self, cands[0]["job_id"], chat_id=chat_id)
             self.logger.info("continuity: resume phrasing, %d candidates → pick-list",
                              len(cands))
-            return iter([_assist.render_candidate_list(cands)])
+            return iter([_assist.render_candidate_list(cands, self)])
         # §17.635 — a WEAK/ambiguous topic touch with NO resume phrasing is NOT
         # a reconnect signal. It is usually a COMMAND that merely mentions an
         # in-progress job's topic ("research the latest on proxmox…", "delete
@@ -2996,18 +3011,13 @@ class Pipeline:
             content = m.get("content")
             if not isinstance(content, str):
                 continue
-            match = self._ASSIST_PICK_RE.search(content)
-            if match:
-                try:
-                    enc = match.group(1)
-                    enc += "=" * (-len(enc) % 4)  # restore base64 padding
-                    ids = base64.urlsafe_b64decode(enc.encode()).decode()
-                    return [x for x in ids.split(",") if x]
-                except (ValueError, UnicodeDecodeError):
-                    pass
-            legacy = self._ASSIST_PICK_LEGACY_RE.search(content)  # pre-§17.660
-            if legacy:
-                return [x for x in legacy.group(1).split(",") if x]
+            # §17.2809 — the ids come from the pick-list the pipeline holds for
+            # this nonce, never from the marker text.
+            marks = self._ASSIST_PICK_RE.findall(content)
+            if len(marks) == 1:
+                ids = self._redeem_action_marker("apick", marks[0], content)
+                if isinstance(ids, list):
+                    return [x for x in ids if isinstance(x, str) and x]
         return []
 
     def _get_assist_session(self, session_id: str) -> dict | None:
@@ -4839,12 +4849,14 @@ class Pipeline:
     # comment: OWUI's markdown renderer (v0.11) shows `<!--…-->` as visible
     # literal text but renders an unused `[label]: dest` definition as NOTHING —
     # while both survive verbatim in the assistant content OWUI replays to the
-    # pipeline. The `NL_CONFIRM:` token is kept inside the destination (payload
-    # is base64url, no `{`/quotes/spaces) so it stays greppable. The legacy HTML-
-    # comment form is still recognized so a confirm pending across the upgrade
-    # still fires.
+    # pipeline. The `NL_CONFIRM:` token is kept inside the destination so it
+    # stays greppable.
+    # §17.2809 — the destination is a random NONCE; the action itself is held by
+    # the pipeline (`_issue_action_marker`). It used to be the unsigned base64
+    # {intent, slots} — so ANY assistant text carrying `[nlc]: NL_CONFIRM:…`
+    # (a prompt-injected research/RAG answer) fired cancel/execute/delete on the
+    # operator's next "yes". The pre-§17.660 HTML-comment form is no longer read.
     _NL_CONFIRM_MARKER_RE = re.compile(r"\[nlc\]:\s*NL_CONFIRM:([A-Za-z0-9_-]+)")
-    _NL_CONFIRM_LEGACY_RE = re.compile(r"<!--NL_CONFIRM:(\{.*?\})-->", re.DOTALL)
     _NL_AFFIRMATIVE: frozenset = frozenset({
         "go", "yes", "y", "yep", "yeah", "yup", "ok", "okay", "sure",
         "do it", "run it", "run", "confirm", "confirmed", "proceed",
@@ -5261,18 +5273,96 @@ class Pipeline:
 
     _DEPTH_ETA = {"shallow": "~20–30 min", "medium": "~40–60 min", "deep": "60+ min"}
 
+    # ---- §17.2809 — action markers the pipeline issued, and only those ----
+    #: how long a confirm card / pick-list stays answerable
+    _ACTION_MARKER_TTL = 900
+    #: an issued marker must reach the chat within this window, once
+    _ACTION_MARKER_PUBLISH_WINDOW = 120
+    _ACTION_MARKER_ANY_RE = re.compile(
+        r"\[(?:nlc|apick)\]:\s*(?:NL_CONFIRM|ASSIST_PICK):([A-Za-z0-9_-]+)[ \t]*\n?")
+    _ACTION_MARKER_KIND = {"nlc": "NL_CONFIRM", "apick": "ASSIST_PICK"}
+
+    def _action_store(self) -> tuple:
+        store = self.__dict__.get("_action_markers")
+        if store is None:
+            store = self.__dict__.setdefault("_action_markers", {})
+            self.__dict__.setdefault("_action_markers_lock", threading.Lock())
+        return store, self.__dict__["_action_markers_lock"]
+
+    @staticmethod
+    def _visible_norm(text: str) -> str:
+        return " ".join(str(text or "").split())
+
+    def _issue_action_marker(self, kind: str, payload, visible: str) -> str:
+        """Hold ``payload`` under a fresh random nonce and return the hidden
+        marker line that refers to it. ``visible`` is the text the operator
+        sees with it: the marker is only honoured in a message that still
+        shows that text (what you confirm is what fires)."""
+        store, lock = self._action_store()
+        nonce = secrets.token_urlsafe(18)
+        now = time.time()
+        with lock:
+            for k in [k for k, v in store.items() if v["exp"] < now]:
+                store.pop(k, None)
+            store[nonce] = {"kind": kind, "payload": payload, "exp": now + self._ACTION_MARKER_TTL,
+                            "issued": now, "published": False, "visible": self._visible_norm(visible)}
+        return f"[{kind}]: {self._ACTION_MARKER_KIND[kind]}:{nonce}"
+
+    def _redeem_action_marker(self, kind: str, nonce: str, message: str, *, consume: bool = False):
+        """The payload held for ``nonce`` — only when the pipeline issued it as
+        ``kind``, it has not expired or been used, and ``message`` (the assistant
+        turn carrying the marker) still shows the text it was issued with. A
+        forged, replayed, stale or relocated marker yields None."""
+        store, lock = self._action_store()
+        with lock:
+            ent = store.get(nonce)
+            if (not ent or ent["kind"] != kind or ent["exp"] < time.time()
+                    or ent["visible"] not in self._visible_norm(message)):
+                return None
+            if consume:
+                store.pop(nonce, None)
+            return ent["payload"]
+
+    def _consume_action_marker(self, nonce: str | None) -> None:
+        if nonce:
+            store, lock = self._action_store()
+            with lock:
+                store.pop(nonce, None)
+
+    def _guard_action_markers(self, chunk: str) -> str:
+        """Output guard on every chunk ``pipe()`` yields: a marker survives only
+        if the pipeline issued it moments ago and it has not been shown before.
+        A model answer that carries a marker — invented, or copied from an
+        earlier card in its context — is stripped before it reaches the chat."""
+        if "]:" not in chunk or not self._ACTION_MARKER_ANY_RE.search(chunk):
+            return chunk
+        store, lock = self._action_store()
+
+        def _keep(m):
+            with lock:
+                ent = store.get(m.group(1))
+                fresh = (ent is not None and not ent["published"]
+                         and time.time() - ent["issued"] <= self._ACTION_MARKER_PUBLISH_WINDOW)
+                if fresh:
+                    ent["published"] = True
+                    return m.group(0)
+            self.logger.warning("action_marker_stripped nonce=%s… (not issued for this reply)", m.group(1)[:6])
+            return ""
+        return self._ACTION_MARKER_ANY_RE.sub(_keep, chunk)
+
     def _render_nl_confirm(self, intent: str, slots: dict, summary: str) -> str:
         """A confirm card: human summary + a hidden action marker recovered on
         the affirmative follow-up. `slots` must be JSON-serializable + minimal
-        (only what `_execute_nl_action` needs)."""
-        payload = json.dumps({"intent": intent, "slots": slots})
-        enc = base64.urlsafe_b64encode(payload.encode()).decode().rstrip("=")
+        (only what `_execute_nl_action` needs). §17.2809 — the action is held by
+        the pipeline under a nonce; the card carries only the nonce."""
+        prompt = "_Reply **go** (or **yes**) to run it, or tell me what to change._"
         # Reference-link definition on its own block → invisible in OWUI; the
-        # `NL_CONFIRM:<base64>` destination is recovered by `_NL_CONFIRM_MARKER_RE`.
-        marker = f"[nlc]: NL_CONFIRM:{enc}"
+        # `NL_CONFIRM:<nonce>` destination is recovered by `_NL_CONFIRM_MARKER_RE`.
+        marker = self._issue_action_marker("nlc", {"intent": intent, "slots": slots},
+                                           f"{summary}\n\n{prompt}")
         return (
             f"{summary}\n\n"
-            "_Reply **go** (or **yes**) to run it, or tell me what to change._\n\n"
+            f"{prompt}\n\n"
             f"{marker}"
         )
 
@@ -5612,25 +5702,12 @@ class Pipeline:
                 continue
             content = m.get("content", "")
             if isinstance(content, str):
-                mt = self._NL_CONFIRM_MARKER_RE.search(content)
-                if mt:
-                    try:
-                        enc = mt.group(1)
-                        enc += "=" * (-len(enc) % 4)  # restore base64 padding
-                        d = json.loads(base64.urlsafe_b64decode(enc.encode()).decode())
-                        if isinstance(d, dict) and d.get("intent"):
-                            return d
-                    except (ValueError, UnicodeDecodeError):
-                        return None
-                lm = self._NL_CONFIRM_LEGACY_RE.search(content)  # pre-§17.660
-                if lm:
-                    try:
-                        d = json.loads(lm.group(1))
-                        if isinstance(d, dict) and d.get("intent"):
-                            return d
-                    except ValueError:
-                        return None
-            return None  # most recent assistant turn had no confirm marker
+                marks = self._NL_CONFIRM_MARKER_RE.findall(content)
+                if len(marks) == 1:     # §17.2809 — one card per turn; more is not ours
+                    d = self._redeem_action_marker("nlc", marks[0], content)
+                    if isinstance(d, dict) and d.get("intent"):
+                        return {**d, "_nonce": marks[0]}
+            return None  # most recent assistant turn had no (valid) confirm marker
         return None
 
     def _is_affirmative(self, msg: str) -> bool:

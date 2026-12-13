@@ -30,7 +30,6 @@ Module contract:
 """
 from __future__ import annotations
 
-import base64
 import json
 import queue as _q
 import re
@@ -3008,7 +3007,7 @@ def hot_candidate(candidates: list, *, minutes: float) -> dict | None:
     return best
 
 
-def render_candidate_list(candidates: list) -> str:
+def render_candidate_list(candidates: list, pipe=None) -> str:
     """Offer the assistable jobs to choose from (ambiguous natural-start)."""
     lines = [
         "🤝 **I can walk you through one of these, step by step — which job?**",
@@ -3036,11 +3035,13 @@ def render_candidate_list(candidates: list) -> str:
     # REFERENCE-LINK DEFINITION, not an HTML comment: OWUI's markdown renderer
     # shows `<!--…-->` as visible literal text (verified in-browser) but renders
     # an unused `[label]: dest` definition as NOTHING, while both survive in the
-    # raw history OWUI replays. Payload base64url so the ids stay in the
-    # (invisible) destination; `ASSIST_PICK:` token kept for grep/recovery.
-    ids = ",".join(c.get("job_id", "") for c in candidates[:8])
-    enc = base64.urlsafe_b64encode(ids.encode()).decode().rstrip("=")
-    lines.append(f"\n\n[apick]: ASSIST_PICK:{enc}")
+    # raw history OWUI replays. The destination stays invisible;
+    # the `ASSIST_PICK:` token is kept for grep/recovery.
+    # §17.2809 — the pipeline holds the ids under a nonce; the marker carries
+    # only the nonce, and is honoured only next to this list's own text.
+    if pipe is not None:
+        ids = [c.get("job_id", "") for c in candidates[:8]]
+        lines.append("\n\n" + pipe._issue_action_marker("apick", ids, "\n".join(lines)))
     return "\n".join(lines)
 
 
@@ -3059,7 +3060,7 @@ def try_natural_start(pipe, msg: str, chat_id: str | None):
         return None  # no job matched — this is a new idea, let triage handle it.
     if not ambiguous:
         return assist_start(pipe, match["job_id"], chat_id=chat_id)
-    return iter([render_candidate_list(candidates)])
+    return iter([render_candidate_list(candidates, pipe)])
 
 
 def _next_step_footer(node_key: str | None) -> str:

@@ -77,7 +77,7 @@ class TestNormalizeScope:
         NL turn would hit the triage network path."""
         import inspect, re
         from tests._scaffold_router_setup import Pipeline as _P
-        src = inspect.getsource(_P.pipe)
+        src = inspect.getsource(_P._pipe_turn)   # §17.2809 — pipe() wraps _pipe_turn
         # locate the guarded block and confirm the normalize call lives inside it
         m = re.search(
             r'if msg\.startswith\("/"\):\s*\n\s*msg, _rewrites = _normalize_input\(msg\)',
