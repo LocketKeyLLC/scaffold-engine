@@ -123,6 +123,11 @@ export function stepListModel(nodes, { filter = "all", query = "" } = {}) {
   return { rows, counts };
 }
 
+/** Pure (§17.2726): the values of a form's controls, as one comparable string (text, selects, checkboxes). */
+export function formSnapshot(controls) {
+  return JSON.stringify((controls || []).map((c) => (c && (c.type === "checkbox" || c.type === "radio") ? !!c.checked : String((c && c.value) ?? ""))));
+}
+
 /** Pure (§17.2721): may this parked frame be answered in free text? An operator step ('yours') takes only its options. */
 export function freeTextAllowed(frame) {
   return String((frame && frame.kind) || "") !== "yours";
@@ -180,7 +185,7 @@ export function renderPlan(container, jobId, opts = {}) {
   const editMenu = el("details", { class: "plan-edit-menu" },
     el("summary", { class: "btn btn-sm", text: "Edit steps ▾", "aria-label": "Edit steps", title: "Insert a step, or change the order" }),
     el("div", { class: "plan-edit-body" },
-      el("button", { class: "btn btn-sm btn-ghost", text: "＋ Insert a step", onClick: () => { editMenu.open = false; openInsertDrawer(); } }),
+      el("button", { class: "btn btn-sm btn-ghost", text: "＋ Insert a step", onClick: () => { editMenu.open = false; guarded(openInsertDrawer)(); } }),
       el("button", { class: "btn btn-sm btn-ghost", text: "↕ Reorder steps", onClick: () => { editMenu.open = false; toggleReorder(); } }),
       el("button", { class: "btn btn-sm btn-ghost", text: "↻ Reload", onClick: () => { editMenu.open = false; load(); } })));
   const onDocClick = (e) => { if (editMenu.open && !editMenu.contains(e.target)) editMenu.open = false; };
@@ -210,6 +215,18 @@ export function renderPlan(container, jobId, opts = {}) {
   const canvas = el("div", { class: "dag-canvas" });
   const drawer = el("div", { class: "dag-drawer hidden", role: "dialog", "aria-label": "Step editor" });
   let drawerDialog = null;   // §17.1118 — focus in on open, Escape closes, focus back on close
+  // §17.2726 (review-1212 clients3-23) — an open edit/insert form's unsaved-changes check (null = none).
+  // Escape, ✕, a click on another step and "Insert a step" go through leaveDrawer(), which asks first.
+  let dirtyCheck = null;
+  async function leaveDrawer() {
+    if (!dirtyCheck || !dirtyCheck()) { dirtyCheck = null; return true; }
+    const ok = await askConfirm("Your changes to this step are not saved.", { title: "Discard your edits?", confirmText: "Discard", danger: true });
+    if (ok) dirtyCheck = null;
+    return ok;
+  }
+  const guarded = (fn) => async (...a) => { if (await leaveDrawer()) return fn(...a); };
+  const requestOpen = guarded((node, opts) => openEditDrawer(node, opts));
+  const requestClose = guarded(() => closeDrawer());
   const reorderPanel = el("div", { class: "reorder-panel hidden" });
   const listEl = el("div", { class: "step-list hidden" });
   const stage = el("div", { class: "dag-stage" }, canvas, listEl, drawer);
@@ -276,7 +293,7 @@ export function renderPlan(container, jobId, opts = {}) {
   mount(canvas, loading("Loading plan…"));
 
   const graph = createGraphCanvas(canvas);
-  graph.onNodeClick((key) => openEditDrawer(byKey[key]));   // opens the READ view; Edit is a verb inside
+  graph.onNodeClick((key) => requestOpen(byKey[key]));   // opens the READ view; Edit is a verb inside
 
   function setView(v) {
     view = v;
@@ -323,12 +340,13 @@ export function renderPlan(container, jobId, opts = {}) {
             r.after.length ? el("span", { text: `after ${r.after.join(", ")}${r.moreAfter ? ` +${r.moreAfter}` : ""}` }) : null),
           r.reason ? el("div", { class: "step-row-reason mono", text: r.reason }) : null),
         statusBadge(r.status));
-      makeClickable(row, () => { selectedKey = r.key; openEditDrawer(byKey[r.key]); renderListRows(); }, { label: `${r.key}: ${r.title}` });
+      makeClickable(row, () => requestOpen(byKey[r.key]).then(() => renderListRows()), { label: `${r.key}: ${r.title}` });
       return row;
     }));
   }
 
   function closeDrawer() {
+    dirtyCheck = null;
     drawer.classList.add("hidden");
     selectedKey = null;
     graph.clearSelected();
@@ -337,7 +355,13 @@ export function renderPlan(container, jobId, opts = {}) {
   }
   function armDrawer() {
     if (drawerDialog) drawerDialog.close();
-    drawerDialog = openDialog(drawer, { label: "Step editor", onClose: closeDrawer, trap: false });
+    // §17.2726 — Escape inside a text area is the operator's (dismissing an autocomplete), not "close";
+    // elsewhere it asks before discarding unsaved edits.
+    drawerDialog = openDialog(drawer, { label: "Step editor", trap: false, onClose: () => {
+      const a = typeof document !== "undefined" ? document.activeElement : null;
+      if (a && a.tagName === "TEXTAREA" && drawer.contains(a)) return;
+      requestClose();
+    } });
   }
 
   // ── Load ─────────────────────────────────────────────────────────
@@ -612,7 +636,7 @@ export function renderPlan(container, jobId, opts = {}) {
       node.description ? el("div", { class: "md step-read-desc", html: mdToHtml(node.description) }) : el("p", { class: "dim", text: "No description." }),
       deps.length
         ? el("div", { class: "step-read-after" }, el("span", { class: "dim", text: "Comes after: " }),
-            ...deps.map((k) => el("button", { class: "btn btn-sm btn-ghost step-dep", text: `${k} · ${titleOf(k).slice(0, 40)}`, title: titleOf(k), onClick: () => openEditDrawer(byKey[k]) })))
+            ...deps.map((k) => el("button", { class: "btn btn-sm btn-ghost step-dep", text: `${k} · ${titleOf(k).slice(0, 40)}`, title: titleOf(k), onClick: () => requestOpen(byKey[k]) })))
         : el("div", { class: "step-read-after dim", text: "A first step — nothing comes before it." }),
       node.prompt_template
         ? el("details", { class: "brief-details step-read-instructions" },
@@ -626,6 +650,7 @@ export function renderPlan(container, jobId, opts = {}) {
 
   function openEditDrawer(node, { edit = false } = {}) {
     if (!node) return;
+    dirtyCheck = null;   // the form below replaces whatever was open (callers asked via leaveDrawer)
     selectedKey = node.node_key;
     graph.setSelected(node.node_key);
     drawer.classList.remove("hidden");
@@ -633,7 +658,7 @@ export function renderPlan(container, jobId, opts = {}) {
 
     const head = el("div", { class: "drawer-head" },
       el("div", { class: "row" }, el("span", { class: "mono faint", text: node.node_key }), el("span", { class: "tag", title: "Edit version", text: `v${node.edit_version}` })),
-      el("button", { class: "btn btn-sm btn-ghost drawer-close", text: "✕", "aria-label": "Close editor", onClick: () => closeDrawer() }));
+      el("button", { class: "btn btn-sm btn-ghost drawer-close", text: "✕", "aria-label": "Close editor", onClick: () => requestClose() }));
     const title = el("h3", { class: "drawer-title", text: node.title || "(untitled step)" });
 
     if (!edit) {
@@ -679,6 +704,9 @@ export function renderPlan(container, jobId, opts = {}) {
         el("div", { class: "node-field row" }, delivIn, el("label", { class: "node-field-label inline", text: "Its result is part of the deliverable" })),
         cfgField),
       el("div", { class: "drawer-actions" }, saveBtn, cancelBtn));
+    const editControls = [titleIn, descIn, promptIn, toolIn, delivIn, cfgIn, ...model.node.querySelectorAll("input"), ...deps.node.querySelectorAll("input")];
+    const opened = formSnapshot(editControls);
+    dirtyCheck = () => formSnapshot(editControls) !== opened;
 
     async function save() {
       const fields = {};
@@ -704,6 +732,7 @@ export function renderPlan(container, jobId, opts = {}) {
       try {
         const res = await api.patch(`/nodes/${jobId}/${node.node_key}`, { ...fields, expected_version: node.edit_version });
         if (disposed) return;
+        dirtyCheck = null;   // §17.2726 — saved: nothing left to lose
         const n = res.reset && res.reset.length;
         toast(`Saved ${node.node_key}${n ? ` — ${n} step${n === 1 ? "" : "s"} reset to not started` : ""}.`, "ok");
         await load();
@@ -764,6 +793,7 @@ export function renderPlan(container, jobId, opts = {}) {
 
   // ── Insert ─────────────────────────────────────────────────────────
   function openInsertDrawer({ after = null } = {}) {
+    dirtyCheck = null;
     selectedKey = null;
     graph.clearSelected();
     drawer.classList.remove("hidden");
@@ -780,7 +810,7 @@ export function renderPlan(container, jobId, opts = {}) {
     mount(drawer,
       el("div", { class: "drawer-head" },
         el("div", { class: "row" }, el("span", { class: "tag", text: "new step" }), el("span", { class: "mono faint", text: key })),
-        el("button", { class: "btn btn-sm btn-ghost drawer-close", text: "✕", "aria-label": "Close editor", onClick: () => closeDrawer() })),
+        el("button", { class: "btn btn-sm btn-ghost drawer-close", text: "✕", "aria-label": "Close editor", onClick: () => requestClose() })),
       el("h3", { class: "drawer-title", text: after ? `Insert a step after ${after}` : "Insert a step" }),
       el("div", { class: "node-form" },
         field("Title", titleIn),
@@ -789,6 +819,9 @@ export function renderPlan(container, jobId, opts = {}) {
         field("Instructions the engine follows", promptIn),
         field("Comes after", deps.node, "The steps that must finish before this one can start.")),
       el("div", { class: "drawer-actions" }, addBtn, el("button", { class: "btn btn-sm btn-ghost", text: "Cancel", onClick: () => closeDrawer() })));
+    const insertControls = [titleIn, descIn, toolIn, promptIn, ...deps.node.querySelectorAll("input")];
+    const opened = formSnapshot(insertControls);
+    dirtyCheck = () => formSnapshot(insertControls) !== opened;
     titleIn.focus();
 
     async function doInsert() {
