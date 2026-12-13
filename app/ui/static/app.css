@@ -108,12 +108,19 @@
     --border-strong: #c0c8d4;
     --text: #1a2029;
     --text-dim: #55606d;
-    --text-faint: #6b7480;  /* §17.854 G9 — was #8a94a1 (~2.9:1 on light bg, fails AA); darkened */
+    --text-faint: #5f6873;  /* §17.2761 — #6b7480 was 4.03–4.38:1 on bg/bg-elev-2/bg-inset; now >= 4.81 */
     --accent: #6d4ddd;
     --accent-btn: #6d4ddd;
     --accent-btn-hover: #5b3ec7;
     --accent-dim: #c9bcf5;
     --accent-soft: rgba(109, 77, 221, 0.10);
+    /* §17.2761 (review-1212 clients3-12) — the dark-theme status colours fell to 2.2–3.4:1 on light
+       surfaces (WCAG 1.4.3 AA needs 4.5:1); these clear >= 6:1 on every light surface. */
+    --ok: #116329;
+    --warn: #7d4e00;
+    --err: #a40e26;
+    --run: #0550ae;
+    --purple: #6639ba;
     --shadow: 0 6px 24px rgba(30, 40, 60, 0.12);
     --shadow-sm: 0 2px 8px rgba(30, 40, 60, 0.10);
   }
@@ -127,12 +134,19 @@
   --border-strong: #c0c8d4;
   --text: #1a2029;
   --text-dim: #55606d;
-  --text-faint: #6b7480;  /* §17.854 G9 — was #8a94a1 (~2.9:1 on light bg, fails AA); darkened */
+  --text-faint: #5f6873;  /* §17.2761 — #6b7480 was 4.03–4.38:1 on bg/bg-elev-2/bg-inset; now >= 4.81 */
   --accent: #6d4ddd;
   --accent-btn: #6d4ddd;
   --accent-btn-hover: #5b3ec7;
   --accent-dim: #c9bcf5;
   --accent-soft: rgba(109, 77, 221, 0.10);
+  /* §17.2761 (review-1212 clients3-12) — the dark-theme status colours fell to 2.2–3.4:1 on light
+     surfaces (WCAG 1.4.3 AA needs 4.5:1); these clear >= 6:1 on every light surface. */
+  --ok: #116329;
+  --warn: #7d4e00;
+  --err: #a40e26;
+  --run: #0550ae;
+  --purple: #6639ba;
   --shadow: 0 6px 24px rgba(30, 40, 60, 0.12);
   --shadow-sm: 0 2px 8px rgba(30, 40, 60, 0.10);
 }
