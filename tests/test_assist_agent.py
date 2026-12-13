@@ -88,6 +88,7 @@ async def test_start_session_reopens_completed_job():
             "id": "sess-9", "job_id": "job-9", "status": "active",
             "handoff_policy": "manual", "replan_policy": "context_only",
         }),
+        _result(),                          # §17.2491 INSERT dag_node_edits pre-image (re-open)
         _result(),                          # UPDATE dag_nodes reset (re-open)
         _result(),                          # UPDATE jobs status
         _result(),                          # INSERT seed assist_steps

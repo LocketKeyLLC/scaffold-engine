@@ -661,3 +661,62 @@ async def test_reconcile_identity_dedup_is_precise(insert_job, monkeypatch):
     assert "M2" in drops, res          # the name-variant twin is a duplicate
     assert "M3" not in drops, res      # a different action on the same machine is NOT
 
+
+
+@pytest.mark.validate
+@pytest.mark.asyncio
+async def test_reopening_a_reaper_abandoned_job_keeps_the_committed_work(seeded_job):
+    """§17.2491 — the idle reaper marks the session 'abandoned' and the job
+    'cancelled'. Reopening it is a RESUME: committed steps and done nodes keep
+    their evidence/output; the §17.623 redo is for a FINISHED job only, and
+    that redo now ledgers each reset node's pre-image in dag_node_edits."""
+    from app.modules import cleanup
+    job_id = seeded_job
+    async with async_session() as db:
+        sid = (await assist_agent.start_assist_session(job_id=job_id, replan_policy="disabled", db=db))["session_id"]
+    async with async_session() as db:
+        step = await assist_agent.get_next_step(session_id=sid, db=db)
+        assert step["node_key"] == "T1"
+        await assist_agent.submit_step(session_id=sid, node_key="T1", evidence="did T1 for real",
+                                       evidence_kind="text", action="submit", db=db)
+    # the reaper's own SQL, with the session idle past the threshold
+    async with async_session() as db:
+        await db.execute(text("UPDATE assist_sessions SET last_activity_at = NOW() - interval '30 days' WHERE id = :s"),
+                         {"s": sid})
+        await db.execute(text(cleanup._REAP_ABANDONED_ASSIST_SQL), {"threshold_days": 7})
+        await db.commit()
+        st = (await db.execute(text("SELECT status FROM jobs WHERE id = :j"), {"j": job_id})).scalar()
+    assert st == "cancelled"
+
+    async with async_session() as db:
+        out = await assist_agent.start_assist_session(job_id=job_id, replan_policy="disabled", db=db)
+    assert out["session_id"] == sid and out["reopened"] is False
+    async with async_session() as db:
+        t1 = (await db.execute(text("SELECT s.status, s.evidence, d.status AS ds, d.output_text FROM assist_steps s "
+                                    "JOIN dag_nodes d ON d.job_id = s.job_id AND d.node_key = s.node_key "
+                                    "WHERE s.session_id = :s AND s.node_key = 'T1'"), {"s": sid})).mappings().first()
+        sess = await assist_agent.get_session(session_id=sid, db=db)
+        step = await assist_agent.get_next_step(session_id=sid, db=db)
+    assert t1["status"] == "committed" and "did T1 for real" in (t1["evidence"] or "")
+    assert t1["ds"] == "done" and "did T1 for real" in (t1["output_text"] or "")
+    assert sess["status"] == "active" and step is not None and step["node_key"] == "T2"
+
+
+@pytest.mark.validate
+@pytest.mark.asyncio
+async def test_the_redo_of_a_finished_job_ledgers_what_it_reset(seeded_job):
+    job_id = seeded_job
+    async with async_session() as db:
+        sid = (await assist_agent.start_assist_session(job_id=job_id, replan_policy="disabled", db=db))["session_id"]
+    for nk in ("T1", "T2", "T3"):
+        async with async_session() as db:
+            await assist_agent.get_next_step(session_id=sid, db=db)
+            await assist_agent.submit_step(session_id=sid, node_key=nk, evidence=f"did {nk}",
+                                           evidence_kind="text", action="submit", db=db)
+    async with async_session() as db:
+        out = await assist_agent.start_assist_session(job_id=job_id, replan_policy="disabled", db=db)
+        rows = (await db.execute(text("SELECT node_key, op, before FROM dag_node_edits WHERE job_id = :j "
+                                      "AND edited_by = 'assist_reopen' ORDER BY node_key"), {"j": job_id})).mappings().all()
+    assert out["reopened"] is True
+    assert [r["node_key"] for r in rows] == ["T1", "T2", "T3"] and all(r["op"] == "reset" for r in rows)
+    assert "did T1" in (rows[0]["before"]["output_text"] or "") and "did T1" in (rows[0]["before"]["step_evidence"] or "")

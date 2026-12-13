@@ -111,9 +111,11 @@ async def start_assist_session(
     # 1. Validate job state.
     row = (await db.execute(
         text("""
-            SELECT j.id, j.status, j.job_type,
+            SELECT j.id, j.status, j.job_type, j.error_summary,
                    (SELECT COUNT(*) FROM dag_nodes WHERE job_id = j.id)
-                       AS node_count
+                       AS node_count,
+                   (SELECT s.status FROM assist_sessions s WHERE s.job_id = j.id)
+                       AS prior_session_status
               FROM jobs j WHERE j.id = :id
         """),
         {"id": job_id},
@@ -162,11 +164,18 @@ async def start_assist_session(
             "children_total": len(children),
         }
 
-    reopening = row["status"] in _TERMINAL_REOPEN_STATUSES
+    # §17.2491 — a job the IDLE REAPER cancelled (cleanup._REAP_ABANDONED_ASSIST_SQL: session 'abandoned', job
+    # 'cancelled', "Assist session abandoned") was never finished — the operator walked away for a week. Reopening
+    # it is a RESUME like assisted_paused: the §17.623 redo below used to NULL every done node's output and every
+    # step's evidence, restarting a 40-step walkthrough at T1.
+    resuming_reaped = row["status"] == "cancelled" and (
+        str(row.get("prior_session_status") or "") == "abandoned"
+        or str(row.get("error_summary") or "").startswith("Assist session abandoned"))
+    reopening = row["status"] in _TERMINAL_REOPEN_STATUSES and not resuming_reaped
     # §17.682 — reconnecting to a PAUSED job (job='assisted_paused', session
     # 'paused') is a RESUME, not a redo: reactivate in place, never reset work.
     resuming_paused = row["status"] == "assisted_paused"
-    if not reopening and row["status"] not in _VALID_START_STATUSES:
+    if not reopening and not resuming_reaped and row["status"] not in _VALID_START_STATUSES:
         raise ValueError(
             f"job {job_id} is in status {row['status']!r}; "
             f"assist mode requires one of "
@@ -240,6 +249,24 @@ async def start_assist_session(
     # the fabricated per-node output_text so it can't pollute the assist
     # upstream-context (the job-level compiled_output stays as the archive).
     if reopening:
+        # §17.2491 — the redo discards finished work: keep its pre-image (status, output, the step's evidence)
+        # in the node edit ledger first, so a reset can be inspected and undone.
+        await db.execute(
+            text("""
+                INSERT INTO dag_node_edits (job_id, node_key, op, before, after, edited_by)
+                SELECT d.job_id, d.node_key, 'reset',
+                       jsonb_build_object(
+                           'status', d.status, 'output_text', d.output_text,
+                           'step_evidence', (SELECT st.evidence FROM assist_steps st
+                                              WHERE st.job_id = d.job_id AND st.node_key = d.node_key
+                                              ORDER BY st.updated_at DESC NULLS LAST LIMIT 1)),
+                       jsonb_build_object('status', 'pending'),
+                       'assist_reopen'
+                  FROM dag_nodes d
+                 WHERE d.job_id = :jid AND d.status NOT IN ('pending', 'running')
+            """),
+            {"jid": job_id},
+        )
         await db.execute(
             text("""
                 UPDATE dag_nodes
@@ -314,6 +341,18 @@ async def start_assist_session(
             """),
             {"sid": session_id},
         )
+
+    # §17.2491 — a reaper-abandoned session resumes where it stopped: live again, nothing reset.
+    if resuming_reaped:
+        await db.execute(
+            text("""
+                UPDATE assist_sessions
+                   SET status = 'active', completed_at = NULL, last_activity_at = NOW(), updated_at = NOW()
+                 WHERE id = :sid AND status <> 'active'
+            """),
+            {"sid": session_id},
+        )
+        logger.info("assist_session_resumed_after_reap job_id=%s session_id=%s", job_id, session_id)
 
     # §17.682 — reconnecting to a PAUSED job resumes it. The ON CONFLICT above
     # left the reused session 'paused' and the job flip above moved the job back
