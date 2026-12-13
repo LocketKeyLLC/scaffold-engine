@@ -65,7 +65,8 @@ async def _run(account: dict, orders_today: int = 0) -> dict:
     with patch("app.modules.paper_trade_proposer.generate_json", new=model), \
          patch(f"{BATCH}.load_account_state", new=AsyncMock(return_value=account), create=True), \
          patch(f"{BATCH}.load_prices", new=AsyncMock(return_value=dict(PRICES)), create=True), \
-         patch(f"{BATCH}.load_batch_context", new=context):
+         patch(f"{BATCH}.load_batch_context", new=context), \
+         patch("app.modules.paper_operator_approval_gate.open_decision_job", new=AsyncMock(return_value="job-x")):
         return await run_daily_batch(timestamp=TS)
 
 
@@ -136,8 +137,9 @@ async def test_the_screen_refuses_the_audits_own_pair():
 
 
 @pytest.mark.asyncio
-async def test_post_approval_runs_the_real_proposer_and_screen_and_asks_per_written_proposal():
-    from app.modules.paper_entry_approval import run_approval_entry_point
+async def test_the_batch_runs_the_real_proposer_and_screen_and_asks_per_written_proposal():
+    """§17.2677 -- the batch itself asks (POST /approval no longer re-runs it)."""
+    from app.modules.paper_daily_signal_proposal_batch import run_on_demand_batch
     await _setup([("GME", "P"), ("SPY", "P")])
     opened = AsyncMock(return_value="job-1")
     model = AsyncMock(side_effect=RuntimeError("model down"))
@@ -145,7 +147,7 @@ async def test_post_approval_runs_the_real_proposer_and_screen_and_asks_per_writ
          patch(f"{BATCH}.load_account_state", new=AsyncMock(return_value=_account()), create=True), \
          patch(f"{BATCH}.load_prices", new=AsyncMock(return_value=dict(PRICES)), create=True), \
          patch("app.modules.paper_operator_approval_gate.open_decision_job", new=opened):
-        out = await run_approval_entry_point(timestamp=TS)
+        out = await run_on_demand_batch(timestamp=TS)
     proposals, checks = await _written()
     assert [p.ticker for p in proposals] == ["SPY"] and [c.passed for c in checks] == [True]
     assert opened.await_count == 1
@@ -154,4 +156,5 @@ async def test_post_approval_runs_the_real_proposer_and_screen_and_asks_per_writ
     assert "Symbol: SPY" in opened.await_args.kwargs["decisions"][0]["detail"]
     async with async_session() as db:
         assert (await db.execute(text("SELECT COUNT(*) FROM approval"))).scalar_one() == 0   # asked, not answered
-    assert [r["decision"] for r in out["results"]] == ["pending", "rejected"]
+    assert [(r["ticker"], r["job_id"]) for r in out["results"]] == [("SPY", "job-1")]
+    assert [r["ticker"] for r in out["rejected"]] == ["GME"] and out["approvals_requested"] == 1

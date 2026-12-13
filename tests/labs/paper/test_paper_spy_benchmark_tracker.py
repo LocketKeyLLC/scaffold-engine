@@ -83,20 +83,20 @@ def test_sharpe_ratio_constant_prices_decimal():
         _price(Decimal("100.00")),
         _price(Decimal("100.00")),
     ]
-    assert _sharpe_ratio(prices) == 0.0
+    assert _sharpe_ratio(prices) is None   # §17.2687 -- undefined, not a measured 0
 
 
 def test_sharpe_ratio_constant_prices_float():
     prices = [_price(100.0), _price(100.0), _price(100.0)]
-    assert _sharpe_ratio(prices) == 0.0
+    assert _sharpe_ratio(prices) is None   # §17.2687 -- undefined, not a measured 0
 
 
 def test_sharpe_ratio_single_price():
-    assert _sharpe_ratio([_price(Decimal("100.00"))]) == 0.0
+    assert _sharpe_ratio([_price(Decimal("100.00"))]) is None   # §17.2687 -- undefined, not a measured 0
 
 
 def test_sharpe_ratio_empty():
-    assert _sharpe_ratio([]) == 0.0
+    assert _sharpe_ratio([]) is None   # §17.2687 -- undefined, not a measured 0
 
 
 def test_sharpe_ratio_nonzero_returns():
@@ -117,7 +117,7 @@ def test_sharpe_ratio_skips_non_positive_previous():
         _price(Decimal("101.00")),
     ]
     result = _sharpe_ratio(prices)
-    assert result == 0.0  # only one valid return, std dev zero
+    assert result is None  # only one valid return: undefined (§17.2687)
 
 
 def test_turnover():
@@ -144,7 +144,7 @@ async def test_get_spy_benchmark_basic():
     expected_return = (404.0 / 400.0) - 1.0 - (2 * 0.0001)
     assert abs(result["buy_and_hold_return"] - expected_return) < 1e-9
     assert result["max_drawdown"] == 0.0
-    assert result["sharpe_ratio"] == 0.0
+    assert result["sharpe_ratio"] is None   # §17.2687 -- one daily return: undefined, not a measured 0
     assert result["turnover"] == 0.0
     assert result["start_date"] == start.isoformat()
     assert result["end_date"] == end.isoformat()

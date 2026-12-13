@@ -134,11 +134,10 @@ async def test_daily_ingestion_fills_the_point_in_time_store_the_batch_reads(
 
     assert report["finra"]["status"] == "ok"
     assert report["finra"]["detail"] == {"ingested_items": 2, "signals": 2}
-    assert report["congress"]["status"] == "ok" and report["congress"]["detail"]["stored"] == 2
+    assert report["congress"]["status"] == "not_implemented"   # §17.2675 -- landing pages are not trades
     assert FINRA_DAY in client.urls  # the previous weekday's file
     items = await get_data_as_of(datetime(2026, 11, 25, tzinfo=timezone.utc))
     assert {p.get("symbol") for p in items if p.get("symbol")} == {"AAPL", "MSFT"}
-    assert sum(1 for p in items if p.get("chamber")) == 2
 
 
 @pytest.mark.asyncio
@@ -155,7 +154,7 @@ async def test_without_keys_each_source_says_what_is_missing_and_the_rest_run(
     assert "SEC_CONTACT_EMAIL" in report["form_4"]["detail"]
     assert report["reddit"] == {"status": "unavailable", "detail": "Missing Reddit secrets: REDDIT_CLIENT_ID"}
     assert report["finra"]["status"] == "failed"
-    assert report["congress"]["status"] == "ok"
+    assert report["congress"]["status"] == "not_implemented"
     assert report["news"] == {"status": "ok", "detail": {"AAPL": 1, "MSFT": 0}}
 
 
@@ -341,21 +340,21 @@ async def _proposal() -> int:
 async def test_an_approved_proposal_is_sent_with_its_approval(monkeypatch):
     pid = await _proposal()
     placed = AsyncMock(return_value={"broker_order_id": 7, "status": "submitted"})
-    monkeypatch.setattr(gate, "execute_order", placed)
+    monkeypatch.setattr(gate, "submit_approved", placed)
 
     await gate.handle_approval_answer("job-1", f"approve_proposal_{pid}", {"approved": True, "choice": "Approve"},
                                       {"proposal_id": pid, "proposal": {"proposal_id": pid}})
 
     async with async_session() as db:
         approval_id = (await db.execute(text("SELECT id FROM approval WHERE proposal_id = :p"), {"p": pid})).scalar_one()
-    placed.assert_awaited_once_with({"id": approval_id, "proposal_id": pid, "decision": "approved"})
+    placed.assert_awaited_once_with(approval_id)   # §17.2680 -- through the one send chokepoint
 
 
 @pytest.mark.asyncio
 async def test_a_rejected_proposal_is_never_sent(monkeypatch):
     pid = await _proposal()
     placed = AsyncMock()
-    monkeypatch.setattr(gate, "execute_order", placed)
+    monkeypatch.setattr(gate, "submit_approved", placed)
 
     await gate.handle_approval_answer("job-1", f"approve_proposal_{pid}", {"approved": False, "note": "no"},
                                       {"proposal_id": pid, "proposal": {"proposal_id": pid}})
@@ -366,7 +365,7 @@ async def test_a_rejected_proposal_is_never_sent(monkeypatch):
 @pytest.mark.asyncio
 async def test_an_order_that_cannot_be_placed_leaves_the_approval_for_execution(monkeypatch):
     pid = await _proposal()
-    monkeypatch.setattr(gate, "execute_order", AsyncMock(side_effect=AlpacaSecretsMissingError("no keys")))
+    monkeypatch.setattr(gate, "submit_approved", AsyncMock(side_effect=AlpacaSecretsMissingError("no keys")))
 
     await gate.handle_approval_answer("job-1", f"approve_proposal_{pid}", {"approved": True, "choice": "Approve"},
                                       {"proposal_id": pid, "proposal": {"proposal_id": pid}})

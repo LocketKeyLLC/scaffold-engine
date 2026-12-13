@@ -23,6 +23,8 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import httpx
+
+from app.sim._untrusted import refuse_netlist
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -61,6 +63,11 @@ async def _call_sidecar(
     seed: int | None,
 ) -> dict[str, Any] | None:
     """Returns the sidecar JSON body, or None on transport failure."""
+    refused = refuse_netlist(netlist)    # §17.2686 -- model-written: refused before it reaches the sidecar
+    if refused:
+        logger.warning('event="sim_input_refused" tool=ngspice reason=%s', refused)
+        return {"ok": False, "exit_code": -1, "stdout": "", "stderr": f"refused by the engine: {refused}",
+                "tool_version": "refused", "seed": seed}
     try:
         resp = await client.post(
             "/run",

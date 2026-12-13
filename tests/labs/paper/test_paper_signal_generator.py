@@ -22,6 +22,19 @@ from app.modules.paper_signal_generator import (
 pytestmark = pytest.mark.asyncio
 
 
+def _form4(ticker, code="P"):
+    """§17.2674 -- the payload `paper_edgar_form_4_ingestion` writes: the filing's fields plus its parsed XML."""
+    purchase = code == "P"
+    payload = {"form": "4", "accessionNumber": "0001", "filingDate": "2026-01-01", "reportDate": "2025-12-30",
+               "primaryDocument": "xslF345X05/wk-form4.xml", "document": "wk-form4.xml",
+               "primaryDocDescription": "FORM 4", "items": "",
+               "transaction": {"ticker": ticker, "is_purchase": purchase, "shares": "100" if purchase else None,
+                               "price": "10.5" if purchase else None, "transaction_code": code if purchase else None}}
+    if ticker is not None:
+        payload["ticker"] = ticker
+    return payload
+
+
 async def _insert_ingested_item(
     db,
     *,
@@ -96,11 +109,7 @@ async def test_generate_signals_orders_by_source_weight_descending():
             source="sec_edgar",
             external_id=uuid4().hex,
             published_ts=datetime(2026, 1, 1, tzinfo=timezone.utc),
-            payload={
-                "ticker": "EDG",
-                "accession_number": "0001",
-                "filing_date": "2026-01-01",
-            },
+            payload=_form4("EDG"),
         )
         await db.commit()
 
@@ -272,13 +281,11 @@ async def test_generate_signals_empty_when_no_items():
 
 def test_normalize_edgar_payload_contract():
     """normalize_edgar_payload returns the shared contract without signal_id."""
-    payload = {
-        "ticker": "AAPL",
-        "accession_number": "0001",
-        "filing_date": "2026-01-01",
-    }
-    result = normalize_edgar_payload(payload)
+    result = normalize_edgar_payload(_form4("AAPL"))
 
+    assert result is not None
+    assert result["published_ts"] == "2026-01-01"
+    assert "100 shares at $10.5" in result["rationale"]
     assert set(result) == {
         "source",
         "ticker",
@@ -294,13 +301,18 @@ def test_normalize_edgar_payload_contract():
 
 def test_normalize_edgar_payload_missing_ticker_is_empty():
     """A sec_edgar payload without a ticker key normalizes to empty ticker."""
-    payload = {
-        "accession_number": "0001",
-        "filing_date": "2026-01-01",
-    }
-    result = normalize_edgar_payload(payload)
+    result = normalize_edgar_payload(_form4(None))
 
-    assert result["ticker"] == ""
+    assert result is not None and result["ticker"] == ""
+
+
+def test_normalize_edgar_payload_is_none_for_every_non_purchase():
+    """§17.2674 -- a sale (S), tax withholding (F), award (A), an unparsed filing and a 13F row are no signal."""
+    assert [normalize_edgar_payload(_form4("AAPL", code)) is None for code in ("P", "S", "F", "A")] == [
+        False, True, True, True]
+    assert normalize_edgar_payload({"form": "4", "ticker": "AAPL", "filingDate": "2026-01-01"}) is None
+    assert normalize_edgar_payload({"form": "13F-HR", "ticker": "AAPL", "transaction": {
+        "is_purchase": True, "transaction_code": "P"}}) is None
 
 
 def test_normalize_congressional_raw_dict_contract():

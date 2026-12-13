@@ -13,12 +13,14 @@ the XML carries the Form 4 schema's own element names, the rendered page is an X
 from __future__ import annotations
 
 import logging
+from datetime import datetime, timezone
 
 import pytest
 from sqlalchemy import text
 
 from app.database import async_session
 from app.modules import paper_edgar_form_4_ingestion as mod
+from app.modules.paper_signal_generator import generate_signals
 
 CIK = 320193
 ACCESSION = "0000320193-25-000079"
@@ -94,11 +96,11 @@ async def test_the_filings_own_xml_is_read_and_its_purchase_is_a_signal() -> Non
         payload = (await db.execute(text(
             "SELECT payload FROM ingested_item WHERE source = 'sec_edgar' AND external_id = :a"),
             {"a": ACCESSION})).scalar_one()
-        signals = (await db.execute(text(
-            "SELECT ticker, signal_type FROM signal WHERE signal_type = 'form4_purchase'"))).all()
     assert payload["transaction"]["is_purchase"] is True and payload["transaction"]["shares"] == "1000"
     assert payload["document"] == "wk-form4.xml"
-    assert [tuple(s) for s in signals] == [("AAPL", "form4_purchase")]
+    # §17.2674 -- the signal generator (the one signal writer) turns the recorded purchase into its signal
+    signals = await generate_signals(datetime(2025, 11, 4, tzinfo=timezone.utc))
+    assert [(s["ticker"], s["signal_type"], s["direction"]) for s in signals] == [("AAPL", "form4_purchase", "long")]
 
 
 @pytest.mark.asyncio

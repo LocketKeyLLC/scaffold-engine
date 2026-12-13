@@ -121,21 +121,27 @@ def test_compute_series_empty_view_returns_zeros():
     assert result["dates"] == []
     assert result["account_values"] == []
     assert result["spy_values"] == []
-    assert result["net_return"] == 0.0
-    assert result["gross_return"] == 0.0
-    assert result["costs"] == 0.0
-    assert result["max_drawdown"] == 0.0
-    assert result["sharpe_ratio"] is None   # §17.2045: no data is not a measured 0
-    assert result["turnover"] == 0.0
+    # §17.2688 -- no snapshot: nothing measured, never a measured +0.00%
+    assert [result[k] for k in ("net_return", "gross_return", "costs", "max_drawdown", "sharpe_ratio",
+                                "turnover")] == [None] * 6
 
 
-def test_compute_series_no_common_dates_returns_zeros():
-    view = [make_view_item(datetime(2026,1,1), 10000.0, 0.01)]
+def test_compute_series_draws_the_account_where_spy_has_no_close():
+    """§17.2688 -- the account's days are the series; a day SPY has no close is a gap, not a dropped account."""
+    view = [make_view_item(datetime(2026,1,1), 10000.0, 0.01), make_view_item(datetime(2026,1,2), 10100.0, 0.02)]
     spy = [make_spy_item(datetime(2026,1,2), 500.0)]
     result = compute_series(view, spy, "all")
-    assert result["dates"] == []
-    assert result["account_values"] == []
-    assert result["spy_values"] == []
+    assert result["dates"] == ["2026-01-01", "2026-01-02"]
+    assert result["account_values"] == [10000.0, 10100.0]
+    assert result["spy_values"] == [None, 500.0]
+    assert result["net_return"] == 0.02
+
+
+def test_compute_series_without_spy_still_draws_the_account_and_its_figures():
+    view = [make_view_item(datetime(2026,1,1), 10000.0, 0.01), make_view_item(datetime(2026,1,2), 10100.0, 0.02)]
+    result = compute_series(view, [], "all")
+    assert result["account_values"] == [10000.0, 10100.0] and result["spy_values"] == []
+    assert result["net_return"] == 0.02 and result["spy_available"] is False
 
 
 def test_compute_series_invalid_span_raises():

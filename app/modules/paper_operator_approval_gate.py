@@ -12,7 +12,7 @@ from sqlalchemy import text
 
 from app.database import async_session
 from app.modules.operator_ask import answer_handler, decision, open_decision_job
-from app.modules.paper_order_executor import execute_order
+from app.modules.paper_order_executor import submit_approved
 
 logger = logging.getLogger("scaffold")
 
@@ -59,6 +59,22 @@ def _proposal_display(proposal: dict[str, Any]) -> str:
         f"Risk check: {'allowed' if risk_allowed else 'rejected'} — {risk_reason}\n"
         f"Rationale: {rationale}"
     )
+
+
+def approval_proposal(result: dict[str, Any]) -> dict[str, Any]:
+    """A written proposal as the approval gate shows it (``symbol``, Decimal figures, the risk verdict)."""
+    def _dec(value: Any) -> Optional[Decimal]:
+        return None if value in (None, "") else Decimal(str(value))
+    return {
+        "proposal_id": result["proposal_id"],
+        "symbol": result["ticker"],
+        "ticker": result["ticker"],
+        "side": result["side"],
+        "quantity": _dec(result.get("quantity")),
+        "limit_price": _dec(result.get("limit_price")),
+        "rationale": result.get("rationale") or "",
+        "risk_check": {"allowed": True, "reason": None, "metrics": result.get("risk_metrics") or {}},
+    }
 
 
 async def _record_rejection(db: Any, proposal: dict[str, Any], reason: str) -> None:
@@ -120,7 +136,8 @@ async def request_approval(proposal: dict[str, Any], *, db: Optional[Any] = None
     try:
         proposal_id = proposal.get("proposal_id")
         key = f"approve_proposal_{proposal_id}"
-        question = "Approve this paper-trading proposal?"
+        # §17.2680 -- a proposal is sent only on the trading day it was proposed (the screen it passed is that day's)
+        question = "Approve this paper-trading proposal? (it expires at the end of today's trading day)"
         detail = _proposal_display(proposal)
 
         # Build a JSON-safe copy for the decision payload.
@@ -158,6 +175,16 @@ async def request_approval(proposal: dict[str, Any], *, db: Optional[Any] = None
             await db.close()
 
 
+async def _approver(db: Any, job_id: str) -> str:
+    """Who the approval is recorded for: the decision job's owner (the lab's operator), never the option label."""
+    try:
+        row = (await db.execute(text("SELECT owner FROM jobs WHERE id = CAST(:j AS uuid)"), {"j": str(job_id)})).first()
+    except Exception:  # noqa: BLE001 - an unreadable owner is recorded as the operator, never a failed approval
+        await db.rollback()
+        row = None
+    return str(row[0]) if row and row[0] else "operator"
+
+
 @answer_handler
 async def handle_approval_answer(
     job_id: str,
@@ -178,8 +205,10 @@ async def handle_approval_answer(
         return
 
     proposal_id = payload.get("proposal_id")
-    operator_id = answer.get("choice", "operator")
     async with async_session() as db:
+        # §17.2676 -- the approver, not the option picked: this recorded answer["choice"] ('Approve') as the
+        # operator id, and POST /execution (which read only approvals of the caller's identity) never matched it
+        operator_id = await _approver(db, job_id)
         approval_id = await _record_approval(
             db,
             proposal_id=proposal_id,
@@ -193,14 +222,15 @@ async def handle_approval_answer(
     # poll"). Only this approved branch reaches it. A failure -- the Alpaca keys
     # not stored yet, the broker refusing -- leaves the approval recorded with no
     # broker order id, and the lab's POST /execution sends it once it can.
+    # §17.2680 -- through the one send chokepoint: pause, expiry and risk screen re-run now, one order per approval.
     try:
-        placed = await execute_order(
-            {"id": approval_id, "proposal_id": proposal_id, "decision": "approved"}
-        )
+        placed = await submit_approved(approval_id)
         logger.info(
-            "Proposal %s order placed (broker_order_id row %s)",
+            "Proposal %s order %s (broker_order_id row %s%s)",
             proposal_id,
+            placed.get("status"),
             placed.get("broker_order_id"),
+            f"; {placed['reason']}" if placed.get("reason") else "",
         )
     except Exception as exc:  # noqa: BLE001 - the approval stands; /execution sends it later
         logger.warning(
@@ -210,6 +240,7 @@ async def handle_approval_answer(
 
 __all__ = [
     "APPROVAL_MODULE",
+    "approval_proposal",
     "handle_approval_answer",
     "request_approval",
 ]

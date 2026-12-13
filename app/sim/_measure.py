@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import logging
 import math
+import re
 from typing import Any
 
 logger = logging.getLogger("scaffold.sim")
@@ -35,3 +36,31 @@ def coerce_finite_measurements(raw: dict[str, Any] | None) -> dict[str, float]:
             continue
         out[k] = f
     return out
+
+
+#: §17.2696 — a KPI line whose value is written into the format string (`$display("KPI wrap_count=16")`) prints a
+#: constant: no simulation produced it
+_KPI_LITERAL = re.compile(r'\$display\s*\(\s*"KPI\s+(\w+)\s*=\s*([^"%]*)"\s*\)')
+#: an ngspice `let name = 1000` (a number, optionally with a scale suffix) is a constant, not a measurement
+_LET_LITERAL = re.compile(r"^\s*let\s+(\w+)\s*=\s*[-+]?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?[a-z]*\s*$",
+                          re.I | re.M)
+
+
+def literal_kpis(sv_source: str) -> set[str]:
+    """§17.2696 — the KPI names a SystemVerilog testbench prints as constants."""
+    return {m.group(1) for m in _KPI_LITERAL.finditer(sv_source or "")}
+
+
+def literal_lets(netlist: str) -> set[str]:
+    """§17.2696 — the ngspice vectors a netlist sets to a constant with `let`."""
+    return {m.group(1).lower() for m in _LET_LITERAL.finditer(netlist or "")}
+
+
+def drop_unmeasured(measurements: dict[str, float], constants: set[str]) -> tuple[dict[str, float], list[str]]:
+    """§17.2696 — the measurements without the ones the model's own code printed as constants, and a gap for each:
+    a sizing loop graded by measurement code the model writes converged on `KPI wrap_count=16`. Interim guard until
+    the engine generates the measurement harness itself."""
+    faked = sorted(k for k in measurements if k in constants or k.lower() in constants)
+    kept = {k: v for k, v in measurements.items() if k not in faked}
+    return kept, [f"measurement {k!r} is printed as a constant, not measured by the simulation -- compute it from "
+                  "the simulated signals" for k in faked]

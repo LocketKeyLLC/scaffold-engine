@@ -43,6 +43,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import uuid
 from dataclasses import dataclass, field
 from typing import Any
@@ -199,8 +200,11 @@ _SYSTEM_PROMPT = (
     "`assert (signal >= N);`; a `target` for a derived signal -> equality.\n"
     "- Constrain the DUT's inputs from `formal_top` (tie them or bound them "
     "with `assume`) and read its outputs in the assertions.\n"
-    "- Use `cover (<expr>);` (immediate) for a reachability witness if "
-    "useful.\n"
+    "- REQUIRED: at least one `cover (<expr>);` (immediate) that is "
+    "reachable after reset -- a PASS is accepted only when a cover run "
+    "reaches every cover (otherwise the assumptions are vacuous).\n"
+    "- The `dut` carries NO assert/assume/cover/restrict and no `ifdef "
+    "FORMAL`: verification statements belong in `formal_top` only.\n"
     "\n"
     "================================================================\n"
     "ITERATIVE REPAIR (when prior attempts are provided):\n"
@@ -218,6 +222,40 @@ _SYSTEM_PROMPT = (
     "- verdict=UNKNOWN/TIMEOUT means BMC was inconclusive within the depth "
     "bound. Simplify the DUT; do not weaken the asserts.\n"
 )
+
+
+#: §17.2695 — verification statements are the HARNESS's; in the DUT text an `assume (1'b0);` makes every proof
+#: vacuous (Yosys -formal honours assumptions in every module), defeating the property freeze
+_DUT_FORMAL_STMT = re.compile(r"\b(assume|assert|cover|restrict)\s*(?:property\s*)?\(", re.I)
+_DUT_FORMAL_IFDEF = re.compile(r"`\s*if(?:n)?def\s+FORMAL\b")
+_HARNESS_ASSERT = re.compile(r"\bassert\s*(?:property\s*)?\(")
+_HARNESS_COVER = re.compile(r"\bcover\s*(?:property\s*)?\(")
+
+
+def _strip_comments(sv: str) -> str:
+    return re.sub(r"/\*.*?\*/", " ", re.sub(r"//[^\n]*", " ", sv or ""), flags=re.S)
+
+
+def dut_refusal(dut: str) -> str | None:
+    """§17.2695 — why a proposed DUT is refused before any run: it carries its own verification statements."""
+    text_ = _strip_comments(dut)
+    m = _DUT_FORMAL_STMT.search(text_)
+    if m:
+        return f"the DUT carries its own `{m.group(1).lower()}` -- verification statements belong to the harness"
+    if _DUT_FORMAL_IFDEF.search(text_):
+        return "the DUT has an `ifdef FORMAL` section -- what is verified must be what is built"
+    return None
+
+
+def harness_refusal(properties: str) -> str | None:
+    """§17.2695 — a harness with no assertion proves nothing; one with no cover gives no witness that its
+    assumptions leave any behaviour at all."""
+    text_ = _strip_comments(properties)
+    if not _HARNESS_ASSERT.search(text_):
+        return "the harness has no assert: a PASS would prove nothing"
+    if not _HARNESS_COVER.search(text_):
+        return "the harness has no cover: add one reachable after reset so a PASS is not vacuous"
+    return None
 
 
 class DigitalSizingNotFoundError(LookupError):
@@ -560,6 +598,17 @@ async def verify_design(
         last_dut = dut
         last_properties = props
 
+        # §17.2695 -- refused before any run: a DUT with its own assumptions, a harness with no assert or no cover
+        refusal = dut_refusal(dut) or (None if locked_properties is not None else harness_refusal(props))
+        if refusal is not None:
+            last_verdict = None
+            history.append(FormalIterationRecord(
+                iteration=i, dut=dut, properties=props, sim_run_id=None, verdict=None, depth_reached=None,
+                gaps=[f"refused: {refusal}"], properties_locked=locked_properties is not None,
+                sby_stderr_tail="",
+            ))
+            continue
+
         sv_source = _assemble_sv(dut, props)
         sim = await run_symbiyosys(
             sv_source,
@@ -606,8 +655,19 @@ async def verify_design(
         ))
 
         if sim.verdict == VERDICT_PASS:
-            converged = True
-            break
+            # §17.2695 -- a PASS stands only with a witness: a cover run must reach every cover under the same
+            # assumptions (an unreachable cover means they exclude the behaviour the asserts talk about)
+            witness = await run_symbiyosys(sv_source, top_module=DEFAULT_FORMAL_TOP, db=db, mode="cover",
+                                           depth=depth, engine=engine)
+            if witness.sim_run_id is not None:
+                sim_run_ids.append(witness.sim_run_id)
+            if witness.verdict == VERDICT_PASS:
+                converged = True
+                break
+            last_verdict = f"VACUOUS({witness.verdict})"
+            history[-1].gaps.append(
+                f"vacuous: the cover run returned {witness.verdict} -- a cover is unreachable under the "
+                "assumptions, so the PASS proves nothing; fix the DUT or the reset/input assumptions")
 
     if not converged and not loop_errors:
         loop_errors.append(

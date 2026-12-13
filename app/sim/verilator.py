@@ -30,6 +30,8 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import httpx
+
+from app.sim._untrusted import refuse_hdl
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -73,6 +75,12 @@ async def _call_sidecar(
     build_timeout_s: float,
     seed: int | None,
 ) -> dict[str, Any] | None:
+    refused = refuse_hdl(sv_source)      # §17.2686 -- model-written: refused before it reaches the sidecar
+    if refused:
+        logger.warning('event="sim_input_refused" tool=verilator reason=%s', refused)
+        return {"ok": False, "exit_code": -1, "stdout": "", "stderr": f"refused by the engine: {refused}",
+                "build_failed": True, "build_stderr": f"refused by the engine: {refused}",
+                "tool_version": "refused", "seed": seed}
     try:
         resp = await client.post(
             "/run",

@@ -209,3 +209,11 @@ async def fetch_disclosures(
         await db.commit()
 
     return FetchResult(rows=rows, errors=errors)
+
+
+#: §17.2675 — what this source can give the lab today, said by the module itself (the daily run reports it): the
+#: fetch above reads the House and Senate disclosure LANDING pages, which hold no trades -- the run stored two HTML
+#: bodies and reported "ok". Until a parser for the House Clerk / Senate eFD periodic transaction reports exists,
+#: the lab does not call it.
+NOT_IMPLEMENTED_REASON = ("congressional trades are not read: no parser for the House Clerk or Senate eFD periodic "
+                          "transaction reports yet (the landing pages it fetched hold no trades)")

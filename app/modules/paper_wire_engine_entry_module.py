@@ -15,7 +15,7 @@ from fastapi.templating import Jinja2Templates
 from jinja2 import TemplateNotFound
 from sqlalchemy import text
 
-from app.authz import get_principal
+from app.authz import get_principal, require_admin
 from app.database import async_session
 from app.modules.paper_daily_signal_proposal_batch import run_on_demand_batch
 from app.modules.paper_dashboard_view_builder import build_dashboard_context
@@ -39,7 +39,7 @@ from app.modules.paper_lab_schedule import (
 from app.modules.paper_operator_view import get_operator_view
 from app.modules.paper_serve_static_asset_under import install as install_static_assets
 from app.modules.paper_serve_static_asset_under import vendor_url, vendored_files
-from app.modules.paper_spy_benchmark_tracker import get_spy_benchmark
+from app.modules.paper_spy_benchmark_tracker import get_spy_series
 from app.scheduler import get_scheduler
 
 logger = logging.getLogger("scaffold")
@@ -59,6 +59,10 @@ SPY_UNAVAILABLE_NOTE = (
     "(ALPACA_API_KEY_ID, ALPACA_API_SECRET_KEY). Store them on the Machines page "
     "\u2192 Secrets; the rest of the page is unaffected."
 )
+
+#: §17.2688 — the keys are stored but Alpaca returned no SPY close for the span
+SPY_NO_BARS_NOTE = ("The SPY benchmark is unavailable for this span: Alpaca returned no SPY closes for it. The account "
+                    "series and its figures are drawn without it.")
 
 _TEMPLATES_DIR = Path(__file__).resolve().parent.parent / "templates"
 templates = Jinja2Templates(directory=str(_TEMPLATES_DIR))
@@ -333,31 +337,29 @@ def _render_dashboard(request: Request, context: Dict[str, Any]) -> HTMLResponse
 def _make_router() -> APIRouter:
     router = APIRouter(prefix=ROUTER_PREFIX, tags=["paper"])
 
+    # §17.2689 -- every route that proposes, asks, backtests (model calls) or sends an order is the operator's
+    # (admin); a 'user'-role key reads the view and the dashboard only
     @router.post("/daily-batch")
-    async def daily_batch(_principal: Any = Depends(get_principal)) -> dict[str, Any]:
+    async def daily_batch(_principal: Any = Depends(require_admin)) -> dict[str, Any]:
         # §17.2041 -- the same run the scheduler starts: day-start equity, then the batch unless paused
         return await run_scheduled_daily_batch()
 
     @router.post("/on-demand-batch")
-    async def on_demand_batch(_principal: Any = Depends(get_principal)) -> dict[str, Any]:
+    async def on_demand_batch(_principal: Any = Depends(require_admin)) -> dict[str, Any]:
         return await run_on_demand_batch()
 
     @router.post("/approval")
-    async def approval(_principal: Any = Depends(get_principal)) -> dict[str, Any]:
+    async def approval(_principal: Any = Depends(require_admin)) -> dict[str, Any]:
         return await run_approval_entry_point()
 
     @router.post("/backtesting")
-    async def backtesting(_principal: Any = Depends(get_principal)) -> dict[str, Any]:
+    async def backtesting(_principal: Any = Depends(require_admin)) -> dict[str, Any]:
         return await run_backtesting_entry_point()
 
     @router.post("/execution")
-    async def execution(_principal: Any = Depends(get_principal)) -> dict[str, Any]:
+    async def execution(_principal: Any = Depends(require_admin)) -> dict[str, Any]:
         async with async_session() as db:
-            return await run_execution_entry_point(
-                db=db,
-                operator_id=_principal.identity,
-                timestamp=datetime.now(timezone.utc),
-            )
+            return await run_execution_entry_point(db=db, timestamp=datetime.now(timezone.utc))
 
     @router.get("/view")
     async def view(_principal: Any = Depends(get_principal)) -> dict[str, Any]:
@@ -377,16 +379,12 @@ def _make_router() -> APIRouter:
         view_data = await get_operator_view()
         if not isinstance(view_data, dict):
             view_data = {}
+        # §17.2688 -- the keys get_operator_view returns (it returned none of these, so every table was empty)
         summary: Dict[str, Any] = {
             key: view_data.get(key) or []
             for key in ("open_positions", "recent_orders", "fills", "proposals")
         }
-        raw_audit: Any = (
-            view_data.get("audit")
-            or view_data.get("audit_entries")
-            or view_data.get("audit_trail")
-            or []
-        )
+        raw_audit: Any = view_data.get("audit") or []
         audit: List[Dict[str, Any]] = raw_audit if isinstance(raw_audit, list) else []
 
         start, end = _series_window(series)
@@ -399,7 +397,8 @@ def _make_router() -> APIRouter:
         spy_unavailable = False
         try:
             async with read_only_session() as ro:
-                spy = await get_spy_benchmark(start_date=start, end_date=end, db=_raw_session(ro))
+                # §17.2688 -- the closes (a list), not the summary dict the page coerced to [] and drew nothing from
+                spy = await get_spy_series(start_date=start, end_date=end, db=_raw_session(ro))
         except Exception:
             logger.info("SPY benchmark unavailable on the dashboard", exc_info=True)
             spy = []
@@ -415,9 +414,18 @@ def _make_router() -> APIRouter:
             context["spy_unavailable_note"] = SPY_UNAVAILABLE_NOTE
             context["spy_unavailable_reason"] = SPY_UNAVAILABLE_REASON
             context["spy_unavailable_secrets"] = list(SPY_SECRET_NAMES)
+        elif not spy and series:
+            # §17.2688 -- read, but no SPY close in the span: said, never drawn as a flat benchmark
+            context["spy_unavailable"] = True
+            context["spy_unavailable_note"] = SPY_NO_BARS_NOTE
         return _render_dashboard(request, context)
 
     return router
+
+
+#: §17.2692 — the lab's background tasks, held here: asyncio keeps only a weak reference to a task, so the fill
+#: stream (whose return value install() discarded) could be collected mid-run, and nothing cancelled it at shutdown
+_TASKS: set[asyncio.Task] = set()
 
 
 def _start_stream_consumer() -> Optional[asyncio.Task]:
@@ -425,7 +433,25 @@ def _start_stream_consumer() -> Optional[asyncio.Task]:
         loop = asyncio.get_running_loop()
     except RuntimeError:
         return None
-    return loop.create_task(run_fill_tracker())   # §17.2042 — supervised: no keys is a logged wait, not a crash
+    task = loop.create_task(run_fill_tracker())   # §17.2042 — supervised: no keys is a logged wait, not a crash
+    _TASKS.add(task)
+    task.add_done_callback(_TASKS.discard)
+    return task
+
+
+async def shutdown() -> None:
+    """§17.2692 — cancel the lab's background tasks and wait for them: the fill stream's `finally` writes the fills
+    it buffered before the engine closes its database pool."""
+    tasks = list(_TASKS)
+    for task in tasks:
+        task.cancel()
+    for task in tasks:
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+        except Exception as exc:  # noqa: BLE001 - shutdown goes on
+            logger.warning('event="paper_task_shutdown_failed" error=%r', exc)
 
 
 def install(app: FastAPI) -> None:
@@ -437,6 +463,7 @@ def install(app: FastAPI) -> None:
         scheduler.add_job(
             run_scheduled_daily_batch,
             trigger="cron",
+            day_of_week="mon-fri",   # §17.2679 -- trading days only, as the ingest and the snapshot
             hour=DAILY_BATCH_HOUR,
             minute=DAILY_BATCH_MINUTE,
             id=DAILY_BATCH_JOB_ID,

@@ -18,7 +18,7 @@ from app.database import async_session
 from app.modules.paper_alpaca_paper_client import AlpacaPaperClient
 from app.modules.paper_day_start_equity_recording import get_day_start_equity
 from app.modules.paper_point_time_store import get_data_as_of
-from app.modules.paper_signal_generator import SIGNAL_MAX_AGE, generate_signals
+from app.modules.paper_signal_generator import SIGNAL_MAX_AGE, TRADABLE_ITEM_SOURCES, generate_signals
 
 logger = logging.getLogger("scaffold")
 
@@ -136,8 +136,10 @@ async def load_batch_signals(
     ``paper_signal_generator.SIGNAL_MAX_AGE`` of the run: `generate_signals` had no lower bound, so every stored
     item was proposed again by every batch.
     """
+    # §17.2706 -- only the sources whose signals can be traded: the FINRA/news/Reddit context rows (~50k a week) were
+    # each looked up and written as signals only for `tradable()` to drop them
     return await generate_signals(timestamp, db=db, new_only=True,
-                                  since=timestamp - SIGNAL_MAX_AGE)
+                                  since=timestamp - SIGNAL_MAX_AGE, sources=TRADABLE_ITEM_SOURCES)
 
 
 __all__ = ["load_account_state", "load_batch_context", "load_batch_signals", "load_prices"]
