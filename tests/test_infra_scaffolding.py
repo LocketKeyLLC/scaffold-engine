@@ -273,7 +273,7 @@ class TestDockerfileReranker:
         """Pip install, then snapshot_download, then COPY of app sources."""
         pip_idx = next(
             i for i, (op, args) in enumerate(instructions)
-            if op == "RUN" and "pip install" in args and "requirements.txt" in args
+            if op == "RUN" and "pip install" in args and "requirements.lock" in args  # §17.2840 — the hash-locked install
         )
         dl_idx = next(
             i for i, (op, args) in enumerate(instructions)
@@ -313,21 +313,25 @@ class TestCIWorkflow:
         assert isinstance(t, dict), "workflow has no 'on:' section"
         return t
 
-    def test_push_is_not_pinned_to_main(self, workflow):
-        """§17.1179 — a pushed branch must run its gates BEFORE a PR exists.
+    def test_push_runs_main_and_branches_run_as_pull_requests(self, workflow):
+        """§17.2838 — branches are tested through their pull_request run (refs/pull/N/merge: the PR merged with
+        current main); push runs on main only.
 
-        This asserted `"main" in push.branches`, which is exactly the shape that
-        left six branches of the §17.1171–1178 arc with zero runs each: work sat
-        unverified until someone opened a PR, and five of those six were merged
-        having never been built as units. The billing reason §17.902 gave for the
-        pin ("a metered private repo") stopped being true when this repo went
-        public at v1.2.0. `push:` must therefore carry no `branches` filter.
+        §17.1179 had pushed every branch (and §17.2248 then skipped the same-repo PR run), so CI only ever tested
+        a branch HEAD, never the merge it would become, and a skipped required check counts as passing. The
+        §17.1179 gap (a branch merged never built) is closed by the PR run, which every PR gets regardless of
+        its base, plus workflow_dispatch for a branch with no PR yet.
         """
-        push = self._triggers(workflow).get("push") or {}
-        assert "branches" not in push, (
-            "push is pinned to specific branches, so a feature-branch push runs "
-            f"nothing until a PR exists: {push.get('branches')}"
-        )
+        triggers = self._triggers(workflow)
+        push = triggers.get("push") or {}
+        assert push.get("branches") == ["main"], f"push must run main only: {push.get('branches')}"
+        assert "pull_request" in triggers and "workflow_dispatch" in triggers
+
+    def test_no_job_skips_the_pull_request_run(self, workflow):
+        """§17.2838 — a job that skips on pull_request reports 'skipped' for a required check, which passes."""
+        for key, job in workflow["jobs"].items():
+            cond = str(job.get("if", ""))
+            assert "pull_request" not in cond and "head.repo" not in cond, f"{key} skips on the PR event: {cond}"
 
     def test_pull_request_is_not_filtered_by_base(self, workflow):
         """§17.902 + §17.1179 — `pull_request: branches: [main]` filters on the
@@ -350,7 +354,7 @@ class TestCIWorkflow:
             pytest.skip("ci.yml not available inside container")
         mine = self._triggers(yaml.safe_load(self._wf_path.read_text()))
         theirs = self._triggers(yaml.safe_load(ci.read_text()))
-        for event in ("push", "pull_request"):
+        for event in ("push", "pull_request", "workflow_dispatch"):
             assert (mine.get(event) or {}) == (theirs.get(event) or {}), (
                 f"test.yml and ci.yml disagree on the '{event}' trigger: "
                 f"{mine.get(event)!r} vs {theirs.get(event)!r}"

@@ -37,7 +37,6 @@ import asyncio
 import logging
 import sys
 import time
-from collections import deque
 from typing import Any
 
 from app.config import VALID_DOMAINS
@@ -155,6 +154,44 @@ async def _apply_rewrite(
     return True
 
 
+def _sibling_key(row: dict) -> tuple[int, str]:
+    return (int(row.get("created_at") or 0), row["entry_id"])
+
+
+def _linear_order(root: dict, children_by_parent: dict[str, list[dict]], cap: int, domain: str) -> list[dict]:
+    """§17.2851 — every descendant of ``root`` as ONE chain: oldest available first, never a node before its parent.
+
+    The old walk re-linked a younger sibling to the previous sibling but never told the index, so when that
+    sibling's new parent already had a child of its own (A → {B1, B2}, B1 → D) the result was a NEW branch
+    (B1 → {D, B2}) and a second run found more work: the 'idempotent' claim did not hold. A ready-heap over the
+    original tree gives one total order (parent before child, then created_at, then entry_id); a second run over
+    the flattened chain reproduces it exactly, so it rewrites nothing.
+    """
+    import heapq
+
+    order: list[dict] = []
+    seen = {root["entry_id"]}
+    heap: list[tuple[tuple[int, str], dict]] = []
+    for kid in children_by_parent.get(root["entry_id"], []):
+        heapq.heappush(heap, (_sibling_key(kid), kid))
+    while heap:
+        if len(order) > cap:
+            logger.error(
+                "flatten_bfs_cap: domain=%s root=%s visits exceeded %d — possible cycle, aborting this root",
+                domain, root["entry_id"], cap,
+            )
+            break
+        _, node = heapq.heappop(heap)
+        if node["entry_id"] in seen:
+            continue
+        seen.add(node["entry_id"])
+        order.append(node)
+        for kid in children_by_parent.get(node["entry_id"], []):
+            if kid["entry_id"] not in seen:
+                heapq.heappush(heap, (_sibling_key(kid), kid))
+    return order
+
+
 async def flatten_domain(
     collection: Any,
     domain: str,
@@ -185,73 +222,49 @@ async def flatten_domain(
             children_by_parent.setdefault(pred, []).append(r)
 
     roots = [r for r in rows if not (r.get("supersedes_id") or "")]
-    branches_found = 0
+    # §17.2851 — a branch point is a parent with two or more children in the data as READ.
+    branches_found = sum(1 for kids in children_by_parent.values() if len(kids) >= 2)
+    for parent_eid, kids in children_by_parent.items():
+        if len(kids) >= 2:
+            logger.info(
+                "flatten_branch: domain=%s parent=%s siblings=%d (%s)",
+                domain, parent_eid, len(kids),
+                [s["entry_id"] for s in sorted(kids, key=_sibling_key)],
+            )
     rewrites = 0
     bfs_visit_cap = len(rows) * _BFS_GUARD_FACTOR
 
     for root in roots:
-        queue = deque([(root["entry_id"], int(root["version"]))])
-        visited: set[str] = {root["entry_id"]}
-        visit_count = 0
-        while queue:
-            visit_count += 1
-            if visit_count > bfs_visit_cap:
-                logger.error(
-                    "flatten_bfs_cap: domain=%s root=%s visits exceeded %d — "
-                    "possible cycle, aborting this root",
-                    domain, root["entry_id"], bfs_visit_cap,
-                )
-                break
-            parent_eid, parent_version = queue.popleft()
-            siblings = sorted(
-                children_by_parent.get(parent_eid, []),
-                key=lambda c: (int(c.get("created_at") or 0), c["entry_id"]),
+        order = _linear_order(root, children_by_parent, bfs_visit_cap, domain)
+        prev_eid, prev_version = root["entry_id"], int(root["version"])
+        for child in order:
+            target_supersedes = prev_eid
+            target_version = prev_version + 1
+            needs_rewrite = (
+                child.get("supersedes_id") != target_supersedes
+                or int(child.get("version", 0)) != target_version
             )
-            if len(siblings) >= 2:
-                branches_found += 1
+            if needs_rewrite:
                 logger.info(
-                    "flatten_branch: domain=%s parent=%s siblings=%d (%s)",
-                    domain, parent_eid, len(siblings),
-                    [s["entry_id"] for s in siblings],
+                    "flatten_rewrite%s: domain=%s entry_id=%s "
+                    "supersedes: %r -> %r, version: %s -> %s",
+                    " [APPLY]" if apply_mode else " [DRY-RUN]",
+                    domain, child["entry_id"],
+                    child.get("supersedes_id"), target_supersedes,
+                    child.get("version"), target_version,
                 )
-
-            prev_eid = parent_eid
-            prev_version = parent_version
-            for child in siblings:
-                target_supersedes = prev_eid
-                target_version = prev_version + 1
-                needs_rewrite = (
-                    child.get("supersedes_id") != target_supersedes
-                    or int(child.get("version", 0)) != target_version
-                )
-                if needs_rewrite:
-                    logger.info(
-                        "flatten_rewrite%s: domain=%s entry_id=%s "
-                        "supersedes: %r -> %r, version: %s -> %s",
-                        " [APPLY]" if apply_mode else " [DRY-RUN]",
-                        domain, child["entry_id"],
-                        child.get("supersedes_id"), target_supersedes,
-                        child.get("version"), target_version,
+                if apply_mode:
+                    ok = await _apply_rewrite(
+                        collection, domain, child,
+                        target_supersedes, target_version,
                     )
-                    if apply_mode:
-                        ok = await _apply_rewrite(
-                            collection, domain, child,
-                            target_supersedes, target_version,
-                        )
-                        if ok:
-                            rewrites += 1
-                    else:
+                    if ok:
                         rewrites += 1
-                # Update local model so BFS recursion sees the new state.
-                child["supersedes_id"] = target_supersedes
-                child["version"] = target_version
-
-                if child["entry_id"] not in visited:
-                    visited.add(child["entry_id"])
-                    queue.append((child["entry_id"], target_version))
-
-                prev_eid = child["entry_id"]
-                prev_version = target_version
+                else:
+                    rewrites += 1
+            child["supersedes_id"] = target_supersedes
+            child["version"] = target_version
+            prev_eid, prev_version = child["entry_id"], target_version
 
     return branches_found, rewrites
 
@@ -294,6 +307,17 @@ async def _async_main(args: argparse.Namespace) -> int:
         "flatten_summary: mode=%s domains=%d branches=%d rewrites=%d",
         mode, len(target_domains), total_branches, total_rewrites,
     )
+
+    # §17.2851 — after an apply, read every domain back: a branch that is still there means the run did not do
+    # what it said (a failed upsert, a concurrent write) and the operator must know.
+    if args.apply:
+        remaining = 0
+        for domain in target_domains:
+            br, _ = await flatten_domain(collection, domain, apply_mode=False)
+            remaining += br
+        if remaining:
+            logger.error("flatten_verify: %d branch point(s) remain after --apply — re-run, or inspect", remaining)
+            return 1
 
     # Exit code policy: dry-run with branches → 1 (operator action needed);
     # apply OR clean dry-run → 0.

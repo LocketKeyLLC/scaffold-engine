@@ -148,7 +148,10 @@ puid=$(sed -n 's/^PIPELINES_UID=//p' .env | tail -n 1); pgid=$(sed -n 's/^PIPELI
 chown -R "${puid:-1000}:${pgid:-1000}" pipelines
 echo "pipelines/ owned by ${puid:-1000}:${pgid:-1000}"
 
-echo "== 7. build + start with this guest's settings"
+echo "== 7. a copy of the database, then build + start with this guest's settings"
+# §17.2848 — migrations run in place when the new orchestrator starts; `make build` dumps Postgres first (§17.2198)
+# and this path did not. Fails closed on a failed dump; a first install (no Postgres yet) has nothing to keep.
+bash scripts/predeploy_dump.sh
 docker compose up -d --build
 for i in $(seq 1 60); do
     if curl -sf http://localhost:8000/health >/dev/null 2>&1; then echo "engine healthy"; break; fi

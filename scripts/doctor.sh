@@ -630,6 +630,18 @@ fi
 # COUNT and the free space, which are facts.
 hdr "Docker disk"
 
+# §17.2841 — docker's human size ("15.59GB", "910.2MB", "0B") → whole GB, for the build-cache threshold.
+_size_to_gb() {
+    awk -v s="$1" 'BEGIN {
+        n = s + 0; u = s; sub(/^[0-9.]+/, "", u)
+        f = (u == "TB") ? 1000 : (u == "GB") ? 1 : (u == "MB") ? 0.001 : (u == "kB" || u == "KB") ? 0.000001 : 0
+        printf "%d\n", n * f
+    }'
+}
+# §17.2841 — above this the build cache gets a WARN (it reached 15.6 GB on 2026-12-12 and once filled / with
+# Postgres, Milvus and the backups on it). The durable control is the daemon's builder GC (operator step).
+BUILD_CACHE_WARN_GB=${BUILD_CACHE_WARN_GB:-20}
+
 if ! command -v docker >/dev/null 2>&1; then
     warn "docker not on PATH — skipping"
 else
@@ -641,11 +653,17 @@ else
     info "dangling images: ${dangling:-?}"
     info "build cache:     ${cache:-?} (regrows to ~10 GB on the next build; pruning it is recurring, not a fix)"
     info "/ free:          ${root_avail_g:-?} GiB (${root_pct:-?}% used)"
+    cache_gb=$(_size_to_gb "${cache:-0B}")
+    gc_on=no
+    if [[ -r /etc/docker/daemon.json ]] && grep -q '"gc"' /etc/docker/daemon.json 2>/dev/null; then gc_on=yes; fi
+    info "builder GC:      ${gc_on} (/etc/docker/daemon.json builder.gc)"
 
     if [[ -n "$root_pct" && "$root_pct" -ge 90 ]]; then
         fail "/ is ${root_pct}% full. Reclaim now: make prune-images; docker builder prune -f"
     elif [[ -n "$dangling" && "$dangling" -ge 40 ]]; then
         warn "${dangling} dangling images — 'make build' prunes those over 24h, so this many means builds have outpaced it or SKIP_PRUNE is set. Run: make prune-images PRUNE_UNTIL=1h"
+    elif [[ "$cache_gb" -ge "$BUILD_CACHE_WARN_GB" ]]; then
+        warn "build cache is ${cache} (>= ${BUILD_CACHE_WARN_GB} GB). Reclaim: make prune-images (prunes cache older than 72h). Durable: enable the daemon's builder GC — /etc/docker/daemon.json {\"builder\":{\"gc\":{\"enabled\":true,\"defaultKeepStorage\":\"20GB\"}}} then restart docker (builder GC on: ${gc_on})"
     elif [[ -n "$root_pct" && "$root_pct" -ge 80 ]]; then
         warn "/ is ${root_pct}% full — not urgent, but this host has filled it from Docker before."
     else
@@ -667,6 +685,20 @@ else
             pass "$unit.timer enabled ($(systemctl --user show "$unit.timer" -p NextElapseUSecRealtime --value 2>/dev/null || echo '?'))"
         else
             warn "$unit.timer is not installed — nothing runs it. Install: bash $installer"
+        fi
+    done
+    # §17.2854 — a database dump readable by anyone but the owner (made before the backup scripts set umask 077)
+    loose=$(find "$REPO_ROOT/.backups" \( -name '*.dump' -o -name '*.dump.gz' -o -name '*.jsonl.gz' \) \
+                -perm /077 2>/dev/null | wc -l | tr -d ' ')
+    if [[ "${loose:-0}" -gt 0 ]]; then
+        warn "$loose backup file(s) under .backups/ are group/world-readable. Fix: chmod -R go-rwx $REPO_ROOT/.backups"
+    fi
+    # §17.2855 — the OOM watchers are system units (they read docker events / the kernel log)
+    for unit in scaffold-oom-watcher scaffold-host-oom-watcher; do
+        if systemctl is-active --quiet "$unit" 2>/dev/null; then
+            pass "$unit active"
+        else
+            warn "$unit is not active — OOM kills go unreported. Install: bash scripts/bootstrap-host.sh check (prints the command)"
         fi
     done
 fi

@@ -19,6 +19,9 @@
 #
 # Usage: scripts/backup.sh            (from the repo root; or `make backup`)
 set -euo pipefail
+# §17.2854 — database dumps hold every secret the engine stores: owner-only from the moment they are created (the
+# host umask 0002 made them -rw-rw-r--; a checkout under /opt on the server guest is world-traversable).
+umask 077
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO_ROOT"
@@ -37,6 +40,7 @@ done
 TS="$(date -u +%Y%m%d_%H%M%SZ)"
 DEST=".backups/$TS"
 mkdir -p "$DEST"
+chmod 700 .backups "$DEST"   # §17.2854
 # §17.2179b — a run that dies leaves no partial dir behind: it is not a backup, and it used to count as one for
 # retention. Removed on ANY exit before the manifest (the last file) is written.
 _complete=0

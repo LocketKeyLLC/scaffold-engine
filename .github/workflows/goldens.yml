@@ -24,6 +24,10 @@ on:
   workflow_dispatch:
   schedule:
     - cron: "17 4 * * *"   # nightly 04:17 UTC
+# §17.2839 — least privilege: the token is read-only unless a job asks for more.
+permissions:
+  contents: read
+
 jobs:
   goldens:
     name: ${{ vars.SCAFFOLD_SELF_HOSTED == '1' && 'Goldens' || 'Goldens — NOT RUN (no self-hosted runner)' }}
@@ -63,14 +67,14 @@ jobs:
             echo "this job queue forever instead of running."
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         if: ${{ vars.SCAFFOLD_SELF_HOSTED == '1' }}
 
       - name: Routing + verifier goldens through the engine's own harness
         if: ${{ vars.SCAFFOLD_SELF_HOSTED == '1' }}
         run: make goldens
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         if: ${{ vars.SCAFFOLD_SELF_HOSTED == '1' }}
         with:
           name: goldens-${{ github.run_id }}

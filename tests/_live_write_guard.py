@@ -248,6 +248,33 @@ def pin_dead_redis(environ=None, *, probe=_answers) -> str | None:
     return url
 
 
+#: §17.2834 — settings whose live value makes a test reach the OUTSIDE world: the alert webhook (the LAN ntfy
+#: that buzzes the operator's phone), the alert file sink (the live log volume), and the Ollama Cloud web-search
+#: key. Blanked before `app` is imported, the way REDIS_URL is re-pointed; the egress allow-list in install()
+#: is the second layer for whatever this list does not name.
+_ALERT_ESCAPE = "SCAFFOLD_ALLOW_LIVE_ALERTS"
+#: name -> the value that turns it off. OTEL_ENABLED: the live .env exports spans to scaffold-phoenix; a lane's
+#: background span exporter posted 61 batches there during one full unit run (caught by the allow-list).
+QUIET_SINK_ENV = {"ALERT_WEBHOOK_URL": "", "ALERT_FILE_PATH": "", "OTEL_ENABLED": "false"}
+#: Blanked in the unit lanes only: an integration lane that reads live services (SCAFFOLD_ALLOW_LIVE_MILVUS=1)
+#: may search the web on purpose.
+UNIT_ONLY_BLANK_ENV = ("OLLAMA_WEB_SEARCH_KEY",)
+
+
+def pin_quiet_sinks(environ=None) -> list[str]:
+    """Turn off the alert sinks and OTel export (every lane) and the cloud web-search key (unit lanes). Returns
+    the names that held a live value. Must run before `app` is imported (Settings reads the environment once)."""
+    env = os.environ if environ is None else environ
+    quiet: dict[str, str] = {}
+    if env.get(_ALERT_ESCAPE, "").strip().lower() not in ("1", "true", "yes", "on"):
+        quiet.update(QUIET_SINK_ENV)
+    if env.get(_MILVUS_ESCAPE, "").strip().lower() not in ("1", "true", "yes", "on"):
+        quiet.update(dict.fromkeys(UNIT_ONLY_BLANK_ENV, ""))
+    replaced = [n for n, off in quiet.items() if env.get(n, "").strip() and env.get(n, "").strip() != off]
+    env.update(quiet)
+    return replaced
+
+
 def explain_live_milvus(*, probe=_answers, resolves=None) -> str | None:
     """Why the suite must not start against this Milvus, or None when it may."""
     if live_milvus_allowed():
@@ -417,6 +444,96 @@ def _explain(method: str, url: str) -> str:
     )
 
 
+# ---------------------------------------------------------------------------
+# §17.2834 — the unit lane's egress is an ALLOW-list, not a deny-list.
+# ---------------------------------------------------------------------------
+# The hooks above name the hosts a unit test must not reach (the engine, the
+# model, SearXNG, the sim sidecars). Everything else passed — and on 2026-12-12
+# the operator's phone held 14 'test.kind | hello' pushes: the lanes run with
+# the live .env, ALERT_WEBHOOK_URL points at the LAN ntfy, and
+# test_observability_alerts::TestEmit calls the real alerts.emit(). A deny-list
+# stops guarding the day a new egress appears (a webhook, a cloud provider, a
+# new sync client); an allow-list fails closed. A unit test may open a real
+# connection only to loopback (its own stub servers, the dead :9 ports the
+# lanes pin Milvus/Redis to), to names that can never resolve (RFC 6761
+# .invalid / .test / .localhost), or to hosts a lane names in
+# SCAFFOLD_TEST_EGRESS_ALLOW (comma-separated). In-process transports
+# (httpx.MockTransport / ASGITransport, `responses`, `requests_mock`) are other
+# code paths and pass untouched. Attempts are RECORDED as well as raised:
+# alerts.emit() and most other egress is fail-soft, so the raise alone would
+# vanish into a WARNING — the conftest fails the test that made one.
+_EGRESS_ALLOW_ENV = "SCAFFOLD_TEST_EGRESS_ALLOW"
+_LOOPBACK_HOSTS = {"localhost", "::1", "0.0.0.0"}
+_NEVER_RESOLVES = (".invalid", ".test", ".localhost")
+#: Every blocked egress attempt in this process: {"method", "url", "test"}.
+_egress_attempts: list[dict] = []
+
+
+class LiveEgressBlocked(ConnectionError):
+    """A unit test opened a real connection to a host off the egress allow-list.
+
+    A ConnectionError, not the RuntimeError the engine guard raises: production code reads a RuntimeError from
+    its client getters as 'shared client not initialized' and retries on a one-shot client (alerts._post_webhook
+    does), so a RuntimeError here would send the same request twice. 'Could not connect' is what a fail-soft
+    caller already handles."""
+
+
+def egress_allowed(url: str, environ=None) -> bool:
+    """May a unit test open a real connection to ``url``?"""
+    env = os.environ if environ is None else environ
+    try:
+        parsed = urlparse(url if "//" in str(url) else f"//{url}")
+        host = (parsed.hostname or "").lower().rstrip(".")
+    except Exception:  # noqa: BLE001 — an unparseable URL goes nowhere real
+        return True
+    if not host:
+        return True
+    if host in _LOOPBACK_HOSTS or host.startswith("127."):
+        return True
+    if host.endswith(_NEVER_RESOLVES) or host in {h.lstrip(".") for h in _NEVER_RESOLVES}:
+        return True
+    extra = {h.strip().lower() for h in env.get(_EGRESS_ALLOW_ENV, "").split(",") if h.strip()}
+    return host in extra
+
+
+def take_egress_attempts() -> list[dict]:
+    """The blocked egress attempts since the last call (and forget them)."""
+    out = list(_egress_attempts)
+    _egress_attempts.clear()
+    return out
+
+
+def _explain_egress(method: str, url: str) -> str:
+    return (
+        f"\n\n§17.2834 BLOCKED: a unit test opened a real connection off the egress allow-list.\n"
+        f"    {method} {url}\n\n"
+        "The unit lanes run with the live .env, so an unmocked client reaches whatever it names: "
+        "on 2026-12-12 the alert tests pushed 'test.kind | hello' to the operator's phone through "
+        "the LAN ntfy. Allowed: loopback, .invalid/.test/.localhost names, and hosts listed in "
+        f"{_EGRESS_ALLOW_ENV}.\n\n"
+        "Fix the TEST: stub the transport (httpx.MockTransport), patch the client getter, or pin "
+        "the setting that turns the egress off. If it genuinely needs the network it belongs in "
+        "tests/integration/ (marked `integration`, which is exempt).\n"
+        f"To bypass deliberately on a throwaway box: {_ENV_ESCAPE}=1\n"
+    )
+
+
+def _check_unit_egress(method: str, url: str) -> None:
+    """Raise for a real connection a unit test may not open (named reasons first)."""
+    if targets_inference(url):
+        raise LiveEngineWriteBlocked(_explain_inference(method, url))
+    if targets_live_engine(url):
+        raise LiveEngineWriteBlocked(_explain(method, url))
+    if targets_sidecar(url):
+        raise LiveEngineWriteBlocked(_explain_sidecar(method, url))
+    if targets_search(url):
+        raise LiveEngineWriteBlocked(_explain_search(method, url))
+    if not egress_allowed(url):
+        test = os.environ.get("PYTEST_CURRENT_TEST") or f"<pid {os.getpid()}, no current test>"
+        _egress_attempts.append({"method": method, "url": url, "test": test})
+        raise LiveEgressBlocked(_explain_egress(method, url))
+
+
 _installed = False
 _original_request = None
 #: §17.944/§17.945 — the app talks to the orchestrator with `requests` and to
@@ -435,6 +552,9 @@ _original_httpx_transport = None
 #: host list would have been false assurance. Blocking it means intercepting
 #: client construction instead.
 _original_milvus_init = None
+#: §17.2834 — the sync httpx transport and the requests adapter (real egress too).
+_original_httpx_sync_transport = None
+_original_requests_send = None
 #: The real key, stashed on first install so `uninstall()` can hand it back.
 #: `make test` runs unit and integration tests in ONE process, so a unit test
 #: that strips the key permanently would break every integration test that
@@ -454,6 +574,7 @@ def install() -> None:
     """
     global _installed, _original_request, _original_httpx_transport
     global _original_milvus_init, _saved_api_key
+    global _original_httpx_sync_transport, _original_requests_send
     if _engine_guard_installed:
         uninstall_engine_guard()  # §17.2085 — never stack on the engine-only guard
     if _installed or guard_disabled():
@@ -486,24 +607,30 @@ def install() -> None:
         return
 
     _original_httpx_transport = httpx.AsyncHTTPTransport.handle_async_request
+    _original_httpx_sync_transport = httpx.HTTPTransport.handle_request
 
     async def _guarded_transport(self, request, *a, **kw):
-        url = str(request.url)
-        if targets_inference(url):
-            raise LiveEngineWriteBlocked(
-                _explain_inference(str(request.method).upper(), url))
-        if targets_live_engine(url):
-            raise LiveEngineWriteBlocked(
-                _explain(str(request.method).upper(), url))
-        if targets_sidecar(url):
-            raise LiveEngineWriteBlocked(
-                _explain_sidecar(str(request.method).upper(), url))
-        if targets_search(url):
-            raise LiveEngineWriteBlocked(
-                _explain_search(str(request.method).upper(), url))
+        _check_unit_egress(str(request.method).upper(), str(request.url))
         return await _original_httpx_transport(self, request, *a, **kw)
 
+    def _guarded_sync_transport(self, request, *a, **kw):
+        _check_unit_egress(str(request.method).upper(), str(request.url))
+        return _original_httpx_sync_transport(self, request, *a, **kw)
+
     httpx.AsyncHTTPTransport.handle_async_request = _guarded_transport
+    httpx.HTTPTransport.handle_request = _guarded_sync_transport
+
+    # §17.2834 — `requests` egress: the adapter's send is the real socket path (`responses` patches this
+    # same attribute for its mocked block and restores ours after; `requests_mock` mounts its own adapter).
+    import requests.adapters
+
+    _original_requests_send = requests.adapters.HTTPAdapter.send
+
+    def _guarded_requests_send(self, request, *a, **kw):
+        _check_unit_egress(str(request.method).upper(), str(request.url))
+        return _original_requests_send(self, request, *a, **kw)
+
+    requests.adapters.HTTPAdapter.send = _guarded_requests_send
 
     # §17.946 — Milvus over gRPC.
     try:
@@ -536,6 +663,14 @@ def uninstall() -> None:
         import httpx
 
         httpx.AsyncHTTPTransport.handle_async_request = _original_httpx_transport
+    if _original_httpx_sync_transport is not None:
+        import httpx
+
+        httpx.HTTPTransport.handle_request = _original_httpx_sync_transport
+    if _original_requests_send is not None:
+        import requests.adapters
+
+        requests.adapters.HTTPAdapter.send = _original_requests_send
     if _original_milvus_init is not None:
         import pymilvus
 

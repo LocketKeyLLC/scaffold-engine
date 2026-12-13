@@ -41,40 +41,45 @@ for a in ${ALLOW_RAW//,/ }; do
 done
 [ "${#ALLOW[@]}" -gt 0 ] || { echo "scaffold-lan-gate: SCAFFOLD_LAN_ALLOW names no address" >&2; exit 1; }
 
+# §17.2847 — the rules live in a chain of their OWN, rebuilt whole on every run, and DOCKER-USER holds exactly one
+# jump to it. The per-address rules used to sit in DOCKER-USER itself and a run only deleted the RETURNs of the
+# addresses still listed, so a client removed from SCAFFOLD_LAN_ALLOW kept its RETURN above the DROP: revoking a
+# client by editing .env and re-running left it allowed. Now the new chain is built complete BEFORE its jump goes
+# in, the old chain's jump comes out after (no moment with an empty gate), and the new chain takes the old name.
+CHAIN=SCAFFOLD-LAN
+NEXT=SCAFFOLD-LAN-NEXT
 # Docker keeps an existing DOCKER-USER chain; creating it here, before docker.service,
 # means the rule is in place before any container publishes the port.
 iptables -N DOCKER-USER 2>/dev/null || true
+iptables -N "$NEXT" 2>/dev/null || iptables -F "$NEXT"
 for PORT in $PORTS; do
     # `--ctdir ORIGINAL`: judge only packets travelling TOWARD the engine. The conntrack ORIGINAL tuple
     # is the same for both directions of a connection, so without it the engine's REPLIES (source
     # 172.18.x, "not ALLOW") matched too and every connection died -- the allowed one included.
     # Measured 2026-10-07: CT 111 timed out, 30 packets on the DROP counter. (§17.1418b)
     TO=(-p tcp -m conntrack --ctdir ORIGINAL --ctorigdst "$ADDR" --ctorigdstport "$PORT")
-    # the earlier single-client shapes: §17.1418 (also dropped the replies) and §17.1418b (`! -s ALLOW`)
-    for a in "${ALLOW[@]}" "$ALLOW_RAW"; do
-        for OLD in "-p tcp -m conntrack --ctorigdst $ADDR --ctorigdstport $PORT ! -s $a -j DROP" \
-                   "-p tcp -m conntrack --ctdir ORIGINAL --ctorigdst $ADDR --ctorigdstport $PORT ! -s $a -j DROP"; do
-            # shellcheck disable=SC2086
-            if iptables -C DOCKER-USER $OLD 2>/dev/null; then
-                iptables -D DOCKER-USER $OLD
-                echo "scaffold-lan-gate: removed the earlier rule '$OLD'"
-            fi
-        done
-    done
-    # ONE drop for everyone, then each allowed client re-inserted ABOVE it (so the order is right however the
-    # chain was left: a client added later, or the drop re-created)
-    if iptables -C DOCKER-USER "${TO[@]}" -j DROP 2>/dev/null; then
-        echo "scaffold-lan-gate: drop already in place ($ADDR:$PORT)"
-    else
-        iptables -I DOCKER-USER 1 "${TO[@]}" -j DROP
-        echo "scaffold-lan-gate: drop installed ($ADDR:$PORT)"
-    fi
+    # each allowed client returns to DOCKER-USER (and on to Docker's own rules); everyone else is dropped
     for a in "${ALLOW[@]}"; do
-        for _ in 1 2 3 4 5 6 7 8; do
-            iptables -C DOCKER-USER "${TO[@]}" -s "$a" -j RETURN 2>/dev/null || break
-            iptables -D DOCKER-USER "${TO[@]}" -s "$a" -j RETURN
-        done
-        iptables -I DOCKER-USER 1 "${TO[@]}" -s "$a" -j RETURN
+        iptables -A "$NEXT" "${TO[@]}" -s "$a" -j RETURN
     done
+    iptables -A "$NEXT" "${TO[@]}" -j DROP
     echo "scaffold-lan-gate: $ADDR:$PORT open to ${ALLOW[*]} only"
 done
+iptables -I DOCKER-USER 1 -j "$NEXT"
+
+# the previous chain's jump(s) and the rules earlier versions put straight into DOCKER-USER: every DROP/RETURN that
+# matches this address (§17.1418 reply-dropping, §17.1418b `! -s`, §17.2180b per-client RETURN + DROP)
+while iptables -C DOCKER-USER -j "$CHAIN" 2>/dev/null; do
+    iptables -D DOCKER-USER -j "$CHAIN"
+done
+iptables -S DOCKER-USER | while read -r -a RULE; do
+    [ "${RULE[0]:-}" = "-A" ] || continue
+    spec=("${RULE[@]:2}")
+    case " ${spec[*]} " in
+        *" --ctorigdst $ADDR "*" -j DROP "*|*" --ctorigdst $ADDR "*" -j RETURN "*|*" --ctorigdst $ADDR/32 "*" -j DROP "*|*" --ctorigdst $ADDR/32 "*" -j RETURN "*)
+            iptables -D DOCKER-USER "${spec[@]}"
+            echo "scaffold-lan-gate: removed the earlier rule '${spec[*]}'" ;;
+    esac
+done
+if iptables -N "$CHAIN" 2>/dev/null; then iptables -X "$CHAIN"; else iptables -F "$CHAIN"; iptables -X "$CHAIN"; fi
+iptables -E "$NEXT" "$CHAIN"

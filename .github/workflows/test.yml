@@ -15,7 +15,14 @@ on:
   # here. So every stacked PR in this repo has had ci.yml's gates and NOT
   # test.yml's. Both triggers now match ci.yml: PRs regardless of base, and
   # push on every branch (public repo, cloud runners, free).
+  # §17.2838 — push runs on MAIN only; every branch is tested through its pull_request run, which builds
+  # refs/pull/N/merge (the PR merged with current main). §17.2248 had it the other way round (the push run tested
+  # the branch HEAD, the same-repo PR run was skipped), so nothing ever tested a PR merged with the main it would
+  # land on, and a skipped required check counts as passing. A branch with no PR yet can be run by hand
+  # (workflow_dispatch). Rationale of §17.1179 (branches merged never built): the PR run builds every PR, stacked
+  # or not, and branch protection (operator setting) makes the PR checks required.
   push:
+    branches: [main]
     paths-ignore: ['**.md']
   pull_request:
     paths-ignore: ['**.md']
@@ -55,14 +62,16 @@ env:
   # byte-identical selection, 103 deselected either way.)
   COVERAGE_MIN: "77"
 
+# §17.2839 — least privilege: the token is read-only unless a job asks for more.
+permissions:
+  contents: read
+
 jobs:
   unit-tests:
     name: Unit Tests ${{ matrix.shard }}/4 (no live services)
-    # §17.2248 — one run per commit. A same-repo branch fires `push` AND `pull_request` for the same head SHA,
-    # and both ran the whole job (2026-12-06, fix/17-2205: two ~30-min Unit Tests runs). The push run covers
-    # it (§17.1179 keeps push on every branch); the PR run is skipped. A fork PR has no push run here, so it
-    # still runs on pull_request.
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    # §17.2838 — one run per commit: branches run on pull_request (the MERGE ref — the PR merged with current
+    # main) and main runs on push; see the `on:` block. No same-repo skip: a required check must not report
+    # 'skipped' on the PR event (GitHub counts skipped as passing).
     runs-on: ubuntu-latest
     # §17.2248 — the suite was one serial pytest: 27 of the job's 30 minutes (main 223bf170, 2026-12-06). Four
     # shards of whole files (tests/ci_shard.py, balanced by test count) run in parallel on GitHub-hosted runners
@@ -105,7 +114,7 @@ jobs:
     steps:
       # §17.588 — fetch-depth: 0 so the dep-change diff below can compare
       # against the PR base / previous push SHA.
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           fetch-depth: 0
 
@@ -142,14 +151,14 @@ jobs:
           fi
           if [ -z "$base" ] || [ "$base" = "0000000000000000000000000000000000000000" ]; then
             echo "build=true" >> "$GITHUB_OUTPUT"   # dispatch / first push → build to be safe
-          elif git diff --name-only "$base" HEAD -- requirements.txt requirements-ci.txt requirements-dev.txt Dockerfile | grep -q .; then
+          elif git diff --name-only "$base" HEAD -- requirements.txt requirements-ci.txt requirements-dev.txt requirements.lock requirements-torch.lock requirements-dev.lock requirements-ci.lock requirements-torch.txt Dockerfile | grep -q .; then
             echo "build=true" >> "$GITHUB_OUTPUT"
           else
             echo "build=false" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Log in to ghcr
-        uses: docker/login-action@v4
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -182,11 +191,11 @@ jobs:
 
       - name: Set up Docker Buildx
         if: steps.deps.outputs.build == 'true' || env.BUILD_FALLBACK == '1'
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
 
       - name: Build orchestrator image (deps changed / no prebuilt)
         if: steps.deps.outputs.build == 'true' || env.BUILD_FALLBACK == '1'
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
         with:
           context: .
           load: true
@@ -201,40 +210,53 @@ jobs:
       # §17.830 (audit "Trivy is double non-blocking", plan 7.7) — still
       # report-only, but the report now lands in the job summary + a warning
       # annotation instead of being buried mid-log where nobody ever saw it.
-      - name: Trivy image scan (report-only)
+      # §17.2846 — the scan GATES now: HIGH/CRITICAL with a fixed version fail the run unless .trivyignore names
+      # them (each entry dated, `exp:`, so an accepted finding comes back when its expiry passes). The image no longer
+      # carries npm's bundled tree or (runtime) pip, which were the CRITICAL and most HIGHs. The scan itself stays
+      # continue-on-error (§17.587: a trivy DB-pull flake must not fail the job); the gate below reads its JSON and
+      # warns, not fails, when there is no report.
+      - name: Trivy image scan
         if: matrix.shard == 1
         continue-on-error: true
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25  # v0.36.0
         with:
           image-ref: scaffold-orchestrator:ci
-          format: table
-          output: trivy-report.txt
+          format: json
+          output: trivy-report.json
           severity: HIGH,CRITICAL
           ignore-unfixed: true
+          trivyignores: .trivyignore
           exit-code: '0'
 
-      # §17.830 (plan 7.7) — publish the scan where it's actually seen: the
-      # run's job summary (renders on the PR checks page) plus a ::warning
-      # annotation when there are findings. Blocking on HIGH+fixable is a
-      # deliberate later step (plan note) — this makes report-only honest.
-      - name: Publish Trivy report to job summary (§17.830)
+      # §17.830 (plan 7.7) — publish the scan where it's actually seen (the job summary), and §17.2846 fail on it.
+      - name: Trivy gate — HIGH/CRITICAL, fixable, not in .trivyignore (§17.2846)
         if: always() && matrix.shard == 1
         run: |
-          {
-            echo "### Trivy image scan — HIGH/CRITICAL, fixable only (report-only)"
-            if [ -s trivy-report.txt ]; then
-              echo '```'
-              cat trivy-report.txt
-              echo '```'
-            else
-              echo "_No report produced (scan flaked or image missing) — see the Trivy step log._"
-            fi
-          } >> "$GITHUB_STEP_SUMMARY"
-          # A table with any vulnerability rows mentions the severity keywords;
-          # an empty/clean scan doesn't. Rough but errs toward warning.
-          if [ -s trivy-report.txt ] && grep -qE 'HIGH|CRITICAL' trivy-report.txt; then
-            echo "::warning title=Trivy image scan::HIGH/CRITICAL findings in scaffold-orchestrator:ci — see the job summary for the table."
+          if [ ! -s trivy-report.json ]; then
+            echo "### Trivy image scan — no report (scan flaked or image missing); see the Trivy step log" >> "$GITHUB_STEP_SUMMARY"
+            echo "::warning title=Trivy image scan::no report produced — the image was NOT checked this run"
+            exit 0
           fi
+          python3 - <<'PY'
+          import json, os
+          d = json.load(open("trivy-report.json"))
+          rows = [(v["Severity"], v["VulnerabilityID"], v["PkgName"], v.get("InstalledVersion", ""),
+                   v.get("FixedVersion", ""), r.get("Target", ""))
+                  for r in d.get("Results") or [] for v in r.get("Vulnerabilities") or []]
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as out:
+              out.write("### Trivy image scan — HIGH/CRITICAL, fixable, not ignored\n\n")
+              if not rows:
+                  out.write("No findings.\n")
+              else:
+                  out.write("| severity | id | package | installed | fixed | target |\n|---|---|---|---|---|---|\n")
+                  for row in rows:
+                      out.write("| " + " | ".join(row) + " |\n")
+          for sev, vid, pkg, inst, fix, tgt in rows:
+              print(f"::error title=Trivy {sev}::{vid} {pkg} {inst} (fixed in {fix}) — {tgt}")
+          if rows:
+              raise SystemExit(f"{len(rows)} HIGH/CRITICAL fixable finding(s): bump the package/base image, or add a "
+                               "DATED entry (exp:YYYY-MM-DD) with its reason to .trivyignore")
+          PY
 
       # §17.812 (audit C7) — db/init.sql is only the post-033 BASELINE; migrations
       # 034+ apply at app lifespan (which pytest never triggers), so CI was testing
@@ -289,6 +311,9 @@ jobs:
           # pipelines/ dir is owned by the runner uid; make it group/other
           # writable so the valve bootstrap can create valves.json.
           chmod -R a+w pipelines || true
+          # §17.2835 — docker/, Dockerfile, requirements*.txt and pyrightconfig.json are mounted (the sandbox,
+          # sidecar and pin tests skipped in every lane without them), and SCAFFOLD_CI=1 makes tests/conftest.py
+          # fail the run when a test still skips because a repo file is missing from the lane.
           # §17.2248 — this shard's coverage data + pytest output, combined by unit-coverage.
           mkdir -p covdata && chmod 777 covdata
           # §17.827 (plan 7.3) — the three §17.589 --ignore'd modules
@@ -326,6 +351,20 @@ jobs:
             -v "$PWD/docker-compose.yml:/code/docker-compose.yml:ro" \
             -v "$PWD/docker-compose.lan.yml:/code/docker-compose.lan.yml:ro" \
             -v "$PWD/Makefile:/code/Makefile:ro" \
+            -v "$PWD/docker:/code/docker:ro" \
+            -v "$PWD/Dockerfile:/code/Dockerfile:ro" \
+            -v "$PWD/pyrightconfig.json:/code/pyrightconfig.json:ro" \
+            -v "$PWD/requirements.txt:/code/requirements.txt:ro" \
+            -v "$PWD/requirements-dev.txt:/code/requirements-dev.txt:ro" \
+            -v "$PWD/requirements-ci.txt:/code/requirements-ci.txt:ro" \
+            -v "$PWD/requirements-torch.txt:/code/requirements-torch.txt:ro" \
+            -v "$PWD/requirements.lock:/code/requirements.lock:ro" \
+            -v "$PWD/requirements-torch.lock:/code/requirements-torch.lock:ro" \
+            -v "$PWD/requirements-dev.lock:/code/requirements-dev.lock:ro" \
+            -v "$PWD/requirements-ci.lock:/code/requirements-ci.lock:ro" \
+            -v "$PWD/.dockerignore:/code/.dockerignore:ro" \
+            -v "$PWD/.trivyignore:/code/.trivyignore:ro" \
+            -e SCAFFOLD_CI=1 \
             scaffold-orchestrator:ci \
             pytest tests/ --timeout=30 -v \
               -m "not integration" \
@@ -360,7 +399,7 @@ jobs:
           echo "${line:-no pytest summary line found}" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload this shard's coverage data
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: unit-cov-shard-${{ matrix.shard }}
           path: covdata/
@@ -479,6 +518,35 @@ jobs:
 
   # §17.2248 — the coverage gate over ALL shards (a shard alone covers a quarter of app/), and the skip count
   # over the whole run. Pulls the prebuilt image for its `coverage` (the same one the shards ran).
+  # §17.2835 — the coderunner sandbox isolation tests (§17.2176) need ROOT with the compose service's caps: the
+  # unit shards run as uid 1000, so their root half skipped in every lane. Here they run in the coderunner image
+  # itself, as the compose service runs it (root, cap_drop ALL + SETUID/SETGID/CHOWN, read-only rootfs, exec
+  # /tmp), and once more unprivileged for the fallback half. No conftest: the test file and docker/ only.
+  coderunner-isolation:
+    name: Coderunner isolation (root + compose caps)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: Build the coderunner image
+        run: docker build -t scaffold-coderunner:ci docker/coderunner
+      - name: Run the isolation tests as root and unprivileged
+        run: |
+          set -euo pipefail
+          for user in 0:0 10004:10004; do
+            docker run --rm --user "$user" --init --network none \
+              --cap-drop ALL --cap-add SETUID --cap-add SETGID --cap-add CHOWN \
+              --security-opt no-new-privileges:true --read-only \
+              --tmpfs /tmp:rw,nosuid,nodev,exec,size=256m,mode=1777 \
+              -e PYTHONDONTWRITEBYTECODE=1 \
+              -v "$PWD/docker:/w/docker:ro" \
+              -v "$PWD/tests/test_a_coderun_ends_with_every_process_it_started_17_2176.py:/w/test_coderun_isolation.py:ro" \
+              -w /w scaffold-coderunner:ci \
+              python -m pytest -p no:cacheprovider -v -rs test_coderun_isolation.py
+          done
+
   unit-coverage:
     name: Unit coverage gate (all shards)
     needs: unit-tests
@@ -488,16 +556,16 @@ jobs:
       packages: read
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
           pattern: unit-cov-shard-*
           path: covdata
           merge-multiple: true
 
       - name: Log in to ghcr
-        uses: docker/login-action@v4
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -544,7 +612,7 @@ jobs:
   #   name: Integration Tests (full stack)
   #   runs-on: self-hosted
   #   steps:
-  #     - uses: actions/checkout@v7
+  #     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
   #     - name: Start full stack
   #       run: docker compose up -d --build
   #     - name: Wait for services

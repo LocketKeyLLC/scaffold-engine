@@ -18,7 +18,7 @@ API_URL   ?= http://localhost:8000
 # §17.854 (audit H7) — completed the phony list: coverage/backup/restore/rebaseline/ci-smoke/
 # test-ui/lint-migrations/check-env-example/check-version/clean-pyc/bench-check-rag-* were real
 # targets missing here, so a same-named file at repo root would make them silently no-op.
-.PHONY: audit-gate _ensure_dev _ensure_dev_image test-db test-db-reset test-integration test-integration-lane test-runner-loop test test-pipelines test-all test-cli test-sdk agent eval bench bench-rag bench-embed bench-check bench-check-rag bench-check-rag-embed bench-check-rag-search bench-check-rag-rerank bench-check-embed bench-check-pipeline coverage backup restore rebaseline ci-smoke test-ui lint-migrations check-env-example check-pipe-exit check-version build build-dev logs logs-follow logs-errors logs-jobs logs-research logs-since restart dev-up migrate clean clean-pyc status status-raw health ci help bootstrap bootstrap-host bootstrap-host-check doctor doctor-explain apply-preset model-portability init sync-valves sync-api-key signin-link costs reindex openapi-snapshot openapi-check sync-schemas check-schemas sync-sse-events check-sse-events sync-next-actions check-next-actions sync-run-outcome check-run-outcome check-rerank-drift check-tuned-picks ci-tier-0 ci-tier-2 retrieval-golden nightly-evals hooks-install idea resume explain whatnow confirm retry skip node-logs config audit key-add key-list key-revoke
+.PHONY: audit-gate _ensure_dev _ensure_dev_image test-db test-db-reset test-integration test-integration-lane test-runner-loop test test-pipelines test-all test-cli test-sdk agent eval bench bench-rag bench-embed bench-check bench-check-rag bench-check-rag-embed bench-check-rag-search bench-check-rag-rerank bench-check-embed bench-check-pipeline coverage backup restore rebaseline ci-smoke test-ui lint-migrations check-env-example check-pipe-exit check-version build build-dev logs logs-follow logs-errors logs-jobs logs-research logs-since restart dev-up migrate clean clean-pyc status status-raw health ci help bootstrap bootstrap-host bootstrap-host-check doctor doctor-explain apply-preset model-portability init sync-valves sync-api-key signin-link costs reindex openapi-snapshot openapi-check sync-schemas check-schemas sync-sse-events check-sse-events sync-next-actions check-next-actions sync-run-outcome check-run-outcome check-rerank-drift check-tuned-picks ci-tier-0 lock ci-tier-2 retrieval-golden nightly-evals hooks-install idea resume explain whatnow confirm retry skip node-logs config audit key-add key-list key-revoke
 
 ## ──────────────────────────────────────────────
 ## Testing
@@ -87,8 +87,15 @@ _TEST_MOUNTS = -v $(CURDIR)/app:/code/app:ro -v $(CURDIR)/tests:/code/tests:ro -
 	-v $(CURDIR)/rules:/code/rules:ro -v $(CURDIR)/sgconfig.yml:/code/sgconfig.yml:ro -v $(CURDIR)/.env.example:/code/.env.example:ro \
 	-v $(CURDIR)/.github:/code/.github:ro \
 	-v $(CURDIR)/docker-compose.yml:/code/docker-compose.yml:ro -v $(CURDIR)/docker-compose.lan.yml:/code/docker-compose.lan.yml:ro \
-	-v $(CURDIR)/Makefile:/code/Makefile:ro
+	-v $(CURDIR)/Makefile:/code/Makefile:ro \
+	-v $(CURDIR)/docker:/code/docker:ro -v $(CURDIR)/Dockerfile:/code/Dockerfile:ro -v $(CURDIR)/pyrightconfig.json:/code/pyrightconfig.json:ro \
+	-v $(CURDIR)/requirements.txt:/code/requirements.txt:ro -v $(CURDIR)/requirements-dev.txt:/code/requirements-dev.txt:ro \
+	-v $(CURDIR)/requirements-ci.txt:/code/requirements-ci.txt:ro -v $(CURDIR)/requirements-torch.txt:/code/requirements-torch.txt:ro \
+	-v $(CURDIR)/requirements.lock:/code/requirements.lock:ro -v $(CURDIR)/requirements-torch.lock:/code/requirements-torch.lock:ro \
+	-v $(CURDIR)/requirements-dev.lock:/code/requirements-dev.lock:ro -v $(CURDIR)/requirements-ci.lock:/code/requirements-ci.lock:ro \
+	-v $(CURDIR)/.dockerignore:/code/.dockerignore:ro -v $(CURDIR)/.trivyignore:/code/.trivyignore:ro
 _TEST_RUN_PRE = docker run --rm --network ai-network --env-file .env -e LOG_FILE= -e DATABASE_URL="$(TEST_DB_URL)" \
+	-e ALERT_WEBHOOK_URL= -e ALERT_FILE_PATH= \
 	-e SCAFFOLD_RUN_MIGRATIONS_ON_STARTUP=false -e HOME=/tmp -e COVERAGE_FILE=/tmp/.coverage \
 	-e SCAFFOLD_PREWARM_RERANKER=false -e HF_HUB_OFFLINE=1 \
 	--user $$(id -u):$$(id -g) $(_TEST_MOUNTS) -w /code
@@ -105,7 +112,9 @@ _TEST_RUN = $(_TEST_RUN_PRE) -e MILVUS_URI=$(DEAD_MILVUS_URI) -e REDIS_URL=$(DEA
 # corpus, so it cannot take the dead Milvus; instead every pymilvus write method raises (tests/_corpus_guard_site/
 # sitecustomize.py installs the §17.2082 corpus guard at interpreter start, before `app`), and Redis is dead (its
 # users are fail-soft; nothing an eval does belongs in the live caches). The nightly runs only these.
-_EVAL_GUARD_ENV = -e SCAFFOLD_CORPUS_WRITE_GUARD=1 -e PYTHONPATH=/code/tests/_corpus_guard_site:/code:/code/sdk -e REDIS_URL=$(DEAD_REDIS_URL)
+# §17.2834 — every lane blanks the alert sinks: the live .env points ALERT_WEBHOOK_URL at the LAN ntfy, and the
+# unit tests sent 14 fixture pushes to the operator's phone in 72 h (tests/conftest.py blanks them too).
+_EVAL_GUARD_ENV = -e ALERT_WEBHOOK_URL= -e ALERT_FILE_PATH= -e SCAFFOLD_CORPUS_WRITE_GUARD=1 -e PYTHONPATH=/code/tests/_corpus_guard_site:/code:/code/sdk -e REDIS_URL=$(DEAD_REDIS_URL)
 
 _ensure_dev_image:
 	@docker image inspect scaffold-engine:dev >/dev/null 2>&1 \
@@ -336,11 +345,18 @@ ci-tier-0: check-schemas check-sse-events check-next-actions check-run-outcome c
 			tests/test_integration_tests_ask_the_engine_on_their_own_db_17_2053.py \
 			tests/test_route_ownership_inventory.py tests/test_no_public_ipv4_literals.py \
 			tests/test_client_contract_parity_17_2183.py tests/test_ci_shard_17_2248.py \
+			tests/test_dependabot_covers_every_image_17_2836.py tests/test_ci_supply_chain_is_pinned_17_2839.py \
+			tests/test_requirements_lock_is_fresh_17_2840.py tests/test_ci_tool_versions_match_the_image_17_2843.py \
+			tests/test_dockerignore_keeps_secrets_out_17_2844.py tests/test_security_policy_is_current_17_2845.py \
+			tests/test_trivyignore_entries_expire_17_2846.py \
 			--noconftest -o addopts="" -p no:cacheprovider -q || exit 1; \
 	else \
 		printf '\033[1;33m⚠ host pytest not found — skipped the inventory scans (byte-equal gates above still ran). Full coverage: make test\033[0m\n'; \
 	fi
 	@printf '\033[1;32m✓ ci-tier-0 passed (static parity gates green)\033[0m\n'
+
+lock: ## §17.2840 — re-compile the hash-locked graphs (requirements{,-torch,-dev,-ci}.lock) after any requirements*.txt change. Needs uv.
+	@bash scripts/lock_requirements.sh
 
 lint-migrations: ## §17.534 — enforce the single-statement migration rule (§17.140) on every new migration (>033). Pure-Python static gate; no docker, no DB. Part of ci-tier-0.
 	@python3 scripts/lint_migrations.py
@@ -696,8 +712,12 @@ build: ## Rebuild scaffold-engine:${SCAFFOLD_IMAGE_TAG:-local} (prod) and restar
 #: Tagged images are NEVER touched, and neither is anything backing a container
 #: (even a stopped one) — `docker image prune` refuses both by design.
 PRUNE_UNTIL ?= 24h
+#: §17.2841 — and the BUILD CACHE: 910 entries / 15.6 GB, all reclaimable, on 2026-12-12 (it filled / once, the
+#: filesystem Postgres, Milvus and the backups live on). Entries unused for BUILDER_PRUNE_UNTIL go; a build in
+#: flight keeps its fresh layers. Belt-and-braces: the durable control is the daemon's builder GC (operator step).
+BUILDER_PRUNE_UNTIL ?= 72h
 
-prune-images: ## Remove DANGLING images older than $(PRUNE_UNTIL) (never tagged ones). Runs automatically after `make build`; SKIP_PRUNE=1 to opt out.
+prune-images: ## Remove DANGLING images older than $(PRUNE_UNTIL) (never tagged ones) and build cache unused for $(BUILDER_PRUNE_UNTIL). Runs automatically after `make build`; SKIP_PRUNE=1 to opt out.
 	@if [ -n "$$SKIP_PRUNE" ]; then \
 		printf '  (image prune skipped: SKIP_PRUNE set)\n'; \
 	else \
@@ -705,6 +725,11 @@ prune-images: ## Remove DANGLING images older than $(PRUNE_UNTIL) (never tagged 
 		case "$$out" in \
 			*"0B"|"") printf '  no dangling images older than $(PRUNE_UNTIL)\n' ;; \
 			*) printf '\033[1;32m  ✓ pruned dangling images — %s\033[0m\n' "$$out" ;; \
+		esac; \
+		bout=$$(docker builder prune -f --filter "until=$(BUILDER_PRUNE_UNTIL)" 2>/dev/null | tail -1); \
+		case "$$bout" in \
+			*[!0-9.]0B|"") printf '  no build cache older than $(BUILDER_PRUNE_UNTIL)\n' ;; \
+			*) printf '\033[1;32m  ✓ pruned build cache — %s\033[0m\n' "$$bout" ;; \
 		esac; \
 	fi
 
@@ -801,7 +826,7 @@ check-ast-grep: ## §17.1057 — structural rules in rules/ast-grep (errors fail
 	@python3 scripts/ast_grep_gate.py
 
 lint-imports: ## §17.1057 — module-boundary contracts (.importlinter); grimp parses source, no app deps. Part of ci-tier-0.
-	@command -v lint-imports >/dev/null 2>&1 || { printf '\033[1;31m✗ import-linter not installed — pip install import-linter==2.15\033[0m\n'; exit 1; }
+	@command -v lint-imports >/dev/null 2>&1 || { printf '\033[1;31m✗ import-linter not installed — pip install import-linter==2.17\033[0m\n'; exit 1; }
 	@PYTHONPATH=$(CURDIR) lint-imports >/tmp/lint-imports.out 2>&1 && printf '\033[1;32m✓ import contracts kept\033[0m\n' || { cat /tmp/lint-imports.out; exit 1; }
 
 check-openapi-breaking: ## §17.1057 — breaking-change diff of docs/openapi.json against origin/main (oasdiff). Part of ci-tier-0; skips when origin/main is unavailable.

@@ -131,6 +131,8 @@ verify)
     echo "head=$(git -C "$REPO" rev-parse HEAD 2>/dev/null || echo none)"
     echo "health=$(curl -s --max-time 10 http://localhost:8000/health | python3 -c 'import json,sys; print(json.load(sys.stdin).get("status"))' 2>/dev/null || echo unreachable)"
     echo "ollama_files=$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project.config_files"}}' "$OLLAMA" 2>/dev/null || echo none)"
+    # §17.2848 — the copy deploy_on_guest.sh took before the migrations ran
+    echo "predeploy_dump=$(ls -1 "$REPO"/.backups/predeploy/*.dump 2>/dev/null | sort | tail -n 1 || true)"
     ;;
 *)
     echo "unknown phase $PHASE"; exit 2 ;;

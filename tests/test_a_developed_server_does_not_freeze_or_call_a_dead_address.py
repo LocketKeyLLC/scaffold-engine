@@ -222,7 +222,7 @@ def _have_node_image() -> bool:
     return r.returncode == 0
 
 
-@pytest.mark.skipif(not _have_node_image(), reason="needs docker and the rehearsal image (Node 20)")
+@pytest.mark.skipif(not _have_node_image(), reason="needs docker and the rehearsal image (Node 24)")
 def test_bash_level_the_kits_promises_form_works_and_leaves_the_loop_free(tmp_path):
     kit_dir = os.path.join(os.path.dirname(dv.__file__), "develop_kit", "node")
     bindir = tmp_path / "bin"

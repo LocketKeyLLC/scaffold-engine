@@ -33,6 +33,10 @@ on:
     paths-ignore: ['**.md']
   workflow_dispatch:
 
+# §17.2839 — least privilege: the token is read-only unless a job asks for more.
+permissions:
+  contents: read
+
 jobs:
   integration:
     name: "Tier 2 · Full-stack integration (§17.247)"
@@ -41,7 +45,7 @@ jobs:
     timeout-minutes: 20
 
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
       - name: Rebuild orchestrator with PR code
         run: docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build scaffold-orchestrator

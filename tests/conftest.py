@@ -29,6 +29,9 @@ if _live_milvus:
 # §17.2188 — and never the live Redis: the run-broker tests wrote their frames into it. Re-pointed, not refused
 # (every Redis user is fail-soft and no lane needs the live one); subprocesses inherit the dead URL.
 _db_guard.pin_dead_redis()
+# §17.2834 — and never the operator's phone: the alert webhook/file sinks and the cloud search key are blanked
+# (the lanes run with the live .env, whose ALERT_WEBHOOK_URL is the LAN ntfy).
+_db_guard.pin_quiet_sinks()
 # §17.2180d — the corpus write guard is in place BEFORE any test module is collected: a module's imports run at
 # collection, and `scripts/create_toon_v2.py` (on main) dropped the live toon_v2 from its module body. The
 # autouse fixture below re-installs it per test (idempotent) and fails the test that tried.
@@ -236,13 +239,15 @@ def make_mock_db(rows: list[dict] | None = None, *, scalar=None, rowcount=None):
 # ---------------------------------------------------------------------------
 @pytest.fixture(autouse=True)
 def _init_shared_http_clients():
-    """Re-seed the http_clients registry per test so each httpx client is
-    bound to the current event loop (pytest-asyncio gives each test its own
-    loop; reusing a client across loops raises 'Event loop is closed')."""
+    """Re-seed the http_clients registry per test. The suite shares ONE session-scoped event loop
+    (pyproject.toml asyncio_default_*_loop_scope = "session"; §17.2842 corrected this docstring, which said
+    each test got its own loop), but fixtures in other modules close/reset clients, and a sync test's
+    TestClient runs the app in a loop of its own — a fresh registry per test keeps both from leaving a
+    closed or foreign-loop client behind for the next test."""
     from app.utils import http_clients
     # Drop any registry entries from the previous test without awaiting
-    # aclose() (previous loop is gone). These are leftover Python objects
-    # — GC will finalize them.
+    # aclose() (they may belong to another loop). These are leftover Python
+    # objects — GC will finalize them.
     http_clients._clients.clear()
     http_clients.init_clients()
     yield
@@ -275,12 +280,22 @@ def _block_live_engine_writes(request):
     # ingest/withdraw/sweeps) are recorded and fail the test that made them.
     _live_write_guard.install_corpus_guard()
     _live_write_guard.take_corpus_write_attempts()
+    _live_write_guard.take_egress_attempts()
     # §17.2085 — exempt from the network guard is not exempt from the ENGINE:
     # an integration test asks an engine on its own (test) database, never the
     # running orchestrator on :8000.
     _live_write_guard.guard_for_test(
         integration=bool(request.node.get_closest_marker("integration")))
     yield
+    egress = _live_write_guard.take_egress_attempts()
+    if egress:
+        pytest.fail(
+            "§17.2834: this test opened a real connection off the unit-lane egress allow-list (blocked; "
+            "production code may have swallowed the error): "
+            + "; ".join(f"{a['method']} {a['url']}" for a in egress)
+            + ". Stub the transport or pin the setting that turns the egress off.",
+            pytrace=False,
+        )
     attempts = _live_write_guard.take_corpus_write_attempts()
     if attempts:
         pytest.fail(
@@ -290,6 +305,72 @@ def _block_live_engine_writes(request):
             + ". Give the code under test a fake client or stub the writer.",
             pytrace=False,
         )
+
+
+# ---------------------------------------------------------------------------
+# §17.2842 — a coroutine test leaves no task running on the shared session loop (tests/_leaked_tasks.py).
+# ---------------------------------------------------------------------------
+@pytest.fixture(autouse=True)
+def _no_leaked_tasks_guard(request):
+    import inspect
+
+    if inspect.iscoroutinefunction(getattr(request, "function", None)):
+        request.getfixturevalue("_no_leaked_tasks")
+    yield
+
+
+@pytest.fixture
+async def _no_leaked_tasks(request):
+    import warnings
+
+    from tests import _leaked_tasks
+
+    before = _leaked_tasks.pending_tasks()
+    yield
+    leaked = _leaked_tasks.leaked_since(before)
+    if not leaked:
+        return
+    names = ", ".join(sorted(_leaked_tasks.describe(t) for t in leaked))
+    await _leaked_tasks.reap(leaked)
+    msg = (f"§17.2842: {request.node.nodeid} left {len(leaked)} task(s) running on the shared session loop "
+           f"(cancelled now): {names}. Await or cancel what the test starts, or stub the background starter.")
+    if _leaked_tasks.strict():
+        pytest.fail(msg, pytrace=False)
+    warnings.warn(msg, stacklevel=1)
+
+
+# ---------------------------------------------------------------------------
+# §17.2835 — in CI a skip for a missing repo file fails the run (tests/_lane_skips.py).
+# ---------------------------------------------------------------------------
+_missing_file_skips: list[str] = []
+
+
+def _note_missing_file_skip(report) -> None:
+    from tests import _lane_skips
+
+    if report.skipped:
+        reason = _lane_skips.skip_reason(report)
+        if _lane_skips.is_missing_file_skip(reason):
+            _missing_file_skips.append(f"{report.nodeid}: {reason}")
+
+
+def pytest_runtest_logreport(report):
+    _note_missing_file_skip(report)
+
+
+def pytest_collectreport(report):
+    _note_missing_file_skip(report)
+
+
+def pytest_sessionfinish(session, exitstatus):
+    from tests import _lane_skips
+
+    if _missing_file_skips and _lane_skips.enforced():
+        print("\n§17.2835: these tests skipped because a repo file is missing from this lane — mount it "
+              "(Makefile _TEST_MOUNTS and .github/workflows/test.yml):")
+        for line in _missing_file_skips:
+            print("  " + line)
+        session.exitstatus = 1
 
 
 @pytest.fixture

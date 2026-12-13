@@ -40,10 +40,18 @@ on:
   # the trigger cannot put the heavy stack on the self-hosted runner.
   # A branch with an open PR now runs twice; on a public repo that is free,
   # and the concurrency group below still collapses rapid re-pushes.
+  # §17.2838 — push runs on MAIN only; every branch is tested through its pull_request run, which builds
+  # refs/pull/N/merge (the PR merged with current main). §17.2248 had it the other way round (the push run tested
+  # the branch HEAD, the same-repo PR run was skipped), so nothing ever tested a PR merged with the main it would
+  # land on, and a skipped required check counts as passing. A branch with no PR yet can be run by hand
+  # (workflow_dispatch). Rationale of §17.1179 (branches merged never built): the PR run builds every PR, stacked
+  # or not, and branch protection (operator setting) makes the PR checks required.
   push:
+    branches: [main]
     paths-ignore: ['**.md']
   pull_request:
     paths-ignore: ['**.md']
+  workflow_dispatch:
 
 # §17.902 — cancel superseded runs. test.yml learned this at §17.399 after
 # nine stacked timed-out runs piled up in one session; ci.yml never got it, so
@@ -54,38 +62,39 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  # §17.854 (audit H3) — match the runtime image (Dockerfile `python:3.14.7`).
+  # §17.854 (audit H3) — match the runtime image (Dockerfile `python:X.Y.Z`; §17.2843: a ci-tier-0 test now
+  # fails when they differ — this said 3.14.7 while the images ran 3.14.10).
   # The smoke lane previously ran 3.12.13 while prod ran 3.14.7, so a
   # 3.14-only regression could pass the fast PR gate and only surface in the
   # heavy image lane. Aligned so the fast gate tests the interpreter prod uses.
-  PYTHON_VERSION: "3.14.7"
+  PYTHON_VERSION: "3.14.11"
 
 # ──────────────────────────────────────────────────────────
 # Tier 1: Cloud-safe smoke tests (no Milvus, no Postgres, no Ollama)
 # 24 unit tests — extraction pipeline, pure Python, <30s
 # ──────────────────────────────────────────────────────────
+# §17.2839 — least privilege: the token is read-only unless a job asks for more.
+permissions:
+  contents: read
+
 jobs:
   ui-tests:
     name: "SPA JS unit tests (§17.814)"
-    # §17.2248 — one run per commit. A same-repo branch fires `push` AND `pull_request` for the same head SHA,
-    # and both ran the whole job (2026-12-06, fix/17-2205: two ~30-min Unit Tests runs). The push run covers
-    # it (§17.1179 keeps push on every branch); the PR run is skipped. A fork PR has no push run here, so it
-    # still runs on pull_request.
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    # §17.2838 — one run per commit: branches run on pull_request (the MERGE ref — the PR merged with current
+    # main) and main runs on push; see the `on:` block. No same-repo skip: a required check must not report
+    # 'skipped' on the PR event (GitHub counts skipped as passing).
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - name: node --test (SPA util/components)
         run: node --test 'tests/ui/**/*.test.mjs'
 
   smoke:
     name: "Tier 1 · Smoke (unit tests)"
-    # §17.2248 — one run per commit. A same-repo branch fires `push` AND `pull_request` for the same head SHA,
-    # and both ran the whole job (2026-12-06, fix/17-2205: two ~30-min Unit Tests runs). The push run covers
-    # it (§17.1179 keeps push on every branch); the PR run is skipped. A fork PR has no push run here, so it
-    # still runs on pull_request.
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    # §17.2838 — one run per commit: branches run on pull_request (the MERGE ref — the PR merged with current
+    # main) and main runs on push; see the `on:` block. No same-repo skip: a required check must not report
+    # 'skipped' on the PR event (GitHub counts skipped as passing).
     runs-on: ubuntu-latest
     # §17.584 — raised 10→20: the smoke suite grew past the 10-min budget
     # (was timing out mid-run and canceling the job). ~681 tests at §17.102;
@@ -93,23 +102,21 @@ jobs:
     timeout-minutes: 20
 
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
 
       - name: Install test dependencies
         run: |
           pip install --upgrade pip
-          pip install pytest==9.1.1 pytest-timeout==2.4.0 structlog==26.1.0
 
           # Install app dependencies needed by unit tests (no torch; pymilvus IS
           # in requirements-ci.txt — §17.854 audit H11 fixed the stale "no
           # pymilvus" note). The extraction tests import from app.modules.
-          if [ -f requirements-ci.txt ]; then
-            pip install -r requirements-ci.txt
-          fi
+          # §17.2840 — the whole graph, hash-locked and resolved together with the image's (make lock)
+          pip install --require-hashes --no-deps -r requirements-ci.lock
 
       # §17.175 — OpenAPI drift gate. `make openapi-check` runs this same
       # command in a throwaway dev container over the working tree (§17.2063;
@@ -154,10 +161,11 @@ jobs:
       # commit the regenerated vendor file. `app/__init__.py` is empty and
       # §17.1057 — ci-tier-0 now also runs the ast-grep rules, the import
       # contracts and the OpenAPI breaking-change diff; those need three tools
-      # the runner does not have. Pinned to the versions on the operator's box.
+      # the runner does not have. §17.2843 — pinned to requirements-dev.txt (the dev image's versions; a ci-tier-0
+      # test fails on drift). The operator's host copies are upgraded separately.
       - name: Install ci-tier-0 tools (ast-grep, import-linter, oasdiff)
         run: |
-          pip install ast-grep-cli==0.45.3 import-linter==2.15
+          pip install ast-grep-cli==0.51.3 import-linter==2.17
           # §17.1180f — retry. A bare `curl` here turned main RED on 2026-09-26
           # with `curl: (35) Recv failure: Connection reset by peer` fetching a
           # release tarball; the code was fine and a re-run passed. A gate that
@@ -166,9 +174,12 @@ jobs:
           # --retry-all-errors is what makes --retry cover a reset mid-transfer
           # (plain --retry only covers transient HTTP codes and connect errors).
           # -f so an HTML error page is never piped into tar.
+          # §17.2839 — verified against the release's sha256 before it is unpacked (a tag can be re-pointed).
           curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors --connect-timeout 15 --max-time 300 \
-            https://github.com/oasdiff/oasdiff/releases/download/v1.32.0/oasdiff_1.32.0_linux_amd64.tar.gz \
-            | tar xz -C /usr/local/bin oasdiff
+            -o /tmp/oasdiff.tgz \
+            https://github.com/oasdiff/oasdiff/releases/download/v1.32.0/oasdiff_1.32.0_linux_amd64.tar.gz
+          echo "5b2050787cfee2a9a3ba7b25cb50fe2c5cc45cdf5b96fbc51a4a60107f8b4aad  /tmp/oasdiff.tgz" | sha256sum -c -
+          tar xzf /tmp/oasdiff.tgz -C /usr/local/bin oasdiff
           git fetch --no-tags --depth=1 origin main:refs/remotes/origin/main || true
       # app.sse_events is dep-free, so the pytest guards need no app deps.
       - name: Static-parity gate — ci-tier-0 (§17.393/§17.395)
@@ -234,17 +245,15 @@ jobs:
   # opens the PRs that clear these.
   security:
     name: "Dependency CVE scan (pip-audit)"
-    # §17.2248 — one run per commit. A same-repo branch fires `push` AND `pull_request` for the same head SHA,
-    # and both ran the whole job (2026-12-06, fix/17-2205: two ~30-min Unit Tests runs). The push run covers
-    # it (§17.1179 keeps push on every branch); the PR run is skipped. A fork PR has no push run here, so it
-    # still runs on pull_request.
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    # §17.2838 — one run per commit: branches run on pull_request (the MERGE ref — the PR merged with current
+    # main) and main runs on push; see the `on:` block. No same-repo skip: a required check must not report
+    # 'skipped' on the PR event (GitHub counts skipped as passing).
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
 
@@ -275,9 +284,17 @@ jobs:
           else
             echo "::warning::the orjson ignore expired on $ORJSON_IGNORE_UNTIL: re-check OSV (§17.2287)"
           fi
-          for f in requirements.txt requirements-ci.txt requirements-dev.txt; do
+          for f in requirements.txt requirements-ci.txt requirements-dev.txt requirements-torch.txt; do
             printf '\n== pip-audit -r %s ==\n' "$f"
             pip-audit --strict "${ign[@]}" -r "$f"
+          done
+          # §17.2840 — and the hash-locked graphs the images actually install (every transitive dep, exact). torch is
+          # the CPU build (2.14.0+cpu), a local version PyPI's advisory lookup cannot resolve, so --strict would fail
+          # on it: its entry is dropped here and its version is audited through requirements-torch.txt above.
+          for f in requirements.lock requirements-dev.lock requirements-ci.lock; do
+            printf '\n== pip-audit -r %s (locked) ==\n' "$f"
+            awk '/^torch==/{skip=1; next} skip && /^ /{next} {skip=0; print}' "$f" > "/tmp/audit-$f"
+            pip-audit --strict "${ign[@]}" --require-hashes --no-deps --disable-pip -r "/tmp/audit-$f"
           done
 
   # ──────────────────────────────────────────────────────────
@@ -308,11 +325,9 @@ jobs:
   # state before any sidecar fires).
   tool-audit:
     name: "Tool audit gate (pyright · vulture · hadolint)"
-    # §17.2248 — one run per commit. A same-repo branch fires `push` AND `pull_request` for the same head SHA,
-    # and both ran the whole job (2026-12-06, fix/17-2205: two ~30-min Unit Tests runs). The push run covers
-    # it (§17.1179 keeps push on every branch); the PR run is skipped. A fork PR has no push run here, so it
-    # still runs on pull_request.
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    # §17.2838 — one run per commit: branches run on pull_request (the MERGE ref — the PR merged with current
+    # main) and main runs on push; see the `on:` block. No same-repo skip: a required check must not report
+    # 'skipped' on the PR event (GitHub counts skipped as passing).
     # §17.1141 (ledger O-2) — the advisory tools' zero state, enforced: pyright 0
     # errors over the whole app (basic mode), vulture clean at 100 % confidence,
     # hadolint no warning/error on the Dockerfile. Its own job because pyright
@@ -320,9 +335,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
 
@@ -336,6 +351,8 @@ jobs:
           curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors --connect-timeout 15 --max-time 300 \
             -o /usr/local/bin/hadolint \
             https://github.com/hadolint/hadolint/releases/download/v2.15.1/hadolint-Linux-x86_64
+          # §17.2839 — the release's sha256 (hadolint-linux-x86_64, v2.15.1)
+          echo "c7187db94eeeeca956519a6af171adc31453941a1e777961f6e680f697c8c507  /usr/local/bin/hadolint" | sha256sum -c -
           chmod +x /usr/local/bin/hadolint
           hadolint --version
 

@@ -36,11 +36,11 @@ const big = 'x'.repeat(2 * 1024 * 1024) + '\nend\n';
 
 def test_a_two_mib_write_succeeds_in_both_forms_and_echoes_nothing(tmp_path):
     if shutil.which("docker") is None:
-        pytest.skip("needs docker to run Node 20")
-    if subprocess.run(["docker", "image", "inspect", "node:20-alpine"], capture_output=True).returncode != 0:
-        pytest.skip("needs the node:20-alpine image")
+        pytest.skip("needs docker to run Node 24")
+    if subprocess.run(["docker", "image", "inspect", "node:24-alpine"], capture_output=True).returncode != 0:
+        pytest.skip("needs the node:24-alpine image")
     r = subprocess.run(["docker", "run", "--rm", "-v", f"{KIT}:/k:ro", "-v", f"{STUB}:/stub:ro", "-v", f"{tmp_path}:/w",
-                        "-e", "PATH=/stub:/usr/local/bin:/usr/bin:/bin", "node:20-alpine", "node", "-e", _PROG],
+                        "-e", "PATH=/stub:/usr/local/bin:/usr/bin:/bin", "node:24-alpine", "node", "-e", _PROG],
                        capture_output=True, text=True, timeout=180)
     out = json.loads(r.stdout.strip().splitlines()[-1])
     assert out["sync"] == "ok" and out["async"] == "ok", out

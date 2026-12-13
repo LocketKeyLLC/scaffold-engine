@@ -206,3 +206,64 @@ class TestSyncApiKeyIdempotent:
         assert "changed=0" in out2
         # No "Next steps" reminder when nothing changed.
         assert "Next steps" not in out2
+
+
+class TestRotationKeepsTheEncryptionKey:
+    """§17.2849 — the API key doubles as the Fernet derivation secret while SCAFFOLD_SECRET_KEY is unset, so a
+    rotation made every stored provider key / runner secret / MCP header undecryptable. The old key is pinned as
+    SCAFFOLD_SECRET_KEY first."""
+
+    OLD = "sk-scaffold-0ldk3y0ldk3y0ldk3y"
+    NEW = "sk-scaffold-n3wk3yn3wk3yn3wk3y"
+
+    def test_rotation_pins_the_old_key_as_the_secret_key_without_printing_it(self, tmp_path):
+        repo = _seed_repo(tmp_path, env_key=self.OLD)
+        (repo / ".env").chmod(0o600)
+        out = _run_script(repo, tmp_path / ".bashrc", self.NEW)
+        env = (repo / ".env").read_text().splitlines()
+        assert f"SCAFFOLD_API_KEY={self.NEW}" in env
+        assert f"SCAFFOLD_SECRET_KEY={self.OLD}" in env
+        assert self.OLD not in out
+        assert ((repo / ".env").stat().st_mode & 0o777) == 0o600
+
+    def test_an_existing_secret_key_is_never_touched(self, tmp_path):
+        repo = _seed_repo(tmp_path, env_key=self.OLD)
+        with (repo / ".env").open("a") as fh:
+            fh.write("SCAFFOLD_SECRET_KEY=independent-secret\n")
+        _run_script(repo, tmp_path / ".bashrc", self.NEW)
+        env = (repo / ".env").read_text().splitlines()
+        assert [ln for ln in env if ln.startswith("SCAFFOLD_SECRET_KEY=")] == ["SCAFFOLD_SECRET_KEY=independent-secret"]
+
+    @pytest.mark.parametrize("args", [(), ("sk-scaffold-0ldk3y0ldk3y0ldk3y",)], ids=["verify-mode", "same-key"])
+    def test_no_rotation_no_pin(self, tmp_path, args):
+        repo = _seed_repo(tmp_path, env_key=self.OLD)
+        _run_script(repo, tmp_path / ".bashrc", *args)
+        assert "SCAFFOLD_SECRET_KEY" not in (repo / ".env").read_text()
+
+    def test_the_pinned_secret_still_decrypts_what_the_old_key_encrypted(self, monkeypatch):
+        """The point of the pin, end to end through the real Fernet derivation (container lane)."""
+        secrets = pytest.importorskip("app.utils.secrets")
+        from pydantic import SecretStr
+
+        from app.config import settings
+
+        monkeypatch.setattr(secrets, "_cached", None)
+        monkeypatch.setattr(settings, "scaffold_api_key", SecretStr(self.OLD))
+        monkeypatch.setattr(settings, "scaffold_secret_key", SecretStr(""))
+        token = secrets._fernet().encrypt(b"provider-key")
+        monkeypatch.setattr(settings, "scaffold_api_key", SecretStr(self.NEW))
+        monkeypatch.setattr(settings, "scaffold_secret_key", SecretStr(self.OLD))   # what the pin writes
+        assert secrets._fernet().decrypt(token) == b"provider-key"
+        monkeypatch.setattr(settings, "scaffold_secret_key", SecretStr(""))         # what rotation did
+        with pytest.raises(Exception):
+            secrets._fernet().decrypt(token)
+
+    def test_bootstrap_generates_an_independent_secret_key(self):
+        src = (SCRIPT.parent / "bootstrap.sh").read_text()
+        assert 'GEN_SECRET_KEY="$(openssl rand -hex 32)"' in src and "SCAFFOLD_SECRET_KEY=$GEN_SECRET_KEY" in src
+
+    def test_compose_passes_the_secret_key_to_the_orchestrator(self):
+        compose = SCRIPT.parent.parent / "docker-compose.yml"
+        if not compose.exists():
+            pytest.skip("host-only: docker-compose.yml not mounted")
+        assert 'SCAFFOLD_SECRET_KEY: "${SCAFFOLD_SECRET_KEY:-}"' in compose.read_text()

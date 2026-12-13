@@ -2,13 +2,17 @@
 # of this image's own filesystem, against COPIES of the real files, before anyone
 # approves it. No Docker socket, no extra capabilities, an internal network with no
 # route out, and nothing of the real machines but the copied files it is handed.
-FROM node:20-bookworm-slim
+# §17.2837 — Node 24 (Active LTS; Node 20 went EOL 2026-03-24), pinned by digest like every other image here.
+# Dependabot (docker + npm, /docker/rehearsal) keeps the digest and the locked modules current.
+FROM node:24-bookworm-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 # hadolint ignore=DL3008
 RUN apt-get update && apt-get install -y --no-install-recommends python3 curl ca-certificates procps \
  && rm -rf /var/lib/apt/lists/*
 WORKDIR /opt/node_global
-RUN npm init -y >/dev/null && npm install express@4 >/dev/null
+# §17.2837 — exact versions from the committed lockfile (was a floating `npm install express@4`)
+COPY package.json package-lock.json ./
+RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund >/dev/null
 WORKDIR /
 ENV NODE_PATH=/opt/node_global/node_modules
 # units name /usr/bin/node (Debian's path); the node image keeps it in /usr/local/bin

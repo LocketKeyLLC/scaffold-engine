@@ -63,6 +63,7 @@ What it covers (audit I1; layout per §17.214):
   2. Docker data-root is /var/lib/docker (daemon.json sets none)
   3. ai-network subnet pin 172.18.0.0/16 (auto when missing; manual when wrong)
   4. Named-volume ownership (auto via chown_named_volumes.sh)
+  5. The OOM watcher units are active (manual: prints the install)
 
 Run on a fresh host BEFORE scripts/bootstrap.sh.
 USAGE
@@ -200,6 +201,25 @@ else
         dim "    $v does not exist yet — will be created on first \`docker compose up\`"
         dim "    re-run this script after \`make build\` to verify the post-creation ownership"
     fi
+fi
+
+# ── 5. OOM watchers (§17.2855) ────────────────────────────────────────
+# Both units shipped in scripts/ and neither ran on this host (2026-12-12: inactive/inactive): an OOM kill was
+# visible only to whoever happened to read the kernel log. This script never elevates, so it names the install.
+hdr "5. OOM watchers (container + host kernel)"
+if ! command -v systemctl >/dev/null 2>&1; then
+    warn "systemctl not found — skipping"
+else
+    for unit in scaffold-oom-watcher scaffold-host-oom-watcher; do
+        if systemctl is-active --quiet "$unit" 2>/dev/null; then
+            ok "$unit is active"
+        else
+            warn "$unit is not active"
+            need_manual "Install the $unit unit (fills in your user and checkout):
+    sed \"s#youruser#\$USER#g; s#/home/\$USER/scaffold-engine#$REPO_ROOT#g\" $REPO_ROOT/scripts/$unit.service | sudo tee /etc/systemd/system/$unit.service >/dev/null
+    sudo systemctl daemon-reload && sudo systemctl enable --now $unit"
+        fi
+    done
 fi
 
 # ── Summary ───────────────────────────────────────────────────────────

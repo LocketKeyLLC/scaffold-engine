@@ -65,7 +65,7 @@ def test_bash_level_the_deploy_script_runs_twice_and_keeps_its_secrets(tmp_path)
     repo, bindir, units, ollama = tmp_path / "repo", tmp_path / "bin", tmp_path / "units", tmp_path / "ollama"
     for d in (repo / "scripts", bindir, units, ollama):
         d.mkdir(parents=True)
-    for f in ("deploy_on_guest.sh", "scaffold_lan_gate.sh", "scaffold-lan-gate.service"):
+    for f in ("deploy_on_guest.sh", "scaffold_lan_gate.sh", "scaffold-lan-gate.service", "predeploy_dump.sh"):
         shutil.copy(ROOT / "scripts" / f, repo / "scripts" / f)
     (repo / "scripts" / "bootstrap.sh").write_text(
         "#!/usr/bin/env bash\nprintf 'SCAFFOLD_API_KEY=generated\\nMODEL_ROUTER=qwen3:4b\\n' > .env\n")
@@ -80,6 +80,8 @@ def test_bash_level_the_deploy_script_runs_twice_and_keeps_its_secrets(tmp_path)
                             '  "compose config") echo \'{"volumes": {"open-webui": {"external": true, "name": "open-webui"}, '
                             '"cache": {}}}\';;\n'
                             '  "volume inspect") exit 1;;\n'
+                            f'  "ps --format") [ -f {tmp_path}/pg ] && echo scaffold-postgres;;\n'
+                            f'  "exec scaffold-postgres") [ -f {tmp_path}/pgfail ] && exit 1; echo PGDUMP;;\n'
                             f'  "inspect -f") [ -f {tmp_path}/labels ] && cat {tmp_path}/labels;;\nesac\nexit 0\n')
     (repo / "pipelines").mkdir()
     for n in ("curl", "systemctl", "chown"):
@@ -128,6 +130,23 @@ def test_bash_level_the_deploy_script_runs_twice_and_keeps_its_secrets(tmp_path)
     ups = [ln for ln in log.read_text().splitlines() if ln.startswith("docker compose") and ln.endswith("up -d")]
     assert ups == [f"docker compose -f {ollama}/docker-compose.yml -f {ollama}/docker-compose.override.yml "
                    f"-f {ollama}/docker-compose.nogpu.yml up -d"], ups
+    # §17.2848 — with Postgres running, the deploy dumps it BEFORE the stack (and its migrations) starts ...
+    (tmp_path / "pg").touch()
+    log.write_text("")
+    r = subprocess.run(["bash", "scripts/deploy_on_guest.sh", str(settings)], cwd=repo, env=env,
+                       capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0, r.stdout + r.stderr
+    calls = log.read_text()
+    assert calls.index("exec scaffold-postgres pg_dump") < calls.index("compose up -d --build")
+    dumps = sorted((repo / ".backups" / "predeploy").glob("*.dump"))
+    assert len(dumps) == 1 and dumps[0].read_text() == "PGDUMP\n"
+    # ... and a failed dump stops it: no copy, no migrations
+    (tmp_path / "pgfail").touch()
+    log.write_text("")
+    r = subprocess.run(["bash", "scripts/deploy_on_guest.sh", str(settings)], cwd=repo, env=env,
+                       capture_output=True, text=True, timeout=60)
+    assert r.returncode != 0 and "pre-deploy dump FAILED" in r.stderr
+    assert "compose up -d --build" not in log.read_text()
 
 
 def test_the_deploy_script_refuses_a_cpu_without_x86_64_v2():

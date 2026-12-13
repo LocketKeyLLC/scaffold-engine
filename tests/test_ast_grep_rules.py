@@ -58,7 +58,7 @@ EXPECTED_HITS = {
 
 def _scan(cwd: pathlib.Path, config: pathlib.Path) -> list[dict]:
     if not BIN:
-        msg = ("ast-grep is not installed — `pip install ast-grep-cli==0.45.3` or put the "
+        msg = ("ast-grep is not installed — `pip install ast-grep-cli==0.51.3` or put the "
                "release binary on PATH (§17.1057)")
         if REQUIRED:
             raise AssertionError(msg + "; this gate must not be skipped in ci-tier-0")

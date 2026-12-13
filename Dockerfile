@@ -3,7 +3,7 @@
 # Stage 1: builder — installs ALL deps (prod + dev), pre-downloads HF weights.
 # Discarded once runtime/dev are built.
 # ────────────────────────────────────────────────────────────────────────────
-FROM python:3.14.10-slim@sha256:f57c4c23b985d95deea5bc5249e2f9c8a512b4cc9d5d3fd31900cbd2f5f0a604 AS builder
+FROM python:3.14.11-slim@sha256:03d49e06b761277805c529646a538515c22d7b1e2240fc62b704b0e027a2ae2e AS builder
 
 WORKDIR /code
 
@@ -21,19 +21,32 @@ ENV VIRTUAL_ENV=/opt/venv
 RUN python -m venv "$VIRTUAL_ENV"
 ENV PATH="$VIRTUAL_ENV/bin:$PATH"
 
-RUN pip install --no-cache-dir "setuptools==84.1.0"  # §17.585 — was 71.1.0 (PYSEC-2025-49)
-
-COPY requirements.txt requirements-dev.txt ./
+# §17.2840 — every install is the WHOLE graph from a hash-locked file (`make lock`, scripts/lock_requirements.sh):
+# --require-hashes --no-deps, so no transitive dep floats at build time and a swapped wheel fails the build.
+# setuptools comes from the lock too (it was a separate inline pin that drifted from requirements.txt).
 # hadolint DL3059 (info): the three pip installs stay separate RUNs on purpose — torch (~200 MB) gets
 # its own cache layer so a requirements change does not re-download it (§17.1141).
-RUN pip install --no-cache-dir "torch==2.14.0" --index-url https://download.pytorch.org/whl/cpu  # §17.1141 — pinned (was floating; hadolint DL3013)
-RUN pip install --no-cache-dir -r requirements.txt
+COPY requirements-torch.lock ./
+RUN pip install --no-cache-dir --require-hashes --no-deps -r requirements-torch.lock \
+        --index-url https://download.pytorch.org/whl/cpu
+COPY requirements.lock requirements-dev.lock ./
+RUN pip install --no-cache-dir --require-hashes --no-deps -r requirements.lock \
+        --extra-index-url https://download.pytorch.org/whl/cpu \
+    && pip check
 # §17.1939 — the engine's type gate runs offline: the pyright wheel carries its npm package and
 # nodejs-wheel-binaries its Node. IGNORE_WARNINGS: no version check over the network. The RUN proves both.
 ENV PYRIGHT_PYTHON_IGNORE_WARNINGS=1
 RUN pyright --version
 # Dev deps live in the same venv but only the runtime stage prunes them.
-RUN pip install --no-cache-dir -r requirements-dev.txt
+RUN pip install --no-cache-dir --require-hashes --no-deps -r requirements-dev.lock \
+        --extra-index-url https://download.pytorch.org/whl/cpu \
+    && pip check
+# §17.2846 — nodejs-wheel-binaries ships a whole npm (and corepack) tree; pyright needs only `node`. That tree
+# carried the image's one CRITICAL (npm's bundled tar) and several HIGHs (undici, ip-address, brace-expansion).
+# Removed here, so neither the dev nor the runtime image (both copy this venv) carries it; pyright is re-proved.
+RUN rm -rf "$VIRTUAL_ENV"/lib/python3.*/site-packages/nodejs_wheel/lib/node_modules/npm \
+           "$VIRTUAL_ENV"/lib/python3.*/site-packages/nodejs_wheel/lib/node_modules/corepack \
+    && pyright --version
 
 # §17.243 — pre-download reranker weights into the HF cache at the
 # layout sentence-transformers actually reads from at runtime.
@@ -87,7 +100,7 @@ RUN for i in 1 2 3 4 5; do \
 # Existing volumes from a root-era build need a one-time chown — see
 # scripts/chown_named_volumes.sh.
 # ────────────────────────────────────────────────────────────────────────────
-FROM python:3.14.10-slim@sha256:f57c4c23b985d95deea5bc5249e2f9c8a512b4cc9d5d3fd31900cbd2f5f0a604 AS runtime
+FROM python:3.14.11-slim@sha256:03d49e06b761277805c529646a538515c22d7b1e2240fc62b704b0e027a2ae2e AS runtime
 
 WORKDIR /code
 
@@ -128,8 +141,14 @@ ENV HF_HOME="/code/.cache/huggingface"
 # Prune dev-only packages so this stage carries prod deps only.
 COPY requirements-dev.txt /tmp/requirements-dev.txt
 COPY scripts/_prune_dev_deps.py /tmp/_prune_dev_deps.py
+# §17.2846 — and pip itself goes last, the venv's and the base image's: nothing in the runtime installs packages,
+# and pip's vendored copies (urllib3, msgpack, setuptools' pkg_resources) were most of the image's HIGH findings.
 RUN python /tmp/_prune_dev_deps.py /tmp/requirements-dev.txt \
-    && rm /tmp/requirements-dev.txt /tmp/_prune_dev_deps.py
+    && rm /tmp/requirements-dev.txt /tmp/_prune_dev_deps.py \
+    && python -m pip uninstall -y pip \
+    && /usr/local/bin/python3 -m pip uninstall -y pip \
+    && ! python -m pip --version 2>/dev/null \
+    && ! /usr/local/bin/python3 -m pip --version 2>/dev/null
 
 # Copy pre-downloaded HF cache, owned by scaffold so the named volume
 # mounted at this path inherits 10001:10001 on first creation.
@@ -175,7 +194,7 @@ CMD ["python", "-m", "app.run_server"]
 # Runs as the same scaffold UID/GID (10001) as runtime so test artifacts
 # created via the writable bench mount land at predictable ownership.
 # ────────────────────────────────────────────────────────────────────────────
-FROM python:3.14.10-slim@sha256:f57c4c23b985d95deea5bc5249e2f9c8a512b4cc9d5d3fd31900cbd2f5f0a604 AS dev
+FROM python:3.14.11-slim@sha256:03d49e06b761277805c529646a538515c22d7b1e2240fc62b704b0e027a2ae2e AS dev
 
 WORKDIR /code
 

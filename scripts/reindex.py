@@ -114,81 +114,95 @@ async def reindex_partition(
     if upsert_fn is None:
         upsert_fn = _default_upsert_fn(collection)
 
-    stats = {"scanned": 0, "reembedded": 0, "skipped_empty": 0, "errors": 0}
-    cursor: str | None = None
+    stats = {"scanned": 0, "reembedded": 0, "skipped_empty": 0, "errors": 0, "total": 0}
     expr_base = f'domain == "{domain}"'
+    # §17.2850 — how many rows the partition holds, so the caller can refuse to stamp the new embedder when the
+    # pass did not visit them all.
+    stats["total"] = _count(collection, expr_base)
 
-    while True:
-        expr = expr_base
-        if cursor is not None:
-            # Milvus-side pagination via the primary key. ``entry_id`` is a
-            # VARCHAR so lexicographic ordering is stable enough for a one-
-            # shot reindex (we don't care about insertion order).
-            expr = f'{expr} and entry_id > "{cursor}"'
-
-        page = collection.query(
-            collection_name=COLLECTION_NAME,
-            filter=expr,
-            output_fields=list(_PRESERVED_FIELDS),
-            limit=batch_size,
-        )
-        if not page:
-            break
-
-        # Sort defensively so the cursor advance is monotonic — Milvus's
-        # query result order is not guaranteed without an order_by clause.
-        page = sorted(page, key=lambda r: r.get("entry_id") or "")
-        cursor = page[-1].get("entry_id")
-        stats["scanned"] += len(page)
-
-        if dry_run:
-            continue
-
-        texts: list[str] = []
-        rows_to_embed: list[dict] = []
-        for row in page:
-            text = _build_embedding_text(row)
-            if not text.strip():
-                stats["skipped_empty"] += 1
-                continue
-            texts.append(text)
-            rows_to_embed.append(row)
-
-        if not texts:
-            continue
-
-        try:
-            vectors = await embed_fn(texts)
-        except Exception as exc:
-            logger.error("embed_call_failed: domain=%s error=%s", domain, exc)
-            stats["errors"] += len(texts)
-            continue
-
-        if len(vectors) != len(texts):
-            logger.error(
-                "embed_length_mismatch: domain=%s expected=%d got=%d — skipping batch",
-                domain, len(texts), len(vectors),
-            )
-            stats["errors"] += len(texts)
-            continue
-
-        for row, vec in zip(rows_to_embed, vectors, strict=True):
-            if not vec:
-                stats["errors"] += 1
-                continue
-            truncated = truncate_and_normalize(vec)
-            payload = _build_upsert_row(row, truncated, new_embedder, now)
-            try:
-                await upsert_fn(payload)
-                stats["reembedded"] += 1
-            except Exception as exc:
-                logger.warning(
-                    "upsert_failed: entry_id=%s error=%s",
-                    row.get("entry_id"), exc,
-                )
-                stats["errors"] += 1
-
+    # §17.2850 — Milvus's own iterator (what every sibling corpus script uses). This paged with
+    # `entry_id > cursor` over `query(limit=N)` and sorted client-side: a limited query is not guaranteed to
+    # return the N smallest keys, so ids between the old cursor and the page's max could be skipped silently.
+    it = collection.query_iterator(
+        collection_name=COLLECTION_NAME,
+        filter=expr_base,
+        output_fields=list(_PRESERVED_FIELDS),
+        batch_size=batch_size,
+    )
+    try:
+        while True:
+            page = it.next()
+            if not page:
+                break
+            await _reembed_page(page, stats, domain=domain, dry_run=dry_run, embed_fn=embed_fn,
+                                upsert_fn=upsert_fn, new_embedder=new_embedder, now=now)
+    finally:
+        it.close()
     return stats
+
+
+def _count(collection: Any, expr: str) -> int:
+    rows = collection.query(collection_name=COLLECTION_NAME, filter=expr, output_fields=["count(*)"])
+    return int((rows or [{}])[0].get("count(*)", 0))
+
+
+async def _reembed_page(page: list[dict], stats: dict[str, int], *, domain: str, dry_run: bool, embed_fn,
+                        upsert_fn, new_embedder: str | None, now: int) -> None:
+    """One page of a partition (§17.2850: split out of reindex_partition; the logic is unchanged)."""
+    stats["scanned"] += len(page)
+
+    if dry_run:
+        return
+
+    texts: list[str] = []
+    rows_to_embed: list[dict] = []
+    for row in page:
+        text = _build_embedding_text(row)
+        if not text.strip():
+            stats["skipped_empty"] += 1
+            continue
+        texts.append(text)
+        rows_to_embed.append(row)
+
+    if not texts:
+        return
+
+    try:
+        vectors = await embed_fn(texts)
+    except Exception as exc:
+        logger.error("embed_call_failed: domain=%s error=%s", domain, exc)
+        stats["errors"] += len(texts)
+        return
+
+    if len(vectors) != len(texts):
+        logger.error(
+            "embed_length_mismatch: domain=%s expected=%d got=%d — skipping batch",
+            domain, len(texts), len(vectors),
+        )
+        stats["errors"] += len(texts)
+        return
+
+    for row, vec in zip(rows_to_embed, vectors, strict=True):
+        if not vec:
+            stats["errors"] += 1
+            continue
+        truncated = truncate_and_normalize(vec)
+        payload = _build_upsert_row(row, truncated, new_embedder, now)
+        try:
+            await upsert_fn(payload)
+            stats["reembedded"] += 1
+        except Exception as exc:
+            logger.warning(
+                "upsert_failed: entry_id=%s error=%s",
+                row.get("entry_id"), exc,
+            )
+            stats["errors"] += 1
+
+
+def unvisited(stats: dict[str, dict[str, int]]) -> dict[str, int]:
+    """§17.2850 — domains whose pass did not account for every row: {domain: total - reembedded - skipped_empty}."""
+    return {d: s["total"] - s["reembedded"] - s["skipped_empty"] for d, s in stats.items()
+            if s["reembedded"] + s["skipped_empty"] != s["total"]}
 
 
 def _default_embed_fn(new_embedder: str | None, new_provider: str | None):
@@ -408,6 +422,11 @@ def main(argv: list[str] | None = None) -> int:
     # runs on a live (non-dry-run) reindex with no errors — a partial
     # rewrite must not advance the recorded identity. Must run after the
     # per-partition loop above computes `totals`.
+    missed = {} if args.dry_run else unvisited(stats)
+    if missed:
+        print(f"\nNOT recording the new embedder: rows not re-embedded per domain {missed} (§17.2850). "
+              "Re-run the reindex; the corpus is mixed until every row carries the new vector.")
+        return 3
     if not args.dry_run and not totals["errors"]:
         new_id = args.new_embedder or embedder_model_id()  # §17.2231
         try:

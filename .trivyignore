@@ -1,0 +1,9 @@
+# §17.2846 — accepted image findings for the CI Trivy gate (.github/workflows/test.yml). Every entry carries an
+# expiry (exp:YYYY-MM-DD): on that date Trivy stops ignoring it and the gate fails until someone re-checks it.
+# tests/test_trivyignore_entries_expire_17_2846.py refuses an entry without one, or one more than 120 days out.
+
+# pip's own vendored copy of setuptools' pkg_resources (pip/_vendor/vendor.txt pins setuptools==70.3.0 in every
+# pip release to date, incl. 26.3.1). CVE-2025-47273 is a path traversal in setuptools' PackageIndex download
+# code, which pip does not vendor. Present only in the dev/CI image (the runtime image removes pip entirely).
+# Re-check when pip bumps its vendored setuptools.
+CVE-2025-47273 exp:2027-03-13

@@ -1,0 +1,10 @@
+{
+  "name": "scaffold-rehearsal-node-global",
+  "version": "1.0.0",
+  "private": true,
+  "description": "§17.2837 — the node modules a rehearsed draft can require (NODE_PATH=/opt/node_global/node_modules). Exact pins + package-lock.json; Dependabot npm keeps them current.",
+  "license": "UNLICENSED",
+  "dependencies": {
+    "express": "4.22.3"
+  }
+}

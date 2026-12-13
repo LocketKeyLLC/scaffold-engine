@@ -492,6 +492,9 @@ services:
       HF_HUB_VERBOSITY: "error"
       TOKENIZERS_PARALLELISM: "false"
       SCAFFOLD_API_KEY: "${SCAFFOLD_API_KEY:?SCAFFOLD_API_KEY is required (or set SCAFFOLD_AUTH_DISABLED=1)}"
+      # §17.2849 — the stored-secret encryption key (app/utils/secrets.py). It was documented in .env.example but
+      # never passed in (env_file is off, §17.536), so setting it changed nothing. Blank = derive from the API key.
+      SCAFFOLD_SECRET_KEY: "${SCAFFOLD_SECRET_KEY:-}"
       SCAFFOLD_AUTH_DISABLED: "${SCAFFOLD_AUTH_DISABLED:-0}"
       # §17.772 — Model Context Protocol. Two default-OFF gates (code defaults
       # stay False so tests + fresh installs are unaffected). MCP_TOOL_ENABLED
