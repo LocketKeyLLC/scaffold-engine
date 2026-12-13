@@ -67,7 +67,8 @@ T13 = {"node_key": "T13", "title": "Start bitmagnet stack", "tool": "Shell",
 def test_the_start_is_judged_and_the_container_egress_is_read():
     cmds, verify, note, extra = bc.start_block(T13, ["bash /tmp/in_ct_109.sh start"])
     assert extra["always_run"]
-    assert [c.split(" -- ")[0] for c in cmds] == ["pct exec 109"] * 10
+    assert [c.split(" -- ")[0] for c in cmds[:9]] == ["pct exec 109"] * 9
+    assert cmds[9].startswith("host=$(curl")            # §17.2691 -- the egress check runs on the Proxmox host
     assert "systemd-run --unit scaffold-bitmagnet-pull" in cmds[0] and "docker compose pull" in cmds[0]
     assert all("is-active" in c for c in cmds[1:7]) and "still running after every wait" in cmds[6]
     assert "docker compose up -d" in cmds[7] and "healthy" in cmds[8] and "docker exec bitmagnet" in cmds[9]
@@ -87,22 +88,31 @@ def test_the_frame_takes_the_start():
     assert any("docker compose up -d" in c for c in frame["commands"]) and frame["verify"]
 
 
-def _egress_env(tmp_path, ct_ip, in_ip):
+def _egress_env(tmp_path, host_ip, ct_ip, in_ip):
+    """The Proxmox host: `curl` answers the host's own WAN address; `pct exec` answers the CT's, or (for the
+    `docker exec bitmagnet` read) the container's -- nothing when the image cannot read it."""
     b = tmp_path / "bin"; b.mkdir(exist_ok=True)
-    (b / "curl").write_text(f"#!/bin/sh\necho {ct_ip}\n"); (b / "curl").chmod(0o755)
-    (b / "docker").write_text(f"#!/bin/sh\n[ -n \"{in_ip}\" ] && echo {in_ip}\n"); (b / "docker").chmod(0o755)
+    (b / "curl").write_text(f"#!/bin/sh\n[ -n \"{host_ip}\" ] && echo {host_ip}\n"); (b / "curl").chmod(0o755)
+    (b / "pct").write_text("#!/bin/sh\ncase \"$*\" in *\"docker exec bitmagnet\"*) "
+                           f"[ -n \"{in_ip}\" ] && echo {in_ip};; *) echo {ct_ip};; esac\n")
+    (b / "pct").chmod(0o755)
     return {**os.environ, "PATH": f"{b}:{os.environ['PATH']}"}
 
 
-def test_the_egress_check_both_ways(tmp_path):
-    s = subprocess.run(["bash", "-c", "eval \"set -- ${0#*sh -c }\"; printf '%s' \"$1\"",
-                        bc.start_block(T13, ["bash /tmp/in_ct_109.sh start"])[0][9]], capture_output=True, text=True).stdout
-    same = subprocess.run(["sh", "-c", s], capture_output=True, text=True, env=_egress_env(tmp_path, "203.0.113.10", "203.0.113.10"))
-    assert same.returncode == 0 and "THROUGH THE TUNNEL" in same.stdout
-    leak = subprocess.run(["sh", "-c", s], capture_output=True, text=True, env=_egress_env(tmp_path, "203.0.113.10", "198.51.100.20"))
-    assert leak.returncode == 1 and "FAILED" in leak.stdout
-    none = subprocess.run(["sh", "-c", s], capture_output=True, text=True, env=_egress_env(tmp_path, "203.0.113.10", ""))
-    assert none.returncode == 0 and "NOT TESTED" in none.stdout
+def test_the_egress_check_against_the_hosts_own_address(tmp_path):
+    """§17.2691 -- with the tunnel DOWN and no kill-switch the CT and bitmagnet both leave by the ISP address: the
+    old check (container == CT) passed that leak as tunnelled. Each case: (host, ct, container) -> exit, word."""
+    s = bc.start_block(T13, ["bash /tmp/in_ct_109.sh start"])[0][9]
+    cases = [
+        (("198.51.100.7", "203.0.113.10", "203.0.113.10"), 0, "THROUGH THE TUNNEL"),
+        (("198.51.100.7", "198.51.100.7", "198.51.100.7"), 1, "LEAK"),        # tunnel down: all leave by the ISP
+        (("198.51.100.7", "203.0.113.10", "198.51.100.20"), 1, "FAILED"),     # container off the CT's path
+        (("198.51.100.7", "203.0.113.10", ""), 1, "UNVERIFIED"),              # no wget/curl in the image
+        (("", "203.0.113.10", "203.0.113.10"), 1, "UNVERIFIED"),              # no reference to compare against
+    ]
+    for (host, ct, inside), code, word in cases:
+        got = subprocess.run(["sh", "-c", s], capture_output=True, text=True, env=_egress_env(tmp_path, host, ct, inside))
+        assert (got.returncode, word in got.stdout) == (code, True), (host, ct, inside, got.stdout)
 
 
 def _pull_env(tmp_path, have: bool, active: bool):

@@ -244,9 +244,9 @@ def test_compute_max_drawdown_empty():
 
 
 def test_compute_sharpe_ratio():
-    assert _compute_sharpe_ratio([]) == 0.0
-    assert _compute_sharpe_ratio([Decimal("100")]) == 0.0
-    assert _compute_sharpe_ratio([Decimal("100"), Decimal("100")]) == 0.0
+    assert _compute_sharpe_ratio([]) is None          # §17.2687 -- undefined, never a measured 0
+    assert _compute_sharpe_ratio([Decimal("100")]) is None
+    assert _compute_sharpe_ratio([Decimal("100"), Decimal("100")]) is None
     curve = [Decimal("100"), Decimal("110"), Decimal("105")]
     assert _compute_sharpe_ratio(curve) > 0
 
@@ -254,17 +254,17 @@ def test_compute_sharpe_ratio():
 def test_compute_sharpe_ratio_constant():
     curve = [Decimal("100"), Decimal("100"), Decimal("100")]
     result = _compute_sharpe_ratio(curve)
-    assert result == 0.0
+    assert result is None
 
 
 def test_compute_sharpe_ratio_single_point():
     result = _compute_sharpe_ratio([Decimal("100")])
-    assert result == 0.0
+    assert result is None
 
 
 def test_compute_sharpe_ratio_empty():
     result = _compute_sharpe_ratio([])
-    assert result == 0.0
+    assert result is None
 
 
 # --- _compute_total_return ---
@@ -323,7 +323,7 @@ def test_filter_by_publication_time():
 def test_compute_benchmark_curve():
     """§17.2165 — SPY's growth of 1.0 from its real closes (it was a straight line between the two ends)."""
     curve = _compute_benchmark_curve([Decimal("100"), Decimal("90"), Decimal("110")])
-    assert curve == [Decimal("1.0"), Decimal("1"), Decimal("0.9"), Decimal("1.1")]
+    assert curve == [Decimal("1"), Decimal("0.9"), Decimal("1.1")]   # §17.2687 -- one point per day, no duplicate
 
 
 def test_compute_benchmark_curve_empty_dates():
@@ -380,7 +380,7 @@ async def test_run_backtest_respects_max_proposals_per_batch():
     async with async_session() as db:
         for t in tickers:
             await _insert_ingested_item(db, source="sec_edgar", published_ts=days[0] + timedelta(hours=22),
-                                        payload={"ticker": t})
+                                        payload={"form": "4", "ticker": t, "transaction": {"is_purchase": True, "transaction_code": "P"}})
         result = await run_backtest(DAY0 - timedelta(days=1), DAY0 + timedelta(days=6), db=db, bar_loader=load)
     assert result["trade_count"] == MAX_PROPOSALS_PER_BATCH
 
@@ -399,3 +399,16 @@ async def test_run_backtest_charges_fee_and_slippage_and_sells_on_flat():
     qty = Decimal("1.000000")                                         # $100 at the day-1 open of $100
     expected = INITIAL_EQUITY - qty * 100 * (1 + FEE_RATE + SLIPPAGE_RATE) + qty * 120 * (1 - FEE_RATE - SLIPPAGE_RATE)
     assert Decimal(str(result["equity_curve"][-1])) == pytest.approx(expected)
+
+
+
+def test_the_strategy_spy_and_account_sharpe_use_one_estimator():
+    """§17.2687 -- the same daily series gives the same Sharpe in the backtest, the SPY benchmark and the account's
+    own calculator (SPY divided by n, the others by n-1: biased toward SPY on a short window)."""
+    from app.modules.paper_performance_metrics_calculator import sharpe_ratio
+    from app.modules.paper_spy_benchmark_tracker import _sharpe_ratio
+    closes = [Decimal("100"), Decimal("101"), Decimal("99.5"), Decimal("102"), Decimal("101.2")]
+    strategy = _compute_sharpe_ratio(closes)
+    spy = _sharpe_ratio([{"close": float(c)} for c in closes])
+    account = sharpe_ratio([(b - a) / a for a, b in zip(closes, closes[1:], strict=False)])[0]
+    assert strategy == pytest.approx(spy) and strategy == pytest.approx(float(account))

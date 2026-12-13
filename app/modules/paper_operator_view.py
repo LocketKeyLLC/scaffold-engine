@@ -17,6 +17,10 @@ from app.database import async_session
 
 logger = logging.getLogger("scaffold")
 
+#: §17.2688 — how many of the newest orders, fills and proposals the view returns; how many audit events
+RECENT_ROWS = 50
+AUDIT_ROWS = 200
+
 
 async def _get_view(db: Any) -> dict[str, Any]:
     """Run all queries against the given session and build the view."""
@@ -51,7 +55,54 @@ async def _get_view(db: Any) -> dict[str, Any]:
         """
     )
     positions_rows = (await db.execute(positions_query)).fetchall()
-    open_positions = [dict(row._mapping) for row in positions_rows]
+    # §17.2688 -- in the fields the dashboard shows (it read side/quantity; the rows carried only ticker/net_qty)
+    open_positions = [{**dict(row._mapping), "quantity": row.net_qty, "side": "long"} for row in positions_rows]
+
+    recent_orders = [dict(r._mapping) for r in (await db.execute(text(
+        f"""
+        SELECT b.id, b.broker_order_id, b.submitted_ts, p.ticker, p.side, p.quantity, p.order_type,
+               CASE WHEN COALESCE((SELECT SUM(f.quantity) FROM fill f WHERE f.broker_order_id = b.id), 0) >= p.quantity
+                    THEN 'filled'
+                    WHEN EXISTS (SELECT 1 FROM fill f WHERE f.broker_order_id = b.id) THEN 'partially filled'
+                    ELSE 'submitted' END AS status
+        FROM broker_order_id b JOIN proposal p ON p.id = b.proposal_id
+        ORDER BY b.submitted_ts DESC LIMIT {RECENT_ROWS}
+        """))).fetchall()]
+
+    fills = [dict(r._mapping) for r in (await db.execute(text(
+        f"""
+        SELECT f.id, f.fill_id, f.filled_ts, f.side, f.quantity, f.price, f.commission, p.ticker
+        FROM fill f JOIN broker_order_id b ON b.id = f.broker_order_id JOIN proposal p ON p.id = b.proposal_id
+        ORDER BY f.filled_ts DESC LIMIT {RECENT_ROWS}
+        """))).fetchall()]
+
+    proposals = [{**dict(r._mapping), "sources": [r.signal_type] if r.signal_type else []}
+                 for r in (await db.execute(text(
+                     f"""
+        SELECT p.id, p.ticker, p.side, p.quantity, p.limit_price, p.order_type, p.rationale, p.data_ts,
+               s.signal_type,
+               COALESCE((SELECT a.decision FROM approval a WHERE a.proposal_id = p.id ORDER BY a.id DESC LIMIT 1),
+                        'pending') AS decision
+        FROM proposal p JOIN signal s ON s.id = p.signal_id
+        ORDER BY p.id DESC LIMIT {RECENT_ROWS}
+        """))).fetchall()]
+
+    # who/when/what of every recorded step: the screen's verdicts, the operator's answers, the orders sent
+    audit = [dict(r._mapping) for r in (await db.execute(text(
+        f"""
+        SELECT * FROM (
+            SELECT rc.data_ts, 'risk_check ' || rc.check_type AS event_type, p.ticker,
+                   CASE WHEN rc.passed THEN 'passed' ELSE 'refused' END || COALESCE(': ' || rc.reason, '') AS details
+            FROM risk_check rc JOIN proposal p ON p.id = rc.proposal_id
+            UNION ALL
+            SELECT a.data_ts, 'approval ' || a.decision, p.ticker,
+                   'by ' || a.operator_id || COALESCE(': ' || a.reason, '')
+            FROM approval a JOIN proposal p ON p.id = a.proposal_id
+            UNION ALL
+            SELECT b.submitted_ts, 'order sent', p.ticker, 'broker order ' || b.broker_order_id
+            FROM broker_order_id b JOIN proposal p ON p.id = b.proposal_id
+        ) events ORDER BY data_ts DESC LIMIT {AUDIT_ROWS}
+        """))).fetchall()]
 
     # Equity curve vs SPY from pnl rows.
     equity_query = text(
@@ -87,6 +138,10 @@ async def _get_view(db: Any) -> dict[str, Any]:
     return {
         "pending_proposals": pending_proposals,
         "open_positions": open_positions,
+        "recent_orders": recent_orders,
+        "fills": fills,
+        "proposals": proposals,
+        "audit": audit,
         "equity_curve": equity_curve,
         "metrics": metrics,
     }
@@ -101,8 +156,9 @@ async def get_operator_view(*, db: Optional[Any] = None) -> dict[str, Any]:
 
     Returns:
         A dict with keys: ``pending_proposals`` (list of dicts),
-        ``open_positions`` (list of dicts), ``equity_curve`` (list of
-        dicts), and ``metrics`` (dict).
+        ``open_positions`` (list of dicts, with ``quantity`` and ``side``), ``recent_orders``, ``fills``,
+        ``proposals`` (newest first), ``audit`` (risk checks, approvals and orders: ``data_ts``, ``event_type``,
+        ``ticker``, ``details``), ``equity_curve`` (list of dicts), and ``metrics`` (dict).
     """
     if db is not None:
         return await _get_view(db)

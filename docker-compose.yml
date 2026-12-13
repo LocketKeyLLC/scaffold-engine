@@ -712,6 +712,7 @@ services:
       - ai-network
       - rehearsal          # §17.1409 — reaches the rehearsal sandbox; the sandbox reaches nothing
       - coderunner         # §17.2176 — reaches the code-runner sandbox; the sandbox reaches nothing else
+      - simnet             # §17.2686 — reaches the ngspice/verilator/symbiyosys sidecars; they reach nothing else
     depends_on:
       scaffold-postgres:
         condition: service_healthy
@@ -791,8 +792,12 @@ services:
   # §17.140 — ngspice sidecar. Isolates the ngspice CLI behind a small
   # FastAPI surface so untrusted SPICE input never executes inside the
   # orchestrator's process tree. The orchestrator reaches this service
-  # over the ai-network bridge at http://scaffold-ngspice:8001; port
-  # 8001 is bound to loopback for operator probing only.
+  # at http://scaffold-ngspice:8001 over the INTERNAL `simnet` network.
+  # §17.2686 — NETWORK: the three EDA sidecars run model-written netlists and HDL (ngspice `.control` has `shell`;
+  # Verilator compiles and runs C++; a testbench can call $system). On ai-network that code reached scaffold-redis,
+  # Postgres, Milvus and the internet. They now sit only on `simnet`, shared with the orchestrator (the coderunner
+  # pattern, §17.2176). An internal network drops published ports, so the old loopback probe ports are gone: probe
+  # with `docker exec scaffold-ngspice python -c ...` (the healthcheck below does exactly that).
   scaffold-ngspice:
     # Deterministic local tag — same pattern as scaffold-orchestrator.
     # `docker compose up -d` only rebuilds on missing tag or --build.
@@ -803,8 +808,6 @@ services:
     container_name: scaffold-ngspice
     logging: *default-logging
     mem_limit: 512m
-    ports:
-      - "127.0.0.1:8001:8001"
     security_opt:
       - no-new-privileges:true
     cap_drop:
@@ -814,7 +817,7 @@ services:
       - /tmp:size=64m
     restart: always
     networks:
-      - ai-network
+      - simnet
     healthcheck:
       test: ["CMD-SHELL", "python -c 'import urllib.request,sys;sys.exit(0 if urllib.request.urlopen(\"http://127.0.0.1:8001/health\",timeout=2).status==200 else 1)'"]
       interval: 30s
@@ -837,8 +840,6 @@ services:
     container_name: scaffold-verilator
     logging: *default-logging
     mem_limit: 512m
-    ports:
-      - "127.0.0.1:8002:8002"
     security_opt:
       - no-new-privileges:true
     cap_drop:
@@ -853,7 +854,7 @@ services:
       - /tmp:rw,nosuid,nodev,exec,size=256m
     restart: always
     networks:
-      - ai-network
+      - simnet
     healthcheck:
       test: ["CMD-SHELL", "python -c 'import urllib.request,sys;sys.exit(0 if urllib.request.urlopen(\"http://127.0.0.1:8002/health\",timeout=2).status==200 else 1)'"]
       interval: 30s
@@ -873,8 +874,6 @@ services:
     container_name: scaffold-symbiyosys
     logging: *default-logging
     mem_limit: 1g
-    ports:
-      - "127.0.0.1:8003:8003"
     security_opt:
       - no-new-privileges:true
     cap_drop:
@@ -888,7 +887,7 @@ services:
       - /tmp:rw,nosuid,nodev,exec,size=512m
     restart: always
     networks:
-      - ai-network
+      - simnet
     healthcheck:
       test: ["CMD-SHELL", "python -c 'import urllib.request,sys;sys.exit(0 if urllib.request.urlopen(\"http://127.0.0.1:8003/health\",timeout=2).status==200 else 1)'"]
       interval: 30s
@@ -1136,6 +1135,9 @@ networks:
     internal: true
   # §17.2176 — the code-runner sandbox's only network: internal, shared with the orchestrator and nothing else
   coderunner:
+    internal: true
+  # §17.2686 — the EDA sidecars' only network: internal, shared with the orchestrator and nothing else
+  simnet:
     internal: true
 
 volumes:

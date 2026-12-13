@@ -15,10 +15,10 @@ import yaml
 COMPOSE = yaml.safe_load(pathlib.Path("docker-compose.yml").read_text())
 
 #: run code an LLM wrote (or a draft's commands) -- internal networks only
-UNTRUSTED = {"scaffold-coderunner", "scaffold-rehearsal", "scaffold-enginetest", "scaffold-enginetest-db"}
-#: §17.2176 PARKED — the EDA oracles also run generated netlists/HDL (Verilator compiles and runs C++), but they publish
-#: loopback ports for operator probing, which an internal-only network drops; moving them is the operator's call.
-EDA_ON_AI_NETWORK = {"scaffold-ngspice", "scaffold-verilator", "scaffold-symbiyosys"}
+#: §17.2686 — the EDA oracles too: they run model-written netlists/HDL (Verilator compiles and runs C++), so they left
+#: ai-network for the internal `simnet` and gave up their loopback probe ports (parked under §17.2176)
+EDA = {"scaffold-ngspice", "scaffold-verilator", "scaffold-symbiyosys"}
+UNTRUSTED = {"scaffold-coderunner", "scaffold-rehearsal", "scaffold-enginetest", "scaffold-enginetest-db"} | EDA
 TRUSTED = {"open-webui", "pipelines", "reranker", "queue", "searxng", "scaffold-postgres", "scaffold-orchestrator",
            "milvus-standalone", "scaffold-redis", "scaffold-phoenix",
            "scaffold-ntfy"}  # §17.2280 — the alert push receiver: runs no job code; its LAN port is for the phone
@@ -30,8 +30,8 @@ def _nets(svc: dict) -> list[str]:
 
 
 def test_every_service_is_classified():
-    assert set(COMPOSE["services"]) == UNTRUSTED | EDA_ON_AI_NETWORK | TRUSTED, \
-        sorted(set(COMPOSE["services"]) ^ (UNTRUSTED | EDA_ON_AI_NETWORK | TRUSTED))
+    assert set(COMPOSE["services"]) == UNTRUSTED | TRUSTED, \
+        sorted(set(COMPOSE["services"]) ^ (UNTRUSTED | TRUSTED))
 
 
 def test_untrusted_code_services_are_on_internal_networks_only():
@@ -62,3 +62,13 @@ def test_the_coderunner_has_its_own_network_and_runs_each_job_as_its_own_user():
     assert cr.get("user") == "0:0" and cr.get("cap_drop") == ["ALL"]
     assert sorted(cr.get("cap_add") or []) == ["CHOWN", "SETGID", "SETUID"]
     assert "no-new-privileges:true" in (cr.get("security_opt") or []) and cr.get("read_only") is True
+
+
+def test_the_eda_sidecars_share_simnet_with_the_orchestrator_only():
+    """§17.2686 -- generated netlists/HDL reach the orchestrator's API at most, never Redis, Postgres or the internet."""
+    assert COMPOSE["networks"]["simnet"] == {"internal": True}
+    for name in EDA:
+        assert _nets(COMPOSE["services"][name]) == ["simnet"], name
+        assert not COMPOSE["services"][name].get("ports"), name
+    on_it = sorted(n for n, s in COMPOSE["services"].items() if "simnet" in _nets(s))
+    assert on_it == sorted(EDA | {"scaffold-orchestrator"})

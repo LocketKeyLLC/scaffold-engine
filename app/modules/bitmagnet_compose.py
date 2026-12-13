@@ -162,20 +162,31 @@ def start_block(node: Optional[dict], commands: Optional[list[str]] = None,
             'echo "UP: postgres healthy, bitmagnet running, web UI answers $code on 3333"; exit 0; fi; sleep 2; done; '
             'echo "FAILED: postgres=$pg bitmagnet_running=$bm web_ui_http=$code after 150 s"; '
             'docker logs --tail 30 bitmagnet 2>&1; exit 1')
-    egress = ('ct=$(curl -s -m 15 https://ipinfo.io/ip); '
-              'in=$(docker exec bitmagnet sh -c "wget -qO- -T 15 https://ipinfo.io/ip 2>/dev/null || curl -s -m 15 https://ipinfo.io/ip" 2>/dev/null); '
-              'if [ -z "$in" ]; then echo "NOT TESTED: the bitmagnet image has no wget or curl to read its own address"; exit 0; fi; '
-              'if [ "$in" = "$ct" ]; then echo "THROUGH THE TUNNEL: the bitmagnet container leaves as $in, the same as wg0"; '
-              'else echo "FAILED: the bitmagnet container leaves as $in, the container host as $ct"; exit 1; fi')
     q = shlex.quote
+    # §17.2691 — judged against an INDEPENDENT reference: the Proxmox host's own WAN address, read on the host (this
+    # command runs there, not in the CT). "bitmagnet leaves as the CT does" was also true with the tunnel DOWN and no
+    # kill-switch (both leave by the ISP address), so a leak passed as tunnelled. The container must leave by an
+    # address that is NOT the host's, and the same as the CT's (the tunnel's). An address that cannot be read is
+    # UNVERIFIED -- a failure, never a pass (it exited 0 "NOT TESTED").
+    in_cmd = 'docker exec bitmagnet sh -c "wget -qO- -T 15 https://ipinfo.io/ip 2>/dev/null || curl -s -m 15 https://ipinfo.io/ip"'
+    egress = ('host=$(curl -s -m 15 https://ipinfo.io/ip); '
+              f'ct=$(pct exec {gid} -- sh -c {q("curl -s -m 15 https://ipinfo.io/ip")} 2>/dev/null); '
+              f'in=$(pct exec {gid} -- sh -c {q(in_cmd)} 2>/dev/null); '
+              'if [ -z "$host" ]; then echo "UNVERIFIED: the Proxmox host\'s own WAN address could not be read to compare against"; exit 1; fi; '
+              'if [ -z "$in" ]; then echo "UNVERIFIED: the bitmagnet container\'s address could not be read (no wget or curl in the image, or no route out)"; exit 1; fi; '
+              'if [ "$in" = "$host" ]; then echo "FAILED: LEAK -- the bitmagnet container leaves as $in, the Proxmox host\'s own WAN address (the tunnel is down or bypassed)"; exit 1; fi; '
+              'if [ "$in" != "$ct" ]; then echo "FAILED: the bitmagnet container leaves as $in, its container host as $ct"; exit 1; fi; '
+              'echo "THROUGH THE TUNNEL: the bitmagnet container leaves as $in, the same as its container host\'s tunnel and not the Proxmox host\'s $host"')
     cmds = [f"pct exec {gid} -- sh -c {q(pull)}"] + [f"pct exec {gid} -- sh -c {q(waiting(i == 5))}" for i in range(6)] + [
             f"pct exec {gid} -- sh -c {q(up)}",
-            f"pct exec {gid} -- sh -c {q(wait)}", f"pct exec {gid} -- sh -c {q(egress)}"]
+            f"pct exec {gid} -- sh -c {q(wait)}", egress]
     verify = [f'pct exec {gid} -- curl -s -o /dev/null -w "%{{http_code}}" http://127.0.0.1:3333/', f"pct exec {gid} -- ss -tln"]
     note = (f"started bitmagnet in container {gid} as the engine's own block (§17.1671b): images pulled in the background and "
             "waited on across calls (up to ~16 min), "
             f"`docker compose up -d` in {d}, then it waits up to 150 s for Postgres healthy, bitmagnet running and the web "
             "UI answering 200 on 3333, and reads the bitmagnet container's public address -- it must be the tunnel's, "
-            "since a container's traffic is forwarded and never passes the host's OUTPUT rules.")
+            "since a container's traffic is forwarded and never passes the host's OUTPUT rules: not the Proxmox host's "
+            "own WAN address (read on the host), the same as the container host's, and an address it cannot read "
+            "fails the step as unverified.")
     return cmds, verify, note, {"always_run": ("the block proves where the bitmagnet container's traffic leaves; a port "
                                                "that answers says nothing about that")}

@@ -27,7 +27,8 @@ def _paper_account():
     with patch("app.modules.paper_daily_signal_proposal_batch.load_account_state",
                new=AsyncMock(return_value=account)), \
          patch("app.modules.paper_daily_signal_proposal_batch.load_prices",
-               new=AsyncMock(return_value={"SPY": Decimal("600")})):
+               new=AsyncMock(return_value={"SPY": Decimal("600")})), \
+         patch("app.modules.paper_operator_approval_gate.open_decision_job", new=AsyncMock(return_value="job-x")):   # §17.2677 -- the batch asks
         yield
 
 

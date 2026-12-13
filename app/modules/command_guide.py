@@ -455,6 +455,8 @@ async def classify_command(*, message: str, role: str | None = None) -> dict:
     if not resp.success or not resp.tool_calls:
         return fallback
     args = resp.tool_calls[0].arguments or {}
+    if not isinstance(args, dict):     # §17.2693 -- the router model's arguments are not schema-checked upstream
+        return fallback
     intent = args.get("intent")
     if intent not in COMMAND_INTENTS:
         return fallback
@@ -466,7 +468,10 @@ async def classify_command(*, message: str, role: str | None = None) -> dict:
         depth = ""
 
     def _s(key: str) -> str:
-        return (args.get(key) or "").strip()
+        # §17.2693 -- a slot the model filled with a number or a list (`"node_key": 3`, `"topic": ["zfs"]`) raised
+        # AttributeError here, failing the chat turn and POST /route instead of degrading; a non-string is empty
+        value = args.get(key)
+        return value.strip() if isinstance(value, str) else ""
 
     return {
         "intent": intent,

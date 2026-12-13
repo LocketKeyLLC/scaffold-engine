@@ -126,8 +126,19 @@ def _patch_chat(monkeypatch, responses: list[ModelResponse]):
     return mock
 
 
-def _patch_sby(monkeypatch, results: list[SymbiYosysResult]):
-    mock = AsyncMock(side_effect=results)
+def _patch_sby(monkeypatch, results: list[SymbiYosysResult], *, cover: str = "PASS"):
+    """The proof runs answer ``results`` in order; §17.2695's witness run (mode='cover') after a PASS answers
+    ``cover``. ``mock.await_args_list`` holds every call; ``mock.proofs`` only the proof runs'."""
+    queue = list(results)
+    proofs: list = []
+
+    async def _run(sv_source, **kw):
+        if kw.get("mode") == "cover":
+            return _sby(cover)
+        proofs.append(sv_source)
+        return queue.pop(0)
+    mock = AsyncMock(side_effect=_run)
+    mock.proofs = proofs
     monkeypatch.setattr("app.sim.formal_verify.run_symbiyosys", mock)
     return mock
 
@@ -141,7 +152,7 @@ def _patch_insert(monkeypatch):
 
 
 def _llm(dut: str = "module dut(input clk); endmodule",
-         properties: str = "module formal_top; assert property(1); endmodule") -> ModelResponse:
+         properties: str = "module formal_top; assert(1); cover(1); endmodule") -> ModelResponse:
     return ModelResponse(
         text=json.dumps({"dut": dut, "properties": properties}),
         model="qwen3-vl:235b-instruct-cloud",
@@ -190,12 +201,12 @@ async def test_verify_passes_first_iteration(monkeypatch):
     assert result.iterations == 1
     assert result.top_module == DEFAULT_FORMAL_TOP
     assert chat.await_count == 1
-    assert sby.await_count == 1
+    assert sby.await_count == 2 and len(sby.proofs) == 1    # the proof and its cover witness (§17.2695)
     assert ins.await_count == 1
     k = ins.await_args.kwargs
     assert k["converged"] is True
     assert k["verdict"] == "PASS"
-    assert len(k["sim_run_ids"]) == 1
+    assert len(k["sim_run_ids"]) == 2
 
 
 @pytest.mark.smoke
@@ -217,7 +228,7 @@ async def test_fail_then_repair_passes(monkeypatch):
     result = await verify_design(DSID, db=db)
     assert result.converged is True
     assert result.iterations == 2
-    assert len(result.sim_run_ids) == 2
+    assert len(result.sim_run_ids) == 3     # two proofs and the PASS's cover witness
 
 
 # ---------------------------------------------------------------------------
@@ -233,7 +244,7 @@ async def test_properties_frozen_after_first_real_verdict(monkeypatch):
     _patch_require_confirmed(monkeypatch, _spec_row())
     _patch_chat(monkeypatch, [
         _llm(dut="module dut_v1; endmodule",
-             properties="module formal_top; LOCKED_P1 assert property(1); endmodule"),
+             properties="module formal_top; LOCKED_P1 assert property(1); cover(1); endmodule"),
         # iter 2 tries to weaken the properties — must be ignored.
         _llm(dut="module dut_v2; endmodule",
              properties="module formal_top; WEAK_P2 endmodule"),
@@ -250,7 +261,7 @@ async def test_properties_frozen_after_first_real_verdict(monkeypatch):
 
     # iter 2's sv_source (positional arg 0) must carry the LOCKED properties,
     # not the weakened ones.
-    iter2_sv = sby.await_args_list[1].args[0]
+    iter2_sv = sby.proofs[1]
     assert "LOCKED_P1" in iter2_sv
     assert "WEAK_P2" not in iter2_sv
     # iter 2's DUT change DID take effect.
@@ -268,8 +279,8 @@ async def test_error_allows_property_revision_before_lock(monkeypatch):
     _patch_topology_fetch(monkeypatch)
     _patch_require_confirmed(monkeypatch, _spec_row())
     _patch_chat(monkeypatch, [
-        _llm(properties="module formal_top; BROKEN_SVA"),
-        _llm(properties="module formal_top; FIXED_SVA assert property(1); endmodule"),
+        _llm(properties="module formal_top; BROKEN_SVA assert(1); cover(1);"),
+        _llm(properties="module formal_top; FIXED_SVA assert property(1); cover(1); endmodule"),
     ])
     sby = _patch_sby(monkeypatch, [
         _sby("ERROR", stderr="syntax error in assertion"),
@@ -280,7 +291,7 @@ async def test_error_allows_property_revision_before_lock(monkeypatch):
 
     result = await verify_design(DSID, db=db)
     assert result.converged is True
-    iter2_sv = sby.await_args_list[1].args[0]
+    iter2_sv = sby.proofs[1]
     assert "FIXED_SVA" in iter2_sv  # revision took effect (not yet locked)
 
 
@@ -348,7 +359,7 @@ async def test_llm_proposal_failure_continues_loop(monkeypatch):
     result = await verify_design(DSID, db=db)
     assert result.converged is True
     assert result.iterations == 2
-    assert sby.await_count == 1  # only iter 2 reached the solver
+    assert len(sby.proofs) == 1  # only iter 2 reached the solver
 
 
 # ---------------------------------------------------------------------------
@@ -453,3 +464,52 @@ async def test_verify_redraws_past_empty_llm_draw(monkeypatch):
     assert result.ok is True
     assert result.verdict == "PASS"
     assert chat.await_count == 2   # re-drew past the empty draw in one iteration
+
+
+
+# ---------------------------------------------------------------------------
+# §17.2695 — the property freeze cannot be bypassed from the DUT, and a PASS needs a witness
+# ---------------------------------------------------------------------------
+
+async def test_a_dut_with_its_own_assumption_is_refused_before_any_run(monkeypatch):
+    """After a FAIL the repair model adds `assume (1'b0);` to the DUT: every BMC would PASS vacuously."""
+    _patch_digital_sizing(monkeypatch)
+    _patch_topology_fetch(monkeypatch)
+    _patch_require_confirmed(monkeypatch, _spec_row())
+    _patch_chat(monkeypatch, [
+        _llm(dut="module dut_v1; endmodule"),
+        _llm(dut="module dut_v2; always @* assume (1'b0); endmodule"),
+        _llm(dut="module dut_v3; `ifdef FORMAL wire x; `endif endmodule"),
+    ])
+    sby = _patch_sby(monkeypatch, [_sby("FAIL", depth_reached=3)])
+    _patch_insert(monkeypatch)
+    result = await verify_design(DSID, db=make_mock_db(), max_iterations=3)
+    assert result.converged is False and len(sby.proofs) == 1
+    gaps = [g for rec in result.iteration_history for g in rec.gaps]
+    assert any("`assume`" in g for g in gaps) and any("ifdef FORMAL" in g for g in gaps)
+
+
+async def test_a_harness_without_assert_or_cover_is_refused(monkeypatch):
+    _patch_digital_sizing(monkeypatch)
+    _patch_topology_fetch(monkeypatch)
+    _patch_require_confirmed(monkeypatch, _spec_row())
+    _patch_chat(monkeypatch, [_llm(properties="module formal_top; cover(1); endmodule"),
+                              _llm(properties="module formal_top; assert(1); endmodule")])
+    sby = _patch_sby(monkeypatch, [])
+    _patch_insert(monkeypatch)
+    result = await verify_design(DSID, db=make_mock_db(), max_iterations=2)
+    assert result.converged is False and sby.await_count == 0
+    gaps = [g for rec in result.iteration_history for g in rec.gaps]
+    assert "no assert" in gaps[0] and "no cover" in gaps[1]
+
+
+async def test_a_pass_whose_cover_is_unreachable_is_vacuous_not_converged(monkeypatch):
+    _patch_digital_sizing(monkeypatch)
+    _patch_topology_fetch(monkeypatch)
+    _patch_require_confirmed(monkeypatch, _spec_row())
+    _patch_chat(monkeypatch, [_llm()])
+    _patch_sby(monkeypatch, [_sby("PASS", depth_reached=20)], cover="FAIL")
+    ins = _patch_insert(monkeypatch)
+    result = await verify_design(DSID, db=make_mock_db(), max_iterations=1)
+    assert result.converged is False and result.verdict == "VACUOUS(FAIL)"
+    assert ins.await_args.kwargs["converged"] is False

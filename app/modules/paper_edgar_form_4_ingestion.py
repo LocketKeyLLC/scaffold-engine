@@ -2,8 +2,10 @@
 """SEC EDGAR Form 4 ingestion for the paper trading scaffold.
 
 Fetches SEC submissions JSON for Form 4 filings and their primary
-documents, records them in the audit-trail ``ingested_item`` table, and
-writes ``form4_purchase`` signals when a Form 4 reports a purchase.
+documents, and records them in the audit-trail ``ingested_item`` table with
+the parsed transaction (``payload["transaction"]``). §17.2674: the signal
+generator is the one writer of ``form4_purchase`` signals, and only for a
+code-P open-market purchase.
 
 SEC publishes a fair-access request rate of 10 requests/second. This
 module uses a conservative 0.5s minimum inter-request delay and a
@@ -274,35 +276,6 @@ async def _insert_ingested_item(
     return result.scalar_one()
 
 
-async def _insert_signal(
-    db,
-    *,
-    ingested_item_id: int,
-    ticker: str,
-    signal_type: str,
-    direction: str,
-    rationale: str,
-) -> int:
-    """Insert a signal row and return its id."""
-    result = await db.execute(
-        text(
-            """
-            INSERT INTO signal (ingested_item_id, ticker, signal_type, direction, rationale)
-            VALUES (:ingested_item_id, :ticker, :signal_type, :direction, :rationale)
-            RETURNING id
-            """
-        ),
-        {
-            "ingested_item_id": ingested_item_id,
-            "ticker": ticker,
-            "signal_type": signal_type,
-            "direction": direction,
-            "rationale": rationale,
-        },
-    )
-    return result.scalar_one()
-
-
 async def ingest_form_4_filings(
     db,
     cik: int,
@@ -379,31 +352,16 @@ async def ingest_form_4_filings(
             "transaction": parsed,
         }
 
-        ingested_id = await _insert_ingested_item(
+        # §17.2674 -- the filing is recorded, purchase or not; the signal generator is the one writer of signal rows
+        # and turns only a code-P purchase (payload["transaction"]) into a form4_purchase signal. This wrote the
+        # purchase's row itself, so the batch (which skipped any item with a signal row) never proposed it.
+        await _insert_ingested_item(
             db,
             source="sec_edgar",
             external_id=accession,
             published_ts=published,
             payload=payload,
         )
-
-        if parsed.get("is_purchase"):
-            shares = parsed.get("shares")
-            price = parsed.get("price")
-            rationale = (
-                f"Form 4 purchase of {shares} shares at ${price}"
-                if shares and price
-                else "Form 4 purchase"
-            )
-            await _insert_signal(
-                db,
-                ingested_item_id=ingested_id,
-                ticker=ticker,
-                signal_type="form4_purchase",
-                direction="long",
-                rationale=rationale,
-            )
-
         processed += 1
 
     return processed

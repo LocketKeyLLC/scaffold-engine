@@ -17,9 +17,10 @@ import io
 import json
 import logging
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal, InvalidOperation
-from typing import Any, Protocol, Sequence
+from typing import Any, Collection, Optional, Protocol, Sequence
+from zoneinfo import ZoneInfo
 
 import httpx
 from sqlalchemy import text
@@ -45,6 +46,9 @@ ATS_WEEKLY_FIELDS: tuple[str, ...] = (
 )
 
 FINRA_SOURCE: str = "finra"
+#: §17.2711 — FINRA posts the daily short-volume file the evening of the trade date (by 6 pm Eastern)
+NEW_YORK = ZoneInfo("America/New_York")
+FINRA_DAILY_POSTED = time(18, 0)
 SUPPORTED_SOURCES: frozenset[str] = frozenset({"short_interest", "ats_volume"})
 
 
@@ -95,6 +99,28 @@ class FinraRecord:
         self.version = version
         self.symbol = symbol
         self.fields = fields
+
+    def available_ts(self, fetched: datetime) -> datetime:
+        """§17.2711 — when FINRA made this record public: the point-in-time store's ``published_ts``. It was the
+        record's own date at midnight UTC, so the store said the data was known before it was (the daily short-volume
+        file is posted the evening of the trade date; the weekly ATS totals ~3 weeks after the week).
+
+        Daily short volume: the trade date at FINRA_DAILY_POSTED (18:00 New York). Weekly ATS: FINRA's own
+        ``lastUpdateDate`` at that hour, or the fetch time when it does not say. Never later than ``fetched`` (the
+        record was in hand then)."""
+        day: Optional[date] = None
+        if self.source_type == "short_interest":
+            day = self.release_date
+        else:
+            raw = str(self.fields.get("last_update_date") or "").strip()[:10]
+            try:
+                day = date.fromisoformat(raw)
+            except ValueError:
+                day = None
+        if day is None:
+            return fetched
+        posted = datetime.combine(day, FINRA_DAILY_POSTED, tzinfo=NEW_YORK).astimezone(timezone.utc)
+        return min(posted, fetched)
 
     def payload(self) -> dict[str, Any]:
         """Return the JSON-serialisable payload for this record."""
@@ -224,11 +250,15 @@ async def ingest_finra_file(
     release_date: date,
     version: int,
     http_get: HttpGet,
+    symbols: Optional[Collection[str]] = None,
 ) -> dict[str, int]:
     """Download and ingest one FINRA file.
 
     Returns `{"ingested_items": int, "signals": int}`. Each record is
     inserted only once (idempotent); malformed rows are skipped silently.
+
+    §17.2706 — ``symbols``: store only these (the lab's allow-list, as the weekly ATS totals already are). The daily
+    file lists every symbol (~12.4k a day, 124k rows in 10 days live), all context nothing trades on.
     """
     if source not in SUPPORTED_SOURCES:
         raise ValueError(f"Unsupported FINRA file type: {source!r}")
@@ -242,12 +272,13 @@ async def ingest_finra_file(
         return {"ingested_items": 0, "signals": 0}
 
     rows = list(csv.reader(io.StringIO(content), delimiter="|"))
+    wanted = {str(sym).strip().upper() for sym in symbols} if symbols is not None else None
     records = []
     for row in rows:
         if not row or all(not cell.strip() for cell in row):
             continue
         record = _parse_row(row, source, release_date, version)
-        if record is not None:
+        if record is not None and (wanted is None or record.symbol.upper() in wanted):
             records.append(record)
     return await _store_records(records)
 
@@ -291,14 +322,14 @@ async def _store_records(records: Sequence[FinraRecord]) -> dict[str, int]:
         return counts
 
     keys = list(by_id)
+    fetched = datetime.now(timezone.utc)
     async with async_session() as db:
         for start in range(0, len(keys), STORE_CHUNK_ROWS):
             chunk = keys[start:start + STORE_CHUNK_ROWS]
             result = await db.execute(_INSERT_ITEMS_SQL, {
                 "source": FINRA_SOURCE,
                 "external_ids": chunk,
-                "published_ts": [datetime.combine(by_id[k].release_date, datetime.min.time(), tzinfo=timezone.utc)
-                                 for k in chunk],
+                "published_ts": [by_id[k].available_ts(fetched) for k in chunk],   # §17.2711
                 "payloads": [json.dumps(by_id[k].payload()) for k in chunk],
             })
             stored = [(int(row_id), by_id[key]) for row_id, key in result.all()]
@@ -324,8 +355,9 @@ async def ingest_finra_files(
     source: str,
     release_dates: Sequence[date],
     http_get: HttpGet,
+    symbols: Optional[Collection[str]] = None,
 ) -> dict[str, int]:
-    """Ingest multiple FINRA files and aggregate the counts."""
+    """Ingest multiple FINRA files and aggregate the counts (only ``symbols`` when given)."""
     total = {"ingested_items": 0, "signals": 0}
     for release_date in release_dates:
         counts = await ingest_finra_file(
@@ -333,6 +365,7 @@ async def ingest_finra_files(
             release_date=release_date,
             version=1,
             http_get=http_get,
+            symbols=symbols,
         )
         total["ingested_items"] += counts["ingested_items"]
         total["signals"] += counts["signals"]

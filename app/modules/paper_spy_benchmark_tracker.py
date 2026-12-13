@@ -13,6 +13,7 @@ from datetime import datetime, timezone
 from typing import Any, Optional
 
 from app.modules.paper_alpaca_paper_client import AlpacaPaperClient
+from app.modules.paper_metrics_computation_module import annualized_sharpe
 from app.modules.paper_run_evidence import why_not_run
 
 logger = logging.getLogger("scaffold")
@@ -94,11 +95,9 @@ def _max_drawdown(prices: list[dict[str, Any]]) -> float:
     return max_dd
 
 
-def _sharpe_ratio(prices: list[dict[str, Any]]) -> float:
-    """Compute annualized Sharpe ratio from daily returns."""
-    if len(prices) < 2:
-        return 0.0
-
+def _sharpe_ratio(prices: list[dict[str, Any]]) -> Optional[float]:
+    """Annualized Sharpe ratio of SPY's daily returns (§17.2687: the lab's one estimator, sample SD; None when
+    undefined)."""
     daily_returns: list[float] = []
     for i in range(1, len(prices)):
         prev = float(prices[i - 1]["close"])
@@ -106,25 +105,23 @@ def _sharpe_ratio(prices: list[dict[str, Any]]) -> float:
         if prev <= 0:
             continue
         daily_returns.append((curr / prev) - 1.0)
-
-    if not daily_returns:
-        return 0.0
-
-    mean_return = sum(daily_returns) / len(daily_returns)
-    variance = sum((r - mean_return) ** 2 for r in daily_returns) / len(daily_returns)
-    std_dev = variance**0.5
-
-    if std_dev == 0:
-        return 0.0
-
-    annualized_return = mean_return * TRADING_DAYS_PER_YEAR
-    annualized_std = std_dev * (TRADING_DAYS_PER_YEAR**0.5)
-    return (annualized_return - RISK_FREE_RATE) / annualized_std
+    return annualized_sharpe(daily_returns, TRADING_DAYS_PER_YEAR)
 
 
 def _turnover(prices: list[dict[str, Any]]) -> float:
     """Compute turnover. Buy-and-hold has zero turnover."""
     return 0.0
+
+
+async def get_spy_series(
+    start_date: datetime,
+    end_date: datetime,
+    *,
+    db: Optional[Any] = None,
+) -> list[tuple[datetime, float]]:
+    """§17.2688 — SPY's daily closes as ``(timestamp, close)``, oldest first: the series the dashboard draws beside
+    the account (it was handed `get_spy_benchmark`'s summary dict, coerced it to [] and drew nothing)."""
+    return [(p["timestamp"], float(p["close"])) for p in await _fetch_spy_prices(start_date, end_date, db=db)]
 
 
 async def get_spy_benchmark(

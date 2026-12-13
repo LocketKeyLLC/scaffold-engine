@@ -15,8 +15,9 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 from datetime import datetime, timezone
-from typing import Any, Iterable
+from typing import Any, Iterable, Optional
 import xml.etree.ElementTree as ET
 
 from sqlalchemy import text
@@ -318,6 +319,31 @@ def _parse_13f_xml(content: bytes | str) -> list[dict[str, Any]]:
     return holdings
 
 
+#: §17.2675 — words that differ between a 13F issuer name ("APPLE INC") and SEC's company title ("Apple Inc.")
+_ISSUER_NOISE = frozenset({"INC", "CORP", "CORPORATION", "CO", "COMPANY", "LTD", "LIMITED", "PLC", "NV", "SA", "AG",
+                           "LP", "THE", "DEL", "NEW", "COM", "CL", "A", "B", "C"})
+
+
+def normalize_issuer(name: Optional[str]) -> str:
+    """§17.2675 — an issuer name in a comparable form: upper case, punctuation and corporate suffixes dropped."""
+    cleaned = re.sub(r"[^A-Z0-9 ]+", " ", str(name or "").upper().replace("&", " AND "))
+    return " ".join(w for w in cleaned.split() if w not in _ISSUER_NOISE)
+
+
+def issuer_tickers(titles: dict[str, str]) -> dict[str, str]:
+    """§17.2675 — normalized issuer name -> ticker from ``{ticker: SEC company title}``; a name two tickers share
+    (Alphabet's GOOG/GOOGL) is left out -- an ambiguous holding gets no ticker rather than a guessed one."""
+    out: dict[str, str] = {}
+    seen: dict[str, int] = {}
+    for ticker, title in titles.items():
+        key = normalize_issuer(title)
+        if not key:
+            continue
+        seen[key] = seen.get(key, 0) + 1
+        out[key] = ticker.upper()
+    return {k: v for k, v in out.items() if seen[k] == 1}
+
+
 async def _insert_holding(
     db: Any,
     *,
@@ -413,12 +439,16 @@ async def _fetch_information_table_file(
     return None
 
 
-async def ingest_13f_holdings(cik: str, *, db, client) -> int:
+async def ingest_13f_holdings(cik: str, *, db, client, tickers: Optional[dict[str, str]] = None) -> int:
     """Fetch and record 13F holdings for one CIK.
 
     For each 13F filing, the function locates the information-table XML
     document via the filing's index.json and parses it. Returns the number
     of new ``ingested_item`` rows written.
+
+    §17.2675 — ``tickers`` (normalized issuer name -> ticker, `issuer_tickers`): a holding whose issuer it names is
+    stored with that ticker; the 13F table names a CUSIP and an issuer, never a ticker, so every holding was stored
+    with ``ticker: None`` and none could become a signal. Options (``putCall`` set) get no ticker.
     """
     secrets = await values_for(db, [SEC_USER_AGENT_SECRET])
     contact_email = secrets.get(SEC_USER_AGENT_SECRET)
@@ -474,6 +504,8 @@ async def ingest_13f_holdings(cik: str, *, db, client) -> int:
                 "primaryDocument": row["primaryDocument"],
                 **holding,
             }
+            if tickers and not holding.get("putCall"):
+                payload["ticker"] = tickers.get(normalize_issuer(holding.get("nameOfIssuer")))
             inserted = await _insert_holding(
                 db,
                 source="sec_edgar",

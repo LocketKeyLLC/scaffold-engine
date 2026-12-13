@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from decimal import Decimal
 from typing import Any, Literal
 
@@ -40,7 +40,14 @@ VALID_ASSET_CLASSES: frozenset[str] = frozenset({"us_equity", "us_option", "cryp
 
 
 class AlpacaPaperClientError(Exception):
-    """Raised when the Alpaca paper API returns an error or a call fails."""
+    """Raised when the Alpaca paper API returns an error or a call fails.
+
+    §17.2681 — ``status_code`` is the HTTP status when the API answered (None when the call never got an answer), so
+    a caller can tell "no such order" (404) from "could not ask"."""
+
+    def __init__(self, message: str = "", *, status_code: int | None = None) -> None:
+        super().__init__(message)
+        self.status_code = status_code
 
 
 class AlpacaSecretsMissingError(AlpacaPaperClientError):
@@ -319,7 +326,8 @@ class AlpacaPaperClient:
 
         if response.status_code >= 400:
             raise AlpacaPaperClientError(
-                f"Alpaca API error {response.status_code} for {method} {path}: {response.text[:500]}"
+                f"Alpaca API error {response.status_code} for {method} {path}: {response.text[:500]}",
+                status_code=response.status_code,
             )
 
         if response.status_code == 204:
@@ -349,6 +357,15 @@ class AlpacaPaperClient:
         if not isinstance(data, dict):
             raise AlpacaPaperClientError("Unexpected clock response shape")
         return _parse_clock(data)
+
+    async def get_calendar(self, *, start: date, end: date) -> list[dict[str, Any]]:
+        """§17.2679 — the market's trading days from ``start`` to ``end`` (``GET /v2/calendar``): each
+        ``{"date": "YYYY-MM-DD", "open": "HH:MM", "close": "HH:MM"}``; a weekend or holiday is absent."""
+        data = await self._request("GET", "/v2/calendar",
+                                   params={"start": start.isoformat(), "end": end.isoformat()})
+        if not isinstance(data, list):
+            raise AlpacaPaperClientError("Unexpected calendar response shape")
+        return [d for d in data if isinstance(d, dict)]
 
     # ------------------------------------------------------------------
     # Orders
@@ -408,6 +425,22 @@ class AlpacaPaperClient:
             body["stop_price"] = str(stop_price)
 
         data = await self._request("POST", "/v2/orders", json_body=body)
+        if not isinstance(data, dict):
+            raise AlpacaPaperClientError("Unexpected order response shape")
+        return _parse_order(data)
+
+    async def get_order_by_client_order_id(self, client_order_id: str) -> AlpacaOrder | None:
+        """§17.2681 — the order submitted with ``client_order_id``, or None when Alpaca has none (404).
+
+        Alpaca documents ``GET /v2/orders:by_client_order_id``; the order executor asks it before a send and after a
+        failed one, so a send whose answer was lost is recorded, never sent twice. Any other failure raises."""
+        try:
+            data = await self._request("GET", "/v2/orders:by_client_order_id",
+                                       params={"client_order_id": client_order_id})
+        except AlpacaPaperClientError as exc:
+            if exc.status_code == 404:
+                return None
+            raise
         if not isinstance(data, dict):
             raise AlpacaPaperClientError("Unexpected order response shape")
         return _parse_order(data)

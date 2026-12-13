@@ -51,6 +51,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -160,6 +161,8 @@ class ReportDocument:
     formal_depth_reached: int | None = None
     formal_iterations: int | None = None
     formal_properties: str = ""
+    # §17.2694 — the DUT text the formal check actually ran on (the model's formal rewrite, not the simulated source)
+    formal_dut: str = ""
 
 
 # ---------------------------------------------------------------------------
@@ -293,6 +296,27 @@ async def _fetch_sim_runs(
     return out
 
 
+def formal_status(converged: bool | None, verdict: str | None, mode: str, depth: int | None) -> str:
+    """§17.2694 — the verdict line as what was shown: a bounded model check (the default, depth 20) found no
+    counterexample within its bound -- it did not PROVE the properties; only mode=prove is a proof."""
+    if not converged:
+        return f"❌ {verdict} — not proven"
+    if (mode or "").lower() == "prove":
+        return "✅ PASS — properties proven (unbounded induction)"
+    bound = f"{depth} cycles" if depth is not None else "the bound"
+    return f"✅ PASS — no counterexample within {bound} (bounded model check, not a proof)"
+
+
+def _squash(sv: str) -> str:
+    return " ".join(re.sub(r"//[^\n]*", " ", sv or "").split())
+
+
+def same_dut(formal_dut: str, simulated_source: str) -> bool:
+    """§17.2694 — whether the formal DUT text is, modulo whitespace and line comments, inside the simulated source."""
+    dut = _squash(formal_dut)
+    return bool(dut) and dut in _squash(simulated_source)
+
+
 async def _fetch_formal_for_sizing(
     db: AsyncSession, digital_sizing_id: uuid.UUID
 ) -> dict[str, Any] | None:
@@ -303,7 +327,7 @@ async def _fetch_formal_for_sizing(
         text(
             """
             SELECT verdict, converged, mode, engine, depth, depth_reached,
-                   iterations, properties_source
+                   iterations, properties_source, dut_source
             FROM formal_verifications
             WHERE digital_sizing_id = :dsid
             ORDER BY created_at DESC
@@ -555,6 +579,7 @@ async def build_report(
         formal_depth_reached=(formal["depth_reached"] if formal else None),
         formal_iterations=(formal["iterations"] if formal else None),
         formal_properties=str(formal["properties_source"]) if formal else "",
+        formal_dut=str(formal.get("dut_source") or "") if formal else "",
     )
 
 
@@ -739,11 +764,7 @@ def render_markdown(doc: ReportDocument) -> str:
     # verify stage). Omitted entirely for analog / unverified designs.
     if doc.formal_verdict is not None:
         lines.append("## Formal Verification")
-        status = (
-            "✅ PASS — properties proven"
-            if doc.formal_converged
-            else f"❌ {doc.formal_verdict} — not proven"
-        )
+        status = formal_status(doc.formal_converged, doc.formal_verdict, doc.formal_mode, doc.formal_depth)
         lines.append(f"- **Verdict:** {status}")
         depth_str = f"{doc.formal_mode}"
         if doc.formal_depth is not None:
@@ -755,6 +776,17 @@ def render_markdown(doc: ReportDocument) -> str:
             lines.append(f"- **Engine:** `{doc.formal_engine}`")
         if doc.formal_iterations is not None:
             lines.append(f"- **Iterations:** {doc.formal_iterations}")
+        if doc.formal_dut:
+            lines.append("")
+            lines.append("### DUT the formal check ran on")
+            if same_dut(doc.formal_dut, doc.final_sv_source):
+                lines.append("Identical to the DUT module in the simulated source below.")
+            else:
+                lines.append("⚠ This is the model's formal rewrite of the DUT, not the simulated source below: the "
+                             "formal verdict is about this text, which did not itself pass the Verilator simulation.")
+            lines.append("```systemverilog")
+            lines.append(doc.formal_dut.rstrip())
+            lines.append("```")
         if doc.formal_properties:
             lines.append("")
             lines.append("### Properties (frozen SVA harness)")

@@ -689,3 +689,35 @@ def test_fetch_chunk_content_handles_missing_canonical_text(monkeypatch):
 
     result = asyncio.run(report_mod._fetch_chunk_content(["chunk-Y"]))
     assert result["chunk-Y"]["content"] == ""
+
+
+# ---------------------------------------------------------------------------
+# §17.2694 — the formal verdict says what was shown, on which DUT
+# ---------------------------------------------------------------------------
+
+SIMULATED = ("module counter(input logic clk, input logic rst_n, output logic [3:0] count);\n"
+             "  always_ff @(posedge clk or negedge rst_n) if (!rst_n) count <= '0; else count <= count + 1'b1;\n"
+             "endmodule\nmodule tb; initial begin $display(\"KPI x=1\"); $finish; end endmodule\n")
+
+
+def _formal_doc(mode: str, dut: str) -> ReportDocument:
+    doc = _baseline_doc()
+    doc.kind = "digital"
+    doc.final_sv_source = SIMULATED
+    doc.formal_verdict, doc.formal_converged, doc.formal_mode, doc.formal_depth = "PASS", True, mode, 20
+    doc.formal_dut = dut
+    return doc
+
+
+def test_a_bounded_pass_is_not_called_proven_and_the_dut_it_ran_on_is_shown():
+    rewrite = "module counter(input logic clk, input logic rst_n, output logic [3:0] count);\n  assign count = 0;\nendmodule"
+    md = render_markdown(_formal_doc("bmc", rewrite))
+    assert "properties proven" not in md
+    assert "no counterexample within 20 cycles (bounded model check, not a proof)" in md
+    assert "### DUT the formal check ran on" in md and "assign count = 0;" in md
+    assert "model's formal rewrite" in md                    # it differs from the simulated DUT
+
+    same = SIMULATED.split("module tb")[0]
+    md = render_markdown(_formal_doc("prove", "  " + same.replace("\n", "\n  ")))
+    assert "properties proven (unbounded induction)" in md
+    assert "Identical to the DUT module in the simulated source" in md and "formal rewrite" not in md

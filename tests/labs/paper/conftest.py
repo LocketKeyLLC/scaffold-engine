@@ -18,6 +18,10 @@ async def _empty() -> None:
     conn = await asyncpg.connect(settings.database_url.replace("postgresql+asyncpg://", "postgresql://", 1))
     try:
         await conn.execute("TRUNCATE " + ", ".join(f'"{t}"' for t in TABLES) + " RESTART IDENTITY CASCADE")
+        # §17.2677 -- a test that opens an approval question as a jobs row (ids restart with the tables) removes it
+        await conn.execute("DELETE FROM jobs WHERE title LIKE 'Paper proposal %' "
+                           "AND metadata->>'on_answer' = 'app.modules.paper_operator_approval_gate:handle_approval_answer' "
+                           "AND NOT EXISTS (SELECT 1 FROM dag_nodes n WHERE n.job_id = jobs.id)")
     finally:
         await conn.close()
 

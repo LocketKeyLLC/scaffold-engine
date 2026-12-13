@@ -702,3 +702,98 @@ async def test_set_job_status_refuses_to_overwrite_cancelled(monkeypatch):
     db_ok = MagicMock(); db_ok.execute = AsyncMock(return_value=moved); db_ok.commit = AsyncMock()
     transitioned = await _set_job_status(db_ok, JOB_ID, "completed")
     assert transitioned is True
+
+
+# ---------------------------------------------------------------------------
+# §17.2690 — one stage error no longer fails a design job for good
+# ---------------------------------------------------------------------------
+
+def _record_status(monkeypatch, *, refuse: bool = False, current: str = "failed"):
+    writes: list[str] = []
+
+    async def fake_set_status(db, jid, status):
+        writes.append(status)
+        return not refuse
+
+    async def fake_retry(db, jid):
+        writes.append("retry:failed->planning")
+        return True
+
+    async def fake_status(db, jid):
+        return current
+
+    monkeypatch.setattr("app.sim.design_pipeline._set_job_status", fake_set_status)
+    monkeypatch.setattr("app.sim.design_pipeline._retry_failed_job", fake_retry)
+    monkeypatch.setattr("app.sim.design_pipeline._job_status", fake_status)
+    return writes
+
+
+async def test_an_unconfirmed_spec_or_a_retryable_topology_error_never_fails_the_job(monkeypatch):
+    calls = []
+
+    async def fake_select(spec_id, *, db, **kwargs):
+        calls.append(spec_id)
+        return TopologySelectionResult(ok=False, errors=["0 RAG chunks for analog_circuit filter"])
+
+    _patch_chain(monkeypatch, job=_job_row(), spec=_spec_row(confirmed=False))
+    monkeypatch.setattr("app.sim.design_pipeline.select_topologies", fake_select)
+    writes = _record_status(monkeypatch)
+    events = _parse_sse(await _collect(advance_design_stage(JOB_ID, "topology", db=make_mock_db())))
+    assert [e[0] for e in events] == ["stage_start", "stage_error", "done"]
+    assert "not confirmed" in events[1][1]["errors"][0]
+    assert writes == [] and calls == []                    # refused before any status write or LLM call
+
+    _patch_chain(monkeypatch, job=_job_row(), spec=_spec_row())
+    writes = _record_status(monkeypatch)
+    events = _parse_sse(await _collect(advance_design_stage(JOB_ID, "topology", db=make_mock_db())))
+    assert [e[0] for e in events] == ["stage_start", "stage_error", "done"] and events[1][1]["retryable"] is True
+    assert writes == ["planning"]                          # left in planning, never 'failed'
+
+
+async def test_a_failed_job_is_retried_only_through_topology(monkeypatch):
+    sizer = AsyncMock()
+    monkeypatch.setattr("app.sim.design_pipeline.size_device", sizer)
+    _patch_chain(monkeypatch, job=_job_row(status="failed"), spec=_spec_row(), sel={"id": SEL_ID})
+    writes = _record_status(monkeypatch)
+    events = _parse_sse(await _collect(advance_design_stage(JOB_ID, "size", db=make_mock_db())))
+    assert [e[0] for e in events] == ["stage_error", "done"] and "re-run stage=topology" in events[0][1]["errors"][0]
+    sizer.assert_not_awaited()
+
+    async def fake_select(spec_id, *, db, **kwargs):
+        return TopologySelectionResult(ok=True, selection_id=SEL_ID, candidates=[], rag_chunk_ids=[],
+                                       rag_query="q", model_used="m")
+    monkeypatch.setattr("app.sim.design_pipeline.select_topologies", fake_select)
+    events = _parse_sse(await _collect(advance_design_stage(JOB_ID, "topology", db=make_mock_db())))
+    assert [e[0] for e in events] == ["stage_start", "stage_done", "done"]
+    assert writes == ["retry:failed->planning"]
+
+
+async def test_a_refused_final_write_names_the_jobs_real_status(monkeypatch):
+    from app.sim.report import ReportDocument
+
+    async def fake_build_report(sizing_id, *, db, **kwargs):
+        return ReportDocument(report_schema_version="1.0.0", generated_at=datetime.now(timezone.utc),
+                              sizing_id=SIZING_ID, spec_id=SPEC_ID, topology_selection_id=SEL_ID, candidate_idx=0,
+                              converged=True, iterations=1, design_name="RC LPF", design_kind="analog_circuit",
+                              design_description=".", spec_schema_version="1.0.0", model_used="m")
+
+    for current, kinds in (("failed", ["stage_start", "stage_error", "done"]),
+                           ("cancelled", ["stage_start", "cancelled", "done"])):
+        _patch_chain(monkeypatch, job=_job_row(status="executing"), spec=_spec_row(), sel={"id": SEL_ID},
+                     sizing={"id": SIZING_ID, "converged": True})
+        monkeypatch.setattr("app.sim.design_pipeline.build_report", fake_build_report)
+        monkeypatch.setattr("app.sim.design_pipeline._job_was_cancelled", AsyncMock(return_value=False))
+        _record_status(monkeypatch, refuse=True, current=current)
+        events = _parse_sse(await _collect(advance_design_stage(JOB_ID, "report", db=make_mock_db())))
+        assert [e[0] for e in events] == kinds, current
+        if current == "failed":
+            assert "is failed" in events[1][1]["errors"][0] and "cancel" not in events[1][1]["errors"][0]
+
+
+async def test_the_retry_transition_moves_only_a_failed_job():
+    from unittest.mock import MagicMock
+    moved = MagicMock(); moved.first.return_value = ("failed",)
+    db = MagicMock(); db.execute = AsyncMock(return_value=moved); db.commit = AsyncMock()
+    assert await dp._retry_failed_job(db, JOB_ID) is True
+    sql = " ".join(str(db.execute.await_args_list[0].args[0]).split())
+    assert "status IN" in sql
