@@ -1149,7 +1149,7 @@ def prefix_for(command: str) -> str:
         target = next((t for t in toks[1:] if t.startswith("/")), "")
         if target and "/" in target.rstrip("/")[1:]:
             lead = toks[1:toks.index(target)]
-            return " ".join([head, *lead, target.rsplit("/", 1)[0] + "/"])
+            return _shell_safe_prefix(" ".join([head, *lead, target.rsplit("/", 1)[0] + "/"]))
         # No absolute target to bound it: a bare `tee -a` on the allow-list
         # would let the engine write ANY file, which is not a prefix — it is
         # the whole machine. Recommend nothing and let the step be the
@@ -1157,8 +1157,18 @@ def prefix_for(command: str) -> str:
         return ""
     nxt = toks[1] if len(toks) > 1 else ""
     if nxt and not nxt.startswith("-") and not _PLACEHOLDER_TOKEN.match(nxt) and "/" not in nxt and not nxt.isdigit():
-        return f"{head} {nxt}"
-    return head
+        return _shell_safe_prefix(f"{head} {nxt}")
+    return _shell_safe_prefix(head)
+
+
+#: §17.2439 — a character the operator's shell would act on inside an install-line argument
+_SHELL_META_RE = re.compile(r"[$`\"';|&<>()\\\n\r*?\[\]{}~!#]")
+
+
+def _shell_safe_prefix(prefix: str) -> str:
+    """§17.2439 — '' for a prefix that carries a shell metacharacter: an LLM-drafted `tee /etc/$(id)/x` yielded the
+    prefix `tee /etc/$(id)/`, which the install line put on the operator's root shell. Such a prefix is never proposed."""
+    return "" if _SHELL_META_RE.search(prefix or "") else prefix
 
 
 def prefixes_for_command(command: str) -> tuple[list[str], list[str]]:

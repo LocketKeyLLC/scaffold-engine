@@ -103,12 +103,14 @@ async def update_prompt(
     if source not in ("manual", "optimizer", "initial", "system"):
         return {"error": f"invalid source '{source}'"}
 
-    # 1. Read current state
+    # 1. Read current state -- §17.2446 row-locked (FOR UPDATE) until the commit: the executor cannot claim the node,
+    #    and a second edit cannot compute the same next revision, between this check and the UPDATE below.
     result = await db.execute(
         text("""
             SELECT status, optimized_prompt, prompt_template
             FROM dag_nodes
             WHERE job_id = :job_id AND node_key = :node_key
+            FOR UPDATE
         """),
         {"job_id": str(job_id), "node_key": node_key}
     )
@@ -136,33 +138,44 @@ async def update_prompt(
     # 3. Write revision row capturing the OLD prompt before the UPDATE.
     #    Skips if old prompt is empty (no point archiving "").
     if old_prompt:
-        await db.execute(
-            text("""
-                INSERT INTO prompt_revisions
-                    (job_id, node_key, revision_number, prompt_text,
-                     edited_by, source)
-                VALUES
-                    (:job_id, :node_key, :rev, :prompt, :edited_by, :source)
-            """),
-            {
-                "job_id": str(job_id),
-                "node_key": node_key,
-                "rev": next_rev,
-                "prompt": old_prompt,
-                "edited_by": edited_by,
-                "source": source,
-            },
-        )
+        from sqlalchemy.exc import IntegrityError
+        try:
+            await db.execute(
+                text("""
+                    INSERT INTO prompt_revisions
+                        (job_id, node_key, revision_number, prompt_text,
+                         edited_by, source)
+                    VALUES
+                        (:job_id, :node_key, :rev, :prompt, :edited_by, :source)
+                """),
+                {
+                    "job_id": str(job_id),
+                    "node_key": node_key,
+                    "rev": next_rev,
+                    "prompt": old_prompt,
+                    "edited_by": edited_by,
+                    "source": source,
+                },
+            )
+        except IntegrityError:
+            # §17.2446 — a concurrent edit took this revision number: a conflict (409), never an unhandled 500
+            await db.rollback()
+            return {"error": "the prompt was edited concurrently; reload and try again", "conflict": True}
 
     # 4. Apply the new prompt.
-    await db.execute(
+    upd = await db.execute(
         text("""
             UPDATE dag_nodes
             SET optimized_prompt = :new_prompt
-            WHERE job_id = :job_id AND node_key = :node_key
+            WHERE job_id = :job_id AND node_key = :node_key AND status IN ('pending', 'failed')
+            RETURNING 1
         """),
         {"job_id": str(job_id), "node_key": node_key, "new_prompt": new_prompt}
     )
+    if upd.fetchone() is None:          # §17.2446 — the status guard holds at the write too
+        await db.rollback()
+        return {"error": f"Node '{node_key}' is no longer pending or failed; the prompt was not changed",
+                "conflict": True}
     await db.commit()
 
     logger.info(

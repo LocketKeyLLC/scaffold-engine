@@ -361,14 +361,14 @@ class TestTruncateUpstreamOutputs:
         assert "T2" in trunc
 
     def test_min_chunk_floor_applied(self):
-        """If a node's proportional share falls below min_chunk, min_chunk wins."""
-        inp = {"T1": "a" * 100, "T2": "b" * 99_900}  # T2 dominates ratio
+        """§17.2451 — max-min fair, as the executor: a small output fits its fair share and is kept WHOLE (it was cut
+        to a 50-char floor by the proportional share); only the dominant one is cut, and the total stays in the cap."""
+        inp = {"T1": "a" * 100, "T2": "b" * 99_900}
         out, trunc = pa.truncate_upstream_outputs(
             inp, max_total_chars=1000, min_chunk=50,
         )
-        # T1's proportional share would be 1 char; the floor lifts it to 50.
-        # 100-char input >50, so it gets truncated (>= min_chunk path).
-        assert "T1" in trunc
+        assert trunc == ["T2"] and out["T1"] == inp["T1"]
+        assert sum(len(v) for v in out.values()) <= 1000
 
     def test_settings_used_when_caller_passes_none(self, monkeypatch):
         """Default cap/min_chunk come from settings — not hardcoded."""

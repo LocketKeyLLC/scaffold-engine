@@ -20,12 +20,15 @@ from __future__ import annotations
 
 import json
 import logging
+import os
+import re
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Optional
 
 from sqlalchemy import text
 
 from app.modules.job_state import TERMINAL_JOB_STATUSES
+from app.utils.savepoint import savepoint
 
 logger = logging.getLogger("scaffold")
 
@@ -236,6 +239,18 @@ def expected_helper_version() -> Optional[str]:
     return _EXPECTED_HELPER_VERSION or None
 
 
+def expected_helper_sha256() -> Optional[str]:
+    """§17.2438 — the sha256 of the helper this engine serves at /setup/runner/local_runner_mcp.py; None when the
+    script is not in the image."""
+    import hashlib
+    from pathlib import Path
+    try:
+        return hashlib.sha256((Path(__file__).resolve().parents[2] / "scripts" / "local_runner_mcp.py").read_bytes()).hexdigest()
+    except Exception as exc:
+        logger.warning("expected_helper_sha256_read_failed err=%r", exc)
+        return None
+
+
 def runner_repair_block(diag: dict, *, engine_ip: Optional[str] = None) -> str:
     """The troubleshooting the operator does on the TARGET, per failure class:
     what the engine established, ONE fenced block to paste, and what to do
@@ -351,13 +366,18 @@ async def probe_local_runner(db) -> dict:
 
 async def _engine_ip_from_sessions(db) -> Optional[str]:
     """The engine's LAN address, when any session learned it (§17.1146
-    remember_engine_url). None on this host (the API binds to 127.0.0.1)."""
+    remember_engine_url). None on this host (the API binds to 127.0.0.1).
+
+    §17.2438 — the configured URL first; a learned one only when its host is on the trusted list."""
     from urllib.parse import urlparse
-    row = (await db.execute(text("""
-        SELECT metadata->'environment'->>'engine_url' AS u FROM assist_sessions
-         WHERE metadata->'environment'->>'engine_url' IS NOT NULL ORDER BY updated_at DESC LIMIT 1
-    """))).mappings().first()
-    host = urlparse((row or {}).get("u") or "").hostname
+    url = configured_engine_url()
+    if not url:
+        row = (await db.execute(text("""
+            SELECT metadata->'environment'->>'engine_url' AS u FROM assist_sessions
+             WHERE metadata->'environment'->>'engine_url' IS NOT NULL ORDER BY updated_at DESC LIMIT 1
+        """))).mappings().first()
+        url = trusted_engine_url((row or {}).get("u") or "")
+    host = urlparse(url).hostname if url else None
     return host if host and not _url_is_local(f"http://{host}") else None
 
 
@@ -801,11 +821,12 @@ async def _open_jobs_by_recipe(db) -> dict[str, dict]:
     console can link 'in progress' to the walkthrough and 'off' to the last
     attempt."""
     try:
-        rows = (await db.execute(text("""
-            SELECT DISTINCT ON (metadata->>'setup_recipe') metadata->>'setup_recipe' AS rid, id::text AS job_id, status
-              FROM jobs WHERE metadata ? 'setup_recipe'
-             ORDER BY metadata->>'setup_recipe', created_at DESC
-        """))).mappings().all()
+        async with savepoint(db):  # §17.2452 — a failed read never aborts the caller's session
+            rows = (await db.execute(text("""
+                SELECT DISTINCT ON (metadata->>'setup_recipe') metadata->>'setup_recipe' AS rid, id::text AS job_id, status
+                  FROM jobs WHERE metadata ? 'setup_recipe'
+                 ORDER BY metadata->>'setup_recipe', created_at DESC
+            """))).mappings().all()
     except Exception as exc:
         logger.warning("engine_setup_jobs_lookup_failed err=%r", exc)
         return {}
@@ -836,7 +857,7 @@ async def list_recipes(db) -> list[dict]:
     return out
 
 
-async def known_facts_block(db, recipe: "Recipe") -> str:
+async def known_facts_block(db, recipe: "Recipe", *, owner: Optional[str] = None) -> str:
     """§17.1192 — the answers the engine already holds, appended to a recipe's
     brief before it goes through refinement.
 
@@ -860,14 +881,18 @@ async def known_facts_block(db, recipe: "Recipe") -> str:
         return ""
     lines: list[str] = []
     try:
-        ctx = await recipe_context(db)
+        ctx = await recipe_context(db, owner=owner)          # §17.2438 — the caller's own session
         if known(ctx, "target_host") or known(ctx, "target_ip"):
             where = ctx.get("target_host") if known(ctx, "target_host") else ctx.get("target_ip")
             lines.append(f"- The target machine is **{where}**"
                          + (f" (reachable at {ctx['target_ip']})" if known(ctx, "target_ip") else "") + ".")
         if ctx.get("token"):
-            lines.append(f"- The runner's token is already registered: `{ctx['token']}` — REUSE it. "
-                         "Minting a new one strands the running helper on a token the engine no longer has.")
+            # §17.2440 — the token's NAME, never its value: this brief goes to the refinement and planning models
+            # (cloud providers among them), into jobs.input_text/refined_brief and every trace. The engine fills
+            # `<RUNNER_TOKEN>` itself where the operator reads the step (`assist_placeholders`, `recipe_steps`).
+            lines.append(f"- A runner token is already registered; write it as `{RUNNER_TOKEN_PLACEHOLDER}` -- the "
+                         "engine fills it in where the operator reads the step. REUSE it: never mint a new one "
+                         "(that strands the running helper on a token the engine no longer has).")
         if recipe.id in ("runner_writes", "runner_secrets"):
             prefixes = await _plan_write_prefixes(db)
             if prefixes:
@@ -877,7 +902,7 @@ async def known_facts_block(db, recipe: "Recipe") -> str:
                                "do not ask them to produce the list.")
             lines.append(f"- The one-paste install line is: `{fetch_runner(ctx.get('script_url'))} "
                          f"&& python3 /tmp/local_runner_mcp.py --install "
-                         f"--port {RUNNER_PORT} --token {ctx.get('token')} "
+                         f"--port {RUNNER_PORT} --token {RUNNER_TOKEN_PLACEHOLDER} "
                          + ("--write-allow \"<the prefixes above>\"" if recipe.id == "runner_writes"
                             else "--write-allow \"<the prefixes above>\" --secrets-file /etc/scaffold-runner/secrets.env")
                          + "` — one invocation, one --write-allow flag, prefixes quoted and space-separated.")
@@ -925,10 +950,11 @@ async def _wanted_from_open_pause(db, job_id: str) -> list[str]:
     """§17.1195 — prefixes the pause currently on screen was refused for."""
     from app.modules import supervised_runs as _sr
     try:
-        row = (await db.execute(text("SELECT metadata->'awaiting_decision' FROM jobs WHERE id = :j"),
-                                {"j": job_id})).scalar()
-        frame = row if isinstance(row, dict) else (json.loads(row) if isinstance(row, str) else {})
-        return _sr.wanted_prefixes_in(frame or {})
+        async with savepoint(db):  # §17.2452 — a failed read never aborts the caller's session
+            row = (await db.execute(text("SELECT metadata->'awaiting_decision' FROM jobs WHERE id = :j"),
+                                    {"j": job_id})).scalar()
+            frame = row if isinstance(row, dict) else (json.loads(row) if isinstance(row, str) else {})
+            return _sr.wanted_prefixes_in(frame or {})
     except Exception as exc:
         logger.warning("wanted_from_open_pause_failed job=%s err=%r", job_id, exc)
         return []
@@ -1037,8 +1063,11 @@ def install_line(ctx: dict, *, prefixes: Optional[list[str]] = None,
     One place, so the connection page, the walkthrough and a repair hint cannot
     disagree about what to paste.
     """
-    allow = " ".join(f'"{p}"' for p in (prefixes or []) if p)
-    reads = " ".join(f'"{p}"' for p in (sudo_allow or []) if p)
+    # §17.2439 — every splice is quoted for the operator's ROOT shell. Prefixes come from LLM-drafted runbook commands
+    # (`prefix_for`); wrapped in bare double quotes, `tee /etc/$(id)/` ran `id` on paste.
+    allow = " ".join(shell_arg(p) for p in (prefixes or []) if p)
+    reads = " ".join(shell_arg(p) for p in (sudo_allow or []) if p)
+    import shlex as _shlex
     # §17.1204 — the port this runner is REGISTERED on, not the default. The
     # diagnosis above the repair line quotes the registered port ("nothing is
     # listening on port 9001 there"); a line that then says `--port 8790`
@@ -1048,15 +1077,16 @@ def install_line(ctx: dict, *, prefixes: Optional[list[str]] = None,
     port = ctx.get("port") or ctx.get("runner_port") or RUNNER_PORT
     return (fetch_runner(ctx.get('script_url'))                                # §17.1721 — and refused unless it is ours
             + f" && python3 /tmp/local_runner_mcp.py --install"
-            f" --port {port} --token {ctx.get('token') or '<the token the engine registered>'}"
+            f" --port {_shlex.quote(str(port))}"
+            f" --token {_shlex.quote(str(ctx['token'])) if ctx.get('token') else '<the token the engine registered>'}"
             + (f" --write-allow {allow}" if allow else "")
             # §17.1198 — reads that need root are a SEPARATE grant: the write
             # list covers what changes the machine, this covers what the engine
             # cannot even look at without privilege.
             + (f" --sudo-allow {reads}" if reads else "")
-            + (f" --secrets-file {secrets_file}" if secrets_file else "")
+            + (f" --secrets-file {_shlex.quote(secrets_file)}" if secrets_file else "")
             # §17.2324 — the runner verifies approvals with the engine's PUBLIC key, so its token mints nothing
-            + (f" --approval-pubkey {pub}" if (pub := _approval_pubkey(ctx.get("token"))) else ""))
+            + (f" --approval-pubkey {_shlex.quote(pub)}" if (pub := _approval_pubkey(ctx.get("token"))) else ""))
 
 
 def _approval_pubkey(token) -> str:
@@ -1068,6 +1098,18 @@ def _approval_pubkey(token) -> str:
     except Exception as exc:          # no engine secret / no cryptography: the line still installs (legacy HMAC)
         logger.warning("approval_pubkey_unavailable err=%r", exc)
         return ""
+
+
+#: characters that are inert inside double quotes in bash (no $ ` " \ ! and no newline)
+_PLAIN_ARG_RE = re.compile(r"[A-Za-z0-9 _./:,=+@%^-]+")
+
+
+def shell_arg(value: str) -> str:
+    """§17.2439 — one argument for the operator's shell, never expanded: the readable `"qm set"` when every character
+    is inert inside double quotes, else `shlex.quote` (single quotes, `'` escaped)."""
+    import shlex as _shlex
+    v = str(value)
+    return f'"{v}"' if _PLAIN_ARG_RE.fullmatch(v) else _shlex.quote(v)
 
 
 #: Where the recipe puts the runner's values file. The helper reports its own
@@ -1162,7 +1204,7 @@ async def start_recipe(db, recipe_id: str, *, owner: Optional[str]) -> dict:
             raise ValueError(f"'{BY_ID[dep].title}' must be on first")
     from app.modules.idea_refinement import create_ideation_job
     from app.modules.ideation_workflow import spawn_phase1_background
-    brief = r.brief + await known_facts_block(db, r)          # §17.1192
+    brief = r.brief + await known_facts_block(db, r, owner=owner)          # §17.1192, §17.2438
     job_id = await create_ideation_job(brief, db, owner=owner)
     await db.execute(text("""
         UPDATE jobs SET metadata = COALESCE(metadata, '{}'::jsonb) || CAST(:m AS jsonb) WHERE id = :jid
@@ -1182,10 +1224,11 @@ async def job_is_prescriptive(db, job_id: str) -> bool:
     service definition' for a service that already exists. Stamped in
     jobs.metadata by `start_recipe`; any caller may set it."""
     try:
-        meta = (await db.execute(text("SELECT metadata FROM jobs WHERE id = :jid"), {"jid": job_id})).scalar()
-        if isinstance(meta, str):
-            meta = json.loads(meta)
-        return bool(isinstance(meta, dict) and meta.get("prescriptive"))
+        async with savepoint(db):  # §17.2452 — a failed read never aborts the caller's session
+            meta = (await db.execute(text("SELECT metadata FROM jobs WHERE id = :jid"), {"jid": job_id})).scalar()
+            if isinstance(meta, str):
+                meta = json.loads(meta)
+            return bool(isinstance(meta, dict) and meta.get("prescriptive"))
     except Exception as exc:
         logger.warning("prescriptive_lookup_failed job=%s err=%r", job_id, exc)
         return False
@@ -1261,6 +1304,8 @@ def recipe_version(recipe: "Recipe") -> str:
 LOCAL_RUNNER_MARK = "[scaffold local runner]"   # description tag on the mcp_servers row the assist registers
 RUNNER_NAME = "pve-runner"
 RUNNER_PORT = 8790
+#: §17.2440 — how a brief or a drafted step names the registered runner token; the engine fills the value
+RUNNER_TOKEN_PLACEHOLDER = "<RUNNER_TOKEN>"
 # §17.1171 — the unprivileged account scripts/local_runner_mcp.py installs the
 # service under. Kept in step with that module's RUNNER_USER by a ci-tier-0 gate.
 RUNNER_USER = "scaffold-runner"
@@ -1293,7 +1338,14 @@ def fetch_runner(url: Optional[str] = None) -> str:
     import shlex as _shlex
     line = f"curl -fsSL{hdr} {_shlex.quote(url)} -o /tmp/local_runner_mcp.py"
     v = expected_helper_version()
-    if v:   # parentheses, not braces: a rendered step holding `{` reads as an unfilled placeholder
+    digest = expected_helper_sha256()
+    if digest and url != RUNNER_SCRIPT_FALLBACK_URL:
+        # §17.2438 — the engine serves ITS OWN file: pinned byte for byte. A version line is not integrity (any file
+        # can carry it), and this line runs the download as root with the runner token.
+        line += (f" && (echo {_shlex.quote(digest + '  /tmp/local_runner_mcp.py')} | sha256sum -c --quiet - "
+                 f"|| (echo 'FAILED: the downloaded runner is not the file this engine ships (sha256 mismatch) -- "
+                 f"nothing installed'; false))")
+    elif v:   # parentheses, not braces: a rendered step holding `{` reads as an unfilled placeholder
         line += (f" && (grep -q '^HELPER_VERSION = \"{v}\"' /tmp/local_runner_mcp.py || (echo 'FAILED: the "
                  f"downloaded runner is not helper {v} (an older or cached copy) -- nothing installed; paste this "
                  f"line again in a few minutes'; false))")
@@ -1337,13 +1389,58 @@ def _own_subnets() -> list:
     return nets
 
 
+def configured_engine_url() -> str:
+    """§17.2438 — the engine's LAN URL as CONFIGURED (`SCAFFOLD_LAN_URL`, set by docker-compose.lan.yml), or ''.
+
+    The install line the operator pastes as root on the Proxmox host `curl`s the helper from this URL and hands it
+    the runner token, so the URL must come from configuration -- never from a request's Host header, which any
+    caller sets (OWASP: do not build URLs from the Host header)."""
+    url = os.environ.get("SCAFFOLD_LAN_URL", "").strip().rstrip("/")
+    return url if url.startswith(("http://", "https://")) and not _url_is_local(url) else ""
+
+
+def _trusted_engine_hosts() -> set[str]:
+    """§17.2438 — the hosts a LEARNED engine URL may name: the configured LAN URL's host, `SCAFFOLD_LAN_ADDRESS`, and
+    the comma-separated `SCAFFOLD_TRUSTED_HOSTS`. Empty: no learned URL is trusted (fail closed)."""
+    from urllib.parse import urlparse
+    hosts = {(urlparse(configured_engine_url()).hostname or "").lower(),
+             os.environ.get("SCAFFOLD_LAN_ADDRESS", "").strip().lower()}
+    hosts |= {h.strip().lower() for h in os.environ.get("SCAFFOLD_TRUSTED_HOSTS", "").split(",")}
+    return {h for h in hosts if h}
+
+
+def trusted_engine_url(url: str) -> str:
+    """§17.2438 — `url` (a learned engine URL) when its host is on the allow-list and it is http(s), else ''."""
+    from urllib.parse import urlparse
+    u = str(url or "").strip().rstrip("/")
+    try:
+        parsed = urlparse(u)
+        host = (parsed.hostname or "").lower()
+        _ = parsed.port                                   # a malformed port raises
+    except ValueError:
+        return ""
+    if parsed.scheme not in ("http", "https") or _url_is_local(u) or host not in _trusted_engine_hosts():
+        return ""
+    if parsed.username or parsed.password or parsed.query or parsed.fragment or parsed.path not in ("", "/"):
+        return ""
+    return u
+
+
+def engine_url_for(learned: str = "") -> str:
+    """§17.2438 — the engine URL an install line may name: the configured one, else a learned one on the allow-list."""
+    return configured_engine_url() or trusted_engine_url(learned)
+
+
 async def remember_engine_url(db, session_id: str, base_url: str) -> None:
     """§17.1146 — the engine learns its own reachable address from the request
     the operator's browser makes: the ONE fact every setup step needs and that
     no fact ledger records. Loopback addresses are not remembered (they are
-    not reachable from the target machine). Fail-soft."""
-    url = (base_url or "").rstrip("/")
-    if not url or _url_is_local(url):
+    not reachable from the target machine). Fail-soft.
+
+    §17.2438 — only a URL whose host is on the trusted list (`trusted_engine_url`): the request's Host header is the
+    caller's to set, and this URL becomes what the root install line downloads and runs."""
+    url = trusted_engine_url(base_url)
+    if not url:
         return
     try:
         await db.execute(text("""
@@ -1371,7 +1468,7 @@ async def _registered_runner_token(db) -> str:
     return str(headers.get("X-Runner-Token") or "") if isinstance(headers, dict) else ""
 
 
-async def recipe_context(db, session_id: Optional[str] = None) -> dict:
+async def recipe_context(db, session_id: Optional[str] = None, *, owner: Optional[str] = None) -> dict:
     """What the engine already knows that a recipe step needs: the target
     machine (system map host + the profile's `user@host`), its own reachable
     URL (remembered from the operator's requests), and a fresh token.
@@ -1394,11 +1491,21 @@ async def recipe_context(db, session_id: Optional[str] = None) -> dict:
     # A new token is now minted ONLY when none is registered.
     ctx["token"] = await _registered_runner_token(db) or secrets.token_hex(24)
     try:
-        row = (await db.execute(
-            text("SELECT metadata FROM assist_sessions WHERE id = :sid"), {"sid": session_id},
-        )).mappings().first() if session_id else (await db.execute(
-            text("SELECT metadata FROM assist_sessions WHERE status = 'active' "
-                 "ORDER BY updated_at DESC LIMIT 1"))).mappings().first()
+        # §17.2438 — with no session, the newest active walkthrough OF THE CALLER (`owner`); unscoped only for an
+        # owner-less (admin) caller. Before, any owner's newest session supplied the facts the admin's line carries.
+        if session_id:
+            row = (await db.execute(
+                text("SELECT metadata FROM assist_sessions WHERE id = :sid"), {"sid": session_id},
+            )).mappings().first()
+        elif owner is not None:
+            row = (await db.execute(text(
+                "SELECT s.metadata FROM assist_sessions s JOIN jobs j ON j.id = s.job_id "
+                "WHERE s.status = 'active' AND j.owner = :owner ORDER BY s.updated_at DESC LIMIT 1"),
+                {"owner": owner})).mappings().first()
+        else:
+            row = (await db.execute(
+                text("SELECT metadata FROM assist_sessions WHERE status = 'active' "
+                     "ORDER BY updated_at DESC LIMIT 1"))).mappings().first()
         meta = (row or {}).get("metadata") or {}
         env = meta.get("environment") if isinstance(meta, dict) else {}
         env = env if isinstance(env, dict) else {}
@@ -1411,11 +1518,13 @@ async def recipe_context(db, session_id: Optional[str] = None) -> dict:
             ctx["target_user"], ctx["target_host"] = m.group(1), m.group(2)
         elif ip:
             ctx["target_host"] = ip
-        url = str(env.get("engine_url") or "").strip().rstrip("/")
-        if url and not _url_is_local(url):
+        url = engine_url_for(str(env.get("engine_url") or ""))     # §17.2438 — configured, or learned AND trusted
+        if url:
             ctx["engine_url"] = url
     except Exception as exc:
         logger.warning("recipe_context_failed sid=%s err=%r", session_id, exc)
+    if not known(ctx, "engine_url") and configured_engine_url():
+        ctx["engine_url"] = configured_engine_url()
     ctx["script_url"] = (f"{ctx['engine_url']}/setup/runner/local_runner_mcp.py" if known(ctx, "engine_url")
                          else RUNNER_SCRIPT_FALLBACK_URL)
     ctx["fetch_runner"] = fetch_runner(ctx["script_url"])
@@ -1476,23 +1585,24 @@ async def plan_has_recipe(db, session_id: str, recipe_id: str) -> Optional[dict]
     """The first still-open step of this recipe already in the session's plan
     (``{node_key, title, status}``), or None. Fail-soft."""
     try:
-        rows = (await db.execute(text("""
-            SELECT d.node_key, d.title, s.status, d.description
-              FROM assist_steps s JOIN dag_nodes d ON d.job_id = s.job_id AND d.node_key = s.node_key
-             WHERE s.session_id = :sid AND (d.description LIKE :mark_v OR d.description LIKE :mark_old)
-             ORDER BY d.node_key
-        """), {"sid": session_id, "mark_v": f"%{RECIPE_STEP_MARK} {recipe_id} v%",
-               "mark_old": f"%{RECIPE_STEP_MARK} {recipe_id}_%"})).mappings().all()
-        opened = [dict(r) for r in rows if r["status"] not in ("committed", "skipped", "handed_off")]
-        if not opened:
-            return None
-        # §17.1146 — steps stamped by an OLDER version of the recipe (or by the
-        # unversioned first cut) are stale: offer to replace, never guide them.
-        want = f"{RECIPE_STEP_MARK} {recipe_id} v{recipe_version(BY_ID[recipe_id])}"
-        first = {k: v for k, v in opened[0].items() if k != "description"}
-        first["stale"] = any(want not in (r.get("description") or "") for r in opened)
-        first["open_keys"] = [r["node_key"] for r in opened]
-        return first
+        async with savepoint(db):  # §17.2452 — a failed read never aborts the caller's session
+            rows = (await db.execute(text("""
+                SELECT d.node_key, d.title, s.status, d.description
+                  FROM assist_steps s JOIN dag_nodes d ON d.job_id = s.job_id AND d.node_key = s.node_key
+                 WHERE s.session_id = :sid AND (d.description LIKE :mark_v OR d.description LIKE :mark_old)
+                 ORDER BY d.node_key
+            """), {"sid": session_id, "mark_v": f"%{RECIPE_STEP_MARK} {recipe_id} v%",
+                   "mark_old": f"%{RECIPE_STEP_MARK} {recipe_id}_%"})).mappings().all()
+            opened = [dict(r) for r in rows if r["status"] not in ("committed", "skipped", "handed_off")]
+            if not opened:
+                return None
+            # §17.1146 — steps stamped by an OLDER version of the recipe (or by the
+            # unversioned first cut) are stale: offer to replace, never guide them.
+            want = f"{RECIPE_STEP_MARK} {recipe_id} v{recipe_version(BY_ID[recipe_id])}"
+            first = {k: v for k, v in opened[0].items() if k != "description"}
+            first["stale"] = any(want not in (r.get("description") or "") for r in opened)
+            first["open_keys"] = [r["node_key"] for r in opened]
+            return first
     except Exception as exc:
         logger.warning("plan_has_recipe_failed sid=%s recipe=%s err=%r", session_id, recipe_id, exc)
         return None
@@ -1641,12 +1751,13 @@ async def successor_anchor(db, session_id: str, retired: list[str]) -> Optional[
     if not retired:
         return None
     try:
-        rows = (await db.execute(text("""
-            SELECT d.node_key FROM dag_nodes d JOIN assist_steps s ON s.job_id = d.job_id AND s.node_key = d.node_key
-             WHERE s.session_id = :sid AND d.depends_on && CAST(:keys AS text[])
-               AND d.description NOT LIKE :mark AND s.status NOT IN ('committed', 'skipped', 'handed_off')
-             ORDER BY d.execution_order NULLS LAST, d.node_key
-        """), {"sid": session_id, "keys": list(retired), "mark": f"%{RECIPE_STEP_MARK}%"})).mappings().all()
+        async with savepoint(db):  # §17.2452 — a failed read never aborts the caller's session
+            rows = (await db.execute(text("""
+                SELECT d.node_key FROM dag_nodes d JOIN assist_steps s ON s.job_id = d.job_id AND s.node_key = d.node_key
+                 WHERE s.session_id = :sid AND d.depends_on && CAST(:keys AS text[])
+                   AND d.description NOT LIKE :mark AND s.status NOT IN ('committed', 'skipped', 'handed_off')
+                 ORDER BY d.execution_order NULLS LAST, d.node_key
+            """), {"sid": session_id, "keys": list(retired), "mark": f"%{RECIPE_STEP_MARK}%"})).mappings().all()
     except Exception as exc:
         logger.warning("successor_anchor_failed sid=%s err=%r", session_id, exc)
         return None
@@ -1805,10 +1916,11 @@ async def verify_recipe_submit(*, db, session_id: str, node_key: str, evidence: 
     failed, ``reason``, ``summary``) plus ``recipe``; None when the step is not
     a current recipe step or the recipe has nothing to say."""
     try:
-        desc = (await db.execute(text("""
-            SELECT d.description FROM assist_steps s JOIN dag_nodes d ON d.job_id = s.job_id AND d.node_key = s.node_key
-             WHERE s.session_id = :sid AND s.node_key = :nk
-        """), {"sid": session_id, "nk": node_key})).scalar()
+        async with savepoint(db):  # §17.2452 — a failed read never aborts the caller's session
+            desc = (await db.execute(text("""
+                SELECT d.description FROM assist_steps s JOIN dag_nodes d ON d.job_id = s.job_id AND d.node_key = s.node_key
+                 WHERE s.session_id = :sid AND s.node_key = :nk
+            """), {"sid": session_id, "nk": node_key})).scalar()
     except Exception as exc:
         logger.warning("verify_recipe_submit_lookup_failed sid=%s nk=%s err=%r", session_id, node_key, exc)
         return None
@@ -1965,13 +2077,14 @@ def repair_step(recipe: Recipe, pr: dict) -> Optional[dict]:
 async def open_repair_step(db, session_id: str, recipe_id: str) -> Optional[str]:
     """The node_key of this recipe's still-open repair step in the session, or None."""
     try:
-        row = (await db.execute(text("""
-            SELECT d.node_key FROM assist_steps s JOIN dag_nodes d ON d.job_id = s.job_id AND d.node_key = s.node_key
-             WHERE s.session_id = :sid AND d.description LIKE :mark
-               AND s.status NOT IN ('committed', 'skipped', 'handed_off')
-             ORDER BY d.node_key LIMIT 1
-        """), {"sid": session_id, "mark": f"%{REPAIR_MARK} {recipe_id} %"})).mappings().first()
-        return row["node_key"] if row else None
+        async with savepoint(db):  # §17.2452 — a failed read never aborts the caller's session
+            row = (await db.execute(text("""
+                SELECT d.node_key FROM assist_steps s JOIN dag_nodes d ON d.job_id = s.job_id AND d.node_key = s.node_key
+                 WHERE s.session_id = :sid AND d.description LIKE :mark
+                   AND s.status NOT IN ('committed', 'skipped', 'handed_off')
+                 ORDER BY d.node_key LIMIT 1
+            """), {"sid": session_id, "mark": f"%{REPAIR_MARK} {recipe_id} %"})).mappings().first()
+            return row["node_key"] if row else None
     except Exception as exc:
         logger.warning("open_repair_step_lookup_failed sid=%s err=%r", session_id, exc)
         return None
@@ -1984,10 +2097,11 @@ async def prepare_recipe_step(db, session_id: str, node_key: str) -> Optional[di
     ``{"node_key", "title", "note", "existing", "class"}`` so the caller guides
     THAT step. None when there is nothing to divert to."""
     try:
-        desc = (await db.execute(text("""
-            SELECT d.description FROM assist_steps s JOIN dag_nodes d ON d.job_id = s.job_id AND d.node_key = s.node_key
-             WHERE s.session_id = :sid AND s.node_key = :nk
-        """), {"sid": session_id, "nk": node_key})).scalar()
+        async with savepoint(db):  # §17.2452 — a failed read never aborts the caller's session
+            desc = (await db.execute(text("""
+                SELECT d.description FROM assist_steps s JOIN dag_nodes d ON d.job_id = s.job_id AND d.node_key = s.node_key
+                 WHERE s.session_id = :sid AND s.node_key = :nk
+            """), {"sid": session_id, "nk": node_key})).scalar()
     except Exception as exc:
         logger.warning("prepare_recipe_step_lookup_failed sid=%s nk=%s err=%r", session_id, node_key, exc)
         return None
@@ -2087,13 +2201,14 @@ async def repoint_after_repair(db, session_id: str, node_key: str) -> Optional[s
     another repair is never the target (§17.1153 — the end-to-end test caught
     the recipe exclusion)."""
     try:
-        row = (await db.execute(text("""
-            SELECT d.node_key FROM dag_nodes d JOIN assist_steps s ON s.job_id = d.job_id AND s.node_key = d.node_key
-             WHERE s.session_id = :sid AND :nk = ANY(d.depends_on)
-               AND d.description NOT LIKE :m2 AND d.description NOT LIKE :m3
-               AND s.status IN ('pending', 'presented')
-             ORDER BY d.execution_order NULLS LAST, d.node_key LIMIT 1
-        """), {"sid": session_id, "nk": node_key, "m2": f"%{REPAIR_MARK}%", "m3": "%Engine guest check:%"})).mappings().first()
+        async with savepoint(db):  # §17.2452 — a failed read never aborts the caller's session
+            row = (await db.execute(text("""
+                SELECT d.node_key FROM dag_nodes d JOIN assist_steps s ON s.job_id = d.job_id AND s.node_key = d.node_key
+                 WHERE s.session_id = :sid AND :nk = ANY(d.depends_on)
+                   AND d.description NOT LIKE :m2 AND d.description NOT LIKE :m3
+                   AND s.status IN ('pending', 'presented')
+                 ORDER BY d.execution_order NULLS LAST, d.node_key LIMIT 1
+            """), {"sid": session_id, "nk": node_key, "m2": f"%{REPAIR_MARK}%", "m3": "%Engine guest check:%"})).mappings().first()
     except Exception as exc:
         logger.warning("repoint_after_repair_lookup_failed sid=%s nk=%s err=%r", session_id, node_key, exc)
         return None

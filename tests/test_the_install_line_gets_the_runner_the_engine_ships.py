@@ -21,13 +21,14 @@ def test_a_stale_copy_installs_nothing(tmp_path):
     old = tmp_path / "old.py"
     old.write_text('#!/usr/bin/env python3\nHELPER_VERSION = "23"\n')
     out = _run(es.fetch_runner(f"file://{old}"), tmp_path)
-    assert f"is not helper {es.expected_helper_version()}" in out and "INSTALLING" not in out
+    # §17.2438 — a URL other than the public repo's is pinned by sha256 (stricter than the version line)
+    assert "sha256 mismatch" in out and "INSTALLING" not in out
 
 
 def test_the_engines_own_copy_installs(tmp_path):
-    v = es.expected_helper_version()
+    import pathlib
     new = tmp_path / "new.py"
-    new.write_text(f'#!/usr/bin/env python3\nHELPER_VERSION = "{v}"\n')
+    new.write_bytes((pathlib.Path(es.__file__).resolve().parents[2] / "scripts" / "local_runner_mcp.py").read_bytes())
     assert "INSTALLING" in _run(es.fetch_runner(f"file://{new}"), tmp_path)
 
 

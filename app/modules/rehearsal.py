@@ -459,11 +459,14 @@ async def remember_best(db, job_id: str, node_key: str, entry: Optional[dict]) -
     One whole-key patch (`|| CAST(:patch AS jsonb)`), never a bound parameter as a
     jsonb key or array element -- asyncpg cannot type those (see the memory note)."""
     from sqlalchemy import text
-    best = await _all_best(db, job_id)
+    # §17.2448 — ONE statement that touches only this step's key. It read the whole map, changed one key and wrote the
+    # whole map back, so two steps of one job finishing rounds together (parallel execution) dropped each other's
+    # best attempt. The UPDATE re-reads the row it locks, so concurrent writers compose.
+    sub = "COALESCE(metadata->'" + _BEST_KEY + "', '{}'::jsonb)"
     if entry is None:
-        best.pop(node_key, None)
+        expr, params = f"{sub} - CAST(:nk AS text)", {"nk": node_key}
     else:
-        best[node_key] = entry
-    await db.execute(text("UPDATE jobs SET metadata = COALESCE(metadata, '{}'::jsonb) || CAST(:patch AS jsonb) "
-                          "WHERE id = :jid"), {"patch": json.dumps({_BEST_KEY: best}), "jid": job_id})
+        expr, params = f"{sub} || CAST(:patch AS jsonb)", {"patch": json.dumps({node_key: entry})}
+    await db.execute(text("UPDATE jobs SET metadata = COALESCE(metadata, '{}'::jsonb) || "
+                          f"jsonb_build_object('{_BEST_KEY}', {expr}) WHERE id = :jid"), {**params, "jid": job_id})
     await db.commit()

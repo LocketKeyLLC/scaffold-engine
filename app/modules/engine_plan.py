@@ -1837,7 +1837,13 @@ _REFUSAL_KINDS = (("stand-in", re.compile(r"\breplaces `\w+` \(`\w+`, a finished
 
 
 #: §17.1923 — the sandbox's own count line: "3 failed, 19 passed in 2.42s", "1 failed, 23 errors in 2.55s"
-_PYTEST_COUNTS_RE = re.compile(r"(?:(\d+) failed)?(?:, )?(?:(\d+) passed)?(?:, )?(?:\d+ skipped, )?(?:(\d+) errors?)? in [\d.]+s")
+#: §17.2445 — pytest's summary line, every outcome in any order: '3 failed, 19 passed, 4 warnings in 2.42s',
+#: '19 passed, 1 skipped in 1.0s', '2 failed, 5 passed, 1 warning, 2 errors in 1.1s'. The fixed-order pattern knew no
+#: warnings (routine: the sandbox ignores only DeprecationWarning), so those runs read "not a sandbox verdict" and the
+#: §17.2002 kept-tests drop was skipped. Group 1 is the counts.
+_PYTEST_OUTCOMES = r"failed|passed|errors?|skipped|warnings?|xfailed|xpassed|deselected|rerun"
+_PYTEST_COUNTS_RE = re.compile(rf"(\d+ (?:{_PYTEST_OUTCOMES})(?:, \d+ (?:{_PYTEST_OUTCOMES}))*) in [\d.]+s\b")
+_PYTEST_COUNT_RE = re.compile(rf"(\d+) ({_PYTEST_OUTCOMES})")
 CONVERGING_ROUNDS = 2
 #: §17.1925 — a round whose best sandbox run failed at most this many tests (or 5%) was near passing
 NEAR_PASS_FAILS = 3
@@ -1846,11 +1852,16 @@ NEAR_PASS_FAILS = 3
 def sandbox_counts(reason: str) -> tuple[int, int] | None:
     """(failing, passing) from a sandbox refusal's pytest count line -- failed and errors both fail; None when the
     reason is not a sandbox run (a gate's refusal)."""
-    for m in _PYTEST_COUNTS_RE.finditer(reason or ""):
-        failed, passed, errors = (int(x) if x else 0 for x in m.groups())
-        if failed or passed or errors:
-            return failed + errors, passed
-    return None
+    out = None
+    for m in _PYTEST_COUNTS_RE.finditer(reason or ""):           # §17.2445 — the LAST summary is the run's verdict
+        n = {"failed": 0, "passed": 0, "error": 0}
+        for num, kind in _PYTEST_COUNT_RE.findall(m.group(1)):
+            k = "error" if kind.startswith("error") else kind
+            if k in n:
+                n[k] += int(num)
+        if n["failed"] or n["passed"] or n["error"]:
+            out = (n["failed"] + n["error"], n["passed"])
+    return out
 
 
 async def extend_converging_step(db, job_id: str, node_key: str, *, asked_by: str = "engine §17.1923") -> dict | None:

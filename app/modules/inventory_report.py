@@ -14,6 +14,7 @@ Read-only and fail-soft: a machine that cannot be read is listed as unread, neve
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 from datetime import datetime, timezone
@@ -85,6 +86,11 @@ def _how(net0: str) -> str:
     return "DHCP" if m.group(1) == "dhcp" else "fixed"
 
 
+#: §17.2450 — guests read at once, and how long a VM's guest agent gets to answer a ping
+GUEST_READS_AT_ONCE = 4
+AGENT_PING_S = 5
+
+
 async def measured_inventory(spec) -> list[dict]:
     from app.modules.service_truth import _probe
     out: list[dict] = []
@@ -96,44 +102,61 @@ async def measured_inventory(spec) -> list[dict]:
     out.append({"kind": "host", "id": "host", "name": (await read("hostname")).strip() or "pve",
                 "status": "running", "address": ", ".join(host_ips) or "unread",
                 "listens": _listeners(await read("ss -tulnH"))})
-    for kind, lst in (("ct", await read("pct list")), ("vm", await read("qm list"))):
-        for ln in (lst or "").splitlines()[1:][:MAX_GUESTS]:
-            parts = ln.split()
-            if not parts or not parts[0].isdigit():
-                continue
-            gid = parts[0]
-            if kind == "ct":
-                status, name = (parts[1] if len(parts) > 1 else "?"), (parts[-1] if len(parts) > 2 else "")
-            else:
-                name, status = (parts[1] if len(parts) > 1 else ""), (parts[2] if len(parts) > 2 else "?")
-            conf = _kv(await read(f"{'pct' if kind == 'ct' else 'qm'} config {gid}"))
-            net0 = conf.get("net0", "")
-            how = _how(net0) if kind == "ct" else _how(conf.get("ipconfig0", "")) or ""
-            rec = {"kind": kind, "id": gid, "name": conf.get("hostname") or conf.get("name") or name,
-                   "status": status, "address": "", "how": how,
-                   "devices": ", ".join(f"{k}={v}" for k, v in conf.items() if k.startswith(("hostpci", "mp"))),
-                   "listens": ""}
-            inside = (f"pct exec {gid} --" if kind == "ct" else
-                      (f"qm guest exec {gid} --" if conf.get("agent", "").startswith("1") else ""))
-            if status == "running" and inside:
-                rec["address"] = ", ".join(_lan(await read(f"{inside} hostname -I")))
-                rec["listens"] = _listeners(await read(f"{inside} ss -tulnH"))
-                # §17.1486 — HOW it runs: its own services, its containers, its tunnels
-                units = await read(f"{inside} systemctl list-units --type=service --state=running --no-legend --plain")
-                rec["services"] = app_services(units)
-                rec["_inside"] = bool((units or "").strip())
-                if re.search(r"^docker\.service\s", units or "", re.M):
-                    names = [ln.strip() for ln in (await read(f"{inside} docker ps --format {{{{.Names}}}}={{{{.Image}}}}")
-                                                  ).splitlines() if "=" in ln]
-                    rec["containers"] = ", ".join(names[:8]) or "none running"
-                wg = re.findall(r"^(\S*wg\S*|\S*wireguard\S*)\s", await read(f"{inside} ip -br link") or "", re.M | re.I)
-                if wg:
-                    rec["tunnels"] = ", ".join(dict.fromkeys(wg))
-            if not rec["address"]:
-                m = re.search(r"\bip=(\d[\d.]+)", net0 or conf.get("ipconfig0", ""))
-                rec["address"] = (m.group(1) + " (configured)") if m else ("unread" if status == "running" else "")
-            rec["firewall"] = guest_firewall(net0, await read(f"cat /etc/pve/firewall/{gid}.fw"))
-            out.append(rec)
+    # §17.2450 — the guests are read CONCURRENTLY (at most GUEST_READS_AT_ONCE at a time, results in list order): up to
+    # 16 guests x ~8 reads, each with the runner's 20 s timeout, ran one after another on the drafting path, so a host
+    # whose VMs' guest agents hang stalled the draft for minutes. And a VM's agent is pinged once (short timeout)
+    # before its guest-exec reads: a dead agent skips them instead of timing out on each.
+    async def guest(kind: str, ln: str) -> Optional[dict]:
+        parts = ln.split()
+        if not parts or not parts[0].isdigit():
+            return None
+        gid = parts[0]
+        if kind == "ct":
+            status, name = (parts[1] if len(parts) > 1 else "?"), (parts[-1] if len(parts) > 2 else "")
+        else:
+            name, status = (parts[1] if len(parts) > 1 else ""), (parts[2] if len(parts) > 2 else "?")
+        conf = _kv(await read(f"{'pct' if kind == 'ct' else 'qm'} config {gid}"))
+        net0 = conf.get("net0", "")
+        how = _how(net0) if kind == "ct" else _how(conf.get("ipconfig0", "")) or ""
+        rec = {"kind": kind, "id": gid, "name": conf.get("hostname") or conf.get("name") or name,
+               "status": status, "address": "", "how": how,
+               "devices": ", ".join(f"{k}={v}" for k, v in conf.items() if k.startswith(("hostpci", "mp"))),
+               "listens": ""}
+        inside = (f"pct exec {gid} --" if kind == "ct" else
+                  (f"qm guest exec {gid} --" if conf.get("agent", "").startswith("1") else ""))
+        if inside and kind == "vm" and status == "running":
+            ok, _t = await _probe(spec, f"timeout {AGENT_PING_S} qm agent {gid} ping")
+            if not ok:
+                inside = ""
+                rec["agent"] = "not answering"
+        if status == "running" and inside:
+            rec["address"] = ", ".join(_lan(await read(f"{inside} hostname -I")))
+            rec["listens"] = _listeners(await read(f"{inside} ss -tulnH"))
+            # §17.1486 — HOW it runs: its own services, its containers, its tunnels
+            units = await read(f"{inside} systemctl list-units --type=service --state=running --no-legend --plain")
+            rec["services"] = app_services(units)
+            rec["_inside"] = bool((units or "").strip())
+            if re.search(r"^docker\.service\s", units or "", re.M):
+                names = [x.strip() for x in (await read(f"{inside} docker ps --format {{{{.Names}}}}={{{{.Image}}}}")
+                                             ).splitlines() if "=" in x]
+                rec["containers"] = ", ".join(names[:8]) or "none running"
+            wg = re.findall(r"^(\S*wg\S*|\S*wireguard\S*)\s", await read(f"{inside} ip -br link") or "", re.M | re.I)
+            if wg:
+                rec["tunnels"] = ", ".join(dict.fromkeys(wg))
+        if not rec["address"]:
+            m = re.search(r"\bip=(\d[\d.]+)", net0 or conf.get("ipconfig0", ""))
+            rec["address"] = (m.group(1) + " (configured)") if m else ("unread" if status == "running" else "")
+        rec["firewall"] = guest_firewall(net0, await read(f"cat /etc/pve/firewall/{gid}.fw"))
+        return rec
+
+    gate = asyncio.Semaphore(GUEST_READS_AT_ONCE)
+
+    async def bounded(kind: str, ln: str) -> Optional[dict]:
+        async with gate:
+            return await guest(kind, ln)
+    lines = [(kind, ln) for kind, lst in (("ct", await read("pct list")), ("vm", await read("qm list")))
+             for ln in (lst or "").splitlines()[1:][:MAX_GUESTS]]
+    out += [r for r in await asyncio.gather(*(bounded(k, ln) for k, ln in lines)) if r]
     # §17.1485 — the security groups, where Proxmox keeps them
     groups = re.findall(r"^\s*\[group\s+([\w-]+)\]", await read("cat /etc/pve/firewall/cluster.fw") or "", re.M | re.I)
     if groups:

@@ -347,7 +347,10 @@ def test_steps_are_filled_in_from_what_the_engine_knows_and_placeholders_stay_ho
     assert es.known(ctx, "target_ip") and not es.known(dict(es._UNKNOWN), "target_ip")
 
 
-async def test_recipe_context_reads_the_system_map_profile_and_engine_url():
+async def test_recipe_context_reads_the_system_map_profile_and_engine_url(monkeypatch):
+    monkeypatch.delenv("SCAFFOLD_LAN_URL", raising=False)                 # §17.2438 — a learned URL on the trusted list
+    monkeypatch.delenv("SCAFFOLD_TRUSTED_HOSTS", raising=False)
+    monkeypatch.setenv("SCAFFOLD_LAN_ADDRESS", "192.168.1.43")
     db = MagicMock()
     row = MagicMock(); row.mappings.return_value.first.return_value = {"metadata": {"environment": {
         "system_state": {"host": {"kind": "host", "attrs": {"ip": "192.168.1.156"}}},
@@ -365,7 +368,10 @@ async def test_recipe_context_reads_the_system_map_profile_and_engine_url():
     assert ctx2["script_url"] == es.RUNNER_SCRIPT_FALLBACK_URL and ctx["script_url"].startswith("http://192.168.1.43:8000/")
 
 
-async def test_remember_engine_url_skips_loopback_and_writes_the_environment_key():
+async def test_remember_engine_url_skips_loopback_and_writes_the_environment_key(monkeypatch):
+    monkeypatch.delenv("SCAFFOLD_LAN_URL", raising=False)
+    monkeypatch.delenv("SCAFFOLD_TRUSTED_HOSTS", raising=False)
+    monkeypatch.setenv("SCAFFOLD_LAN_ADDRESS", "192.168.1.43")
     db = MagicMock(); db.execute = AsyncMock(); db.commit = AsyncMock()
     await es.remember_engine_url(db, "s1", "http://localhost:8000/")
     await es.remember_engine_url(db, "s1", "http://127.0.0.1:8000/")

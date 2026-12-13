@@ -68,6 +68,7 @@ from app.modules.prompt_optimizer import optimize_prompt
 # every `from app.modules.execution_agent import EXECUTION_SYSTEM_*`
 # call site keeps working unchanged.
 from app.modules.prompt_assembly import (
+    fair_shares, share_floor,   # §17.2451 — one implementation, shared with the assist path
     EXECUTION_SYSTEM_LLM,
     EXECUTION_SYSTEM_CODEGEN,
     EXECUTION_SYSTEM_RUNBOOK,
@@ -1242,30 +1243,6 @@ def _result_of(output_text: str) -> str:
     return "\n".join(out).rstrip() + "\n"
 
 
-def fair_shares(sizes: dict, budget: int, weights: dict | None = None) -> dict:
-    """§17.1684b — max-min fair: every upstream output that fits its fair share is kept WHOLE, and what it does not use
-    goes to the larger ones; only the largest are cut. Live (job c2518102 T9): shares proportional to confidence × LENGTH
-    gave T8's 40k of raw profile JSON (confidence 1.0) almost the whole 40000-char budget, and T4's 150-char answer
-    ("Total missing movies: 0") was cut to "Total mis". `weights` (confidence) tilt the fair share; length never earns more."""
-    out = {k: 0 for k in sizes}
-    left = dict(sizes)
-    remaining = max(0, int(budget))
-    w = {k: float((weights or {}).get(k) or 1.0) for k in sizes}
-    while left and remaining > 0:
-        total_w = sum(w[k] for k in left) or 1.0
-        fair = {k: remaining * w[k] / total_w for k in left}
-        fits = [k for k in left if left[k] <= fair[k]]
-        if not fits:
-            for k in left:
-                out[k] += int(fair[k])
-            break
-        for k in fits:
-            out[k] += left[k]
-            remaining -= left[k]
-            del left[k]
-    return out
-
-
 def _format_upstream_block(upstream_outputs: dict, node_key: str = "", finished: dict | None = None,
                            labels: dict | None = None, budget: int | None = None, primary: list | None = None,
                            code_interfaces: bool = False) -> str:
@@ -1328,7 +1305,7 @@ def _format_upstream_block(upstream_outputs: dict, node_key: str = "", finished:
             else:
                 shares = {nk: len(t) for nk, t in texts.items()}
         for nk in texts:
-            share = max(settings.compile_output_min_chunk, shares[nk])
+            share = max(share_floor(settings.compile_output_min_chunk, _budget, len(texts)), shares[nk])   # §17.2451
             if len(texts[nk]) > share:
                 texts[nk] = _truncate_output(texts[nk], share)
                 truncated_keys.append(nk)

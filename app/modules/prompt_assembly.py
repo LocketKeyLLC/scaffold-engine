@@ -831,16 +831,49 @@ async def fetch_upstream_outputs(
     return {r.node_key: (r.output_text or "") for r in rows.fetchall()}
 
 
+def fair_shares(sizes: dict, budget: int, weights: dict | None = None) -> dict:
+    """§17.1684b — max-min fair: every upstream output that fits its fair share is kept WHOLE, and what it does not use
+    goes to the larger ones; only the largest are cut. Live (job c2518102 T9): shares proportional to confidence × LENGTH
+    gave T8's 40k of raw profile JSON (confidence 1.0) almost the whole 40000-char budget, and T4's 150-char answer
+    ("Total missing movies: 0") was cut to "Total mis". `weights` (confidence) tilt the fair share; length never earns more.
+
+    §17.2451 — here, in the shared assembly module, so the executor and the assist path cut the same way."""
+    out = {k: 0 for k in sizes}
+    left = dict(sizes)
+    remaining = max(0, int(budget))
+    w = {k: float((weights or {}).get(k) or 1.0) for k in sizes}
+    while left and remaining > 0:
+        total_w = sum(w[k] for k in left) or 1.0
+        fair = {k: remaining * w[k] / total_w for k in left}
+        fits = [k for k in left if left[k] <= fair[k]]
+        if not fits:
+            for k in left:
+                out[k] += int(fair[k])
+            break
+        for k in fits:
+            out[k] += left[k]
+            remaining -= left[k]
+            del left[k]
+    return out
+
+
+def share_floor(min_chunk: int, budget: int, n: int) -> int:
+    """§17.2451 — the smallest cut a section gets, only WITHIN the budget: `min_chunk` applied to every one of 150
+    sections put a job digest ~30k over `max_upstream_chars`."""
+    return max(0, min(int(min_chunk), int(budget) // max(1, int(n))))
+
+
 def truncate_upstream_outputs(
     upstream_outputs: dict[str, str],
     max_total_chars: int | None = None,
     min_chunk: int | None = None,
 ) -> tuple[dict[str, str], list[str]]:
-    """Proportionally truncate upstream outputs to fit within max_total_chars.
+    """Fit upstream outputs within max_total_chars, the executor's way (§17.2451).
 
-    Returns the (possibly truncated) dict and a list of node_keys that
-    were truncated. Pure function — does not mutate the input dict.
-    """
+    It cut every output PROPORTIONALLY to its length (the §17.1684b defect the executor had fixed): a 1,000-char
+    decision beside a 40,000-char log came out at ~585 chars on the assist path while the executor kept it whole, and
+    the per-item floor took the total over the cap. Now the same max-min `fair_shares` with a floor that stays inside
+    the budget. Returns the (possibly truncated) dict and the node_keys that were truncated. Pure function."""
     if not upstream_outputs:
         return upstream_outputs, []
     cap = max_total_chars if max_total_chars is not None else settings.max_upstream_chars
@@ -848,10 +881,12 @@ def truncate_upstream_outputs(
     total = sum(len(v) for v in upstream_outputs.values())
     if total <= cap:
         return dict(upstream_outputs), []
+    shares = fair_shares({nk: len(t) for nk, t in upstream_outputs.items()}, cap)
+    floor = share_floor(chunk_min, cap, len(upstream_outputs))
     out = {}
     truncated = []
     for nk, txt in upstream_outputs.items():
-        share = max(chunk_min, int(cap * len(txt) / total))
+        share = max(floor, shares[nk])
         if len(txt) > share:
             out[nk] = truncate_output(txt, share)
             truncated.append(nk)

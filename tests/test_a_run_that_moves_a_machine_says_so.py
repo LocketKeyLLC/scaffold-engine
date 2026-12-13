@@ -89,7 +89,7 @@ def test_the_repoint_names_a_check_for_each_place():
     cs = aw.stale_checks(stale)
     assert any(c.startswith("qm guest exec 106 -- sh -c \"grep -rIl") for c in cs), cs
     assert any(c.startswith("pct exec 111 -- sh -c \"grep -rIl") for c in cs), cs
-    assert "grep -rIl -e '192.168.1.106' /etc/pve/firewall /etc/hosts 2>/dev/null; true" in cs
+    assert f"grep -rIlE -e '{aw._addr_ere('192.168.1.106')}' /etc/pve/firewall /etc/hosts 2>/dev/null; true" in cs   # §17.2441
     assert all("--exclude='*.bak*'" in c for c in cs if "exec" in c)
     from app.modules import operator_steps as ops
     desc = "Done when nothing still names it — each of these prints nothing: " + ", ".join(f"`{c}`" for c in cs)

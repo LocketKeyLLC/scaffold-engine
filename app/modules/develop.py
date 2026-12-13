@@ -257,34 +257,70 @@ def allowed_path(path: str, host: Host, node: Optional[dict]) -> bool:
     """A file the model may write: under the service's directory, under a directory the step
     itself names, or the service's own unit file. Absolute, no `..`."""
     p = str(path or "")
-    if not p.startswith("/") or "/../" in p or p.endswith("/") or "\x00" in p:
+    if not p.startswith("/") or "/../" in p or p.endswith("/") or "\x00" in p or os.path.normpath(p) != p:
         return False
     if p.startswith(host.workdir + "/") or p == f"/etc/systemd/system/{host.unit}":
         return True
     if any(p.startswith(d.rstrip("/") + "/") for d in host.extra_dirs):  # §17.1544 — a sibling app dir
         return True
     for named in _PATH_IN_TEXT_RE.findall(_text(node)):
-        base = named.rstrip("/.")
-        base = base if "." not in base.rsplit("/", 1)[-1] else base.rsplit("/", 1)[0]
-        if base.count("/") >= 2 and (p == named or p.startswith(base + "/")):
+        if p == named.rstrip("/."):
+            return True
+        # §17.2435 — a named FILE permits that file only. Before, naming
+        # /etc/systemd/system/panel-worker.service let the version write /etc/systemd/system/ssh.service and
+        # .../multi-user.target.wants/evil.service (the file's whole directory). A directory is widened only when
+        # the text names a directory (a trailing '/' or no extension), and never under /etc/systemd/system: a unit
+        # is written only as the service's own unit or a unit the text names exactly.
+        base = named.rstrip(".")
+        is_dir = named.endswith("/") or "." not in base.rstrip("/").rsplit("/", 1)[-1]
+        base = base.rstrip("/")
+        if (is_dir and base.count("/") >= 2 and not base.startswith("/etc/systemd/system")
+                and p.startswith(base + "/")):
             return True
     return False
 
 
 #: §17.1603c — a file whose NAME says it holds a secret (the machine's own, minted there: a Proxmox API token)
-SECRET_FILE_RE = re.compile(r"(?:token|secret|passw(?:or)?d|credential|api[-_]?key|private[-_]?key)[^/]*$|\.key$", re.I)
+#: §17.2437 — and the files whose KIND holds only secrets: `.npmrc`, `.pgpass`. A `.env` is NOT one: it carries the
+#: credential MARKS the delivery fills (§17.1583/§17.1587 deliver it back), so its secret values are masked by key name
+#: in `prompt_view` instead of the whole file being withheld
+SECRET_FILE_RE = re.compile(r"(?:token|secret|passw(?:or)?d|credential|api[-_]?key|private[-_]?key)[^/]*$|\.key$"
+                            r"|^\.npmrc$|^\.pgpass$", re.I)
 SECRET_MASK = "@@MASKED: kept on the machine@@"
+#: §17.2437 — a `KEY=value` line (a .env file, `Environment=KEY=value` in a unit, `export KEY=value`)
+_ASSIGN_LINE_RE = re.compile(r"^(?P<pre>\s*(?:export\s+|Environment=[\"']?)?(?P<key>[A-Za-z_][A-Za-z0-9_.-]*)\s*=\s*)"
+                             r"(?P<val>.*?)(?P<post>[\"']?\s*)$", re.M)
+#: a key whose NAME says it holds a secret
+_SECRET_KEY_RE = re.compile(r"(?:pass(?:wd|word|phrase)?|secret|token|api[_-]?key|apikey|private[_-]?key|credential|"
+                            r"auth|cookie|session[_-]?key|(?:^|_)pw|(?:^|_)key)(?:$|_)", re.I)
+
+
+def _mask_assignments(body: str, every: bool) -> str:
+    """§17.2437 — `KEY=value` lines with the value masked: every value (`every`, a secret file) or only the ones whose
+    KEY names a secret (`Environment=PIHOLE_PASSWORD=…` in a unit file). A credential MARK is left as it is."""
+    def _m(m: "re.Match[str]") -> str:
+        val = m.group("val")
+        if not val or _MARK_RE.fullmatch(val.strip("\"'")) or val.lstrip("\"'").startswith("$"):
+            return m.group(0)
+        if every or _SECRET_KEY_RE.search(m.group("key")):
+            return m.group("pre") + SECRET_MASK + m.group("post")
+        return m.group(0)
+    return _ASSIGN_LINE_RE.sub(_m, str(body or ""))
 
 
 def mask_secret_file(path: str, body: str) -> str:
     """§17.1603c — what the model is shown of a secret file: a JSON file's KEYS with every value masked (the code can
-    be written against its shape), anything else replaced whole. The value never enters a prompt."""
+    be written against its shape), a `KEY=value` file's keys with every value masked (§17.2437), anything else
+    replaced whole. The value never enters a prompt."""
     if not SECRET_FILE_RE.search(path.rsplit("/", 1)[-1]):
         return body
     import json
     try:
         doc = json.loads(body)
     except Exception:
+        if body and all(not ln.strip() or ln.lstrip().startswith("#") or _ASSIGN_LINE_RE.fullmatch(ln)
+                        for ln in body.splitlines()):
+            return _mask_assignments(body, every=True)
         return f"{SECRET_MASK}\n"
 
     def _mask(v):
@@ -302,7 +338,78 @@ def writes_a_secret_file(files: dict[str, str]) -> list[dict]:
     return [{"command": f"{p}: (secret file)", "why": (
         f"`{p}` is named as a secret and the machine holds its value; the version would overwrite it (the model was "
         f"shown it masked). Leave it out of the version and READ it at run time.")}
-        for p in files or {} if SECRET_FILE_RE.search(p.rsplit("/", 1)[-1])]
+        for p in files or {} if SECRET_FILE_RE.search(p.rsplit("/", 1)[-1])] + [
+        # §17.2437 — and a version that carries a MASK the prompt put in place of a value: written back, the mask
+        # would replace the machine's real value
+        {"command": f"{p}: (masked value)", "why": (
+            f"`{p}` carries `{_masked_token(c)}` -- the engine masked a secret value there before showing you the file. "
+            f"Writing it back would replace the real value with the mask: leave that line as the machine has it (do not "
+            f"include the file), or read the value at run time.")}
+        for p, c in (files or {}).items()
+        if not SECRET_FILE_RE.search(p.rsplit("/", 1)[-1]) and _masked_token(c)]
+
+
+def _masked_token(body: str) -> str:
+    b = str(body or "")
+    for tok in (SECRET_MASK, "[REDACTED:"):
+        if tok in b:
+            return tok
+    return ""
+
+
+#: §17.2437 — source files: an assignment there is CODE (`const token = getToken()`), never masked by key name
+_CODE_FILE_RE = re.compile(r"\.(?:m?js|cjs|jsx|tsx?|py|html?|css|vue|svelte|go|rb|php|java|rs)$", re.I)
+#: a value that is an EXPRESSION, not a literal: a call, an index, a dotted path, a bare identifier
+_IDENT = r"[A-Za-z_$][\w$]{0,40}"
+_EXPRESSION_RE = re.compile(
+    rf"^\s*(?!eyJ)(?:{_IDENT}(?:\.{_IDENT})+(?:\s*[(\[].*)?|{_IDENT}\s*[(\[].*|[A-Za-z_$][A-Za-z_$]{{0,40}}\d{{0,2}})[;,)]*\s*$")
+_REDACTED_RE = re.compile(r"\[REDACTED:[^\]\n]*\]")
+
+
+def _keep_code(orig: str, scrubbed: str) -> str:
+    """§17.2437 — undo a redaction that hid an EXPRESSION (`req.body.password`, `getToken()`, `os.environ['X']`): the
+    scrubber was built for terminal output, where `password = <x>` is a value; in source it is code the model must see.
+    A literal (`hunter2hunter2`, a hex key) stays redacted."""
+    o_lines, s_lines = orig.split("\n"), scrubbed.split("\n")
+    if orig == scrubbed or len(o_lines) != len(s_lines):
+        return scrubbed
+    out: list[str] = []
+    for o_ln, s_ln in zip(o_lines, s_lines, strict=True):
+        pieces = _REDACTED_RE.split(s_ln)
+        tags = _REDACTED_RE.findall(s_ln)
+        m = re.fullmatch("(.*?)".join(re.escape(p) for p in pieces), o_ln, re.S) if tags else None
+        if not m:
+            out.append(s_ln)
+            continue
+        line = pieces[0]
+        for i, tag in enumerate(tags):
+            seg = m.group(i + 1)
+            line += (seg if _EXPRESSION_RE.match(seg) else tag) + pieces[i + 1]
+        out.append(line)
+    return "\n".join(out)
+
+
+def prompt_view(body: str, path: str = "") -> str:
+    """§17.2437 — a workspace file as the MODEL is shown it: every secret value masked, whatever the file is called.
+
+    Before, only a file NAMED as a secret (`mask_secret_file`) and a value the engine already HOLDS
+    (`mark_held_credentials`) were masked; `/opt/panel/.env`'s JELLYFIN_TOKEN, or `Environment=PIHOLE_PASSWORD=…` in a
+    unit, reached the (cloud-routable) model in the clear every round, and llm_traces kept it. Now every body passes the
+    shared scrubber (`supervised_runs.scrub_run_output`: house and detect-secrets shapes), and in a config file a
+    `KEY=value` line whose key names a secret is masked by name. Code stays code: a redaction that hid an expression is
+    undone (`_keep_code`). A credential MARK (`@@SCAFFOLD:NAME@@`) survives untouched -- the delivery fills it. Every
+    mask reads as `SECRET_MASK` or `[REDACTED:kind]`, which `writes_a_secret_file` refuses in a version."""
+    from app.modules.supervised_runs import scrub_run_output
+    src = str(body or "")
+    staged = src if _CODE_FILE_RE.search(path or "") else _mask_assignments(src, every=False)
+    keep: list[str] = []
+
+    def _hold(m: "re.Match[str]") -> str:
+        keep.append(m.group(0))
+        return f"$__SCAFFOLD_KEEP_{len(keep) - 1}__"
+    held = re.sub(r"@@SCAFFOLD:[A-Z][A-Z0-9_]{2,60}@@|\*\*\*|" + re.escape(SECRET_MASK), _hold, staged)
+    out = _keep_code(held, scrub_run_output(held, None)).replace("***", SECRET_MASK)
+    return re.sub(r"\$__SCAFFOLD_KEEP_(\d+)__", lambda m: keep[int(m.group(1))], out)
 
 
 async def read_workspace(spec, host: Host) -> dict[str, str]:
@@ -421,7 +528,64 @@ def service_port(host: Host, services: Optional[list]) -> str:
     return str(getattr(host, "port", "") or "")      # §17.1590 — the host remembers the port the picker saw
 
 
-_IPV4_RE = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
+#: §17.2434 — a WHOLE IPv4 token: not a piece of a longer dotted number (192.168.1.25 inside 192.168.1.250 or
+#: 10.0.0.1.5); a sentence-ending period after it is allowed
+_ADDR_TOKEN_RE = re.compile(r"(?<!\d\.)(?<!\d)((?:\d{1,3}\.){3}\d{1,3})(?!\d)(?!\.\d)")
+#: §17.2434 — the text before a value under a key that names where a service IS (host, url, address, server, ...)
+_KEY_BEFORE_VALUE_RE = re.compile(r"([A-Za-z][\w-]*)[\"']?\s*[:=]\s*[\"']?\s*$")
+_ADDR_KEY_WORDS = frozenset({"host", "hostname", "url", "uri", "addr", "address", "server", "endpoint", "upstream",
+                             "target", "ip", "remote", "base"})
+
+
+def _addr_key_before(before: str) -> bool:
+    """The key a value sits under names an address: `"host": "`, `BYPARR_URL=`, `serverAddr: ` (word parts, not
+    substrings -- `description` is not `ip`)."""
+    m = _KEY_BEFORE_VALUE_RE.search(before)
+    if not m:
+        return False
+    parts = re.split(r"[_-]|(?<=[a-z])(?=[A-Z])", m.group(1))
+    return any(p.lower() in _ADDR_KEY_WORDS for p in parts)
+
+
+def host_addresses(text: str) -> list[str]:
+    """§17.2434 — the IPv4 HOST addresses in `text`, as whole tokens, validated by `ipaddress`: a listen address
+    (0.0.0.0), loopback, link-local, multicast and reserved addresses are not where any service is, so they are
+    never judged stale or rewritten."""
+    import ipaddress
+    out: list[str] = []
+    for m in _ADDR_TOKEN_RE.finditer(str(text or "")):
+        try:
+            a = ipaddress.ip_address(m.group(1))
+        except ValueError:
+            continue
+        if not (a.is_unspecified or a.is_loopback or a.is_link_local or a.is_multicast or a.is_reserved):
+            out.append(m.group(1))
+    return list(dict.fromkeys(out))
+
+
+def rewrite_service_address(text: str, addr: str, ports) -> str:
+    """§17.2434 — every stale copy of a service's address in `text` replaced by the measured `addr`, token by token.
+
+    Defect: `c.replace(ip, addr)` per stale ip turned {"host":"192.168.1.2","fallback":"192.168.1.25",
+    "bind":"0.0.0.0"} (Byparr at .27) into host .27, fallback "192.168.1.275", bind "192.168.1.277" — a substring
+    replace hits every longer address the short one prefixes, and the listen address was rewritten too. Now one
+    `re.sub` over whole tokens: an address is rewritten only when it is a host address (`host_addresses`) other than
+    the measured one AND sits where a service is named -- under a host/url/address-shaped key, inside a URL
+    (`http://<ip>`), or paired with one of the service's own ports (`<ip>:<port>`). Anything else stays as written."""
+    want = {str(p) for p in (ports or ()) if str(p).strip()}
+    hosts = set(host_addresses(text)) - {addr}
+    src = str(text or "")
+
+    def _sub(m: re.Match) -> str:
+        ip = m.group(1)
+        if ip not in hosts:
+            return ip
+        before = src[max(0, m.start() - 200):m.start()].rsplit("\n", 1)[-1]
+        pm = re.match(r":(\d{2,5})(?!\d)", src[m.end():m.end() + 7])
+        if before.endswith("://") or (pm and pm.group(1) in want) or _addr_key_before(before):
+            return addr
+        return ip
+    return _ADDR_TOKEN_RE.sub(_sub, src)
 
 
 def _service_named_by(path: str, services: Optional[list]):
@@ -453,7 +617,7 @@ def stale_service_addresses(files: dict[str, str], services: Optional[list]) -> 
                     break
         named = _service_named_by(path, services)
         if named and getattr(named, "address", ""):
-            others = sorted({ip for ip in _IPV4_RE.findall(c) if ip != named.address and not ip.startswith("127.")})
+            others = sorted(set(host_addresses(c)) - {named.address})        # §17.2434 — whole host addresses only
             if others and not any(o["command"].startswith(path + ":") for o in out):
                 out.append({"command": f"{path}: {others[0]}", "why": (
                     f"this file is {named.name}'s and carries `{others[0]}`, but {named.name} is at {named.address} "
@@ -487,9 +651,7 @@ def refresh_address_copies(files: dict[str, str], workspace: dict[str, str], ser
         if not addr:
             continue
         c = str(content or "")
-        stale = sorted({ip for ip in _IPV4_RE.findall(c) if ip != addr and not ip.startswith("127.")})
-        for ip in stale:
-            c = c.replace(ip, addr)
+        c = rewrite_service_address(c, addr, getattr(s, "ports", ()) or ())   # §17.2434 — token-wise, never a substring
         nports = [str(p) for p in (getattr(s, "ports", ()) or ())]
         pm = _PORT_KEY_RE.search(c)
         if len(nports) == 1 and pm and pm.group(1) != nports[0]:                      # §17.1591 — the port too
@@ -622,6 +784,26 @@ def acceptance_checks(node: Optional[dict]) -> list[str]:
     return list(dict.fromkeys(out))
 
 
+def staged_names(stage: str, paths) -> dict[str, str]:
+    """§17.2436 — each delivered path's flat stage file, one per path.
+
+    The readable name is the path with '/' as '--' (`<stage>--opt--panel--server.js`); that flattening is not
+    one-to-one (/opt/panel/a--b/c.js and /opt/panel/a/b--c.js both map to `…--a--b--c.js`, and the second write
+    won, so both targets received the same content). A path whose readable name is already taken -- by another
+    path or by the delivery script itself -- is staged under a server-generated name: a hash of the full path plus
+    its basename."""
+    import hashlib
+    out: dict[str, str] = {}
+    taken = {f"{stage}--deliver.sh"}
+    for p in sorted(paths or ()):
+        name = stage + "--" + p.strip("/").replace("/", "--")
+        if name in taken:
+            name = f"{stage}--{hashlib.sha256(p.encode()).hexdigest()[:16]}--{p.rsplit('/', 1)[-1]}"
+        taken.add(name)
+        out[p] = name
+    return out
+
+
 def render_delivery(node: Optional[dict], host: Host, files: dict[str, str], checks: list[str],
                     acceptance: Optional[list[str]] = None, credentials: Optional[dict[str, str]] = None) -> str:
     """The delivery runbook -- a shape the engine owns: stage, back up, push, restart, check."""
@@ -630,9 +812,10 @@ def render_delivery(node: Optional[dict], host: Host, files: dict[str, str], che
     # (live: "'/tmp/scaffold-dev/ADD122/opt/…' is not a directory on this machine"), so a nested
     # stage path is refused before anything runs. The target path is encoded in the name.
     stage = f"{STAGE_ROOT}-{nk}"
+    names = staged_names(stage, files)
 
     def staged(path: str) -> str:
-        return stage + "--" + path.strip("/").replace("/", "--")
+        return names[path]
     wd_rel = host.workdir.lstrip("/")
     visible: dict[str, str] = {}
     carried: dict[str, str] = {}
@@ -739,7 +922,7 @@ KIT_SUBDIR = "scaffold-kit"
 KIT_DOC = """THE ENGINE'S KIT (installed for you at {kit}/ on every delivery -- use it, do not write your own):
 - `const remote = require('{kit}/remote');` -- for ANYTHING on another machine. `host = {{address, user}}`.
   In a server, ALWAYS the promises form, awaited: `await remote.promises.readFile(host, path)` -> text (sudo cat).
-  `await remote.promises.writeFile(host, path, text, {{owner: 'user:group'}})` (sudo tee, the text travels on stdin).
+  `await remote.promises.writeFile(host, path, text, {{owner: 'user:group'}})` (sudo dd of=PATH, the text travels on stdin and nothing echoes back).
   `await remote.promises.exists(host, path)`. `await remote.promises.unit(host, 'stop'|'start'|'restart'|'is-active', unit)`.
   `await remote.promises.run(host, ['pct', 'list'])` -> stdout of a command run as that user (no sudo).
   The plain forms (`remote.readFile(...)`) and child_process's `execFileSync`/`execSync`/`spawnSync` BLOCK the
@@ -1812,11 +1995,11 @@ def build_prompt(node: dict, host: Host, facts: str, workspace: dict[str, str],
              f"directory {host.workdir}, unit {host.unit}" + (f", runs as {host.user}" if host.user else ", runs as root"),
              "", facts.strip(), "", kit.strip(), "", test.strip(), "", "=== THE SERVICE'S CURRENT FILES (on the machine now) ==="]
     for p, c in workspace.items():
-        parts += [f"--- {p} ---", c]
+        parts += [f"--- {p} ---", prompt_view(c, p)]                  # §17.2437 — no secret value reaches the model
     if current:
         parts += ["", f"=== YOUR PREVIOUS VERSION (round {round_no - 1}) — start from it, keep what worked ==="]
         for p, c in current.items():
-            parts += [f"--- {p} ---", c]
+            parts += [f"--- {p} ---", prompt_view(c, p)]
     if evidence:
         parts += ["", "=== WHAT HAPPENED WHEN THE ENGINE RAN IT ===", evidence]
     parts += ["", "Return {\"files\": [{\"path\": …, \"content\": …}], \"summary\": …} with every file you change "
