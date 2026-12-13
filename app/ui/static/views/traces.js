@@ -14,7 +14,7 @@ export function renderJobTraces(container, jobId) {
 
   const kind = el(
     "select",
-    { class: "input input-sm" },
+    { class: "input input-sm", "aria-label": "Trace kind" },
     ...KINDS.map((k) => el("option", { value: k, text: k || "all kinds" }))
   );
   const tracesBox = el("div", {});

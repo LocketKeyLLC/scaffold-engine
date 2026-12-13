@@ -818,6 +818,7 @@ export function renderChat(container, sessionId, opts = {}) {
   const belowGrid = el("div", { class: "assist-below grid grid-3" });
   const composerText = el("textarea", {
     class: "chat-input",
+    "aria-label": "Paste terminal output, describe what happened, or ask",
     placeholder: "Paste terminal output or describe what happened — or ask anything…",
     rows: "2",
   });
@@ -1406,7 +1407,7 @@ export function renderChat(container, sessionId, opts = {}) {
 
   function renderStepPicker(currentKey) {
     if (!steps.length) return null;
-    const sel = el("select", { class: "step-picker", title: "Jump to a step — ✎ marks steps whose walkthrough is already written" });
+    const sel = el("select", { class: "step-picker", "aria-label": "All steps", title: "Jump to a step — ✎ marks steps whose walkthrough is already written" });
     for (const st of steps) {
       const icon = st.parked ? "⏸" : (STEP_ICON[st.step_status] || "○");   // §17.2199 — parked is its own state
       const terminal = !["pending", "presented", "awaiting_input"].includes(st.step_status);
@@ -1938,8 +1939,8 @@ export function renderChat(container, sessionId, opts = {}) {
         load();
       } catch (e) { toast(`Could not save: ${e.detail || e.message}`, "err"); }
     };
-    const keyIn = el("input", { class: "input input-sm subs-key", placeholder: "PLACEHOLDER_NAME" });
-    const valIn = el("input", { class: "input input-sm subs-val", placeholder: "actual value" });
+    const keyIn = el("input", { class: "input input-sm subs-key", placeholder: "PLACEHOLDER_NAME", "aria-label": "Placeholder name" });
+    const valIn = el("input", { class: "input input-sm subs-val", placeholder: "actual value", "aria-label": "Actual value" });
     const add = () => {
       const k = keyIn.value.trim().replace(/[<>]/g, "");
       const v = valIn.value.trim();

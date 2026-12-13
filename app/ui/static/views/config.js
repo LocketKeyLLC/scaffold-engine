@@ -13,9 +13,10 @@ export default function config(container, params, opts = {}) {
 
   const filter = el("input", {
     class: "input settings-filter",
+    "aria-label": "Filter settings",
     placeholder: "Filter by name / description… (e.g. assist_, research_, model_)",
   });
-  const onlyOverridden = el("input", { type: "checkbox" });
+  const onlyOverridden = el("input", { type: "checkbox", "aria-label": "Only overridden settings" });
   const countEl = el("span", { class: "faint" });
   const tableBox = el("div", {});
 

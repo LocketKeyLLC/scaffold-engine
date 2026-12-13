@@ -45,15 +45,16 @@ export default function rag(container, params, opts = {}) {
 
   const query = el("input", {
     class: "input rag-query",
+    "aria-label": "Search the knowledge base",
     placeholder: "Search the knowledge base…",
   });
   const domain = el(
     "select",
-    { class: "input input-sm" },
+    { class: "input input-sm", "aria-label": "Domain" },
     el("option", { value: "", text: "all domains" })
   );
   api.domains().then((ds) => ds.forEach((d) => domain.append(el("option", { value: d, text: d }))));
-  const history = el("input", { type: "checkbox" });
+  const history = el("input", { type: "checkbox", "aria-label": "Include history" });
   const searchBtn = el("button", { class: "btn btn-primary", text: "Search" });
   const resultsBox = el("div", { class: "rag-results" });
 

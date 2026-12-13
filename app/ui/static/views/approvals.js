@@ -229,6 +229,7 @@ function buildQuestionsCard(brief, feas, onAnyInput) {
     input: el("input", {
       class: "input input-sm question-answer",
       placeholder: "Your answer — or leave blank and research/the plan will decide",
+      "aria-label": `Your answer to: ${q}`,
       onInput: onAnyInput,
     }),
   }));
@@ -236,6 +237,7 @@ function buildQuestionsCard(brief, feas, onAnyInput) {
     class: "input feedback-box",
     rows: "2",
     placeholder: "Anything else the engine should know or do differently? (optional)",
+    "aria-label": "Anything else the engine should know (optional)",
     onInput: onAnyInput,
   });
   // §17.1007 — a flat list of eight gets the first two answered carefully, the
@@ -409,6 +411,7 @@ export function renderApprovalDetail(container, jobId) {
 
   const reviseNotes = el("textarea", {
     class: "input revise-notes",
+    "aria-label": "What should change",
     rows: "3",
     placeholder: "What should change? e.g. \u201cIt assumed Docker — this host runs LXC only\u201d or \u201cdrop the alerting scope, just metrics for now\u201d",
   });

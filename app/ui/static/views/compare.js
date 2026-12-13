@@ -24,7 +24,7 @@ function renderPicker(container, prefillA) {
   }
 
   function selector(which, label) {
-    const input = el("input", { class: "input", placeholder: `Search jobs for side ${label}…` });
+    const input = el("input", { class: "input", placeholder: `Search jobs for side ${label}…`, "aria-label": `Search jobs for side ${label}` });
     const results = el("div", { class: "compare-results" });
     const chosen = el("div", { class: "compare-chosen" });
 

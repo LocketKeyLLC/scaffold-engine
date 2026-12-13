@@ -145,9 +145,9 @@ export default function research(container, params, opts = {}) {
   let activeSession = null;
 
   // ── New-research runner ────────────────────────────────────────────
-  const topicInput = el("input", { class: "input", placeholder: "Research topic, URL, github:owner/repo, or openapi:<url>" });
-  const depthSel = el("select", { class: "input" }, el("option", { value: "shallow", text: "shallow" }), el("option", { value: "medium", text: "medium", selected: true }), el("option", { value: "deep", text: "deep" }));
-  const domainInput = el("input", { class: "input", placeholder: "domain (optional, e.g. eng)" });
+  const topicInput = el("input", { class: "input", placeholder: "Research topic, URL, github:owner/repo, or openapi:<url>", "aria-label": "Research topic" });
+  const depthSel = el("select", { class: "input", "aria-label": "Research depth", title: "Research depth" }, el("option", { value: "shallow", text: "shallow" }), el("option", { value: "medium", text: "medium", selected: true }), el("option", { value: "deep", text: "deep" }));
+  const domainInput = el("input", { class: "input", placeholder: "domain (optional, e.g. eng)", "aria-label": "Domain (optional)" });
   const runBtn = el("button", { class: "btn btn-primary", text: "◎ Run research", onClick: () => toggleRun() });
   const feed = el("div", { class: "research-feed hidden" });
   const replyBox = el("div", { class: "research-reply hidden" });
@@ -383,7 +383,7 @@ export default function research(container, params, opts = {}) {
 
   function showReply(question) {
     replyBox.classList.remove("hidden");
-    const input = el("input", { class: "input", placeholder: "Your reply…" });
+    const input = el("input", { class: "input", placeholder: "Your reply…", "aria-label": question ? `Your reply to: ${question}` : "Your reply" });
     input.addEventListener("keydown", (e) => {
       if (e.key === "Enter" && input.value.trim()) sendReply(input.value.trim());
     });

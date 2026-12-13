@@ -104,9 +104,9 @@ export default function setup(container) {
     );
     const point = (t) =>
       el("li", { class: "setup-account-point", text: t });
-    const name = el("input", { class: "input", placeholder: "Display name (e.g. Adam)", autocomplete: "name" });
-    const pw = el("input", { class: "input", type: "password", placeholder: "Password (8+ characters)", autocomplete: "new-password" });
-    const pw2 = el("input", { class: "input", type: "password", placeholder: "Repeat password", autocomplete: "new-password" });
+    const name = el("input", { class: "input", placeholder: "Display name (e.g. Adam)", "aria-label": "Display name", autocomplete: "name" });
+    const pw = el("input", { class: "input", type: "password", placeholder: "Password (8+ characters)", "aria-label": "Password", autocomplete: "new-password" });
+    const pw2 = el("input", { class: "input", type: "password", placeholder: "Repeat password", "aria-label": "Repeat password", autocomplete: "new-password" });
     const status = el("div", { class: "gate-status" });
     const create = el("button", { class: "btn btn-primary", text: "Create account & continue →" });
     create.addEventListener("click", async () => {
@@ -253,7 +253,7 @@ export default function setup(container) {
     const rows = roles.map((r) => {
       const sel = el(
         "select",
-        { class: "input input-sm" },
+        { class: "input input-sm", "aria-label": `Model for ${r.role}` },
         ...allTags.map((t) =>
           el("option", { value: t, text: t, selected: t === plan[r.role] })
         ),

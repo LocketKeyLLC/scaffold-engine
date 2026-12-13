@@ -1007,7 +1007,7 @@ export function renderTheater(container, jobId, ctx = {}) {
         i.hint ? el("span", { class: "dim faint", text: i.hint }) : null,
         chips);
     });
-    const note = el("textarea", { class: "input decision-note", placeholder: "Anything the engine should know (optional)" });
+    const note = el("textarea", { class: "input decision-note", placeholder: "Anything the engine should know (optional)", "aria-label": "Note to the engine (optional)" });
     const runBtn = el("button", { class: "btn btn-primary", text: `Run it through ${d.runner || "the runner"}` });
     const selfBtn = el("button", { class: "btn", text: "I'll do it myself (keep the runbook)" });
     const skipBtn = el("button", { class: "btn btn-ghost", text: "Skip this step" });
@@ -1248,9 +1248,9 @@ export function renderTheater(container, jobId, ctx = {}) {
     const opts = Array.isArray(d.options) ? d.options : [];
     const name = `decision-${nodeKey}`;
     const other = el("input", { class: "input decision-other", type: "text", placeholder: opts.length ? "Or answer in your own words…" : "Your answer…", "aria-label": "Your own answer" });
-    const note = el("textarea", { class: "input decision-note", placeholder: "Anything the engine should know about this choice (optional)" });
+    const note = el("textarea", { class: "input decision-note", placeholder: "Anything the engine should know about this choice (optional)", "aria-label": "Note to the engine (optional)" });
     const rows = opts.map((o, i) => {
-      const input = el("input", { type: "radio", name, value: o.label });
+      const input = el("input", { type: "radio", name, value: o.label, "aria-label": o.label });
       if (o.label === d.suggested) input.checked = true;
       return el("label", { class: "decision-option" },
         input,

@@ -81,7 +81,7 @@ export default function costs(container, params, opts = {}) {
 
   const windowSel = el(
     "select",
-    { class: "input input-sm" },
+    { class: "input input-sm", "aria-label": "Time window" },
     ...WINDOWS.map(([v, label]) => el("option", { value: v, text: label, selected: v === "1440" }))
   );
   const rollupBox = el("div", {});

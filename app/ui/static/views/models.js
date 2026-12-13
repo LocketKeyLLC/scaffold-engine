@@ -110,6 +110,7 @@ export default function models(container, params, opts = {}) {
 
     const keyInput = el("input", {
       type: "password",
+      "aria-label": `API key for ${c.provider}`,
       class: "input input-sm",
       placeholder: c.requires_key
         ? c.api_key === "(set)"
@@ -122,6 +123,7 @@ export default function models(container, params, opts = {}) {
 
     const urlInput = el("input", {
       class: "input input-sm",
+      "aria-label": `Base URL for ${c.provider}`,
       placeholder: c.default_url,
       value: c.base_url === c.default_url ? "" : c.base_url || "",
       title: `default: ${c.default_url}`,
@@ -225,7 +227,7 @@ export default function models(container, params, opts = {}) {
   }
 
   function connectionsSection(conns) {
-    const defSel = el("select", { class: "input input-sm" },
+    const defSel = el("select", { class: "input input-sm", "aria-label": "Default provider" },
       ...conns.providers.map((p) =>
         el("option", { value: p, text: p, selected: p === conns.default_provider ? "" : null })));
     defSel.value = conns.default_provider;
@@ -336,7 +338,7 @@ export default function models(container, params, opts = {}) {
 
     // Backend picker. Changing it re-scopes the model list below, so an
     // operator never types a model name into the wrong backend.
-    const provSel = el("select", { class: "input input-sm models-provider" },
+    const provSel = el("select", { class: "input input-sm models-provider", "aria-label": `Backend for ${r.role}` },
       ...conns.providers.map((p) => el("option", { value: p, text: p })));
     provSel.value = r.provider;
 
@@ -346,6 +348,7 @@ export default function models(container, params, opts = {}) {
     const datalist = el("datalist", { id: listId });
     const input = el("input", {
       class: "input input-sm models-input",
+      "aria-label": `Model for ${r.role}`,
       // Not the current value echoed back (reads as a filled field) — an
       // explicit change affordance. The env default stays on the tooltip.
       placeholder: "change model…",

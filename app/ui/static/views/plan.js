@@ -122,14 +122,26 @@ export function stepListModel(nodes, { filter = "all", query = "" } = {}) {
   return { rows, counts };
 }
 
-function field(label, control, hint) {
-  return el(
-    "div",
-    { class: "node-field" },
-    el("label", { class: "node-field-label", text: label }),
-    control,
-    hint ? el("div", { class: "node-field-hint", text: hint }) : null
-  );
+/** Pure: the accessible name of a reorder button. */
+export function moveLabel(key, title, dir) {
+  return `Move ${[key, title].filter(Boolean).join(" ")} ${dir}`;
+}
+
+// §17.2717 (review-1212 clients3-11) — the label used to sit beside the
+// control with no for/id, so a screen reader heard "edit text" four times.
+// A form control now gets an id and the label points at it (for=), and the
+// hint is its description (aria-describedby). A composite (the deps picker,
+// the model field) names its own inner controls.
+let fieldSeq = 0;
+export function field(label, control, hint) {
+  const lab = el("label", { class: "node-field-label", text: label });
+  const hintEl = hint ? el("div", { class: "node-field-hint", text: hint }) : null;
+  if (control && /^(INPUT|SELECT|TEXTAREA)$/.test(String(control.tagName || "").toUpperCase())) {
+    if (!control.id) control.id = `plan-field-${++fieldSeq}`;
+    lab.setAttribute("for", control.id);
+    if (hintEl) { hintEl.id = `${control.id}-hint`; control.setAttribute("aria-describedby", hintEl.id); }
+  }
+  return el("div", { class: "node-field" }, lab, control, hintEl);
 }
 
 // §17.859 — embedded as the job hub's Plan tab (standalone route died with
@@ -404,7 +416,7 @@ export function renderPlan(container, jobId, opts = {}) {
     const chosen = new Set(current || []);
     const list = el("div", { class: "deps-picker" },
       ...nodes.filter((n) => n.node_key !== excludeKey).map((n) => {
-        const cb = el("input", { type: "checkbox", value: n.node_key });
+        const cb = el("input", { type: "checkbox", value: n.node_key, "aria-label": `${n.node_key} ${n.title || ""}`.trim() });
         if (chosen.has(n.node_key)) cb.checked = true;
         return el("label", { class: "deps-item" }, cb, el("span", { class: "mono faint deps-key", text: n.node_key }), el("span", { class: "deps-title", text: n.title || "" }));
       }));
@@ -412,7 +424,7 @@ export function renderPlan(container, jobId, opts = {}) {
   }
 
   function toolSelect(current) {
-    const sel = el("select", { class: "input" });
+    const sel = el("select", { class: "input", "aria-label": "It uses" });
     for (const [k, label] of Object.entries(TOOL_LABELS)) sel.append(el("option", { value: k, text: label, selected: k === (current || "LLM") ? "" : null }));
     if (current && !TOOL_LABELS[current]) sel.append(el("option", { value: current, text: current, selected: "" }));
     return sel;
@@ -422,7 +434,7 @@ export function renderPlan(container, jobId, opts = {}) {
     const listId = `plan-models-${jobId.slice(0, 8)}`;
     const datalist = el("datalist", { id: listId });
     modelCatalog().then((list) => mount(datalist, ...list.map((m) => el("option", { value: m }))));
-    const input = el("input", { class: "input", value: current || "", placeholder: "the role's default model", list: listId });
+    const input = el("input", { class: "input", value: current || "", placeholder: "the role's default model", "aria-label": "Model for this step", list: listId });
     return { node: el("div", {}, input, datalist), read: () => input.value.trim() };
   }
 
@@ -467,13 +479,13 @@ export function renderPlan(container, jobId, opts = {}) {
     const inputFields = Array.isArray(parked.inputs) ? parked.inputs : [];
     const isRun = String(parked.kind || "") === "run" || cmds.length > 0;
 
-    const note = el("textarea", { class: "input decision-note", rows: "2",
+    const note = el("textarea", { class: "input decision-note", rows: "2", "aria-label": "Note to the engine (optional)",
       placeholder: isRun ? "Anything the engine should know, or what to fix for a redraft (optional)" : "Answer in your own words (optional)" });
 
     // §17.1187 — the <NAME> values the runbook needs: one field each, prefilled from pins.
     const fields = new Map();
     const inputRows = inputFields.map((i) => {
-      const f = el("input", { class: "input decision-input", type: i.secret ? "password" : "text", placeholder: i.name, autocomplete: "off" });
+      const f = el("input", { class: "input decision-input", type: i.secret ? "password" : "text", placeholder: i.name, "aria-label": i.name, autocomplete: "off" });
       if (i.value) f.value = i.value;
       fields.set(i.name, f);
       return el("label", { class: "decision-input-row" }, el("span", { class: "mono decision-input-name", text: `<${i.name}>` }), f,
@@ -622,7 +634,7 @@ export function renderPlan(container, jobId, opts = {}) {
     const promptIn = el("textarea", { class: "input node-textarea", rows: 8 }, node.prompt_template || "");
     const toolIn = toolSelect(node.tool);
     const model = modelField(node.assigned_model);
-    const delivIn = el("input", { type: "checkbox" });
+    const delivIn = el("input", { type: "checkbox", "aria-label": "This step produces a deliverable" });
     if (node.is_deliverable) delivIn.checked = true;
     const deps = depsPicker(node.depends_on, node.node_key);
     const cfgIn = el("textarea", { class: "input node-textarea mono", rows: 3 }, node.tool_config ? JSON.stringify(node.tool_config, null, 2) : "");
@@ -808,8 +820,9 @@ export function renderPlan(container, jobId, opts = {}) {
               el("span", { class: "mono", text: k }),
               el("span", { class: "faint", text: byKey[k] ? byKey[k].title || "" : "" }),
               el("span", { class: "spacer" }),
-              el("button", { class: "btn btn-xs", text: "↑", disabled: i === 0, onClick: () => move(i, -1) }),
-              el("button", { class: "btn btn-xs", text: "↓", disabled: i === order.length - 1, onClick: () => move(i, 1) })
+              // §17.2716 (review-1212 clients-14) — an icon-only button names the step it moves
+              el("button", { class: "btn btn-xs", text: "↑", "aria-label": moveLabel(k, byKey[k] && byKey[k].title, "up"), title: "Move up", disabled: i === 0, onClick: () => move(i, -1) }),
+              el("button", { class: "btn btn-xs", text: "↓", "aria-label": moveLabel(k, byKey[k] && byKey[k].title, "down"), title: "Move down", disabled: i === order.length - 1, onClick: () => move(i, 1) })
             )
           )
         )

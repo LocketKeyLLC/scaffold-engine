@@ -64,7 +64,7 @@ export function mountCommandPalette() {
   let items = [];
   let activeIdx = 0;
 
-  const input = el("input", { class: "cmdk-input", type: "text", placeholder: "Jump to a view or search a job…", autocomplete: "off", spellcheck: "false" });
+  const input = el("input", { class: "cmdk-input", type: "text", placeholder: "Jump to a view or search a job…", "aria-label": "Jump to a view or search a job", autocomplete: "off", spellcheck: "false" });
   const list = el("div", { class: "cmdk-list" });
   const panel = el("div", { class: "cmdk-panel" }, el("div", { class: "cmdk-input-wrap" }, el("span", { class: "cmdk-kbd", text: "⌘K" }), input), list);
   const overlay = el("div", { class: "cmdk-overlay hidden" }, panel);

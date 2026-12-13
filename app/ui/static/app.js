@@ -117,6 +117,7 @@ function passwordGate(displayName, message) {
     type: "password",
     class: "input",
     placeholder: "Password",
+    "aria-label": "Password",
     autocomplete: "current-password",
   });
   const status = el("div", { class: "gate-status" }, message || "");
@@ -173,6 +174,7 @@ function connectGate(message) {
     type: "password",
     class: "input",
     placeholder: "X-API-Key",
+    "aria-label": "API key",
     value: api.getKey(),
     autocomplete: "off",
   });
