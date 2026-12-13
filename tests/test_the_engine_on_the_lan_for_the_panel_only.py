@@ -74,15 +74,25 @@ def test_the_loop_puts_it_in_the_facts():
 
 # ── the gate, at bash level ─────────────────────────────────────────────────
 
-#: a stateful iptables: the DOCKER-USER chain lives in a file, one rule per line, top first; -C/-D/-I act on it
+#: a stateful iptables with real chains: each chain is a file "$RULES.<chain>", one rule per line, top first.
+#: -N fails on an existing chain (as iptables does); -E renames the chain AND the jumps that reference it.
 _STATEFUL = "\n".join([
     "#!/bin/bash",
-    'R="$RULES"; touch "$R"; echo "iptables $*" >> "$LOG"',
-    'case "$1" in',
-    "  -N) exit 0;;",
-    '  -C) grep -qxF -- "${*:3}" "$R";;',
-    '  -D) grep -vxF -- "${*:3}" "$R" > "$R.t"; mv "$R.t" "$R";;',
-    '  -I) { echo "${*:4}"; cat "$R"; } > "$R.t"; mv "$R.t" "$R";;',
+    'echo "iptables $*" >> "$LOG"',
+    'f() { printf "%s.%s" "$RULES" "$1"; }',
+    'cmd=$1; c=$2; shift 2',
+    'case "$cmd" in',
+    '  -N) [ -e "$(f "$c")" ] && exit 1; : > "$(f "$c")";;',
+    '  -F) [ -e "$(f "$c")" ] || exit 1; : > "$(f "$c")";;',
+    '  -X) [ -s "$(f "$c")" ] && exit 1; rm -f "$(f "$c")";;',
+    '  -E) mv "$(f "$c")" "$(f "$1")"; for g in "$RULES".*; do sed -i "s/^-j $c\\$/-j $1/" "$g"; done;;',
+    '  -A) [ -e "$(f "$c")" ] || exit 1; echo "$*" >> "$(f "$c")";;',
+    '  -I) [ -e "$(f "$c")" ] || exit 1; shift; { echo "$*"; cat "$(f "$c")"; } > "$(f "$c").t"; '
+    'mv "$(f "$c").t" "$(f "$c")";;',
+    '  -C) [ -e "$(f "$c")" ] && grep -qxF -- "$*" "$(f "$c")";;',
+    '  -D) awk -v r="$*" \'!d && $0 == r {d=1; next} {print}\' "$(f "$c")" > "$(f "$c").t"; '
+    'mv "$(f "$c").t" "$(f "$c")";;',
+    '  -S) echo "-N $c"; sed "s/^/-A $c /" "$(f "$c")";;',
     "esac",
 ]) + "\n"
 TO = "-p tcp -m conntrack --ctdir ORIGINAL --ctorigdst 192.168.1.43 --ctorigdstport 8000"
@@ -104,8 +114,12 @@ def _run(env, envfile):
                           env=env, capture_output=True, text=True)
 
 
-def _rules(tmp):
-    return (tmp / "rules").read_text().splitlines()
+def _rules(tmp, chain="SCAFFOLD-LAN"):
+    return (tmp / f"rules.{chain}").read_text().splitlines()
+
+
+def _chains(tmp):
+    return sorted(p.name.split(".", 1)[1] for p in tmp.glob("rules.*") if not p.name.endswith(".t"))
 
 
 def test_the_gate_installs_once_and_only_lets_the_allowed_client_in(stub):
@@ -114,6 +128,8 @@ def test_the_gate_installs_once_and_only_lets_the_allowed_client_in(stub):
     f.write_text('SCAFFOLD_API_KEY=x\nSCAFFOLD_LAN_ADDRESS=192.168.1.43\nSCAFFOLD_LAN_ALLOW="192.168.1.25"\n')
     assert _run(env, f).returncode == 0 and _run(env, f).returncode == 0
     assert _rules(tmp) == [f"{TO} -s 192.168.1.25 -j RETURN", f"{TO} -j DROP"]
+    assert _rules(tmp, "DOCKER-USER") == ["-j SCAFFOLD-LAN"]          # exactly one jump, however often it runs
+    assert _chains(tmp) == ["DOCKER-USER", "SCAFFOLD-LAN"]
 
 
 def test_several_allowed_clients_each_get_through_and_everyone_else_is_dropped(stub):
@@ -124,13 +140,44 @@ def test_several_allowed_clients_each_get_through_and_everyone_else_is_dropped(s
     f.write_text("SCAFFOLD_LAN_ADDRESS=192.168.1.43\nSCAFFOLD_LAN_ALLOW=192.168.1.25,192.168.1.44\n")
     r = _run(env, f)
     assert r.returncode == 0, r.stderr
-    assert _rules(tmp) == [f"{TO} -s 192.168.1.44 -j RETURN", f"{TO} -s 192.168.1.25 -j RETURN", f"{TO} -j DROP"]
-    assert not [ln for ln in (tmp / "log").read_text().splitlines() if " -I " in ln and "! -s" in ln]
-    # a client added later lands ABOVE the existing drop
+    assert _rules(tmp) == [f"{TO} -s 192.168.1.25 -j RETURN", f"{TO} -s 192.168.1.44 -j RETURN", f"{TO} -j DROP"]
+    assert not [ln for ln in (tmp / "log").read_text().splitlines() if "! -s" in ln]
+    # a client added later lands ABOVE the drop
     f.write_text("SCAFFOLD_LAN_ADDRESS=192.168.1.43\nSCAFFOLD_LAN_ALLOW=192.168.1.25 192.168.1.44 192.168.1.50\n")
     assert _run(env, f).returncode == 0
     rules = _rules(tmp)
     assert rules[-1] == f"{TO} -j DROP" and len(rules) == 4 and f"{TO} -s 192.168.1.50 -j RETURN" in rules
+
+
+def test_a_client_removed_from_the_list_is_revoked(stub):
+    """§17.2847 — the finding: a run deleted only the RETURNs of addresses still listed, so a dropped client kept
+    its RETURN above the DROP. The chain is rebuilt whole now."""
+    tmp, env = stub
+    f = tmp / ".env"
+    f.write_text("SCAFFOLD_LAN_ADDRESS=192.168.1.43\nSCAFFOLD_LAN_ALLOW=192.168.1.25,192.168.1.44,192.168.1.50\n")
+    assert _run(env, f).returncode == 0
+    f.write_text("SCAFFOLD_LAN_ADDRESS=192.168.1.43\nSCAFFOLD_LAN_ALLOW=192.168.1.25\n")
+    r = _run(env, f)
+    assert r.returncode == 0, r.stderr
+    assert _rules(tmp) == [f"{TO} -s 192.168.1.25 -j RETURN", f"{TO} -j DROP"]
+    assert _rules(tmp, "DOCKER-USER") == ["-j SCAFFOLD-LAN"]
+
+
+def test_the_gate_is_never_empty_while_it_is_rebuilt(stub):
+    """The new chain is complete before its jump goes in, and the old jump leaves only after."""
+    tmp, env = stub
+    f = tmp / ".env"
+    f.write_text("SCAFFOLD_LAN_ADDRESS=192.168.1.43\nSCAFFOLD_LAN_ALLOW=192.168.1.25\n")
+    assert _run(env, f).returncode == 0
+    (tmp / "log").unlink()
+    assert _run(env, f).returncode == 0
+    log = (tmp / "log").read_text().splitlines()
+    drop = log.index(f"iptables -A SCAFFOLD-LAN-NEXT {TO} -j DROP")
+    jump_in = log.index("iptables -I DOCKER-USER 1 -j SCAFFOLD-LAN-NEXT")
+    jump_out = log.index("iptables -D DOCKER-USER -j SCAFFOLD-LAN")
+    assert drop < jump_in < jump_out
+    assert not [ln for ln in log if ln.startswith("iptables -F SCAFFOLD-LAN") and "NEXT" not in ln
+                and log.index(ln) < jump_out]
 
 
 def test_a_value_iptables_cannot_take_fails_before_any_rule_is_touched(stub):
@@ -149,25 +196,25 @@ def test_the_rule_judges_only_packets_toward_the_engine():
     assert "--ctdir ORIGINAL" in rule
 
 
-def test_the_earlier_rule_is_removed_on_upgrade(tmp_path):
-    """The rule already on the operator's host is the reply-dropping one: rerunning the gate must
-    delete it, not stack the new rule beside it."""
-    b = tmp_path / "bin"
-    b.mkdir()
-    # a stateful stub: rules live in a file, -C/-I/-D act on it
-    (b / "iptables").write_text(_STATEFUL)
-    (b / "iptables").chmod(0o755)
-    rules = tmp_path / "rules"
-    # both earlier shapes: §17.1418's reply-dropping rule and §17.1418b's single-client `! -s`
-    rules.write_text("-p tcp -m conntrack --ctorigdst 192.168.1.43 --ctorigdstport 8000 ! -s 192.168.1.25 -j DROP\n"
-                     f"{TO} ! -s 192.168.1.25 -j DROP\n")
-    f = tmp_path / ".env"
+def test_the_earlier_rules_are_removed_on_upgrade(stub):
+    """The rules already on an operator's host sit straight in DOCKER-USER (every earlier shape: §17.1418's
+    reply-dropping DROP, §17.1418b's `! -s`, §17.2180b's per-client RETURN + DROP, also for a client no longer
+    listed): rerunning the gate deletes them all, leaving only the jump. Another rule in DOCKER-USER is kept."""
+    tmp, env = stub
+    (tmp / "rules.DOCKER-USER").write_text(
+        "-p tcp -m conntrack --ctorigdst 192.168.1.43 --ctorigdstport 8000 ! -s 192.168.1.25 -j DROP\n"
+        f"{TO} ! -s 192.168.1.25 -j DROP\n"
+        f"{TO} -s 192.168.1.99 -j RETURN\n"
+        f"{TO} -s 192.168.1.25 -j RETURN\n"
+        f"{TO} -j DROP\n"
+        "-s 10.9.9.9 -j DROP\n")
+    f = tmp / ".env"
     f.write_text("SCAFFOLD_LAN_ADDRESS=192.168.1.43\nSCAFFOLD_LAN_ALLOW=192.168.1.25\n")
-    env = {**os.environ, "PATH": f"{b}:{os.environ['PATH']}", "RULES": str(rules), "LOG": str(tmp_path / "log")}
-    r = subprocess.run(["bash", str(ROOT / "scripts/scaffold_lan_gate.sh"), str(f)], env=env, capture_output=True, text=True)
+    r = _run(env, f)
     assert r.returncode == 0, r.stderr
     assert "removed the earlier rule" in r.stdout
-    assert rules.read_text().splitlines() == [f"{TO} -s 192.168.1.25 -j RETURN", f"{TO} -j DROP"]
+    assert _rules(tmp, "DOCKER-USER") == ["-j SCAFFOLD-LAN", "-s 10.9.9.9 -j DROP"]
+    assert _rules(tmp) == [f"{TO} -s 192.168.1.25 -j RETURN", f"{TO} -j DROP"]
 
 
 def test_the_gate_does_nothing_when_the_overlay_is_off(stub):
