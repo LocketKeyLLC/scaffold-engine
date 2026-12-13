@@ -194,6 +194,13 @@ async def _apply_one(db, path: Path) -> None:
     logger.info("migration_applied: file=%s", path.name)
 
 
+def migration_session_settings() -> list[str]:
+    """§17.2602 — the SET LOCAL statements a migration transaction runs under (shared with alembic/env.py)."""
+    from app.config import settings
+    return ["SET LOCAL statement_timeout = 0",
+            f"SET LOCAL lock_timeout = {int(settings.db_migration_lock_timeout_ms)}"]
+
+
 async def run_migrations() -> dict:
     """Apply any unapplied migrations. Returns a summary dict.
 
@@ -220,6 +227,11 @@ async def run_migrations() -> dict:
                 text("SELECT pg_advisory_xact_lock(:k)"),
                 {"k": _ADVISORY_LOCK_KEY},
             )
+            # §17.2602 — a migration's statements may run long (no statement_timeout from the app engine), but a
+            # lock it cannot get within db_migration_lock_timeout_ms fails the run instead of queueing every later
+            # query on the table behind it. Set after the advisory lock: a second runner waits for the first.
+            for stmt in migration_session_settings():
+                await db.execute(text(stmt))
             await _ensure_tracking_table(db)
             already_applied = await _get_applied(db)
             await _seed_baseline_if_established(db, already_applied)

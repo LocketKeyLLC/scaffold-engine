@@ -96,7 +96,7 @@ async def test_confirm_spec_raises_when_id_unknown():
 async def test_unconfirm_spec_clears_columns():
     row = _row(confirmed=False)  # post-update row reflects NULL
     db = make_mock_db([row])
-    out = await unconfirm_spec(db, row["id"])
+    out = await unconfirm_spec(db, row["id"], unconfirmed_by="admin")
     assert out.is_confirmed is False
     assert db.commit.await_count == 1
 
@@ -105,7 +105,7 @@ async def test_unconfirm_spec_clears_columns():
 async def test_unconfirm_spec_raises_when_id_unknown():
     db = make_mock_db([])
     with pytest.raises(SpecNotFoundError):
-        await unconfirm_spec(db, uuid.uuid4())
+        await unconfirm_spec(db, uuid.uuid4(), unconfirmed_by="admin")
 
 
 # ---------------------------------------------------------------------------

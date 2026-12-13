@@ -117,22 +117,30 @@ async def confirm_spec(
 
     Re-confirmation is allowed (user's §17.145 choice): calling this
     on an already-confirmed spec just refreshes ``confirmed_at`` to
-    NOW() and updates ``confirmed_by`` to the latest caller. The audit
-    of who-confirmed-when over time lives in the LLM call log only
-    when the future ``/audit`` surface lands; for v1 the column stores
-    the most recent confirmer.
+    NOW() and updates ``confirmed_by`` to the latest caller.
+
+    §17.2608 — ``confirmed_by`` is the principal's identity, and every
+    confirmation is appended to ``spec_confirmations`` (who, when, the
+    ``spec_sha256`` attested) in the SAME statement, so a re-confirm no
+    longer erases who confirmed before.
 
     Raises ``SpecNotFoundError`` if the spec_id is unknown.
     """
     result = await db.execute(
         text(
             """
-            UPDATE specs
-            SET confirmed_by = :confirmed_by,
-                confirmed_at = NOW()
-            WHERE id = :id
-            RETURNING id, job_id, schema_version, spec_json, spec_sha256,
-                      confirmed_by, confirmed_at, created_at
+            WITH upd AS (
+                UPDATE specs
+                SET confirmed_by = :confirmed_by,
+                    confirmed_at = NOW()
+                WHERE id = :id
+                RETURNING id, job_id, schema_version, spec_json, spec_sha256,
+                          confirmed_by, confirmed_at, created_at
+            ), hist AS (
+                INSERT INTO spec_confirmations (spec_id, action, by_identity, spec_sha256)
+                SELECT id, 'confirmed', :confirmed_by, spec_sha256 FROM upd
+            )
+            SELECT * FROM upd
             """
         ),
         {"id": str(spec_id), "confirmed_by": confirmed_by},
@@ -147,24 +155,34 @@ async def confirm_spec(
 async def unconfirm_spec(
     db: AsyncSession,
     spec_id: uuid.UUID,
+    *,
+    unconfirmed_by: str,
 ) -> SpecRow:
     """Clear a spec's confirmation columns. Idempotent — calling on
     an already-unconfirmed spec is a no-op but still returns the row.
+    §17.2608 — the revocation is appended to ``spec_confirmations`` with
+    who did it.
 
     Raises ``SpecNotFoundError`` if the spec_id is unknown.
     """
     result = await db.execute(
         text(
             """
-            UPDATE specs
-            SET confirmed_by = NULL,
-                confirmed_at = NULL
-            WHERE id = :id
-            RETURNING id, job_id, schema_version, spec_json, spec_sha256,
-                      confirmed_by, confirmed_at, created_at
+            WITH upd AS (
+                UPDATE specs
+                SET confirmed_by = NULL,
+                    confirmed_at = NULL
+                WHERE id = :id
+                RETURNING id, job_id, schema_version, spec_json, spec_sha256,
+                          confirmed_by, confirmed_at, created_at
+            ), hist AS (
+                INSERT INTO spec_confirmations (spec_id, action, by_identity, spec_sha256)
+                SELECT id, 'unconfirmed', :unconfirmed_by, spec_sha256 FROM upd
+            )
+            SELECT * FROM upd
             """
         ),
-        {"id": str(spec_id)},
+        {"id": str(spec_id), "unconfirmed_by": unconfirmed_by},
     )
     row = result.mappings().first()
     if row is None:

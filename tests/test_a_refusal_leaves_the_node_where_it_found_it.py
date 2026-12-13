@@ -23,6 +23,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from app.authz import ADMIN_PRINCIPAL
 from app.modules import decision_pause as dp
 from app.modules import supervised_runs as sr
 
@@ -84,7 +85,7 @@ async def test_a_run_that_dies_after_the_claim_is_settled_before_the_error_goes_
          patch.object(sr, "settle_interrupted", new=AsyncMock(return_value=True)) as settle, \
          patch("app.modules.execution_agent.unmet_dependencies", new=AsyncMock(return_value=[])):
         with pytest.raises(RuntimeError):
-            await dp.resolve_decision(db, "j", "T1", choice="run")
+            await dp.resolve_decision(db, "j", "T1", choice="run", principal=ADMIN_PRINCIPAL)
     settle.assert_awaited_once()
     assert settle.await_args.args[:2] == ("j", "T1") and settle.await_args.args[2] is boom
 
@@ -98,7 +99,7 @@ async def test_a_cancelled_decide_request_is_settled_too():
          patch.object(sr, "settle_interrupted", new=AsyncMock(return_value=True)) as settle, \
          patch("app.modules.execution_agent.unmet_dependencies", new=AsyncMock(return_value=[])):
         with pytest.raises(asyncio.CancelledError):
-            await dp.resolve_decision(db, "j", "T1", choice="run")
+            await dp.resolve_decision(db, "j", "T1", choice="run", principal=ADMIN_PRINCIPAL)
     settle.assert_awaited_once()
 
 
