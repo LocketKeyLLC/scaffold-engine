@@ -61,25 +61,34 @@ class _FakeCollection:
     """Sequence-of-pages fake. Each ``query()`` call peels the next page off
     ``self.pages``; an empty page terminates the cursor loop."""
 
-    def __init__(self, pages_by_domain: dict[str, list[list[dict]]]):
+    def __init__(self, pages_by_domain: dict[str, list[list[dict]]], extra_rows: int = 0):
         self._pages = {d: list(p) for d, p in pages_by_domain.items()}
+        # §17.2850 — count(*) is what the partition HOLDS; extra_rows models rows the pass never sees
+        self._counts = {d: sum(len(p) for p in pages) + extra_rows for d, pages in pages_by_domain.items()}
         self.upsert_calls: list[dict] = []
+        self.iterators_closed = 0
+
+    def _domain(self, filter: str):
+        return next((d for d in self._pages if f'domain == "{d}"' in filter), None)
 
     def query(self, *, collection_name=None, filter: str = "", output_fields=None,
               limit=None, **kwargs):
-        # §17.591 — MilvusClient signature (filter= replaces expr=).
-        # Pull the domain out of the expression so we can return the right pages.
-        domain = None
-        for d in self._pages:
-            if f'domain == "{d}"' in filter:
-                domain = d
-                break
-        if domain is None:
-            return []
-        bucket = self._pages.get(domain) or []
-        if not bucket:
-            return []
-        return bucket.pop(0)
+        # §17.591 — MilvusClient signature (filter= replaces expr=). §17.2850 — only count(*) is asked now.
+        assert output_fields == ["count(*)"], "rows are read through query_iterator, not a limited query()"
+        return [{"count(*)": self._counts.get(self._domain(filter), 0)}]
+
+    def query_iterator(self, *, collection_name=None, filter: str = "", output_fields=None, batch_size=None,
+                       **kwargs):
+        fake = self
+        bucket = self._pages.get(self._domain(filter)) or []
+
+        class _It:
+            def next(self):
+                return bucket.pop(0) if bucket else []
+
+            def close(self):
+                fake.iterators_closed += 1
+        return _It()
 
     def upsert(self, *, collection_name=None, data=None, **kwargs):
         # §17.591 — MilvusClient signature (data= replaces the positional rows).
@@ -152,7 +161,7 @@ async def test_live_run_reembeds_and_upserts_each_entry():
         batch_size=1, dry_run=False, now=5555,
         embed_fn=embed, upsert_fn=_upsert,
     )
-    assert stats == {"scanned": 2, "reembedded": 2, "skipped_empty": 0, "errors": 0}
+    assert stats == {"scanned": 2, "reembedded": 2, "skipped_empty": 0, "errors": 0, "total": 2}
     assert embed.call_count == 2
     assert len(upsert_calls) == 2
     # Each upsert preserves every original field with three exceptions:
@@ -382,3 +391,58 @@ async def test_record_active_embedder_upserts_cache_metadata():
     assert "ON CONFLICT (key) DO UPDATE" in sql_str
     assert params == {"k": "active_embedder_id", "v": "nomic-embed-text-v2"}
     assert mock_db.commit.await_count == 1
+
+
+# ---------------------------------------------------------------------------
+# §17.2850 — every row is visited (Milvus's iterator), and a pass that missed rows never stamps the embedder.
+# ---------------------------------------------------------------------------
+async def test_every_page_the_iterator_yields_is_visited_whatever_its_key_order():
+    pages = [[_make_entry("m"), _make_entry("a")], [_make_entry("z"), _make_entry("b")], [_make_entry("c")]]
+    coll = _FakeCollection({"eng": pages})
+
+    async def _embed(texts):
+        return [[0.1] * 8 for _ in texts]
+
+    async def _upsert(row):
+        coll.upsert_calls.append(row)
+
+    stats = await reindex_mod.reindex_partition(coll, "eng", new_embedder="e", new_provider=None, batch_size=2,
+                                            dry_run=False, now=1, embed_fn=_embed, upsert_fn=_upsert)
+    # the old cursor (`entry_id > "m"` after page 1) would have skipped b and c
+    assert sorted(r["entry_id"] for r in coll.upsert_calls) == ["a", "b", "c", "m", "z"]
+    assert stats["total"] == stats["reembedded"] == 5 and coll.iterators_closed == 1
+    assert reindex_mod.unvisited({"eng": stats}) == {}
+
+
+async def test_a_pass_that_missed_rows_is_reported_per_domain():
+    coll = _FakeCollection({"eng": [[_make_entry("a"), _make_entry("b")]]}, extra_rows=3)
+
+    async def _embed(texts):
+        return [[0.1] * 8 for _ in texts]
+
+    async def _upsert(row):
+        pass
+
+    stats = await reindex_mod.reindex_partition(coll, "eng", new_embedder="e", new_provider=None, batch_size=2,
+                                            dry_run=False, now=1, embed_fn=_embed, upsert_fn=_upsert)
+    assert reindex_mod.unvisited({"eng": stats, "ops": {"total": 0, "reembedded": 0, "skipped_empty": 0}}) == {"eng": 3}
+
+
+def test_main_refuses_to_stamp_the_embedder_when_rows_were_missed(monkeypatch, capsys):
+    stats = {"eng": {"scanned": 2, "reembedded": 2, "skipped_empty": 0, "errors": 0, "total": 5}}
+
+    async def _fake_all(**kw):
+        return stats
+
+    recorded = []
+
+    async def _record(new_id):
+        recorded.append(new_id)
+
+    monkeypatch.setattr(reindex_mod, "reindex_all", _fake_all)
+    monkeypatch.setattr(reindex_mod, "_record_active_embedder", _record)
+    assert reindex_mod.main(["--yes", "--new-embedder", "e2"]) == 3
+    assert recorded == [] and "NOT recording the new embedder" in capsys.readouterr().out
+    stats["eng"]["total"] = 2
+    assert reindex_mod.main(["--yes", "--new-embedder", "e2"]) == 0
+    assert recorded == ["e2"]
