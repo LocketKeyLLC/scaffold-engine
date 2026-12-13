@@ -451,7 +451,7 @@ async def test_the_tail_query_is_keyed_on_the_session_too():
     with patch("app.database.async_session", lambda: _S()):
         out = [ev async for ev in assist_turn.tail_turn_run(RID, session_id=SID)]
     assert out[-1][0] == "error"
-    assert "session_id = :sid" in seen[0][0] and seen[0][1] == {"rid": RID, "sid": SID}
+    assert "session_id = :sid" in seen[0][0] and seen[0][1] == {"rid": RID, "sid": SID, "sent": 0}
 
 
 async def test_the_tail_route_404s_a_run_of_another_session():

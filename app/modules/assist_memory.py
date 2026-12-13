@@ -27,6 +27,7 @@ from app.database import async_session
 from app.modules import assist_guide
 
 from app.utils.cost_tracking import tagged_calls
+from app.utils.savepoint import savepoint  # §17.2578 — optional reads never doom the caller's session
 
 logger = logging.getLogger("scaffold.assist")
 
@@ -88,16 +89,17 @@ async def _sibling_facts(*, job_id: str, db) -> list[str]:
     if not settings.assist_cross_component_facts_enabled:
         return []
     try:
-        parent = (await db.execute(
-            text("SELECT parent_job_id FROM jobs WHERE id = :jid"), {"jid": job_id},
-        )).scalar()
-        if not parent:
-            return []
-        rows = (await db.execute(
-            text("SELECT s.id, s.metadata FROM assist_sessions s JOIN jobs j ON j.id = s.job_id "
-                 "WHERE j.parent_job_id = :p AND s.job_id <> :jid"),
-            {"p": str(parent), "jid": job_id},
-        )).mappings().all()
+        async with savepoint(db):
+            parent = (await db.execute(
+                text("SELECT parent_job_id FROM jobs WHERE id = :jid"), {"jid": job_id},
+            )).scalar()
+            if not parent:
+                return []
+            rows = (await db.execute(
+                text("SELECT s.id, s.metadata FROM assist_sessions s JOIN jobs j ON j.id = s.job_id "
+                     "WHERE j.parent_job_id = :p AND s.job_id <> :jid"),
+                {"p": str(parent), "jid": job_id},
+            )).mappings().all()
     except Exception as e:
         logger.debug("assist_sibling_facts_failed job_id=%s err=%r", job_id, e)
         return []
@@ -289,6 +291,9 @@ async def capture_session_facts(
             "assist_captured_facts session_id=%s node_key=%s n=%d retracted=%d",
             session_id, node_key, len(facts), len(superseded),
         )
+        if facts:   # §17.2531 — fresh observations end reset mode (the rebuild note stops demoting facts)
+            from app.modules.assist_notes import clear_reset_marks
+            await clear_reset_marks(session_id=session_id, db=db)
         # §17.727 — a fold that pushed the ledger past the threshold triggers a
         # background consolidation pass (debounced inside).
         schedule_consolidate_facts(
@@ -300,7 +305,7 @@ async def capture_session_facts(
             await db.rollback()
         except Exception:
             pass
-        logger.debug(
+        logger.warning(   # §17.2527 — a dropped fact capture is loud
             "capture_session_facts_failed session_id=%s err=%r", session_id, e,
         )
         return []
@@ -347,7 +352,7 @@ async def check_submit_grounding(
             await db.rollback()
         except Exception:
             pass
-        logger.debug(
+        logger.warning(   # §17.2527
             "check_submit_grounding_failed session_id=%s err=%r", session_id, e,
         )
         return None
@@ -389,14 +394,28 @@ _DESTROY_RE = re.compile(
 def find_destroyed_resources(message: str) -> list[dict]:
     """``[{kind, id}]`` for Proxmox resources the operator's output shows being
     destroyed. Reads OPERATOR text only — what they ran, not what they were told
-    to run."""
+    to run.
+
+    §17.2533 — only COMMAND lines the shell echoed after its prompt (the paste
+    parser's entries): the whole message was searched, so a question ("should I
+    run qm destroy 106 first?") recorded "VM 106 was destroyed" as a constraint
+    that rode every later prompt."""
+    from app.modules.assist_paste import parse_paste
     out: list[dict] = []
     seen: set[str] = set()
-    for verb, rid in _DESTROY_RE.findall(message or ""):
-        if rid not in seen:
-            seen.add(rid)
-            out.append({"kind": "vm" if verb.lower() == "qm" else "ct", "id": rid})
+    for entry in parse_paste(message or "").entries:
+        for verb, rid in _DESTROY_RE.findall(entry.command or ""):
+            if rid not in seen:
+                seen.add(rid)
+                out.append({"kind": "vm" if verb.lower() == "qm" else "ct", "id": rid})
     return out
+
+
+def resource_id_pattern(rid: str) -> str:
+    """§17.2533 — a POSIX regex (Postgres ``~*``) matching the id as a whole token: ``106`` in "VM 106",
+    "vm-106-disk-0", "VM 106." — never in 1060, 2106 or the address 10.0.106.5."""
+    r = re.escape(str(rid))
+    return rf"(^|[^0-9A-Za-z_.]|[^0-9]\.){r}($|[^0-9A-Za-z_.]|\.($|[^0-9]))"
 
 
 async def flag_steps_for_destroyed_resources(
@@ -421,12 +440,12 @@ async def flag_steps_for_destroyed_resources(
                         ON n.job_id = s.job_id AND n.node_key = s.node_key
                      WHERE s.session_id = :sid
                        AND s.status = 'committed'
-                       AND (n.title ILIKE :pat
-                            OR COALESCE(n.description, '') ILIKE :pat
-                            OR COALESCE(s.evidence, '') ILIKE :pat)
+                       AND (n.title ~* :pat
+                            OR COALESCE(n.description, '') ~* :pat
+                            OR COALESCE(s.evidence, '') ~* :pat)
                      ORDER BY s.committed_at NULLS LAST
                 """),
-                {"sid": session_id, "pat": f"%{res['id']}%"},
+                {"sid": session_id, "pat": resource_id_pattern(res["id"])},   # §17.2533 — a whole id
             )).mappings().all()
             if not rows:
                 continue
@@ -692,7 +711,7 @@ async def derive_turn_memory(
                 len(superseded),
             )
     except Exception as e:
-        logger.debug("derive_turn_memory_failed session_id=%s err=%r", session_id, e)
+        logger.warning("derive_turn_memory_failed session_id=%s err=%r", session_id, e)   # §17.2527
     return result
 
 
@@ -708,7 +727,7 @@ async def _derive_turn_memory_bg(
                 session_id=session_id, node_key=node_key, message=message, db=bg_db,
             )
     except Exception as e:
-        logger.debug("derive_turn_memory_bg_failed session_id=%s err=%r", session_id, e)
+        logger.warning("derive_turn_memory_bg_failed session_id=%s err=%r", session_id, e)   # §17.2527
 
 
 _RECENT_DERIVES: dict[tuple[str, int], float] = {}
@@ -917,7 +936,7 @@ async def consolidate_session_facts(*, session_id: str, db) -> dict:
         )
         await db.commit()
     except Exception as e:
-        logger.debug("consolidate_session_facts_failed session_id=%s err=%r", session_id, e)
+        logger.warning("consolidate_session_facts_failed session_id=%s err=%r", session_id, e)   # §17.2527
     return result
 
 
@@ -927,7 +946,7 @@ async def _consolidate_facts_bg(*, session_id: str) -> None:
         async with async_session() as bg_db:
             await consolidate_session_facts(session_id=session_id, db=bg_db)
     except Exception as e:
-        logger.debug("consolidate_facts_bg_failed session_id=%s err=%r", session_id, e)
+        logger.warning("consolidate_facts_bg_failed session_id=%s err=%r", session_id, e)   # §17.2527
 
 
 def schedule_consolidate_facts(*, session_id: str, fact_count: int) -> None:
@@ -973,11 +992,12 @@ async def sweep_superseded_facts(*, session_id: str, note_text: str, db) -> dict
     if not settings.assist_reset_facts_sweep_enabled:
         return {"retracted": []}
     try:
-        sess = (await db.execute(
-            text("SELECT metadata FROM assist_sessions WHERE id = :sid"),
-            {"sid": session_id},
-        )).mappings().first()
-        env = _environment_from_metadata((sess or {}).get("metadata"))
+        async with savepoint(db):
+            sess = (await db.execute(
+                text("SELECT metadata FROM assist_sessions WHERE id = :sid"),
+                {"sid": session_id},
+            )).mappings().first()
+            env = _environment_from_metadata((sess or {}).get("metadata"))
         facts = [str(f).strip() for f in (env.get("facts") or []) if str(f).strip()]
         if len(facts) < 3:  # nothing meaningful to sweep
             return {"retracted": []}
@@ -1181,7 +1201,7 @@ async def _reconcile_bg(*, session_id: str, node_key: str, evidence: str) -> Non
                 session_id=session_id, node_key=node_key, evidence=evidence, db=bg_db,
             )
     except Exception as e:
-        logger.debug("assist_reconcile_bg_failed session_id=%s err=%r", session_id, e)
+        logger.warning("assist_reconcile_bg_failed session_id=%s err=%r", session_id, e)   # §17.2527
 
 
 _RECONCILE_TASKS: set = set()
@@ -1273,10 +1293,13 @@ async def _propose_plan_correction(
             tpl = (r.get("prompt_template") or "").lower()
             hit = next((t for t in toks if t in tpl), None)
             if hit and all(a["node_key"] != r["node_key"] for a in affected):
+                # §17.2516 — the shared sink (`apply_note_replan`) acts on `action` and
+                # reads `proposed_change`; without them Apply raised and the card stuck.
                 affected.append({
                     "node_key": r["node_key"],
+                    "action": "revise",
                     "current_assumption": f"uses {hit} (ruled out on this system: {lesson[:120]})",
-                    "required_change": (
+                    "proposed_change": (
                         "Use the session-proven method instead"
                         + (f": {proven[0][:160]}" if proven else " (see session playbook)")
                     ),

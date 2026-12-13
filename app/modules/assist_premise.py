@@ -25,6 +25,7 @@ from sqlalchemy import text
 from app.config import settings
 from app import model_router
 from app.utils.tool_call_args import read_tool_args
+from app.utils.savepoint import savepoint  # §17.2578 — optional reads never doom the caller's session
 
 logger = logging.getLogger("scaffold.assist")
 
@@ -88,10 +89,11 @@ async def check_step_premise(*, session_id: str, step: dict, db) -> dict | None:
     if not node_key:
         return None
     try:
-        sess = (await db.execute(
-            text("SELECT job_id, status, metadata FROM assist_sessions WHERE id = :sid"),
-            {"sid": session_id},
-        )).mappings().first()
+        async with savepoint(db):
+            sess = (await db.execute(
+                text("SELECT job_id, status, metadata FROM assist_sessions WHERE id = :sid"),
+                {"sid": session_id},
+            )).mappings().first()
         if not sess or sess["status"] not in ("active", "paused"):
             return None
         numbered = _facts_numbered(sess.get("metadata"))

@@ -489,7 +489,7 @@ async def _read(spec, command: str) -> str:
         res = await call_tool(spec, "run_readonly", {"command": command, "timeout_s": 15})
         out = _plain_output(res)
         # §17.1204 — a refusal is not an answer, and must not be parsed as one.
-        return "" if not_evidence(out, bool(res.is_error)) else out
+        return "" if not_evidence(out, bool(res.is_error), command=command) else out
     except Exception as exc:
         logger.warning("runbook_discovery_read_failed cmd=%r err=%r", command[:60], exc)
         return ""

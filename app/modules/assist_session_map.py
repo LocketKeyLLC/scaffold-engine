@@ -53,18 +53,21 @@ async def remember(
 
     Passing `last_node_key=None` preserves the previously stored value
     rather than clearing it — the typical caller updates one field at a
-    time (start sets session_id; next sets last_node_key).
+    time (start sets session_id; next sets last_node_key). §17.2523 — only
+    for the SAME session: a step key belongs to its session, so binding the
+    chat to a new session starts with no remembered step.
     """
     try:
         r = await _client()
         existing_raw = await r.get(_key(chat_id))
         existing = json.loads(existing_raw) if existing_raw else {}
+        same_session = str(existing.get("session_id") or "") == str(session_id)
         merged = {
             "session_id": session_id,
             "last_node_key": (
                 last_node_key
                 if last_node_key is not None
-                else existing.get("last_node_key")
+                else (existing.get("last_node_key") if same_session else None)
             ),
         }
         await r.set(_key(chat_id), json.dumps(merged), ex=_ttl_seconds())

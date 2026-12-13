@@ -151,7 +151,7 @@ def note_result(spec: Any, tool_name: str, args: dict, out: Any, token: Optional
         text_out = st["result"] if isinstance(st, dict) and isinstance(st.get("result"), str) else (out.text or "")
     except Exception:
         text_out = ""
-    why = not_evidence(text_out, bool(getattr(out, "is_error", False)))
+    why = not_evidence(text_out, bool(getattr(out, "is_error", False)), command=_command_of(tool_name, args))
     record(runner=getattr(spec, "name", "?") or "?", tool=tool_name,
            command=_command_of(tool_name, args), output=text_out,
            ran=not why, why=why, ms=finished(token) if token is not None else None)

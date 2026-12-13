@@ -2,6 +2,7 @@
 command, approved per block by the operator, recorded as a paste would be."""
 from __future__ import annotations
 
+import asyncio
 import importlib.util
 import inspect
 import pathlib
@@ -194,8 +195,9 @@ def test_the_route_is_the_approval_and_refuses_without_a_channel():
     import app.routers.assist as ar
     src = inspect.getsource(ar.assist_run_block)
     assert "write_policy(spec)" in src and "gate_block(commands" in src and 'if refused:' in src
-    assert src.index("gate_block(commands") < src.index("run_block(spec, runnable)") < src.index("_start_turn_or_409(")
-    assert src.index("get_active_run(session_id)") < src.index("run_block(spec, runnable)")   # §17.2145 — refuse before running
+    # §17.2145/§17.2521 — the session's turn is RESERVED before anything runs, and the record rides that run
+    assert src.index("gate_block(commands") < src.index("reserve_turn_run(session_id)") \
+        < src.index("run_block(spec, runnable)") < src.index("drive_reserved_run(run_id")
     assert "the runner has no supervised write channel" in src
 
 
@@ -249,3 +251,93 @@ def test_guest_power_still_needs_the_operators_allow_list():
     assert sw.write_allowed("pct reboot 111", [])[0] is False
     assert sw.write_allowed("pct reboot 111", ["pct start"])[0] is False
     assert sw.write_allowed("pct reboot 111", ["pct reboot"])[0] is True
+
+
+
+def _run_route_patches(run_block, reserve, drive):
+    import app.routers.assist as ar
+    from app.modules import assist_local_runner as lr, assist_turn as at
+    spec = MagicMock(); spec.name = "pve-runner"
+    return [
+        patch.object(ar.assist_agent, "get_session",
+                     AsyncMock(return_value={"status": "active", "current_node_key": "T4"})),
+        patch.object(lr, "runner_spec", AsyncMock(return_value=spec)),
+        patch.object(ar.settings, "mcp_tool_enabled", True),
+        patch.object(sw, "write_policy", AsyncMock(return_value={"allow": ["systemctl restart"]})),
+        patch.object(sw, "gate_block", MagicMock(return_value=(["systemctl restart demo"], []))),
+        patch.object(sw, "run_block", run_block),
+        patch.object(sw, "record_text", MagicMock(return_value="[local-runner] ran it")),
+        patch.object(sw, "render_note", MagicMock(return_value="note")),
+        patch.object(at, "reserve_turn_run", reserve),
+        patch.object(at, "drive_reserved_run", drive),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_second_approval_while_the_first_runs_never_executes_the_block_again():
+    """§17.2521 — two /run calls race: the first reserves the session's turn and runs; the second finds
+    the reservation (TurnAlreadyRunning) and 409s BEFORE run_block; a re-send of the same approval
+    inside the window attaches to the first run. The block ran exactly once and its record rode the
+    reserved run."""
+    import contextlib
+    from fastapi import HTTPException
+    import app.routers.assist as ar
+    from app.authz import ADMIN_PRINCIPAL
+    from app.modules import assist_turn as at
+    at._RECENT_BLOCKS.clear()
+    started = asyncio.Event(); release = asyncio.Event()
+
+    async def slow_block(spec, runnable, **kw):
+        started.set(); await release.wait()
+        return [{"command": runnable[0], "exit": 0, "ok": True, "approval_id": "a1", "refused": False}]
+    run_block = AsyncMock(side_effect=slow_block)
+    reserved: list[str] = []
+
+    async def reserve(sid):
+        if reserved:
+            raise at.TurnAlreadyRunning(reserved[0])
+        reserved.append("run-1")
+        return "run-1"
+    drive = MagicMock()
+    body = MagicMock(block="systemctl restart demo", node_key="T4", history=[])
+    body2 = MagicMock(block="systemctl restart demo\n", node_key="T4", history=[])   # another client's copy
+    sid = "eba60360-4153-4c7b-a0ee-c42d99768eb1"
+    with contextlib.ExitStack() as st:
+        for p in _run_route_patches(run_block, AsyncMock(side_effect=reserve), drive):
+            st.enter_context(p)
+        first = asyncio.create_task(ar.assist_run_block(sid, body, MagicMock(), db=AsyncMock(),
+                                                        principal=ADMIN_PRINCIPAL))
+        await started.wait()
+        dup = await ar.assist_run_block(sid, body, MagicMock(), db=AsyncMock(), principal=ADMIN_PRINCIPAL)
+        assert dup["duplicate"] is True and dup["run_id"] == "run-1" and dup["executed"] == []
+        at._RECENT_BLOCKS.clear()      # past the duplicate window: a fresh approval meets the reservation
+        with pytest.raises(HTTPException) as ei:
+            await ar.assist_run_block(sid, body2, MagicMock(), db=AsyncMock(), principal=ADMIN_PRINCIPAL)
+        assert ei.value.status_code == 409 and ei.value.detail["run_id"] == "run-1"
+        release.set()
+        out = await first
+    assert run_block.await_count == 1
+    assert out["run_id"] == "run-1"
+    drive.assert_called_once()
+    assert drive.call_args.args[0] == "run-1" and drive.call_args.kwargs["message"] == "[local-runner] ran it"
+
+
+@pytest.mark.asyncio
+async def test_a_block_that_raises_releases_its_reservation():
+    import contextlib
+    import app.routers.assist as ar
+    from app.authz import ADMIN_PRINCIPAL
+    from app.modules import assist_turn as at
+    at._RECENT_BLOCKS.clear()
+    release = AsyncMock()
+    with contextlib.ExitStack() as st:
+        for p in _run_route_patches(AsyncMock(side_effect=RuntimeError("runner gone")),
+                                    AsyncMock(return_value="run-9"), MagicMock()):
+            st.enter_context(p)
+        st.enter_context(patch.object(at, "release_reserved_run", release))
+        with pytest.raises(RuntimeError):
+            await ar.assist_run_block("eba60360-4153-4c7b-a0ee-c42d99768eb1",
+                                      MagicMock(block="systemctl restart demo", node_key="T4", history=[]),
+                                      MagicMock(), db=AsyncMock(), principal=ADMIN_PRINCIPAL)
+    release.assert_awaited_once()
+    assert release.await_args.args[0] == "run-9"

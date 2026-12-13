@@ -28,20 +28,24 @@ def test_detects_the_live_destroy():
 
 
 def test_distinguishes_vm_from_container():
-    assert find("pct destroy 104") == [{"kind": "ct", "id": "104"}]
-    assert find("qm destroy 106") == [{"kind": "vm", "id": "106"}]
+    assert find("root@pve:~# pct destroy 104") == [{"kind": "ct", "id": "104"}]
+    assert find("root@pve:~# qm destroy 106") == [{"kind": "vm", "id": "106"}]
 
 
 def test_deduplicates_repeated_ids():
-    assert find("qm destroy 106 --purge\nqm destroy 106 --purge") == [
+    assert find("root@pve:~# qm destroy 106 --purge\nroot@pve:~# qm destroy 106 --purge") == [
         {"kind": "vm", "id": "106"}]
 
 
 @pytest.mark.parametrize("benign", [
-    "qm config 106",
-    "qm stop 106",
+    "root@pve:~# qm config 106",
+    "root@pve:~# qm stop 106",
     "I might destroy 106 later",          # prose, not a command
     "the destroy operation is dangerous",
+    # §17.2533 — a QUESTION or a plan naming the command is not a destroy that happened
+    "should I run qm destroy 106 first?",
+    "the guide says `qm destroy 106 --purge` — is that safe?",
+    "qm destroy 106 --purge",             # the bare command, not run in a shell we saw
     "",
 ])
 def test_silent_on_non_destroy_text(benign):
@@ -72,3 +76,20 @@ def test_wired_into_the_unconditional_scribe():
     import inspect
     from app.modules.assist_memory import derive_turn_memory
     assert "flag_steps_for_destroyed_resources" in inspect.getsource(derive_turn_memory)
+
+
+def test_a_destroy_beside_a_question_reads_only_the_command_that_ran():
+    msg = ("before I go on — should I also run qm destroy 107?\n"
+           "root@pve:~# pct destroy 104\n  Logical volume \"vm-104-disk-0\" successfully removed.\nroot@pve:~# ")
+    assert find(msg) == [{"kind": "ct", "id": "104"}]
+
+
+@pytest.mark.parametrize("text_,hit", [
+    ("Create PalWorld VM 106", True), ("vm-106-disk-0 created", True), ("VM 106.", True), ("(106)", True),
+    ("VM 1060", False), ("CT 2106", False), ("bridge 10.0.106.5", False), ("port 1106", False),
+])
+def test_the_step_match_is_a_whole_id(text_, hit):
+    import re as _re
+    from app.modules.assist_memory import resource_id_pattern
+    # Python's re reads this POSIX-class pattern the same way Postgres ~* does
+    assert bool(_re.search(resource_id_pattern("106"), text_, _re.I)) is hit

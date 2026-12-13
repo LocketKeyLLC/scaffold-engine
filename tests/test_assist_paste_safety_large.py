@@ -447,6 +447,25 @@ def test_the_stream_repairs_before_it_persists():
     assert src.index("promote_inline_commands(") < src.index("await persist_guidance")
 
 
+def test_a_completed_heredoc_paste_is_not_flagged_hung():
+    """§17.2515 — bash echoes each body line AND the terminator with PS2 `> `;
+    a heredoc that closed, followed by a prompt and a failing service, is a
+    real error to diagnose — never 'the terminal cut the file'."""
+    completed = ("root@pve:~# cat > /etc/caddy/Caddyfile <<'EOF'\n"
+                 "> :80 {\n"
+                 ">     reverse_proxy 10.9.8.7:3000\n"
+                 "> }\n"
+                 "> EOF\n"
+                 "root@pve:~# systemctl restart caddy\n"
+                 "Job for caddy.service failed because the control process exited with error code.\n"
+                 "root@pve:~# ")
+    assert detect_truncated_paste(completed) is None
+    # the same paste cut before its terminator IS hung
+    cut = completed.split("> EOF")[0]
+    got = detect_truncated_paste(cut)
+    assert got and got["hung"]
+
+
 # ── §17.2475 — tee writes: every chunk must APPEND to the file ─────────────
 
 def _big_tee(opener: str, n_lines=80) -> str:

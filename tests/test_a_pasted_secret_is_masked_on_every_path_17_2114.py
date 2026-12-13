@@ -88,7 +88,7 @@ async def test_probe_output_is_scrubbed_for_every_caller(monkeypatch):
     async def fake_call(spec, tool, args):
         return SimpleNamespace(text=outs[args["command"]], structured=None, is_error=False)
     monkeypatch.setattr(mc, "call_tool", fake_call)
-    monkeypatch.setattr(lr, "not_evidence", lambda out, err: "")
+    monkeypatch.setattr(lr, "not_evidence", lambda out, err, *, command: "")
     probes = [{"id": f"P{i}", "command": c} for i, c in enumerate(outs, 1)]
     pasted, executed = await lr.run_probes(SimpleNamespace(name="r"), probes)
     assert _clean(pasted) and all(_clean(e["output"]) for e in executed)

@@ -509,7 +509,7 @@ def test_the_exemption_reads_the_flag_not_only_the_prose():
 
     from app.routers import assist as assist_router
 
-    src = inspect.getsource(assist_router.assist_submit)
+    src = inspect.getsource(assist_router.submit_impl)
     assert "operator_affirmed" in src
     i = src.index("if _blocked and (")
     window = src[i:i + 260]
