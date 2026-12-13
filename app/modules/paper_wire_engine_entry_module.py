@@ -435,6 +435,7 @@ def install(app: FastAPI) -> None:
         scheduler.add_job(
             run_scheduled_daily_batch,
             trigger="cron",
+            day_of_week="mon-fri",   # §17.2679 -- trading days only, as the ingest and the snapshot
             hour=DAILY_BATCH_HOUR,
             minute=DAILY_BATCH_MINUTE,
             id=DAILY_BATCH_JOB_ID,

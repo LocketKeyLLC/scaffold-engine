@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from decimal import Decimal
 from typing import Any, Literal
 
@@ -357,6 +357,15 @@ class AlpacaPaperClient:
         if not isinstance(data, dict):
             raise AlpacaPaperClientError("Unexpected clock response shape")
         return _parse_clock(data)
+
+    async def get_calendar(self, *, start: date, end: date) -> list[dict[str, Any]]:
+        """§17.2679 — the market's trading days from ``start`` to ``end`` (``GET /v2/calendar``): each
+        ``{"date": "YYYY-MM-DD", "open": "HH:MM", "close": "HH:MM"}``; a weekend or holiday is absent."""
+        data = await self._request("GET", "/v2/calendar",
+                                   params={"start": start.isoformat(), "end": end.isoformat()})
+        if not isinstance(data, list):
+            raise AlpacaPaperClientError("Unexpected calendar response shape")
+        return [d for d in data if isinstance(d, dict)]
 
     # ------------------------------------------------------------------
     # Orders

@@ -214,9 +214,32 @@ async def _record_day_start(now: datetime) -> dict[str, Any]:
     return {"pnl_id": row_id, "equity": str(account.equity)}
 
 
+async def _is_trading_day(day: date) -> Optional[bool]:
+    """§17.2679 — whether the US market trades on ``day`` (Alpaca's calendar); None when the calendar cannot be read
+    (the keys not stored, the API down) -- the weekday rule then stands."""
+    client = AlpacaPaperClient()
+    try:
+        days = await client.get_calendar(start=day, end=day)
+    except Exception as exc:  # noqa: BLE001 - an unreadable calendar is not a holiday
+        logger.info('event="paper_calendar_unavailable" day=%s error=%s', day, type(exc).__name__)
+        return None
+    finally:
+        await client.close()
+    return any(str(d.get("date")) == day.isoformat() for d in days)
+
+
 async def run_scheduled_daily_batch(*, now: Optional[datetime] = None) -> dict[str, Any]:
-    """The 13:00 run: the day-start equity first (the batch reads it), then the batch -- unless the strategy is paused."""
+    """The 13:00 run: the day-start equity first (the batch reads it), then the batch -- unless the strategy is paused.
+
+    §17.2679 -- only on a trading day: the job ran every day, so each Saturday and Sunday wrote a "day-start" pnl row
+    with Friday's equity (two 0.0 returns a week in the Sharpe ratio, ~x0.85) and proposed on a closed market; a US
+    holiday did the same. A weekend is skipped without asking; a holiday by Alpaca's calendar."""
     now = now or datetime.now(timezone.utc)
+    if now.weekday() >= 5:
+        return {"skipped": "not a trading day (weekend)", "proposals": 0}
+    if await _is_trading_day(now.date()) is False:
+        logger.info('event="paper_daily_batch_skipped" day=%s reason=market_holiday', now.date())
+        return {"skipped": "not a trading day (market holiday)", "proposals": 0}
     equity = await _guarded("day_start_equity", lambda: _record_day_start(now))
     paused = await strategy_pause()
     if paused:
