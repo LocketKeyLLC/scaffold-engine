@@ -25,7 +25,7 @@ import logging
 import os
 import re
 import time
-from typing import AsyncGenerator, Literal
+from typing import Any, AsyncGenerator, Literal
 from uuid import UUID
 
 try:
@@ -775,6 +775,40 @@ def split_constraint_lines(task: str) -> tuple[str, str]:
     for ln in (task or "").splitlines():
         (keep if ln.strip() and _CONSTRAINT_LINE_RE.search(ln) else rest).append(ln)
     return "\n".join(keep).strip(), "\n".join(rest).strip()
+
+
+async def _rewritten_task(task_prompt: str, kept: str, *, skip_verify: bool, model_overrides: dict | None,
+                          node_key: str, job_id: str) -> tuple[str, Any] | None:
+    """§17.2581 — the node's task as the optimizer rewrote it, ``(body, result)``; None to send the raw task.
+
+    The rewrite is VERIFIED (it ran with intent verification hard-off, and the execute API's skip_verify never
+    reached it); a rewrite the verifier does not pass falls back to the raw task. The task's constraint lines
+    (not / never / only / must ...) are kept verbatim outside the rewrite, as §17.1845 keeps the reviewer's
+    refusal (``kept``, put back in front); a task too short to gain from a rewrite is not sent."""
+    rest = task_prompt[len(kept):]
+    rules, rewritable = split_constraint_lines(rest)
+    if len(rewritable.split()) < OPTIMIZE_MIN_WORDS:
+        return None
+    opt_result = await optimize_prompt(
+        prompt=rewritable,  # §17.1042 — the task only
+        skip_verify=skip_verify,
+        model_overrides=model_overrides,
+    )
+    body = opt_result.optimized_prompt
+    if not opt_result.intent_preserved:
+        logger.info("prompt_optimize_rejected node=%s job=%s (the verifier did not pass it; raw task)",
+                    node_key, job_id)
+        body = rewritable
+    if (body or "").strip() and rules:
+        body = rules + "\n\n" + body
+    if kept and (body or "").strip():
+        body = kept + body
+    # §17.462 — never execute a node with an empty prompt. optimize_prompt guards this at the source; this is the
+    # belt-and-suspenders check on the critical path (thinking-model empty content, §17.453).
+    if not (body or "").strip():
+        logger.warning("prompt_optimize_empty: blank optimized prompt; using raw (node=%s job=%s)", node_key, job_id)
+        body = task_prompt
+    return body, opt_result
 
 
 def _no_nul(v):
@@ -2867,39 +2901,11 @@ async def execute_next_node(
         if (not skip_optimize and settings.execution_optimize_enabled and not _inventory_text and not _engine_code
                 and not formats_what_came_before(dict(node) if hasattr(node, "keys") else {})):
             try:
-                # §17.2581 — the rewrite is VERIFIED (it ran with intent verification hard-off, and the execute API's
-                # skip_verify never reached it); a rewrite the verifier does not pass falls back to the raw task.
-                # The task's constraint lines (not / never / only / must ...) are kept verbatim outside the rewrite,
-                # as §17.1845 keeps the reviewer's refusal; a task too short to gain from a rewrite is not sent.
-                _rest = _task_prompt[len(_kept):]
-                _rules, _rewritable = split_constraint_lines(_rest)
-                if len(_rewritable.split()) < OPTIMIZE_MIN_WORDS:
+                _rw = await _rewritten_task(_task_prompt, _kept, skip_verify=skip_verify,
+                                            model_overrides=model_overrides, node_key=node_key, job_id=job_id)
+                if _rw is None:
                     raise _NothingToOptimize()
-                opt_result = await optimize_prompt(
-                    prompt=_rewritable,  # §17.1042 — the task only
-                    skip_verify=skip_verify,
-                    model_overrides=model_overrides,
-                )
-                _opt_body = opt_result.optimized_prompt
-                if not opt_result.intent_preserved:
-                    logger.info("prompt_optimize_rejected node=%s job=%s (the verifier did not pass it; raw task)",
-                                node_key, job_id)
-                    _opt_body = _rewritable
-                if (_opt_body or "").strip() and _rules:
-                    _opt_body = _rules + "\n\n" + _opt_body
-                if _kept and (_opt_body or "").strip():
-                    _opt_body = _kept + _opt_body
-                # §17.462 — never execute a node with an empty prompt. optimize_prompt
-                # now guards this at the source, but keep a belt-and-suspenders check
-                # on the critical path: a blank optimized prompt (thinking-model empty
-                # content, §17.453) would send the model only the system block, which
-                # it rightly rejects → node fails → blocks the job. Fall back to raw.
-                if not (_opt_body or "").strip():
-                    logger.warning(
-                        "prompt_optimize_empty: blank optimized prompt; using raw "
-                        "(node=%s job=%s)", node_key, job_id,
-                    )
-                    _opt_body = _task_prompt
+                _opt_body, opt_result = _rw
                 # §17.1042 — context re-attached verbatim around the rewritten task.
                 exec_prompt = _upstream_block + _opt_body + "".join(_grounding_blocks)
                 logger.info("Prompt optimized: %d -> %d tokens (task only; context verbatim: upstream=%d grounding=%d chars)",
