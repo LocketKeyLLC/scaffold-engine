@@ -460,6 +460,14 @@ export function helpControlLabels() {
   return Object.keys(ASSIST_HELP.controls);
 }
 
+/** §17.2734: put a streaming turn's live nodes back at the end of the transcript after a re-render
+ *  detached them. A node still in place is left alone (moving it would disturb a selection in it). */
+export function reattachLive(transcript, nodes) {
+  for (const n of nodes || []) {
+    if (n && n.parentNode !== transcript) transcript.append(n);
+  }
+}
+
 /** §17.2733: close every overlay a view registered (each close removes itself from the set). */
 export function closeViewOverlays(set) {
   for (const close of [...(set || [])]) {
@@ -686,6 +694,7 @@ export function renderChat(container, sessionId, opts = {}) {
   // plan-change modal, ack popups), as its close function. The view's cleanup closes them: they used to
   // outlive a Back navigation, focus trap and all, and Apply still POSTed for a session no longer shown.
   const viewOverlays = new Set();
+  const turnLive = new Set();   // §17.2734 — the streaming turn's live nodes (see renderTranscript)
 
   const transcript = el("div", { class: "chat-transcript" }, loading("Loading conversation…"));
   // §17.1185 — ▶ run on a block: the approval dialog shows the exact commands
@@ -1698,7 +1707,16 @@ export function renderChat(container, sessionId, opts = {}) {
     );
   }
 
+  // §17.2734 (review-1212 clients3-7) — the streaming turn's live nodes (the walkthrough bubble and the
+  // status/pulse line) are owned by the turn, not by the transcript: any re-render while a turn streams
+  // (scope toggle, rail click, ↻, Skip, a saved pin → load()) used to mount() them away, so deltas wrote
+  // into detached nodes and the page read as idle for 60–100 s. Every render puts them back, last
+  // (turnLive is declared beside pendingOps, before anything can render).
   function renderTranscript() {
+    renderTranscriptBody();
+    reattachLive(transcript, turnLive);
+  }
+  function renderTranscriptBody() {
     queueMicrotask(paintEngineState);   // §17.1452
     // §17.890 — never rebuild the DOM out from under an active selection.
     if (selectionWithin(transcript)) { transcriptRenderDeferred = true; return; }
@@ -2361,7 +2379,8 @@ export function renderChat(container, sessionId, opts = {}) {
       // works, so silence means the connection, not the model. Stop is advised only once it is red.
       if (state === "quiet") tail += ` — no word from the engine for ${fmtElapsed(quiet)} (it reports in every ${PULSE_EVERY_MS / 1000} s); the connection may have dropped`;
       else if (state === "stale") tail += ` — no word from the engine for ${fmtElapsed(quiet)}; press ■ Stop and resend (the turn may still finish and appear above)`;
-      statusEl.querySelector(".status-text").textContent = statusText + tail;
+      statusEl.querySelector(".status-text").textContent = statusText;
+      statusEl.querySelector(".status-tail").textContent = tail;
       // §17.1117 (ledger U-8) — the dot the help panel describes: live while frames arrive, grey after 3
       // missed pulses, red after 6 (§17.2199).
       const dot = statusEl.querySelector(".assist-pulse");
@@ -2369,11 +2388,16 @@ export function renderChat(container, sessionId, opts = {}) {
     };
     const setStatusLine = (t) => {
       if (!statusEl) {
+        // §17.2734 — the phase text is a polite live region (announced without focus, WCAG 4.1.3); the
+        // per-second clock beside it is not, or a screen reader would read it every second.
         statusEl = el("div", { class: "msg sys" },
           el("div", { class: "msg-body dim" },
             el("span", { class: "assist-pulse", dataset: { state: "live" }, title: "Blinks each time the engine reports progress" }),
-            el("span", { class: "spin status-spin" }), el("span", { class: "status-text" })));
+            el("span", { class: "spin status-spin" }),
+            el("span", { class: "status-text", role: "status", "aria-live": "polite" }),
+            el("span", { class: "status-tail" })));
         transcript.append(statusEl);
+        turnLive.add(statusEl);
         statusTimer = setInterval(paintStatus, 1000);
       }
       statusText = t;
@@ -2390,7 +2414,7 @@ export function renderChat(container, sessionId, opts = {}) {
     };
     const clearStatusLine = () => {
       if (statusTimer) { clearInterval(statusTimer); statusTimer = null; }
-      if (statusEl) { statusEl.remove(); statusEl = null; }
+      if (statusEl) { turnLive.delete(statusEl); statusEl.remove(); statusEl = null; }
     };
     let live = null, liveBody = null, acc = "";
     const ensureLive = () => {
@@ -2405,6 +2429,7 @@ export function renderChat(container, sessionId, opts = {}) {
       // the done frame names the step actually guided (a repair may divert).
       { const _wk = workingKey(session, steps); if (_wk) live.dataset.step = _wk; }
       transcript.append(live);
+      turnLive.add(live);   // §17.2734 — survives re-renders until the done frame hands it to ephemeralTail
       stick();
     };
     const streamArgs = resumeRunId
@@ -2481,6 +2506,7 @@ export function renderChat(container, sessionId, opts = {}) {
             if (live && data?.node_key) live.dataset.step = data.node_key;   // §17.1159
             decorateRunnable(transcript);                                    // §17.1185
             if (acc.trim()) ephemeralTail.push({ kind: "guide", content: acc, at: new Date().toISOString() });
+            if (live) turnLive.delete(live);   // §17.2734 — ephemeralTail paints it from here on (never twice)
             break;
           case "assist_turn_done":
             sawDone = true;
@@ -2519,7 +2545,7 @@ export function renderChat(container, sessionId, opts = {}) {
       guideBtn.classList.remove("guiding");
       paintEngineState();   // §17.1452
       clearStatusLine();
-      if (live) live.classList.remove("streaming");
+      if (live) { live.classList.remove("streaming"); turnLive.delete(live); }
       // §17.1082 — the stream closed without a terminal frame and nobody
       // pressed Stop: the turn is most likely still running server-side
       // (the tail follows a detached run). Say so, and re-attach if it is.
