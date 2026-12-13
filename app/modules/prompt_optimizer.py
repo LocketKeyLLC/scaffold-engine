@@ -240,12 +240,17 @@ async def _llm_verify(
         {"role": "system", "content": VERIFY_SYSTEM},
         {"role": "user", "content": f"ORIGINAL:\n{original}\n\nOPTIMIZED:\n{optimized}"},
     ]
-    resp = await model_router.tool_call(
-        messages=messages,
-        tools=[RECORD_VERIFICATION_TOOL],
-        role=role,
-        overrides=overrides,
-    )
+    # §17.2581 — the docstring's fail-closed contract holds for a dispatch error too (it raised out of here)
+    try:
+        resp = await model_router.tool_call(
+            messages=messages,
+            tools=[RECORD_VERIFICATION_TOOL],
+            role=role,
+            overrides=overrides,
+        )
+    except Exception as exc:
+        logger.warning("Verifier call failed (%r); failing closed", exc)
+        return False, "verifier error"
     args = read_tool_args(resp)
     if not args or "preserved" not in args:
         logger.warning(

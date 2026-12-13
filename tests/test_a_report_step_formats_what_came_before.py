@@ -93,7 +93,7 @@ def test_the_optimizer_is_skipped_for_a_step_that_formats_upstream():
     import inspect
     src = inspect.getsource(ea.execute_next_node)
     i = src.index("opt_result = await optimize_prompt(")
-    assert "not formats_what_came_before(" in src[i - 600:i]
+    assert "not formats_what_came_before(" in src[i - 1600:i]       # §17.2581 added the verified-rewrite note
 
 
 def test_the_upstream_block_says_the_results_already_happened():
