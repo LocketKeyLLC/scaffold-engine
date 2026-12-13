@@ -4,7 +4,7 @@
 // step-guidance driver via /assist/{id}/guide/stream (SSE: assist_guide_delta
 // / assist_guide_done). Message composer persists via /assist/{id}/turn.
 import * as api from "../api.js";
-import { el, mount, shortId, timeAgo, fmtDate, mdToHtml, stickyScroll, selectionWithin, sentinelFor, errText } from "../util.js";
+import { el, mount, shortId, timeAgo, fmtDate, mdToHtml, stickyScroll, selectionWithin, sentinelFor, errText, errWithHint } from "../util.js";
 import { statusBadge, loading, errorPanel, toast, emptyState, openDialog, askChoice, askConfirm, askText } from "../components.js";
 import { briefPanel } from "./brief_panel.js";
 
@@ -789,8 +789,7 @@ export function renderChat(container, sessionId, opts = {}) {
           if (res.note) appendBubble("assistant", "note", res.note);
           if (res.run_id) await runTurnStream(null, res.run_id);
         } catch (err) {
-          const d = err && err.detail;
-          toast(`Could not run it: ${(d && (d.error || d)) || err.message}${d && d.hint ? ` — ${d.hint}` : ""}`, "err");
+          toast(`Could not run it: ${errWithHint(err)}`, "err");
           approve.disabled = cancel.disabled = false;
           approve.textContent = `Approve and run on ${runnerState.name || "the runner"}`;
         }

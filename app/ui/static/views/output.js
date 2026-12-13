@@ -4,7 +4,7 @@
 // GET /jobs/{id}.
 import * as api from "../api.js";
 import { jobStore } from "../store.js";
-import { el, mount, mdToHtml, copy, timeAgo } from "../util.js";
+import { el, mount, mdToHtml, copy, timeAgo, errWithHint } from "../util.js";
 import { statusBadge, loading, errorPanel, toast, emptyState } from "../components.js";
 import { deliverableLabel } from "../vocab.js";
 
@@ -70,7 +70,7 @@ function keepCheckingCard(jobId) {
   }
   sel.addEventListener("change", async () => {
     try { show(await api.post(`/jobs/${jobId}/keep_checking`, { every_hours: Number(sel.value) })); toast("Saved.", "ok"); }
-    catch (e) { toast(`Could not change it: ${e.detail?.error || e.message}`, "err"); }
+    catch (e) { toast(`Could not change it: ${errWithHint(e)}`, "err"); }
   });
   runBtn.addEventListener("click", async () => {
     runBtn.disabled = true; runBtn.textContent = "Checking…";

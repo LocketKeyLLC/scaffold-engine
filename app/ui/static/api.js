@@ -39,6 +39,11 @@ export class ApiError extends Error {
     this.detail = text;
     this.data = data === undefined ? detail : data;
     this.body = body;
+    // §17.2718 (review-1212 clients3-26) — the server's how-to-fix line
+    // (detail={error, hint}) has one reader: e.hint. Callers that read
+    // the detail dict's hint after §17.2185 got undefined (detail is a string).
+    const d = this.data;
+    this.hint = d && typeof d === "object" && !Array.isArray(d) && typeof d.hint === "string" ? d.hint : "";
   }
 }
 

@@ -17,7 +17,8 @@ globalThis.localStorage = {
 };
 
 const api = await import("../../app/ui/static/api.js");
-const { errText } = await import("../../app/ui/static/util.js");
+const { errText, errWithHint } = await import("../../app/ui/static/util.js");
+import { readFileSync, readdirSync } from "node:fs";
 
 function jsonResp(status, body) {
   return {
@@ -75,4 +76,35 @@ test("errText reads any thrown thing", () => {
   assert.equal(errText({ detail: [{ loc: ["query", "limit"], msg: "too big" }] }), "limit: too big");
   assert.equal(errText({ detail: { unknown: 1 } }), '{"unknown":1}');
   assert.equal(errText(null), "Unexpected error");
+});
+
+// §17.2718 (review-1212 clients3-26) — the server's hint reaches the toast.
+test("a {error, hint} detail exposes e.hint, and errWithHint shows both", async () => {
+  const e = await errorOf({ detail: { error: "no write channel on this runner", hint: "re-run the runner install with --write-allow" } }, 409);
+  assert.equal(e.detail, "no write channel on this runner");
+  assert.equal(e.hint, "re-run the runner install with --write-allow");
+  assert.equal(errWithHint(e), "no write channel on this runner — re-run the runner install with --write-allow");
+  const plain = await errorOf({ detail: "Job not found" }, 404);
+  assert.equal(plain.hint, "");
+  assert.equal(errWithHint(plain), "Job not found");
+  const list = await errorOf({ detail: [{ loc: ["body", "x"], msg: "bad" }] }, 422);
+  assert.equal(list.hint, "");
+  assert.equal(errWithHint(new Error("boom")), "boom");
+});
+
+// The structural half: nothing in the SPA reads a property off an ApiError's
+// `detail` any more (it is a string since §17.2185 — e.detail.hint is undefined).
+test("no SPA source reads a property off an error's .detail", () => {
+  const root = new URL("../../app/ui/static/", import.meta.url);
+  const files = [...readdirSync(root).filter((f) => f.endsWith(".js")),
+    ...readdirSync(new URL("views/", root)).filter((f) => f.endsWith(".js")).map((f) => `views/${f}`)];
+  const BAD = /\b(e|err|error|ex|exc)\??\.detail\??\.(?!length\b)\w+/g;
+  const hits = [];
+  for (const f of files) {
+    const src = readFileSync(new URL(f, root), "utf8");
+    for (const m of src.matchAll(BAD)) hits.push(`${f}: ${m[0]}`);
+  }
+  assert.deepEqual(hits, []);
+  // the pattern bites on the shape that hid the hint
+  assert.equal([..."toast(e.detail?.error || e.message); x(err.detail.hint)".matchAll(BAD)].length, 2);
 });
