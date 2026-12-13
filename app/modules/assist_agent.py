@@ -1386,11 +1386,8 @@ async def run_step_research(
         domain = (drow or {}).get("domain")
 
     # §17.650 — assemble project context the ask/research path was blind to.
-    job_row = (await db.execute(
-        text("SELECT refined_brief FROM jobs WHERE id = :id"),
-        {"id": job_id},
-    )).mappings().first()
-    brief = (job_row or {}).get("refined_brief") or {}
+    # §17.2488 — the brief AS CONFIRMED (§17.844), like every other assist reader.
+    brief = await _post_confirm_brief(db=db, job_id=job_id)
     # §17.751 — same single-funnel session memory as guide/fix. `digest_excludes`
     # is empty here: the ask/research side-query wants the WHOLE-project view
     # (including the current node), not the walkthrough's parents-excluded digest.
@@ -3092,7 +3089,7 @@ async def get_project_recap(*, job_id: str, db) -> str:
         return ""
     try:
         job = (await db.execute(
-            text("SELECT refined_brief, project_recap, project_recap_nodes "
+            text("SELECT project_recap, project_recap_nodes "
                  "FROM jobs WHERE id = :jid"),
             {"jid": job_id},
         )).mappings().first()
@@ -3136,12 +3133,7 @@ async def get_project_recap(*, job_id: str, db) -> str:
                 _environment_from_metadata(srow.get("metadata")))
             notes_block = assist_guide.render_operator_notes_block(
                 _coerce_notes(srow.get("notes")))
-        brief = job.get("refined_brief") or {}
-        if isinstance(brief, str):
-            try:
-                brief = json.loads(brief)
-            except (ValueError, TypeError):
-                brief = {}
+        brief = await _post_confirm_brief(db=db, job_id=job_id)  # §17.2488
         goal = (brief.get("description") or brief.get("title") or "") if isinstance(brief, dict) else ""
         recap = await assist_guide.summarize_project_progress(
             goal=goal, nodes_block=nodes_block,
