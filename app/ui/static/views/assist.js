@@ -460,6 +460,11 @@ export function helpControlLabels() {
   return Object.keys(ASSIST_HELP.controls);
 }
 
+/** Pure (§17.2731): may the step picker's Go jump to `target`? */
+export function pickerCanGo(target, currentKey) {
+  return !!target && target !== currentKey;
+}
+
 export function maxTurnId(turns) {
   let m = 0;
   for (const t of turns || []) {
@@ -1346,9 +1351,18 @@ export function renderChat(container, sessionId, opts = {}) {
       if (st.node_key === currentKey) opt.selected = true;
       sel.append(opt);
     }
-    sel.addEventListener("change", async () => {
+    // §17.2731 (review-1212 clients3-22) — choosing is not going (WCAG 3.2.2 On Input): browsers that fire
+    // `change` per arrow press on a closed select moved the session cursor once per key. The select only
+    // chooses; "Go" (or Enter on the select) performs the jump.
+    const goBtn = el("button", { class: "btn btn-sm step-picker-go", text: "Go", disabled: true, "aria-label": "Go to the chosen step" });
+    const syncGo = () => { goBtn.disabled = !pickerCanGo(sel.value, currentKey); };
+    sel.addEventListener("change", syncGo);
+    sel.addEventListener("keydown", (ev) => { if (ev.key === "Enter") { ev.preventDefault(); go(); } });
+    goBtn.addEventListener("click", () => go());
+    async function go() {
       const target = sel.value;
-      if (!target || target === currentKey) return;
+      if (!pickerCanGo(target, currentKey)) return;
+      goBtn.disabled = true;
       try {
         const res = await api.post(`/assist/${sessionId}/step/goto`, { node_key: target });
         await load();
@@ -1362,9 +1376,10 @@ export function renderChat(container, sessionId, opts = {}) {
       } catch (e) {
         toast(errText(e), "err");
         sel.value = currentKey || "";   // selection must not lie about state
+        syncGo();
       }
-    });
-    return sel;
+    }
+    return el("span", { class: "row step-picker-row" }, sel, goBtn);
   }
 
   // §17.1160 — the Follow rail.
