@@ -3238,7 +3238,8 @@ def assist_done(
         yield "⚠️ Compiled output not available (unexpected reply shape)."; return
     compiled = d.get("compiled_output") or "_(no compiled output yet)_"
     sess_status = sess.get("status")
-    job_status = d.get("status", "?")
+    # §17.2805 — /exec/status carries `job_status`; `status` is only on each node.
+    job_status = _sr_ns(pipe)["_run_outcome"].job_status_of(d) or "?"
     # Reconciliation: session and job status come from two tables. They
     # can diverge if the assist branch left a step terminal while the
     # job stayed in an intermediate state. Surface the divergence so the

@@ -204,7 +204,7 @@ class TestResultsReader:
         with patch("scaffold_router._HTTP_SESSION.get") as mg:
             mg.return_value = MagicMock(
                 status_code=200,
-                json=lambda: {"status": "completed", "compiled_output": "DONE"},
+                json=lambda: {"job_status": "completed", "compiled_output": "DONE"},
             )
             out = pipe._handle_results(["/results"], chat_id=_CHAT_A)
         # Hint prepended.
@@ -232,7 +232,7 @@ class TestResultsReader:
         with patch("scaffold_router._HTTP_SESSION.get") as mg:
             mg.return_value = MagicMock(
                 status_code=200,
-                json=lambda: {"status": "completed", "compiled_output": "BODY"},
+                json=lambda: {"job_status": "completed", "compiled_output": "BODY"},
             )
             out = pipe._handle_results(
                 ["/results", _SAMPLE_JOB_ID_2], chat_id=_CHAT_A,

@@ -155,10 +155,8 @@ def _read_job_status(cfg, job_id: str) -> str | None:
             data = c.get(f"/exec/status/{job_id}")
     except CLIError:
         return None
-    if not isinstance(data, dict):
-        return None
-    status = data.get("job_status") or data.get("status")
-    return str(status) if status else None
+    from scaffold_client.run_outcome import job_status_of
+    return job_status_of(data)
 
 
 def _print_run_outcome(outcome: dict, *, last_node: str | None = None) -> None:

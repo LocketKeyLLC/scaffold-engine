@@ -63,6 +63,19 @@ _BY_JOB_STATUS: dict[str, str] = {
 _STILL_RUNNING = frozenset({"executing", "running", "planning", "assisted_executing", "assisted_running"})
 
 
+def job_status_of(status_body: Any) -> str | None:
+    """§17.2805 — the job's status from a ``GET /exec/status/{job_id}`` body.
+
+    That route's top level carries ``job_status`` (``status`` exists only on
+    each node), so a consumer reading ``status`` saw ``?`` for every job —
+    ``/assist done`` warned "Session is terminal but job is still ?" on every
+    finished session. Every /exec/status consumer reads it through here."""
+    if not isinstance(status_body, dict):
+        return None
+    value = status_body.get("job_status")
+    return str(value) if value else None
+
+
 def _detail(event: str, data: Any) -> str:
     d = data if isinstance(data, dict) else {}
     if event == "awaiting_decision":

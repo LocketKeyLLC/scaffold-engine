@@ -4275,7 +4275,7 @@ class Pipeline:
                 )
                 if sr.status_code == 200 and isinstance(sr.json(), dict):
                     status_body = sr.json()
-                    job_status = status_body.get("job_status") or status_body.get("status") or None
+                    job_status = _run_outcome.job_status_of(status_body)
             except Exception as exc:
                 self.logger.warning("execute_tail_status_read_failed job=%s err=%r", job_id, exc)
             outcome = _run_outcome.describe_run_end(terminal_event, terminal_payload,
@@ -4532,7 +4532,7 @@ class Pipeline:
                 if r.status_code != 200:
                     continue
                 data = r.json()
-                status = (data.get("status") or data.get("job_status") or "").lower()
+                status = (_run_outcome.job_status_of(data) or "").lower()     # §17.2805
                 last_status = status or last_status
                 if status in ("completed", "done"):
                     compiled = data.get("compiled_output", "")
@@ -6165,7 +6165,7 @@ class Pipeline:
             return self._fmt(r)
         d = r.json()
         title = d.get("job_title") or "(untitled)"
-        status = d.get("job_status") or "?"
+        status = _run_outcome.job_status_of(d) or "?"
         total = d.get("total_nodes") or 0
         import time
         self._pending_deletes[("job", job_id)] = time.time()
@@ -6855,7 +6855,7 @@ class Pipeline:
 
         candidates = buckets["failed"] + buckets["blocked"] + buckets["pending"]
         if not candidates:
-            job_status = data.get("status") or data.get("job_status") or "unknown"
+            job_status = _run_outcome.job_status_of(data) or "unknown"     # §17.2805
             return (
                 f"Usage: `/skip <job_id> <node_key>`\n\n"
                 f"Job `{job_id}` (status: **{job_status}**) has no "
@@ -7046,7 +7046,7 @@ class Pipeline:
         except ValueError:
             return "⚠️ Unexpected response from orchestrator."
 
-        status = data.get("status") or data.get("job_status") or "unknown"
+        status = _run_outcome.job_status_of(data) or "unknown"     # §17.2805
 
         # §17.528 — an umbrella (task decomposition) has no DAG; show the
         # component-children rollup instead of an empty node view.
