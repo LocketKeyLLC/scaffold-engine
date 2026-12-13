@@ -82,7 +82,15 @@ _OF_PASSED_RE = re.compile(r"\b(\d+)\s*(?:of|/)\s*(\d+)\b[^\n]{0,40}\bpass(?:ed)
 #: pytest's "2 failed, 9 passed"
 _PYTEST_RE = re.compile(r"\b(\d+) failed\b[^\n]*?\b(\d+) passed\b|\b(\d+) passed\b[^\n]*?\b(\d+) failed\b")
 _CURL_ERR_RE = re.compile(r"curl: \(22\)[^\n]*?error:?\s*(\d{3})")
-_STATUS_LINE_RE = re.compile(r"HTTP/\d(?:\.\d)?\s+(\d{3})|(?:^|\s)(000|[1-5]\d\d)(?=\s|$)")
+#: §17.2443 — a response's own status line (`curl -i`/`-I`/`-v` print it; `< ` is -v's prefix)
+_STATUS_LINE_RE = re.compile(r"^\s*(?:<\s*)?HTTP/\d(?:\.\d)?\s+(\d{3})\b")
+#: a code a `-w '%{http_code}'` printed: a token on its own (`health 503 0.004s`, `label: HTTP 200`, `200`)
+_WRITTEN_CODE_RE = re.compile(r"(?:^|\s)(000|[1-5]\d\d)(?=\s|$)")
+#: ... and, when the output also carries headers (`-i` with `-w`), only a line that is the code alone
+_BARE_CODE_LINE_RE = re.compile(r"^\s*(000|[1-5]\d\d)\s*$")
+#: the command prints response headers: their numbers (`Content-Length: 245`) are not statuses
+_SHOWS_HEADERS_RE = re.compile(r"\s-[a-zA-Z]*[iIv]\b|--include\b|--head\b|--verbose\b")
+_WRITES_OUT_RE = re.compile(r"http_code|--write-out|\s-w\s|\s-[a-zA-Z]*w\b")
 _HTTP_PROBE_RE = re.compile(r"\b(?:curl|wget|http)\b")
 _WRITES_CODE_RE = re.compile(r"http_code|--write-out|\s-w\s|\s-[a-zA-Z]*[iI]\b")
 _FAILS_ON_HTTP_RE = re.compile(r"--fail(?:-with-body)?\b|\s-[a-zA-Z]*f[a-zA-Z]*\b")
@@ -178,13 +186,17 @@ def _probe(e: dict) -> tuple[list[str], list[str]]:
         elif exit_ == 0 and _FAILS_ON_HTTP_RE.search(cmd) and not _WRITES_CODE_RE.search(cmd):
             passes.append(f"`{cmd[:100]}` answered")
         if _WRITES_CODE_RE.search(cmd):
+            # §17.2443 — with headers in the output only a status line is a status; a written-out code is read as a
+            # token only when no header can be on the line (`Content-Length: 245` was read as a passing probe)
+            headers, written = bool(_SHOWS_HEADERS_RE.search(cmd)), bool(_WRITES_OUT_RE.search(cmd))
             for ln in out.splitlines():
                 if len(ln) > 200:
                     continue
-                m = _STATUS_LINE_RE.search(ln)
+                m = (_STATUS_LINE_RE.search(ln)
+                     or (written and (_BARE_CODE_LINE_RE if headers else _WRITTEN_CODE_RE).search(ln)))
                 if not m:
                     continue
-                verdict = _judge_code(m.group(1) or m.group(2))
+                verdict = _judge_code(m.group(1))
                 if verdict is True:
                     passes.append(ln.strip())
                 elif verdict is False:

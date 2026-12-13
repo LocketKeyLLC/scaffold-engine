@@ -815,6 +815,11 @@ _JELLYFIN_CREATE = (
     "+\" (all: \"+repr(cols)+\")\") if unknown else None;"
     "use=[x for x in cols if x in vals];"
     "subprocess.run([\"systemctl\",\"stop\",\"jellyfin\"],check=True);"
+    # §17.2444 — once stopped, Jellyfin is started again however the script ends: a failed INSERT ('database is
+    # locked', a NOT NULL) exited with a traceback and left the media server down. A one-line `python3 -c` cannot hold
+    # try/finally, so the restart is an atexit handler (it runs on sys.exit and after an uncaught exception).
+    "import atexit;"
+    "atexit.register(subprocess.run,[\"systemctl\",\"start\",\"jellyfin\"],check=False);"
     "c.execute(\"INSERT INTO ApiKeys (\"+\",\".join(use)+\") VALUES (\""
     "+\",\".join(\"datetime(?)\" if vals[x]==\"now\" else \"?\" for x in use)+\")\","
     "[vals[x] for x in use]);"

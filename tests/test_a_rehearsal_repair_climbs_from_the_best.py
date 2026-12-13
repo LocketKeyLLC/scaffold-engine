@@ -67,40 +67,44 @@ def test_a_long_draft_is_cut_and_says_so():
 
 # ── the best is remembered across pauses ─────────────────────────────────────
 
-class _FakeDB:
-    def __init__(self):
-        self.meta: dict = {"other": 1}
-
-    async def execute(self, stmt, params=None):
-        params = params or {}
-
-        class _R:
-            def __init__(s, v):
-                s.v = v
-
-            def scalar(s):
-                return s.v
-        if "SELECT metadata" in str(stmt):
-            return _R(json.dumps(self.meta))
-        patch = json.loads(params["patch"])
-        self.meta = {**self.meta, **patch}
-        return _R(None)
-
-    async def commit(self):
-        pass
-
-
+@pytest.mark.integration
+@pytest.mark.timeout(900)
 @pytest.mark.asyncio
 async def test_remember_and_recall_and_forget():
-    db = _FakeDB()
-    assert await rh.best_so_far(db, "j", "ADD122") is None
-    await rh.remember_best(db, "j", "ADD122", {"runbook": "rb", "score": 70, "why": "header"})
-    assert (await rh.best_so_far(db, "j", "ADD122"))["score"] == 70
-    assert db.meta["other"] == 1, "the rest of the job's metadata is untouched"
-    await rh.remember_best(db, "j", "ADD123", {"runbook": "rb2", "score": 9, "why": ""})
-    await rh.remember_best(db, "j", "ADD122", None)
-    assert await rh.best_so_far(db, "j", "ADD122") is None
-    assert (await rh.best_so_far(db, "j", "ADD123"))["runbook"] == "rb2"
+    """On this lane's own database (§17.2448: the write is SQL the database evaluates, so a fake cannot judge it)."""
+    import asyncio
+    import uuid
+    from sqlalchemy import text
+    from app.database import async_session
+    jid = str(uuid.uuid4())
+    try:
+        async with async_session() as db:
+            await db.execute(text("INSERT INTO jobs (id, title, status, metadata) VALUES (:id, 'rh', 'running', "
+                                  "CAST(:m AS jsonb))"), {"id": jid, "m": json.dumps({"other": 1})})
+            await db.commit()
+            assert await rh.best_so_far(db, jid, "ADD122") is None
+            await rh.remember_best(db, jid, "ADD122", {"runbook": "rb", "score": 70, "why": "header"})
+            assert (await rh.best_so_far(db, jid, "ADD122"))["score"] == 70
+            meta = (await db.execute(text("SELECT metadata FROM jobs WHERE id = :j"), {"j": jid})).scalar()
+            assert meta["other"] == 1, "the rest of the job's metadata is untouched"
+            await rh.remember_best(db, jid, "ADD123", {"runbook": "rb2", "score": 9, "why": ""})
+            await rh.remember_best(db, jid, "ADD122", None)
+            assert await rh.best_so_far(db, jid, "ADD122") is None
+            assert (await rh.best_so_far(db, jid, "ADD123"))["runbook"] == "rb2"
+
+        # §17.2448 — two steps of one job writing at once each keep their own entry
+        async def one(k):
+            async with async_session() as db:
+                await rh.remember_best(db, jid, k, {"runbook": f"rb-{k}", "score": 1, "why": ""})
+        await asyncio.gather(*(one(f"T{i}") for i in range(8)))
+        async with async_session() as db:
+            for i in range(8):
+                assert (await rh.best_so_far(db, jid, f"T{i}"))["runbook"] == f"rb-T{i}", i
+            assert (await rh.best_so_far(db, jid, "ADD123"))["runbook"] == "rb2"
+    finally:
+        async with async_session() as db:
+            await db.execute(text("DELETE FROM jobs WHERE id = :j"), {"j": jid})
+            await db.commit()
 
 
 def test_the_memory_never_binds_a_parameter_as_a_jsonb_key():

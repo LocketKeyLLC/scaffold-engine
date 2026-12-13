@@ -116,7 +116,7 @@ def test_the_create_stops_the_service_and_starts_it_again():
     body = mv._JELLYFIN_CREATE
     assert 'systemctl' in body and '"stop"' in body and '"start"' in body
     assert body.index('"stop"') < body.index("INSERT")
-    assert body.index("INSERT") < body.index('"start"')
+    assert body.index("INSERT") < body.rindex('"start"')   # §17.2444 — and an atexit start before it, for a failed INSERT
 
 
 def test_the_create_is_idempotent_and_prints_no_token():

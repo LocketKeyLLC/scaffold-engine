@@ -1,0 +1,8 @@
+#!/bin/sh
+# stub ssh for the §17.2449 kit test: runs the remote command line (the last argument) HERE, without sudo, and logs
+# a chown instead of doing it
+for a; do last=$a; done
+eval "set -- $last"
+[ "$1" = sudo ] && shift
+if [ "$1" = chown ]; then echo "chown $2 $3" >> /w/chown.log; exit 0; fi
+exec "$@"

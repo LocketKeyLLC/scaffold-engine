@@ -165,7 +165,7 @@ async def runner_write_prefixes(
     allowed = [p for p in prefixes if p["prefix"]]
     return {
         "job_id": job_id, "prefixes": prefixes,
-        "install_fragment": " ".join(f'"{p["prefix"]}"' for p in allowed),
+        "install_fragment": " ".join(engine_setup.shell_arg(p["prefix"]) for p in allowed),   # §17.2439 — quoted for a root shell
         "detail": (f"{len(allowed)} command prefix(es) would let the engine carry out this plan's remaining "
                    f"hands-on steps" if allowed else
                    "no step still to do carries a command the engine could run"),

@@ -51,9 +51,9 @@ async def test_the_runner_recipes_carry_the_facts_the_refiner_would_ask_for():
     assert "WHAT THE ENGINE ALREADY KNOWS" in out
     assert "do not ask the operator for these" in out
     assert "root@pve" not in out and "**pve**" in out          # the host, not the shell line
-    assert "tok-abc" in out and "REUSE it" in out
+    assert "tok-abc" not in out and "<RUNNER_TOKEN>" in out and "REUSE it" in out   # §17.2440 — its name, never its value
     assert "`qm set`, `pct set`" in out and "do not ask them to produce the list" in out
-    assert "--install --port 8790 --token tok-abc" in out
+    assert "--install --port 8790 --token <RUNNER_TOKEN>" in out
 
 
 @pytest.mark.asyncio
@@ -99,7 +99,7 @@ async def test_the_open_plan_job_is_the_build_not_the_setup_walkthrough():
 async def test_start_recipe_sends_the_augmented_brief_through_both_doors():
     import inspect
     src = inspect.getsource(es.start_recipe)
-    assert "brief = r.brief + await known_facts_block(db, r)" in src
+    assert "brief = r.brief + await known_facts_block(db, r, owner=owner)" in src
     assert "create_ideation_job(brief" in src and "spawn_phase1_background(job_id, brief)" in src
     assert "r.brief," not in src, "one door still gets the un-augmented brief"
 

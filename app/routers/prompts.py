@@ -95,9 +95,10 @@ async def prompts_update(
     if not new_prompt:
         raise HTTPException(status_code=400, detail="Missing 'prompt' in request body")
     try:
-        result = await update_prompt(UUID(job_id), node_key, new_prompt, db)
+        # §17.2446 — the revision row says who edited
+        result = await update_prompt(UUID(job_id), node_key, new_prompt, db, edited_by=principal.identity)
     except ValueError:
         raise HTTPException(status_code=400, detail="Invalid job_id format")
     if "error" in result:
-        raise HTTPException(status_code=400, detail=result["error"])
+        raise HTTPException(status_code=409 if result.get("conflict") else 400, detail=result["error"])
     return result

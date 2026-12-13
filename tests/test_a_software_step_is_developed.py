@@ -112,6 +112,22 @@ def test_a_directory_the_step_names_is_allowed():
     assert not dv.allowed_path("/opt/other/index.html", HOST, node)
 
 
+def test_a_named_file_permits_that_file_only_and_never_a_unit_directory():
+    """§17.2435 — naming one unit (or one file) used to permit its whole directory."""
+    node = {"title": "LXC 111: add the worker", "description": "edit /etc/systemd/system/panel-worker.service and "
+            "/opt/panel-tools/config.json, and create files under /opt/panel-assets/"}
+    assert dv.allowed_path("/etc/systemd/system/panel-worker.service", HOST, node)
+    assert not dv.allowed_path("/etc/systemd/system/ssh.service", HOST, node)
+    assert not dv.allowed_path("/etc/systemd/system/multi-user.target.wants/evil.service", HOST, node)
+    assert dv.allowed_path("/opt/panel-tools/config.json", HOST, node)
+    assert not dv.allowed_path("/opt/panel-tools/run.sh", HOST, node)
+    assert dv.allowed_path("/opt/panel-assets/logo.svg", HOST, node)                 # a named directory still widens
+    assert not dv.allowed_path("/opt/control-panel-backend/./x/../../../etc/x", HOST, node)
+    unit_dir = {"title": "t", "description": "put units in /etc/systemd/system/"}
+    assert not dv.allowed_path("/etc/systemd/system/ssh.service", HOST, unit_dir)
+    assert dv.allowed_path(f"/etc/systemd/system/{HOST.unit}", HOST, unit_dir)       # its own unit, always
+
+
 # ── the delivery is the engine's shape, and the engine's own parsers and gates accept it ──
 
 def _staged(path: str) -> str:
@@ -124,6 +140,21 @@ def test_every_staged_file_sits_directly_in_tmp():
     "'…' is not a directory on this machine" -- before anything ran."""
     for f in sr.file_writes(_delivery()):
         assert f["path"].rsplit("/", 1)[0] == "/tmp", f["path"]
+
+
+def test_two_paths_that_flatten_alike_get_two_stage_files():
+    """§17.2436 — /a--b/c.js and /a/b--c.js both flattened to …--a--b--c.js; the second write won."""
+    files = {"/opt/control-panel-backend/a--b/c.js": "module.exports = 'one';\n",
+             "/opt/control-panel-backend/a/b--c.js": "module.exports = 'two';\n",
+             "/opt/control-panel-backend/server.js": "require('./a/b--c');\n"}
+    rb = dv.render_delivery(ADD122, HOST, files, dv.done_checks(ADD122, HOST))
+    writes = {f["path"]: f["content"] for f in sr.file_writes(rb)}
+    assert len(writes) == len(files) + 1                                                # + deliver.sh
+    sh = writes["/tmp/scaffold-dev-ADD122--deliver.sh"]
+    for target, body in files.items():
+        stage = next(p for p, c in writes.items() if c.strip() == body.strip())
+        assert f"pct push 111 {stage} {target}" in sh, (stage, target)
+    assert _staged("/opt/control-panel-backend/server.js") in writes                   # the readable name stays
 
 
 def _delivery(files=FILES, host=HOST):
@@ -230,7 +261,7 @@ def test_a_node_service_gets_the_kit_at_its_own_directory():
     kit = dv.kit_for(HOST, WS)
     assert sorted(kit) == ["/opt/control-panel-backend/scaffold-kit/remote.js",
                            "/opt/control-panel-backend/scaffold-kit/ue_settings.js"]
-    assert "sudo', 'tee'" in kit["/opt/control-panel-backend/scaffold-kit/remote.js"]
+    assert "'sudo', 'dd', `of=${path}`" in kit["/opt/control-panel-backend/scaffold-kit/remote.js"]   # §17.2449
     assert "OptionSettings=(" in kit["/opt/control-panel-backend/scaffold-kit/ue_settings.js"]
 
 

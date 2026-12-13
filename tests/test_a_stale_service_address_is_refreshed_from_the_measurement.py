@@ -60,3 +60,21 @@ def test_a_service_named_config_is_delivered_with_the_measured_address():
     assert "files, _readdr = develop.refresh_address_copies(files, workspace, _services, host, run_node)" in src
     assert "_dead = (develop.stale_service_addresses(files, _services)" in src
     assert src.index("refresh_credential_copies(files, workspace") < src.index("refresh_address_copies(files, workspace") < src.index("derived_from_files(host, files, _port)")
+
+
+def test_a_refresh_rewrites_whole_host_addresses_only_never_a_prefix_or_a_listen_address():
+    """§17.2434 — `c.replace(ip, addr)` turned a fallback .25 into .275 and a bind 0.0.0.0 into .277."""
+    svc = NS(name="byparr", guest="108", unit="byparr.service", ports=("8192",), address="10.44.0.27", workdir="", vm=False)
+    ws = {"/opt/control-panel-backend/config/byparr.json":
+          '{"host":"10.44.0.2","fallback":"10.44.0.25","bind":"0.0.0.0","url":"http://10.44.0.2:8192/v1",'
+          '"description":"10.44.0.9 was the lab box","peer":"10.44.0.3:8192","local":"127.0.0.1"}\n'}
+    out, added = dv.refresh_address_copies({}, ws, [svc], HOST, {"title": "t"})
+    got = out["/opt/control-panel-backend/config/byparr.json"]
+    assert added == ["/opt/control-panel-backend/config/byparr.json"]
+    assert got == ('{"host":"10.44.0.27","fallback":"10.44.0.25","bind":"0.0.0.0","url":"http://10.44.0.27:8192/v1",'
+                   '"description":"10.44.0.9 was the lab box","peer":"10.44.0.27:8192","local":"127.0.0.1"}\n')
+    assert "10.44.0.275" not in got and "10.44.0.277" not in got
+    # the gate judges whole host addresses: the listen address and loopback are never "stale"
+    assert dv.host_addresses("a 10.44.0.250 b 10.44.0.25 c 0.0.0.0 d 127.0.0.1 e 169.254.1.1 f 1.2.3.4.5 g 300.1.1.1") == \
+        ["10.44.0.250", "10.44.0.25"]
+    assert dv.stale_service_addresses({"/x/byparr.json": '{"host":"10.44.0.27","bind":"0.0.0.0"}'}, [svc]) == []

@@ -80,17 +80,65 @@ def _columns_of_create(body: str) -> set[str]:
     return cols
 
 
+_ALTER_RENAME_COL = re.compile(r"\bALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?" + _QUAL + _IDENT
+                               + r"\s+RENAME\s+(?:COLUMN\s+)?" + _IDENT + r"\s+TO\s+" + _IDENT, re.I)
+_ALTER_DROP_COL = re.compile(r"\bALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?" + _QUAL + _IDENT
+                             + r"\s+DROP\s+(?:COLUMN\s+)?(?:IF\s+EXISTS\s+)?" + _IDENT, re.I)
+_ALTER_RENAME_TABLE = re.compile(r"\bALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?" + _QUAL + _IDENT
+                                 + r"\s+RENAME\s+TO\s+" + _QUAL + _IDENT, re.I)
+_NOT_A_COLUMN_AFTER_DROP = {"CONSTRAINT", "DEFAULT", "NOT", "IDENTITY", "EXPRESSION"}
+
+
+def _add_column(into: dict, table: str, col: str | None) -> None:
+    if into.get(table) is not None and col:
+        into[table].add(col.lower())
+    elif table not in into:
+        into[table] = None
+
+
+def _rename_column(into: dict, table: str, old: str, new: str) -> None:
+    """§17.2447 — a column renamed in a later revision is known by its NEW name."""
+    cols = into.get(table)
+    if cols is None:
+        into.setdefault(table, None)
+        return
+    if old.lower() in cols:
+        cols.discard(old.lower())
+        cols.add(new.lower())
+    else:
+        into[table] = None                                 # renaming what the reader never saw: names only
+
+
+def _drop_column(into: dict, table: str, col: str) -> None:
+    if into.get(table) is not None:
+        into[table].discard(col.lower())
+
+
+def _rename_table(into: dict, old: str, new: str) -> None:
+    into[new.lower()] = into.pop(old.lower(), None)
+
+
 def _sql_tables(sql: str, into: dict) -> None:
+    """The tables a migration's SQL creates and changes, one statement at a time IN ORDER (§17.2447: a rename or drop
+    applies to what the statements before it built)."""
     for stmt in sql.split(";"):                            # one statement at a time: the column list ends at its `)`
         m = _CREATE.search(stmt)
         if m:
             into[m.group(1).lower()] = _columns_of_create(m.group(2))
-    for m in _ALTER_ADD.finditer(sql):
-        t = m.group(1).lower()
-        if into.get(t) is not None:
-            into[t].add(m.group(2).lower())
-        elif t not in into:
-            into[t] = None
+            continue
+        m = _ALTER_RENAME_TABLE.search(stmt)
+        if m:
+            _rename_table(into, m.group(1), m.group(2))
+            continue
+        m = _ALTER_RENAME_COL.search(stmt)
+        if m:
+            _rename_column(into, m.group(1).lower(), m.group(2), m.group(3))
+            continue
+        for m in _ALTER_DROP_COL.finditer(stmt):
+            if m.group(2).upper() not in _NOT_A_COLUMN_AFTER_DROP:
+                _drop_column(into, m.group(1).lower(), m.group(2))
+        for m in _ALTER_ADD.finditer(stmt):
+            _add_column(into, m.group(1).lower(), m.group(2))
 
 
 def _column_name(call: ast.AST, local_fns: dict) -> str | None | bool:
@@ -138,8 +186,24 @@ def tables_in_code(texts: list[str]) -> Tables:
                 consts = {n.targets[0].id: n.value for n in tree.body
                           if isinstance(n, ast.Assign) and len(n.targets) == 1 and isinstance(n.targets[0], ast.Name)}
                 local_fns = {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef)}
-                for n in ast.walk(tree):
-                    if not (isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)):
+                # §17.2447 — in SOURCE order: `ast.walk` is breadth-first, and a rename must apply after its create
+                calls = sorted((n for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)),
+                               key=lambda n: (n.lineno, n.col_offset))
+                for n in calls:
+                    args = [a.value if isinstance(a, ast.Constant) and isinstance(a.value, str) else None for a in n.args]
+                    kw = {k.arg: (k.value.value if isinstance(k.value, ast.Constant) else None) for k in n.keywords if k.arg}
+                    if n.func.attr == "alter_column" and len(args) >= 2 and args[0] and args[1]:
+                        if isinstance(kw.get("new_column_name"), str):
+                            _rename_column(found, args[0].lower(), args[1], kw["new_column_name"])
+                        continue
+                    if n.func.attr == "drop_column" and len(args) >= 2 and args[0] and args[1]:
+                        _drop_column(found, args[0].lower(), args[1])
+                        continue
+                    if n.func.attr == "rename_table" and len(args) >= 2 and args[0] and args[1]:
+                        _rename_table(found, args[0], args[1])
+                        continue
+                    if n.func.attr == "batch_alter_table" and args and args[0]:
+                        found[args[0].lower()] = None      # ops the reader cannot interpret: names only, never refuse
                         continue
                     if n.func.attr == "create_table" and n.args and isinstance(n.args[0], ast.Constant):
                         name = str(n.args[0].value).lower()
