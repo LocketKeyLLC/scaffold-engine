@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "scaffold-engine-cli"
-version = "0.7.0"
+dynamic = ["version"]  # §17.2794 — single source: scaffold_cli/__init__.py
 description = "Terminal client for Scaffold Engine. See OVERVIEW.md and USER_GUIDE.md in the source repo."
 requires-python = ">=3.11"
 license = {text = "Apache-2.0"}
@@ -20,6 +20,9 @@ scaffold = "scaffold_cli.main:cli"
 
 [tool.setuptools]
 packages = ["scaffold_cli"]
+
+[tool.setuptools.dynamic]
+version = {attr = "scaffold_cli.__version__"}
 
 [tool.pytest.ini_options]
 minversion = "8.0"

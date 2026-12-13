@@ -620,25 +620,33 @@ check-rerank-drift: ## §17.245 — Verify MODEL_RERANKER default matches across
 		exit 1; \
 	fi
 
-check-version: ## §17.854 (audit H2) — Verify the version agrees across pyproject.toml ↔ app/main.py ↔ sdk/pyproject.toml (CI gate; root pyproject had silently lagged at 1.2.0 while the app+sdk were 1.4.0).
+check-version: ## §17.854/§17.2794 — Verify the version agrees across pyproject.toml ↔ app/main.py ↔ sdk/scaffold_client/_version.py (the SDK's single source; sdk+cli pyproject must stay dynamic). It had read sdk/pyproject.toml and was blind to _version.py lagging at 1.4.0.
 	@PP=$$(grep -E '^version = ' pyproject.toml | head -1 | sed 's/^version = "\(.*\)"$$/\1/'); \
 	APP=$$(grep -E '^    version="' app/main.py | head -1 | sed 's/^    version="\(.*\)",$$/\1/'); \
-	SDK=$$(grep -E '^version = ' sdk/pyproject.toml | head -1 | sed 's/^version = "\(.*\)"$$/\1/'); \
-	if [ -z "$$PP" ] || [ -z "$$APP" ] || [ -z "$$SDK" ]; then \
-		printf '\033[1;31m✗ failed to extract version from one of the 3 sites:\033[0m\n'; \
-		printf '  pyproject.toml    : [%s]\n' "$$PP"; \
-		printf '  app/main.py       : [%s]\n' "$$APP"; \
-		printf '  sdk/pyproject.toml: [%s]\n' "$$SDK"; \
+	SDK=$$(grep -E '^__version__ = ' sdk/scaffold_client/_version.py | head -1 | sed 's/^__version__ = "\(.*\)"$$/\1/'); \
+	CLI=$$(grep -E '^__version__ = ' cli/scaffold_cli/__init__.py | head -1 | sed 's/^__version__ = "\(.*\)"$$/\1/'); \
+	if [ -z "$$PP" ] || [ -z "$$APP" ] || [ -z "$$SDK" ] || [ -z "$$CLI" ]; then \
+		printf '\033[1;31m✗ failed to extract version from one of the sites:\033[0m\n'; \
+		printf '  pyproject.toml                  : [%s]\n' "$$PP"; \
+		printf '  app/main.py                     : [%s]\n' "$$APP"; \
+		printf '  sdk/scaffold_client/_version.py : [%s]\n' "$$SDK"; \
+		printf '  cli/scaffold_cli/__init__.py    : [%s]\n' "$$CLI"; \
 		printf '\033[1;33m  Fix: a grep regex has drifted; restore the canonical line shape or update this make target.\033[0m\n'; \
 		exit 1; \
 	fi; \
+	for P in sdk/pyproject.toml cli/pyproject.toml; do \
+		if grep -qE '^version = "' $$P || ! grep -qE '^dynamic = \["version"\]' $$P; then \
+			printf '\033[1;31m✗ %s must take its version from the package (dynamic = ["version"]), not a second literal\033[0m\n' "$$P"; \
+			exit 1; \
+		fi; \
+	done; \
 	if [ "$$PP" = "$$APP" ] && [ "$$APP" = "$$SDK" ]; then \
-		printf '✓ version agrees across 3 sites: %s\n' "$$PP"; \
+		printf '✓ version agrees across 3 sites: %s (cli %s, single-sourced)\n' "$$PP" "$$CLI"; \
 	else \
 		printf '\033[1;31m✗ version drift across 3 sites:\033[0m\n'; \
-		printf '  pyproject.toml    : %s\n' "$$PP"; \
-		printf '  app/main.py       : %s\n' "$$APP"; \
-		printf '  sdk/pyproject.toml: %s\n' "$$SDK"; \
+		printf '  pyproject.toml                  : %s\n' "$$PP"; \
+		printf '  app/main.py                     : %s\n' "$$APP"; \
+		printf '  sdk/scaffold_client/_version.py : %s\n' "$$SDK"; \
 		printf '\033[1;33m  Fix: pick the release version (typically the latest git tag) and update all 3.\033[0m\n'; \
 		exit 1; \
 	fi
