@@ -134,11 +134,10 @@ async def test_daily_ingestion_fills_the_point_in_time_store_the_batch_reads(
 
     assert report["finra"]["status"] == "ok"
     assert report["finra"]["detail"] == {"ingested_items": 2, "signals": 2}
-    assert report["congress"]["status"] == "ok" and report["congress"]["detail"]["stored"] == 2
+    assert report["congress"]["status"] == "not_implemented"   # §17.2675 -- landing pages are not trades
     assert FINRA_DAY in client.urls  # the previous weekday's file
     items = await get_data_as_of(datetime(2026, 11, 25, tzinfo=timezone.utc))
     assert {p.get("symbol") for p in items if p.get("symbol")} == {"AAPL", "MSFT"}
-    assert sum(1 for p in items if p.get("chamber")) == 2
 
 
 @pytest.mark.asyncio
@@ -155,7 +154,7 @@ async def test_without_keys_each_source_says_what_is_missing_and_the_rest_run(
     assert "SEC_CONTACT_EMAIL" in report["form_4"]["detail"]
     assert report["reddit"] == {"status": "unavailable", "detail": "Missing Reddit secrets: REDDIT_CLIENT_ID"}
     assert report["finra"]["status"] == "failed"
-    assert report["congress"]["status"] == "ok"
+    assert report["congress"]["status"] == "not_implemented"
     assert report["news"] == {"status": "ok", "detail": {"AAPL": 1, "MSFT": 0}}
 
 

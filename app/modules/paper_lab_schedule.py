@@ -36,14 +36,13 @@ from app.database import async_session
 from app.modules.decision_pause import WITHDRAWN_KEEP, WITHDRAWN_KEY
 from app.modules.job_state import TERMINAL_JOB_STATUSES, sql_status_list, transition
 from app.modules.operator_ask import answer_handler, answer_of, decision, open_decision_job
-from app.modules.paper_13f_holdings_ingestion import ingest_13f_holdings
+from app.modules.paper_13f_holdings_ingestion import ingest_13f_holdings, issuer_tickers
 from app.modules.paper_alpaca_paper_client import (
     ALPACA_API_KEY_SECRET_NAME,
     ALPACA_SECRET_KEY_SECRET_NAME,
     AlpacaPaperClient,
     AlpacaSecretsMissingError,
 )
-from app.modules.paper_congressional_trade_ingestion import fetch_disclosures
 from app.modules.paper_daily_signal_proposal_batch import run_daily_batch
 from app.modules.paper_day_start_equity_recording import record_day_start_equity
 from app.modules.paper_edgar_form_4_ingestion import SEC_USER_AGENT_SECRET, ingest_form_4_filings
@@ -99,6 +98,9 @@ STRATEGY_WITHDRAWN_MARK = "strategy_question_withdrawn"
 ALPACA_KEYS = [ALPACA_API_KEY_SECRET_NAME, ALPACA_SECRET_KEY_SECRET_NAME]
 
 OK, UNAVAILABLE, FAILED = "ok", "unavailable", "failed"
+NOT_IMPLEMENTED = "not_implemented"
+CONGRESS_NOT_IMPLEMENTED = ("congressional trades are not read: no parser for the House Clerk or Senate eFD periodic "
+                            "transaction reports yet (the landing pages it fetched hold no trades)")
 
 
 def _status(state: str, detail: Any) -> dict[str, Any]:
@@ -158,6 +160,16 @@ async def _company_ciks(client: Any, headers: dict[str, str], tickers: list[str]
     return out
 
 
+async def _company_titles(client: Any, headers: dict[str, str], tickers: list[str]) -> dict[str, str]:
+    """§17.2675 — ``{ticker: SEC company title}`` for the allow-list names SEC lists (13F holdings name issuers)."""
+    response = await client.get(SEC_COMPANY_TICKERS_URL, headers=headers)
+    response.raise_for_status()
+    by_ticker = {str(row.get("ticker", "")).upper(): str(row.get("title") or "")
+                 for row in (response.json() or {}).values() if isinstance(row, dict)}
+    wanted = {t.upper() for t in tickers} | {t.upper().replace(".", "-") for t in tickers}
+    return {t: title for t, title in by_ticker.items() if t in wanted and title}
+
+
 async def _ingest_form_4(client: Any, email: str) -> dict[str, Any]:
     headers = {"User-Agent": SEC_USER_AGENT_TEMPLATE.format(email=email)}
     ciks = await _company_ciks(client, headers, sorted(ALLOW_LIST))
@@ -183,10 +195,10 @@ async def run_daily_ingestion(*, now: Optional[datetime] = None) -> dict[str, An
         report["form_4"] = (await _guarded("form_4", lambda: _ingest_form_4(client, email))
                             if email else _sec_unavailable())
 
-        async def _congress() -> dict[str, Any]:
-            got = await fetch_disclosures(client)
-            return {"stored": len(got.rows), "errors": got.errors}
-        report["congress"] = await _guarded("congress", _congress)
+        # §17.2675 -- not implemented: the fetch stored the House and Senate disclosure LANDING pages (two HTML
+        # bodies, once), which can never yield a ticker; the report said "ok, stored 2". It says what it is until a
+        # parser for the House Clerk / Senate eFD periodic-transaction records exists.
+        report["congress"] = _status(NOT_IMPLEMENTED, CONGRESS_NOT_IMPLEMENTED)
 
         report["finra"] = await _guarded("finra", lambda: ingest_finra_files(
             source="short_interest", release_dates=[_previous_weekday(now.date())], http_get=client.get,
@@ -570,9 +582,11 @@ async def run_weekly(*, now: Optional[datetime] = None) -> dict[str, Any]:
         async def _thirteen_f() -> dict[str, int]:
             out: dict[str, int] = {}
             async with httpx.AsyncClient(timeout=30.0) as client:
+                headers = {"User-Agent": SEC_USER_AGENT_TEMPLATE.format(email=email)}
+                names = issuer_tickers(await _company_titles(client, headers, sorted(ALLOW_LIST)))
                 for name, cik in THIRTEEN_F_FILERS.items():
                     async with async_session() as db:
-                        out[name] = await ingest_13f_holdings(cik, db=db, client=client)
+                        out[name] = await ingest_13f_holdings(cik, db=db, client=client, tickers=names)
             return out
         report["13f"] = await _guarded("13f", _thirteen_f)
     else:

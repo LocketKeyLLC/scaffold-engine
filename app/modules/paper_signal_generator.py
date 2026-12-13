@@ -249,7 +249,8 @@ def normalize_13f_payload(payload: dict[str, Any]) -> dict[str, Any]:
     issuer = payload.get("nameOfIssuer") or payload.get("cusip") or "unknown issuer"
     return {
         "source": "13f",
-        "ticker": _extract_ticker(payload, "13f"),
+        # an option position (putCall) is not a holding of the stock
+        "ticker": "" if payload.get("putCall") else _extract_ticker(payload, "13f"),
         "signal_type": "13f_holding",
         "direction": "long",
         "rationale": f"13F holding of {issuer} {payload.get('accessionNumber') or ''}".strip(),
