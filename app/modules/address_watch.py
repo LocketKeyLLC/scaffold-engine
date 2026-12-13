@@ -121,7 +121,16 @@ def _label(gid: str, vm: bool, name: str) -> str:
 
 
 def _addr_re(addr: str) -> re.Pattern:
-    return re.compile(rf"(?<![\d.]){re.escape(addr)}(?![\d])")
+    """§17.2441 — the address as a whole token: not inside 192.168.1.100 / 10.0.0.1.5 / 1.192.168.1.10; a sentence's
+    closing period after it is allowed. `_addr_ere` is the same match for `grep -E` on the machine."""
+    return re.compile(rf"(?<![\d.]){re.escape(addr)}(?!\d)(?!\.\d)")
+
+
+def _addr_ere(addr: str) -> str:
+    """§17.2441 — `_addr_re` as a POSIX ERE (no lookarounds): before it a line start or a non-[0-9.] character; after it
+    a line end, a non-[0-9.] character, or a '.' not followed by a digit. Dots are literal (`[.]`)."""
+    lit = "".join("[.]" if ch == "." else re.escape(ch) for ch in addr)
+    return f"(^|[^0-9.]){lit}([^0-9.]|[.]([^0-9]|$)|$)"
 
 
 async def carry(db, job_id: str, node_key: str, moved: list[dict], guests: dict[str, bool], spec=None) -> dict:
@@ -275,9 +284,12 @@ def stale_checks(stale: list) -> list[str]:
             vm = bool(re.search(rf"\bVM\s*{gid}\b", str(n.get("title") or "")))
             if not vm:
                 vm = gid == m["id"] and bool(re.search(rf"\bVM\s*{gid}\b", _label))
-            c = (f"{in_guest(gid, vm)} sh -c \"grep -rIl {_GREP_SKIP} -e '{old}' {_GREP_ROOTS} 2>/dev/null; true\"")
+            # §17.2441 — the same whole-token match as `_addr_re`: an unanchored `-e '192.168.1.10'` (dots any char)
+            # listed a file naming 192.168.1.100, and the repoint's "prints nothing" check could never pass
+            c = (f"{in_guest(gid, vm)} sh -c \"grep -rIlE {_GREP_SKIP} -e '{_addr_ere(old)}' {_GREP_ROOTS} "
+                 f"2>/dev/null; true\"")
         else:
-            c = f"grep -rIl -e '{old}' /etc/pve/firewall /etc/hosts 2>/dev/null; true"
+            c = f"grep -rIlE -e '{_addr_ere(old)}' /etc/pve/firewall /etc/hosts 2>/dev/null; true"
         if c not in out:
             out.append(c)
     return out[:6]
