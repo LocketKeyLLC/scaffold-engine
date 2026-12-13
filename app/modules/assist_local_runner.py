@@ -123,8 +123,11 @@ async def run_probes(spec, probes: list[dict], *, on_progress=None) -> tuple[str
         else:
             try:
                 res = await call_tool(spec, "run_readonly", {"command": cmd, "timeout_s": 20})
-                out = unwrap_guest_exec(cmd, _plain_output(res))
-                why = not_evidence(out, bool(res.is_error), command=cmd)
+                raw = _plain_output(res)
+                # §17.2518 — judged on the RAW answer: the guest check reads `qm guest exec`'s JSON envelope,
+                # which unwrap_guest_exec has already turned into the guest's text.
+                why = not_evidence(raw, bool(res.is_error), command=cmd)
+                out = unwrap_guest_exec(cmd, raw)
             except Exception as exc:
                 out, why = f"(runner error: {exc})", "the call to the runner did not come back"
             # §17.2115 — what a probe printed reaches the state-check judge (a
