@@ -88,3 +88,43 @@ test("idsIn finds job ids in a path", () => {
   assert.deepEqual(idsIn("/jobs/702bc079-3ea1-4fc7-80b0-127cfdc3b243/cancel"), ["702bc079-3ea1-4fc7-80b0-127cfdc3b243"]);
   assert.deepEqual(idsIn("/execute/all"), []);
 });
+
+// §17.2715 (review-1212 clients-10) — a fetch that started before a mutation
+// must not be cached, and must not be joined by a later fresh read.
+function queuedHarness() {
+  const calls = [];
+  const waiters = [];
+  const fetcher = (id) => new Promise((resolve) => { calls.push(id); waiters.push(resolve); });
+  const target = new EventTarget();
+  const store = createStore({ fetcher, ttlMs: 5000, now: () => 1000, target });
+  return { store, calls, target, waiters };
+}
+
+test("a GET in flight across a mutation is neither cached nor joined by a fresh read", async () => {
+  const h = queuedHarness();
+  const stale = h.store.get("j1");
+  const other = h.store.get("j2");
+  h.target.dispatchEvent(new CustomEvent("scaffold:mutated", { detail: { method: "POST", path: "/jobs/j1/approve" } }));
+  const fresh = h.store.get("j1", { fresh: true });
+  assert.deepEqual(h.calls, ["j1", "j2", "j1"], "fresh read after the mutation starts its own fetch");
+  h.waiters[0]({ id: "j1", status: "awaiting_approval" });   // the pre-approve row
+  h.waiters[1]({ id: "j2", status: "planning" });
+  assert.equal((await stale).status, "awaiting_approval", "the caller still gets its answer");
+  await other;
+  assert.equal(h.store.peek("j1"), null, "the pre-mutation row is not cached");
+  assert.equal(h.store.peek("j2"), null, "a global invalidation covers every key");
+  h.waiters[2]({ id: "j1", status: "running" });
+  assert.equal((await fresh).status, "running");
+  assert.equal(h.store.peek("j1").status, "running", "the post-mutation row is cached");
+});
+
+test("a per-job invalidation leaves other in-flight jobs cacheable", async () => {
+  const h = queuedHarness();
+  const a = h.store.get("j1"), b = h.store.get("j2");
+  h.target.dispatchEvent(new CustomEvent("scaffold:job-status", { detail: { jobId: "j1", status: "completed" } }));
+  h.waiters[0]({ id: "j1", status: "running" });
+  h.waiters[1]({ id: "j2", status: "planning" });
+  await a; await b;
+  assert.equal(h.store.peek("j1"), null);
+  assert.equal(h.store.peek("j2").status, "planning");
+});
