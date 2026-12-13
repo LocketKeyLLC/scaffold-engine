@@ -5,7 +5,8 @@ import * as router from "./router.js";
 import { INITIAL as HEALTH_INITIAL, nextHealth, healthText as healthLabel, dotState, pillVisible } from "./health_state.js";
 import { placeholder } from "./views/placeholder.js";
 import { mountCommandPalette } from "./command_palette.js";
-import { toast } from "./components.js";
+import { toast, askConfirm } from "./components.js";
+import { adoptPairingKey } from "./pairing.js";
 import { NAV, placeOf } from "./nav.js";
 import * as notify from "./notify.js";
 import { storage } from "./storage.js";
@@ -649,11 +650,16 @@ async function main() {
   // key>. Adopt it, then immediately strip it from the address bar + history
   // so the secret doesn't linger on screen. Same pattern as Jupyter's token
   // links; the manual paste gate below remains the fallback.
-  const urlKey = new URLSearchParams(location.search).get("key");
-  if (urlKey && urlKey.trim()) {
-    api.setKey(urlKey.trim());
-    history.replaceState(null, "", location.pathname + location.hash);
-  }
+  // §17.2728 — the key rides the fragment (/ui/#key=…, never sent to the server); a link key that
+  // differs from the stored one is adopted only after the operator confirms (login CSRF).
+  await adoptPairingKey({
+    loc: location, history, getKey: api.getKey, setKey: api.setKey,
+    whoamiWith: async (key) => {
+      const r = await fetch("/auth/whoami", { headers: { "X-API-Key": key } });
+      return r.ok ? r.json() : null;
+    },
+    ask: askConfirm,
+  });
   if (!api.hasKey()) {
     // §17.840 — an install with an admin account gets the friendly password
     // gate; everything else (fresh install, pre-account, no-master multi-user)
