@@ -89,7 +89,7 @@ class TestResultsPlaceholderUx:
         with patch("scaffold_router._HTTP_SESSION.get") as mg:
             mg.return_value = MagicMock(status_code=200)
             mg.return_value.json.return_value = {
-                "status": "completed",
+                "job_status": "completed",   # §17.2805
                 "compiled_output": "DONE",
             }
             out = pipe._handle_results(["/results", "abcd1234"])

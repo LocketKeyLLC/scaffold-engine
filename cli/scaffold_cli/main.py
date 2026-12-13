@@ -60,6 +60,117 @@ def _hint(text: str) -> None:
     click.secho(f"Next: {text}", fg="cyan")
 
 
+def _run_stream(coro_factory, *, label: str, interrupted) -> Any:
+    """§17.2798 — run one streaming command's coroutine with the SAME error and
+    Ctrl-C handling for every streaming command.
+
+    The streaming commands each had their own ``asyncio.run`` guard and they
+    drifted: ``research topic|url|github|openapi`` caught only Ctrl-C, so a 401
+    or a 5xx printed the message AND a Python traceback. A ``ScaffoldError`` or
+    a mid-stream transport error now prints one red line and exits 1; Ctrl-C
+    prints ``interrupted`` (a string, or a callable evaluated at that moment so
+    it can name a run id learned mid-stream) and exits 130."""
+    import asyncio
+
+    import httpx
+    from scaffold_client import ScaffoldError
+
+    try:
+        return asyncio.run(coro_factory())
+    except ScaffoldError as exc:
+        click.secho(f"{label} failed: {exc}", fg="red", err=True)
+        sys.exit(1)
+    except httpx.HTTPError as exc:
+        click.secho(f"{label}: the stream dropped ({type(exc).__name__}: {exc})", fg="red", err=True)
+        sys.exit(1)
+    except KeyboardInterrupt:
+        msg = interrupted() if callable(interrupted) else interrupted
+        click.secho(f"\n{msg}", fg="yellow")
+        sys.exit(130)
+
+
+#: §17.2802 — the assist calls that run the model (start's first plan read, a
+#: submit's verifier/sandbox) took the 30 s default and errored client-side
+#: after the server had committed. Matches the pipeline's assist_guide_timeout.
+_ASSIST_TURN_TIMEOUT = 180.0
+#: §17.2802 — how long `ideate` / `project new` follow Phase 1 before handing back.
+_PHASE1_WAIT_SECONDS = 3600.0
+_PHASE1_POLL_SECONDS = 3.0
+
+
+def _ideate_and_wait(cfg, payload: dict, *, announce: bool = True) -> dict:
+    """§17.2802 — start Phase 1 with ``POST /ideate/start`` (returns the job id at
+    once, runs refine + feasibility in the background) and follow it on
+    ``GET /jobs/{id}`` until it leaves ``refining``.
+
+    ``POST /ideate`` ran Phase 1 inside the request on the CLI's 30 s default
+    timeout: on CPU or a slow cloud model the CLI printed a timeout while the
+    server went on to create the job, and running the command again created a
+    duplicate. Now the job exists (and is printed) before any long wait, a slow
+    Phase 1 only lengthens the poll, and Ctrl-C leaves it running. Returns the
+    ``/ideate``-shaped dict the renderers read: job_id, status, feasibility,
+    refined_brief."""
+    import time
+
+    try:
+        with Client(cfg.api_url, cfg.api_key) as c:
+            started = c.post("/ideate/start", json=payload)
+    except CLIError as exc:
+        click.secho(str(exc), fg="red", err=True)
+        sys.exit(1)
+    job_id = started.get("job_id") if isinstance(started, dict) else None
+    if not job_id:
+        click.secho(f"the orchestrator returned no job_id: {started!r}", fg="red", err=True)
+        sys.exit(1)
+    if announce:
+        click.secho(f"job {job_id} created — refining the idea (Phase 1) …", dim=True, err=True)
+    detail: dict = {**started, "status": started.get("status") or "refining"}
+    deadline = time.monotonic() + _PHASE1_WAIT_SECONDS
+    try:
+        with Client(cfg.api_url, cfg.api_key) as c:
+            while detail.get("status") in ("refining", "pending") and time.monotonic() < deadline:
+                time.sleep(_PHASE1_POLL_SECONDS)
+                got = c.get(f"/jobs/{job_id}")
+                if isinstance(got, dict):
+                    detail = {**got, "job_id": job_id}
+    except CLIError as exc:
+        click.secho(f"{exc}\nThe job exists; `scaffold jobs status {job_id}` shows where it is.",
+                    fg="red", err=True)
+        sys.exit(1)
+    except KeyboardInterrupt:
+        click.secho(f"\nstopped waiting — Phase 1 keeps going on the server; "
+                    f"`scaffold jobs status {job_id}` shows it.", fg="yellow")
+        sys.exit(130)
+    if detail.get("status") in ("refining", "pending"):
+        click.secho(f"Phase 1 is still running after {int(_PHASE1_WAIT_SECONDS)} s — "
+                    f"`scaffold jobs status {job_id}` shows when it is ready.", fg="yellow", err=True)
+    return detail
+
+
+def _read_job_status(cfg, job_id: str) -> str | None:
+    """The job's real status (``/exec/status`` → ``job_status``), or None when
+    it cannot be read. §17.2799 — a run is reported by what the job says."""
+    try:
+        with Client(cfg.api_url, cfg.api_key) as c:
+            data = c.get(f"/exec/status/{job_id}")
+    except CLIError:
+        return None
+    from scaffold_client.run_outcome import job_status_of
+    return job_status_of(data)
+
+
+def _print_run_outcome(outcome: dict, *, last_node: str | None = None) -> None:
+    """Print a ``scaffold_client.run_outcome.describe_run_end`` result."""
+    colour = {"completed": "green", "failed": "red", "waiting": "cyan"}.get(outcome["state"], "yellow")
+    click.echo("")
+    click.secho(outcome["headline"], fg=colour, bold=True)
+    if outcome.get("detail"):
+        click.echo(f"  {outcome['detail']}")
+    if last_node and not outcome.get("completed"):
+        click.echo(f"  last step seen: {last_node}")
+    _hint(outcome["cli_hint"])
+
+
 # ---------------------------------------------------------------------------
 # Root group
 # ---------------------------------------------------------------------------
@@ -230,12 +341,7 @@ def ideate(
     if domain:
         payload["domain"] = domain
 
-    try:
-        with Client(cfg.api_url, cfg.api_key) as c:
-            data = c.post("/ideate", json=payload)
-    except CLIError as exc:
-        click.secho(str(exc), fg="red", err=True)
-        sys.exit(1)
+    data = _ideate_and_wait(cfg, payload, announce=not as_json)       # §17.2802
 
     if as_json:
         click.echo(_json.dumps(data, indent=2))
@@ -356,61 +462,51 @@ def _confirm_chain_continue(cfg, job_id: str) -> None:
     # Phase 4 — stream execute_all.
     click.echo("")
     click.secho("→ executing DAG …", fg="cyan", bold=True)
-    import asyncio
-    from scaffold_client import AsyncClient, ScaffoldError
+    from scaffold_client import AsyncClient
+    from scaffold_client.run_outcome import RUN_TERMINAL_EVENTS, describe_run_end
 
-    final_status: str | None = None
+    final_event: str | None = None
+    final_data: Any = None
     last_node: str | None = None
 
     async def _run() -> None:
-        nonlocal final_status, last_node
+        nonlocal final_event, final_data, last_node
         async with AsyncClient(cfg.api_url, api_key=cfg.api_key, timeout=3600.0) as ac:
-            try:
-                async for evt in ac.aiter_execute_all(job_id):
-                    name = evt.get("event", "?")
-                    data = evt.get("data") or {}
-                    if isinstance(data, dict):
-                        node_key = data.get("node_key")
-                        if node_key:
-                            last_node = node_key
-                        snippet_keys = ("node_key", "status", "reason", "error")
-                        snippet = " ".join(
-                            f"{k}={data[k]}" for k in snippet_keys if k in data
-                        )
-                    else:
-                        snippet = str(data)[:60]
-                    click.secho(f"[{name}] ", fg="cyan", nl=False)
-                    click.echo(snippet)
-                    if name in ("pipeline_complete", "done"):  # §17.1133 — the names the stream emits
-                        final_status = "completed"
-                        break
-                    if name in ("execution_failed", "error"):
-                        final_status = name
-                        break
-            except ScaffoldError as exc:
-                click.secho(f"execute_all failed: {exc}", fg="red", err=True)
-                raise
+            async for evt in ac.aiter_execute_all(job_id):
+                name = evt.get("event", "?")
+                data = evt.get("data") or {}
+                if isinstance(data, dict):
+                    node_key = data.get("node_key")
+                    if node_key:
+                        last_node = node_key
+                    snippet_keys = ("node_key", "status", "reason", "error")
+                    snippet = " ".join(
+                        f"{k}={data[k]}" for k in snippet_keys if k in data
+                    )
+                else:
+                    snippet = str(data)[:60]
+                click.secho(f"[{name}] ", fg="cyan", nl=False)
+                click.echo(snippet)
+                # §17.2799 — every way a run ends (a decision, a hands-on park,
+                # the budget gate, a block, a failure), not just complete/failed.
+                if name in RUN_TERMINAL_EVENTS:
+                    final_event, final_data = name, data
+                    break
 
-    try:
-        asyncio.run(_run())
-    except ScaffoldError:
-        sys.exit(1)
-    except KeyboardInterrupt:
-        click.secho("\ninterrupted (orchestrator will finalize as cancelled)",
-                    fg="yellow")
-        sys.exit(130)
+    # §17.2796 — /execute/all is a detached run (§17.1007): Ctrl-C stops the
+    # tail, not the run. It used to say the run would be finalized as cancelled.
+    _run_stream(_run, label="execute_all",
+                interrupted=(f"stopped following — the run keeps going on the server; "
+                             f"`scaffold jobs cancel {job_id}` stops it."))
 
-    click.echo("")
-    if final_status == "completed":
+    outcome = describe_run_end(final_event, final_data, job_id=job_id,
+                               job_status=_read_job_status(cfg, job_id))
+    if outcome["completed"]:
+        click.echo("")
         click.secho(f"✓ chain complete: {job_id}", fg="green", bold=True)
-        _hint(f"scaffold jobs status {job_id}    # see compiled_output")
-    else:
-        click.secho(
-            f"chain ended with status={final_status or 'unknown'}"
-            + (f", last node={last_node}" if last_node else ""),
-            fg="yellow",
-        )
-        _hint(f"scaffold logs {job_id}    # inspect node-level state")
+    _print_run_outcome(outcome, last_node=last_node)
+    if outcome["state"] == "failed":
+        sys.exit(1)
 
 
 # ---------------------------------------------------------------------------
@@ -424,6 +520,7 @@ Examples:
   scaffold jobs list --limit 50              50 most recent
   scaffold jobs list --status failed         filter by status
   scaffold jobs status <job_id>              full state + next steps
+  scaffold jobs cancel <job_id>              stop a job (a run keeps going after Ctrl-C)
 
 Job status reference:
   pending → refining → awaiting_confirmation → researching → planning →
@@ -830,12 +927,7 @@ def project_new(
         click.echo("(dry-run — no call made)")
         return
 
-    try:
-        with Client(cfg.api_url, cfg.api_key) as c:
-            data = c.post("/ideate", json=payload)
-    except CLIError as exc:
-        click.secho(str(exc), fg="red", err=True)
-        sys.exit(1)
+    data = _ideate_and_wait(cfg, payload)       # §17.2802
 
     job_id = data.get("job_id") if isinstance(data, dict) else None
     status = data.get("status") if isinstance(data, dict) else None
@@ -1477,6 +1569,27 @@ def jobs_delete(ctx: click.Context, job_id: str, yes: bool) -> None:
     click.secho(f"deleted {job_id[:8]}", fg="green")
 
 
+@jobs.command("cancel", help="Stop a job — including a run that keeps going after you Ctrl-C its stream.")
+@click.argument("job_id")
+@click.option("--reason", default=None, help="Why (recorded on the job's history).")
+@click.pass_context
+def jobs_cancel(ctx: click.Context, job_id: str, reason: str | None) -> None:
+    """§17.2796 — POST /jobs/{id}/cancel. /execute/all is a detached run
+    (§17.1007): closing the CLI's stream does not stop it; this does."""
+    cfg = ctx.obj["cfg"]
+    try:
+        with Client(cfg.api_url, cfg.api_key) as c:
+            data = c.post(f"/jobs/{job_id}/cancel", json={"reason": reason} if reason else None)
+    except CLIError as exc:
+        click.secho(str(exc), fg="red", err=True)
+        sys.exit(1)
+    data = data if isinstance(data, dict) else {}
+    if data.get("was_already_cancelled"):
+        click.secho(f"{job_id[:8]} was already cancelled", fg="yellow")
+    else:
+        click.secho(f"cancelled {job_id[:8]} (was {data.get('status_before', '?')})", fg="green")
+
+
 @jobs.command("cleanup", help="Sweep stale jobs (calls /jobs/cleanup).")
 @click.option("--yes", "-y", is_flag=True, help="Skip the confirmation prompt.")
 @click.option("--json", "as_json", is_flag=True)
@@ -1560,7 +1673,8 @@ Examples:
   scaffold research find "kubernetes"
 
 Subcommands:
-  topic / url / github / openapi   start an ingest run (streams progress)
+  topic / url / github / openapi   start a detached run and follow it (Ctrl-C leaves it running)
+  reply / cancel                   answer a paused session / stop a run
   list / find / rename / delete    manage saved sessions
 """
 
@@ -1571,46 +1685,96 @@ def research() -> None:
     pass
 
 
-def _stream_research(api_url: str, api_key: str | None, payload: dict, path: str = "/research") -> None:
-    """POST to a streaming research endpoint and print event names + brief data."""
-    import asyncio
+def _print_stream_event(evt: dict) -> None:
+    """One ``[event] first_key=value`` line per streamed frame."""
+    name = evt.get("event", "?")
+    data = evt.get("data", {})
+    snippet = ""
+    if isinstance(data, dict):
+        first_key = next(iter(data), None)
+        if first_key:
+            snippet = f"{first_key}={str(data[first_key])[:60]}"
+    else:
+        snippet = str(data)[:80]
+    click.secho(f"[{name}] ", fg="cyan", nl=False)
+    click.echo(snippet)
+
+
+#: §17.2800 — how many times a dropped research tail re-attaches (OWUI uses 3 too, §17.2222).
+_RESEARCH_REATTACH_MAX = 3
+
+
+def _stream_research(api_url: str, api_key: str | None, payload: dict | None = None, *,
+                     reply: tuple[str, str] | None = None) -> None:
+    """§17.2800 — start research as a DETACHED run and tail it to its end.
+
+    This used to stream ``POST /research`` (or ``/research/reply``), which IS
+    the run: the server finalizes the session ``cancelled`` (client_disconnect)
+    when the client goes away — and the CLI went away itself, breaking out on
+    the ``convergence`` frame, so every converged run lost its summary. Now
+    ``POST /research/runs`` (or ``/research/runs/reply``) starts the run and
+    ``GET /research/runs/{id}/stream`` tails it until the SERVER ends it; a
+    dropped tail re-attaches after its last event (``Last-Event-ID``), and
+    Ctrl-C leaves the run going (``scaffold research cancel <run_id>``)."""
+    import httpx
     from scaffold_client import AsyncClient
+
+    run: dict[str, Any] = {"id": "", "last": None}
 
     async def _run() -> None:
         async with AsyncClient(api_url, api_key=api_key, timeout=3600.0) as c:
-            try:
-                if path == "/research":
-                    stream = c.aiter_research(**payload)
-                else:
-                    # §17.607 — AsyncClient exposes _stream (POST + SSE parse);
-                    # the old _aiter_sse never existed on it (this fallback
-                    # branch is only reached for non-/research paths).
-                    stream = c._stream("POST", path, json=payload)
-                async for evt in stream:
-                    name = evt.get("event", "?")
-                    data = evt.get("data", {})
-                    if isinstance(data, dict):
-                        first_key = next(iter(data), None)
-                        snippet = ""
-                        if first_key:
-                            v = data[first_key]
-                            snippet = f"{first_key}={str(v)[:60]}"
-                        click.secho(f"[{name}] ", fg="cyan", nl=False)
-                        click.echo(snippet)
-                    else:
-                        click.secho(f"[{name}] ", fg="cyan", nl=False)
-                        click.echo(str(data)[:80])
-                    if name in ("research_complete", "convergence", "awaiting_reply", "done"):  # §17.1133
-                        break
-            except Exception as exc:
-                click.secho(f"stream error: {exc}", fg="red", err=True)
-                raise
+            if reply is not None:
+                started = await c.start_research_reply_run(*reply)
+            else:
+                started = await c.start_research_run(**(payload or {}))
+            run["id"] = str((started or {}).get("run_id") or "") if isinstance(started, dict) else ""
+            if not run["id"]:
+                click.secho("research started but the orchestrator returned no run id — "
+                            "check `scaffold research list`.", fg="yellow", err=True)
+                return
+            click.secho(f"run {run['id']} — it keeps going if this terminal closes "
+                        f"(`scaffold research cancel {run['id']}` stops it)", dim=True)
+            last_id: str | None = None
+            for attempt in range(_RESEARCH_REATTACH_MAX + 1):
+                try:
+                    async for evt in c.aiter_research_run(run["id"], last_event_id=last_id):
+                        last_id = evt.get("id") or last_id
+                        run["last"] = evt
+                        _print_stream_event(evt)
+                    return
+                except httpx.TransportError as exc:
+                    if attempt == _RESEARCH_REATTACH_MAX:
+                        raise
+                    click.secho(f"(stream dropped: {type(exc).__name__} — re-attaching to run {run['id']})",
+                                fg="yellow", err=True)
 
+    _run_stream(_run, label="research",
+                interrupted=lambda: ("stopped following — the research keeps going on the server"
+                                     + (f"; `scaffold research cancel {run['id']}` stops it." if run["id"] else ".")))
+    last = run["last"] or {}
+    data = last.get("data") if isinstance(last.get("data"), dict) else {}
+    if last.get("event") == "awaiting_reply":
+        sid = data.get("session_id") or "<session_id>"
+        _hint(f'scaffold research reply {sid} "<your answer>"')
+    elif last.get("event") == "research_complete":
+        _hint("scaffold research list")
+
+
+@research.command("cancel", help="Stop a detached research run (closing its stream does not).")
+@click.argument("run_id")
+@click.pass_context
+def research_cancel(ctx: click.Context, run_id: str) -> None:
+    cfg = ctx.obj["cfg"]
     try:
-        asyncio.run(_run())
-    except KeyboardInterrupt:
-        click.secho("\ninterrupted (orchestrator will finalize as cancelled)", fg="yellow")
-        sys.exit(130)
+        with Client(cfg.api_url, cfg.api_key) as c:
+            data = c.post(f"/research/runs/{run_id}/cancel")
+    except CLIError as exc:
+        click.secho(str(exc), fg="red", err=True)
+        sys.exit(1)
+    if isinstance(data, dict) and data.get("cancelled"):
+        click.secho(f"cancelled research run {run_id}", fg="green")
+    else:
+        click.secho(f"research run {run_id} was not running", fg="yellow")
 
 
 @research.command("topic", help="Autonomous research on a topic — search → distill → ingest.")
@@ -1670,43 +1834,14 @@ def research_openapi(ctx: click.Context, spec_url: str) -> None:
 def research_reply(
     ctx: click.Context, session_id: str, message: tuple[str, ...],
 ) -> None:
-    """Stream /research/reply — sends a follow-up message to a session
-    that paused for clarification."""
-    import asyncio
-    from scaffold_client import AsyncClient, ScaffoldError
-
+    """Answer a session that paused for clarification — a detached run, tailed
+    like ``research topic`` (§17.2800)."""
     cfg = ctx.obj["cfg"]
     reply_text = " ".join(message).strip()
     if not reply_text:
         raise click.UsageError("reply message is required")
     click.echo(f"replying to {session_id}: {reply_text[:80]}")
-
-    async def _run() -> None:
-        async with AsyncClient(cfg.api_url, api_key=cfg.api_key, timeout=3600.0) as c:
-            try:
-                async for evt in c.aiter_research_reply(session_id, reply_text):
-                    name = evt.get("event", "?")
-                    data = evt.get("data", {})
-                    snippet = ""
-                    if isinstance(data, dict):
-                        first_key = next(iter(data), None)
-                        if first_key:
-                            snippet = f"{first_key}={str(data[first_key])[:60]}"
-                    click.secho(f"[{name}] ", fg="cyan", nl=False)
-                    click.echo(snippet or str(data)[:80])
-                    if name in ("research_complete", "convergence", "awaiting_reply", "done"):  # §17.1133
-                        break
-            except ScaffoldError as exc:
-                click.secho(f"reply failed: {exc}", fg="red", err=True)
-                raise
-
-    try:
-        asyncio.run(_run())
-    except ScaffoldError:
-        sys.exit(1)
-    except KeyboardInterrupt:
-        click.secho("\ninterrupted", fg="yellow")
-        sys.exit(130)
+    _stream_research(cfg.api_url, cfg.api_key, reply=(session_id, reply_text))
 
 
 @research.command("pdf", help="Ingest a PDF document (multipart upload, streamed).")
@@ -1719,40 +1854,22 @@ def research_pdf(
     ctx: click.Context, path: str, extractor: str, domain: str | None,
 ) -> None:
     """Streams /research/pdf — multipart upload + ingestion events."""
-    import asyncio
-    from scaffold_client import AsyncClient, ScaffoldError
+    from scaffold_client import AsyncClient
 
     cfg = ctx.obj["cfg"]
     click.echo(f"ingesting pdf: {path}  (extractor={extractor})")
 
     async def _run() -> None:
         async with AsyncClient(cfg.api_url, api_key=cfg.api_key, timeout=3600.0) as c:
-            try:
-                async for evt in c.aiter_research_pdf(
-                    path, extractor=extractor, domain=domain,
-                ):
-                    name = evt.get("event", "?")
-                    data = evt.get("data", {})
-                    snippet = ""
-                    if isinstance(data, dict):
-                        first_key = next(iter(data), None)
-                        if first_key:
-                            snippet = f"{first_key}={str(data[first_key])[:60]}"
-                    click.secho(f"[{name}] ", fg="cyan", nl=False)
-                    click.echo(snippet or str(data)[:80])
-                    if name in ("research_complete", "ingestion_complete", "done"):  # §17.1133
-                        break
-            except ScaffoldError as exc:
-                click.secho(f"pdf ingest failed: {exc}", fg="red", err=True)
-                raise
+            async for evt in c.aiter_research_pdf(
+                path, extractor=extractor, domain=domain,
+            ):
+                _print_stream_event(evt)
+                name = evt.get("event", "?")
+                if name in ("research_complete", "ingestion_complete", "done"):  # §17.1133
+                    break
 
-    try:
-        asyncio.run(_run())
-    except ScaffoldError:
-        sys.exit(1)
-    except KeyboardInterrupt:
-        click.secho("\ninterrupted", fg="yellow")
-        sys.exit(130)
+    _run_stream(_run, label="pdf ingest", interrupted="interrupted — the PDF ingest stops with this stream.")
 
 
 @research.command("list", help="List recent research sessions.")
@@ -2038,10 +2155,15 @@ def _run_rag_query(
         click.echo("(no results)")
         return
     for i, r in enumerate(results, 1):
-        score = r.get("score", 0.0)
+        # §17.2804 — RagResultDict (app/modules/_rag_protocol.py): the text is
+        # `content`, the score `scores.final` (confidence_score is the entry's
+        # stored confidence). The CLI read `score` / `text`: 0.000 and blank.
+        scores = r.get("scores") if isinstance(r.get("scores"), dict) else {}
+        score = scores.get("final", r.get("confidence_score", 0.0)) or 0.0
         click.secho(f"#{i}  ", fg="cyan", nl=False)
-        click.echo(f"score={score:.3f}  domain={r.get('domain','?')}")
-        text_preview = (r.get("text") or "")[:200].replace("\n", " ")
+        click.echo(f"score={float(score):.3f}  domain={r.get('domain','?')}"
+                   + (f"  {r['title']}" if r.get("title") else ""))
+        text_preview = (r.get("content") or "")[:200].replace("\n", " ")
         click.echo(f"     {text_preview}…")
 
 
@@ -2662,7 +2784,7 @@ def assist_start(
     if replan_policy:
         body["replan_policy"] = replan_policy
     try:
-        with Client(cfg.api_url, cfg.api_key) as c:
+        with Client(cfg.api_url, cfg.api_key, timeout=_ASSIST_TURN_TIMEOUT) as c:   # §17.2802
             data = c.post("/assist/start", json=body)
     except CLIError as exc:
         click.secho(str(exc), fg="red", err=True)
@@ -2818,7 +2940,7 @@ def assist_say(ctx: click.Context, session_id: str, text: tuple[str, ...],
 def assist_next(ctx: click.Context, session_id: str, as_json: bool) -> None:
     cfg = ctx.obj["cfg"]
     try:
-        with Client(cfg.api_url, cfg.api_key) as c:
+        with Client(cfg.api_url, cfg.api_key, timeout=_ASSIST_TURN_TIMEOUT) as c:   # §17.2802 — claims + premise check
             data = c.get(f"/assist/{session_id}/next")
     except CLIError as exc:
         click.secho(str(exc), fg="red", err=True)
@@ -2835,8 +2957,11 @@ def assist_next(ctx: click.Context, session_id: str, as_json: bool) -> None:
         if (counts := data.get("step_counts")):
             click.echo(f"  steps: {counts}")
         return
-    click.secho(f"node: {node_key}", fg="green")
-    if (prompt := data.get("prompt")):
+    click.secho(f"node: {node_key}" + (f" — {data['title']}" if data.get("title") else ""), fg="green")
+    # §17.2804 — the step's task is `assembled_prompt` (upstream outputs folded
+    # in) or `base_prompt` (assist_agent.get_next_step); the CLI read `prompt`,
+    # which the engine never sends, so the task never printed.
+    if (prompt := data.get("assembled_prompt") or data.get("base_prompt") or data.get("description")):
         click.echo("---")
         click.echo(prompt)
         click.echo("---")
@@ -2896,18 +3021,62 @@ def assist_submit(
     if friction_note:
         body["friction_note"] = friction_note
     try:
-        with Client(cfg.api_url, cfg.api_key) as c:
+        with Client(cfg.api_url, cfg.api_key, timeout=_ASSIST_TURN_TIMEOUT) as c:
             data = c.post(f"/assist/{session_id}/submit", json=body)
     except CLIError as exc:
         click.secho(str(exc), fg="red", err=True)
         sys.exit(1)
-    click.secho(f"submitted {node_key}", fg="green")
-    if isinstance(data, dict):
-        if (st := data.get("status")):
-            click.echo(f"  step status: {st}")
-        if data.get("divergence"):
-            click.secho("  divergence detected", fg="yellow")
-    _hint(f"scaffold assist next {session_id}")
+    _print_submit_outcome(session_id, node_key, data if isinstance(data, dict) else {})
+
+
+#: §17.2803 — what POST /assist/{sid}/submit answers (200 for every one of them),
+#: how the CLI says it, and whether the step was recorded. Mirrors the OWUI
+#: handler's branches (pipelines/_vendor/_assist_handlers.py, §17.487/§17.689/§17.731/§17.1016).
+_SUBMIT_OUTCOMES: dict[str, tuple[str, str]] = {
+    "committed": ("green", "recorded {nk} as done"),
+    "skipped": ("yellow", "{nk} skipped"),
+    "handed_off": ("cyan", "{nk} handed to the engine"),
+    "step_incomplete": ("yellow", "{nk} is not finished yet — NOT marked done"),
+    "step_unverified": ("yellow", "{nk} could not be verified from that evidence — still open, NOT marked done"),
+    "verification_failed": ("red", "{nk} failed its check — NOT marked done"),
+    "deliberating": ("cyan", "{nk} is not settled yet — the engine assembled a proposal; nothing recorded"),
+}
+
+
+def _print_submit_outcome(session_id: str, node_key: str, data: dict) -> None:
+    """§17.2803 — say what the engine did with the evidence. The CLI printed a
+    green 'submitted <node>' and pointed at `assist next` for every 200,
+    including the ones where the engine refused to commit the step."""
+    st = str(data.get("status") or "")
+    if data.get("no_op"):
+        click.secho(f"{node_key} was already {st or '?'} — no change", fg="yellow")
+        _hint(f"scaffold assist next {session_id}")
+        return
+    colour, text = _SUBMIT_OUTCOMES.get(st, ("yellow", "{nk}: step status " + (st or "?")))
+    click.secho(text.format(nk=node_key), fg=colour, bold=st != "committed")
+    verdict = data.get("success_verdict") if isinstance(data.get("success_verdict"), dict) else {}
+    if st in ("step_incomplete", "step_unverified", "verification_failed"):
+        if verdict.get("reason"):
+            click.echo(f"  why: {verdict['reason']}")
+        if verdict.get("suggestion"):
+            click.echo(f"  next: {verdict['suggestion']}")
+    elif st == "deliberating" and (msg := str(data.get("decision_message") or "").strip()):
+        click.echo(msg)
+    elif st == "committed" and verdict.get("outcome") in ("failed", "incomplete"):
+        click.secho(f"  note: the check said {verdict['outcome']}: {verdict.get('reason', '')}", fg="yellow")
+    if data.get("mirror_divergence"):
+        click.secho("  the job's DAG row was already terminal — only the assist step was updated "
+                    "(mirror divergence)", fg="yellow")
+    if st in ("committed", "skipped", "handed_off"):
+        nxt = data.get("next_node_key")
+        _hint(f"scaffold assist next {session_id}" + (f"    # next step: {nxt}" if nxt else ""))
+    elif st == "deliberating":
+        _hint(f'scaffold assist say {session_id} "looks good"    # or say what to change')
+    else:
+        _hint(f'scaffold assist submit {session_id} {node_key} --output "<new evidence>"'
+              f"    # or: scaffold assist skip {session_id} {node_key}")
+    if st == "verification_failed":
+        sys.exit(1)
 
 
 @assist.command("skip", help="Skip a step (records action='skip').")
@@ -2944,46 +3113,24 @@ def assist_handoff(
     mode: str,
 ) -> None:
     """Streams SSE node events from /assist/{sid}/handoff."""
-    import asyncio
-    from scaffold_client import AsyncClient, ScaffoldError
+    from scaffold_client import AsyncClient
 
     cfg = ctx.obj["cfg"]
     click.echo(f"handoff: {node_key} (mode={mode})")
 
     async def _run() -> None:
         async with AsyncClient(cfg.api_url, api_key=cfg.api_key, timeout=3600.0) as c:
-            try:
-                async for evt in c.aiter_assist_handoff(
-                    session_id, node_key, mode=mode,
-                ):
-                    name = evt.get("event", "?")
-                    data = evt.get("data", {})
-                    if isinstance(data, dict):
-                        first_key = next(iter(data), None)
-                        snippet = ""
-                        if first_key:
-                            v = data[first_key]
-                            snippet = f"{first_key}={str(v)[:60]}"
-                        click.secho(f"[{name}] ", fg="cyan", nl=False)
-                        click.echo(snippet)
-                    else:
-                        click.secho(f"[{name}] ", fg="cyan", nl=False)
-                        click.echo(str(data)[:80])
-                    # §17.1133 — the handoff stream ends with assist_handoff_done / _noop;
-                    # the old set named events no emitter produces (node_completed died in §17.190)
-                    if name in ("assist_handoff_done", "assist_handoff_noop", "done", "error"):
-                        break
-            except ScaffoldError as exc:
-                click.secho(f"handoff failed: {exc}", fg="red", err=True)
-                raise
+            async for evt in c.aiter_assist_handoff(
+                session_id, node_key, mode=mode,
+            ):
+                _print_stream_event(evt)
+                name = evt.get("event", "?")
+                # §17.1133 — the handoff stream ends with assist_handoff_done / _noop;
+                # the old set named events no emitter produces (node_completed died in §17.190)
+                if name in ("assist_handoff_done", "assist_handoff_noop", "done", "error"):
+                    break
 
-    try:
-        asyncio.run(_run())
-    except ScaffoldError:
-        sys.exit(1)
-    except KeyboardInterrupt:
-        click.secho("\ninterrupted", fg="yellow")
-        sys.exit(130)
+    _run_stream(_run, label="handoff", interrupted="interrupted")   # §17.2798 — one guard for every stream
     _hint(f"scaffold assist status {session_id}")
 
 
@@ -3140,15 +3287,17 @@ def prompts_list(ctx: click.Context, job_id: str, as_json: bool) -> None:
     if not nodes:
         click.echo("(no nodes — job may not have a DAG yet)")
         return
-    click.echo(f"{'key':<10} {'rev':>4}  preview")
+    # §17.2804 — the route sends template_preview / optimized_preview (the
+    # prompt that runs is the optimized one when set); it never sent `prompt`,
+    # `text` or `revision`, so every row printed blank.
+    click.echo(f"{'key':<10} {'src':<4}  preview")
     click.echo("-" * 90)
     for n in nodes:
         key = str(n.get("node_key", ""))[:9]
-        rev = n.get("revision")
-        rev_s = f"{rev:>4}" if isinstance(rev, int) else f"{'-':>4}"
-        prompt = (n.get("prompt") or n.get("text") or "")
-        preview = prompt[:60].replace("\n", " ")
-        click.echo(f"{key:<10} {rev_s}  {preview}")
+        opt = n.get("optimized_preview") or ""
+        src = "opt" if opt else ("tpl" if n.get("template_preview") else "-")
+        preview = (opt or n.get("template_preview") or "")[:60].replace("\n", " ")
+        click.echo(f"{key:<10} {src:<4}  {preview}")
 
 
 @prompts.command("get", help="Show one node's full current prompt.")
@@ -3170,11 +3319,13 @@ def prompts_get(
         click.echo(_json.dumps(data, indent=2))
         return
     if isinstance(data, dict):
-        click.echo(f"job: {data.get('job_id', job_id)}  node: {data.get('node_key', node_key)}")
-        if (rev := data.get("revision")) is not None:
-            click.echo(f"revision: {rev}")
+        click.echo(f"job: {data.get('job_id', job_id)}  node: {data.get('node_key', node_key)}"
+                   + (f"  ({data['status']})" if data.get("status") else ""))
+        # §17.2804 — the prompt that runs: optimized_prompt when set, else prompt_template.
+        optimized = data.get("optimized_prompt") or ""
+        click.echo("source: " + ("optimized_prompt" if optimized else "prompt_template"))
         click.echo("---")
-        click.echo(data.get("prompt") or data.get("text") or "")
+        click.echo(optimized or data.get("prompt_template") or "")
 
 
 @prompts.command("history", help="Show revision history for a node's prompt.")
@@ -3199,15 +3350,17 @@ def prompts_history(
     if not revs:
         click.echo("(no revisions)")
         return
+    # §17.2804 — PromptRevision: revision_number / edited_at / prompt_text.
     click.echo(f"{len(revs)} revision(s) for {node_key}:")
-    click.echo(f"{'rev':>4}  {'created_at':<24} preview")
+    click.echo(f"{'rev':>4}  {'edited_at':<24} {'by':<12} preview")
     click.echo("-" * 90)
     for r in revs:
-        rev = r.get("revision")
+        rev = r.get("revision_number")
         rev_s = f"{rev:>4}" if isinstance(rev, int) else f"{'-':>4}"
-        ts = str(r.get("created_at") or "")[:23]
-        prompt = (r.get("prompt") or r.get("text") or "")[:50].replace("\n", " ")
-        click.echo(f"{rev_s}  {ts:<24} {prompt}")
+        ts = str(r.get("edited_at") or "")[:23]
+        who = str(r.get("edited_by") or "-")[:12]
+        prompt = (r.get("prompt_text") or "")[:50].replace("\n", " ")
+        click.echo(f"{rev_s}  {ts:<24} {who:<12} {prompt}")
 
 
 @prompts.command("update", help="Set a node's prompt (creates a new revision).")
@@ -3234,8 +3387,9 @@ def prompts_update(
         click.secho(str(exc), fg="red", err=True)
         sys.exit(1)
     click.secho(f"updated prompt for {node_key}", fg="green")
-    if isinstance(data, dict) and (rev := data.get("revision")) is not None:
-        click.echo(f"  new revision: {rev}")
+    # §17.2804 — revision_number is the revision holding the PREVIOUS prompt (0: there was none).
+    if isinstance(data, dict) and (rev := data.get("revision_number")):
+        click.echo(f"  previous prompt saved as revision {rev}")
 
 
 # ---- gt group ------------------------------------------------------------
@@ -3454,10 +3608,24 @@ def gt_extract(
         click.echo(_json.dumps(data, indent=2))
         return
     if isinstance(data, dict):
-        click.secho(f"extracted {data.get('extracted', 0)} entries", fg="green", bold=True)
-        for k in ("ingested", "rejected", "superseded", "target_file"):
+        # §17.2804 — gt_extractor.extract_ground_truths answers status
+        # (extracted | empty | parse_failed | …) + entry_count; it never sent
+        # `extracted`, so every run printed a green "extracted 0 entries".
+        status = data.get("status") or "?"
+        if status == "extracted":
+            click.secho(f"extracted {data.get('entry_count', 0)} entries", fg="green", bold=True)
+        else:
+            click.secho(f"no entries extracted ({status})", fg="yellow" if status == "empty" else "red", bold=True)
+            if data.get("error"):
+                click.echo(f"  {data['error']}")
+        for k in ("target_file", "search_results_used", "model_used"):
             if (v := data.get(k)) is not None:
                 click.echo(f"  {k}: {v}")
+        if isinstance(data.get("github"), dict):
+            gh = data["github"]
+            click.echo(f"  github: {gh.get('pr_url') or gh.get('status') or gh}")
+        if status not in ("extracted", "empty"):
+            sys.exit(1)
 
 
 # ---------------------------------------------------------------------------

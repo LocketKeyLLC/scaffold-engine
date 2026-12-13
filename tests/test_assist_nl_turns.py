@@ -12,7 +12,6 @@ Pins:
   * match_assist_candidate: strong-unique match, ambiguous match, no-match;
   * render_step_footer teaches the natural report-back path.
 """
-import base64
 import re
 from unittest.mock import MagicMock, patch
 
@@ -786,19 +785,23 @@ def test_resolve_candidate_pick_by_name(pipe):
 
 
 @pytest.mark.smoke
-def test_candidate_list_embeds_hidden_marker():
+def test_candidate_list_embeds_hidden_marker(pipe):
     out = _ah.render_candidate_list([
         {"job_id": "j1", "title": "A", "status": "planning"},
         {"job_id": "j2", "title": "B", "status": "planning"},
-    ])
+    ], pipe)
     # §17.660 — reference-link definition (invisible in OWUI), NOT an HTML
-    # comment (which OWUI renders as visible literal text). Payload base64url,
-    # recoverable back to the ordered ids.
+    # comment (which OWUI renders as visible literal text). §17.2809 — the
+    # destination is a nonce for the pick-list the pipeline holds (the ids are
+    # not in the marker); it resolves back to the ordered ids only next to the
+    # list's own text.
     assert "[apick]: ASSIST_PICK:" in out
     assert "<!--" not in out                      # no visible comment marker
-    enc = re.search(r"ASSIST_PICK:([A-Za-z0-9_-]+)", out).group(1)
-    enc += "=" * (-len(enc) % 4)
-    assert base64.urlsafe_b64decode(enc.encode()).decode() == "j1,j2"
+    nonce = re.search(r"ASSIST_PICK:([A-Za-z0-9_-]+)", out).group(1)
+    assert "j1" not in nonce and "j2" not in nonce
+    assert pipe._extract_pending_candidates([{"role": "assistant", "content": out}]) == ["j1", "j2"]
+    # without a pipe there is no marker to honour
+    assert "ASSIST_PICK" not in _ah.render_candidate_list([{"job_id": "j1", "title": "A"}])
 
 
 # ── §17.627 — assist_plan renders the DAG ─────────────────────────────────
@@ -812,7 +815,8 @@ def test_pipe_pick_list_followup_starts_job(pipe):
     j2 = "22222222-2222-2222-2222-222222222222"
     history = [
         {"role": "user", "content": "help me with the homelab"},
-        {"role": "assistant", "content": f"which job?\n<!--ASSIST_PICK:{j1},{j2}-->"},
+        {"role": "assistant", "content": "which job?\n"
+         + pipe._issue_action_marker("apick", [j1, j2], "which job?")},   # §17.2809
         {"role": "user", "content": "1"},
     ]
     with patch.object(pipe, "_call_triage", return_value="TRIAGE") as triage, \

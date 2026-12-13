@@ -18,7 +18,7 @@ API_URL   ?= http://localhost:8000
 # §17.854 (audit H7) — completed the phony list: coverage/backup/restore/rebaseline/ci-smoke/
 # test-ui/lint-migrations/check-env-example/check-version/clean-pyc/bench-check-rag-* were real
 # targets missing here, so a same-named file at repo root would make them silently no-op.
-.PHONY: audit-gate _ensure_dev _ensure_dev_image test-db test-db-reset test-integration test-integration-lane test-runner-loop test test-pipelines test-all test-cli test-sdk agent eval bench bench-rag bench-embed bench-check bench-check-rag bench-check-rag-embed bench-check-rag-search bench-check-rag-rerank bench-check-embed bench-check-pipeline coverage backup restore rebaseline ci-smoke test-ui lint-migrations check-env-example check-pipe-exit check-version build build-dev logs logs-follow logs-errors logs-jobs logs-research logs-since restart dev-up migrate clean clean-pyc status status-raw health ci help bootstrap bootstrap-host bootstrap-host-check doctor doctor-explain apply-preset model-portability init sync-valves sync-api-key signin-link costs reindex openapi-snapshot openapi-check sync-schemas check-schemas sync-sse-events check-sse-events sync-next-actions check-next-actions check-rerank-drift check-tuned-picks ci-tier-0 ci-tier-2 retrieval-golden nightly-evals hooks-install idea resume explain whatnow confirm retry skip node-logs config audit key-add key-list key-revoke
+.PHONY: audit-gate _ensure_dev _ensure_dev_image test-db test-db-reset test-integration test-integration-lane test-runner-loop test test-pipelines test-all test-cli test-sdk agent eval bench bench-rag bench-embed bench-check bench-check-rag bench-check-rag-embed bench-check-rag-search bench-check-rag-rerank bench-check-embed bench-check-pipeline coverage backup restore rebaseline ci-smoke test-ui lint-migrations check-env-example check-pipe-exit check-version build build-dev logs logs-follow logs-errors logs-jobs logs-research logs-since restart dev-up migrate clean clean-pyc status status-raw health ci help bootstrap bootstrap-host bootstrap-host-check doctor doctor-explain apply-preset model-portability init sync-valves sync-api-key signin-link costs reindex openapi-snapshot openapi-check sync-schemas check-schemas sync-sse-events check-sse-events sync-next-actions check-next-actions sync-run-outcome check-run-outcome check-rerank-drift check-tuned-picks ci-tier-0 ci-tier-2 retrieval-golden nightly-evals hooks-install idea resume explain whatnow confirm retry skip node-logs config audit key-add key-list key-revoke
 
 ## ──────────────────────────────────────────────
 ## Testing
@@ -304,7 +304,7 @@ check-env-example: ## §17.823 (M15) — every compose ${VAR} must be documented
 check-pipe-exit: ## §17.2180c — no recipe pipes a gating command (docker run / python / pytest) into grep/tail/head without pipefail: the filter's exit would decide. Static, no docker. Part of ci-tier-0.
 	@python3 scripts/check_pipe_exit.py Makefile && printf '  ✓ no gating command piped into a filter without pipefail\n'
 
-ci-tier-0: check-schemas check-sse-events check-next-actions check-rerank-drift check-tuned-picks check-version lint-migrations check-env-example check-pipe-exit check-ast-grep lint-imports check-openapi-breaking ## §17.393 — Fast static-parity gates (NO docker, NO live services, ~2s). Pre-push hook target. The prereqs are byte-equal/grep/lint gates; the recipe adds the host static-scan inventory tests. Bypass a one-off push with `git push --no-verify`.
+ci-tier-0: check-schemas check-sse-events check-next-actions check-run-outcome check-rerank-drift check-tuned-picks check-version lint-migrations check-env-example check-pipe-exit check-ast-grep lint-imports check-openapi-breaking ## §17.393 — Fast static-parity gates (NO docker, NO live services, ~2s). Pre-push hook target. The prereqs are byte-equal/grep/lint gates; the recipe adds the host static-scan inventory tests. Bypass a one-off push with `git push --no-verify`.
 	@printf '\033[1m▶ static-scan inventory tests (host pytest, --noconftest)\033[0m\n'
 	@if command -v pytest >/dev/null 2>&1; then \
 		SCAFFOLD_REQUIRE_AST_GREP=1 PYTHONPATH=$(CURDIR):$(CURDIR)/sdk pytest \
@@ -545,6 +545,19 @@ check-next-actions: ## §17.195 — Verify pipelines/_vendor/_next_actions.py is
 	fi
 	@echo "✓ pipelines/_vendor/_next_actions.py is in sync with sdk/scaffold_client/next_actions.py."
 
+sync-run-outcome: ## §17.2796 — Refresh pipelines/_vendor/_run_outcome.py from sdk/scaffold_client/run_outcome.py (byte-equal vendor)
+	cp sdk/scaffold_client/run_outcome.py pipelines/_vendor/_run_outcome.py
+	@echo "Vendored pipelines/_vendor/_run_outcome.py from sdk/scaffold_client/run_outcome.py."
+
+check-run-outcome: ## §17.2796 — Verify pipelines/_vendor/_run_outcome.py is byte-equal to sdk/scaffold_client/run_outcome.py (CI gate)
+	@if ! diff -q sdk/scaffold_client/run_outcome.py pipelines/_vendor/_run_outcome.py >/dev/null 2>&1; then \
+		printf '\033[1;31m✗ pipelines/_vendor/_run_outcome.py has drifted from sdk/scaffold_client/run_outcome.py.\033[0m\n'; \
+		diff -u sdk/scaffold_client/run_outcome.py pipelines/_vendor/_run_outcome.py | head -40 || true; \
+		printf '\033[1;33m  Fix: `make sync-run-outcome` then commit the regenerated file.\033[0m\n'; \
+		exit 1; \
+	fi
+	@echo "✓ pipelines/_vendor/_run_outcome.py is in sync with sdk/scaffold_client/run_outcome.py."
+
 ci-tier-2: ## §17.247 — Integration check: full-stack doctor + drift gate + golden retrieval gate (§17.550 corpus set, floors cov5>=70%/mrr>=0.55) + bench regression gates (§17.352). Runs locally OR via self-hosted CI; requires the orchestrator + Milvus + Postgres + Redis + Ollama stack to be live.
 	@set -euo pipefail; \
 	printf '\033[1;36m== §17.247 tier 2 — full-stack integration ==\033[0m\n'; \
@@ -620,25 +633,33 @@ check-rerank-drift: ## §17.245 — Verify MODEL_RERANKER default matches across
 		exit 1; \
 	fi
 
-check-version: ## §17.854 (audit H2) — Verify the version agrees across pyproject.toml ↔ app/main.py ↔ sdk/pyproject.toml (CI gate; root pyproject had silently lagged at 1.2.0 while the app+sdk were 1.4.0).
+check-version: ## §17.854/§17.2794 — Verify the version agrees across pyproject.toml ↔ app/main.py ↔ sdk/scaffold_client/_version.py (the SDK's single source; sdk+cli pyproject must stay dynamic). It had read sdk/pyproject.toml and was blind to _version.py lagging at 1.4.0.
 	@PP=$$(grep -E '^version = ' pyproject.toml | head -1 | sed 's/^version = "\(.*\)"$$/\1/'); \
 	APP=$$(grep -E '^    version="' app/main.py | head -1 | sed 's/^    version="\(.*\)",$$/\1/'); \
-	SDK=$$(grep -E '^version = ' sdk/pyproject.toml | head -1 | sed 's/^version = "\(.*\)"$$/\1/'); \
-	if [ -z "$$PP" ] || [ -z "$$APP" ] || [ -z "$$SDK" ]; then \
-		printf '\033[1;31m✗ failed to extract version from one of the 3 sites:\033[0m\n'; \
-		printf '  pyproject.toml    : [%s]\n' "$$PP"; \
-		printf '  app/main.py       : [%s]\n' "$$APP"; \
-		printf '  sdk/pyproject.toml: [%s]\n' "$$SDK"; \
+	SDK=$$(grep -E '^__version__ = ' sdk/scaffold_client/_version.py | head -1 | sed 's/^__version__ = "\(.*\)"$$/\1/'); \
+	CLI=$$(grep -E '^__version__ = ' cli/scaffold_cli/__init__.py | head -1 | sed 's/^__version__ = "\(.*\)"$$/\1/'); \
+	if [ -z "$$PP" ] || [ -z "$$APP" ] || [ -z "$$SDK" ] || [ -z "$$CLI" ]; then \
+		printf '\033[1;31m✗ failed to extract version from one of the sites:\033[0m\n'; \
+		printf '  pyproject.toml                  : [%s]\n' "$$PP"; \
+		printf '  app/main.py                     : [%s]\n' "$$APP"; \
+		printf '  sdk/scaffold_client/_version.py : [%s]\n' "$$SDK"; \
+		printf '  cli/scaffold_cli/__init__.py    : [%s]\n' "$$CLI"; \
 		printf '\033[1;33m  Fix: a grep regex has drifted; restore the canonical line shape or update this make target.\033[0m\n'; \
 		exit 1; \
 	fi; \
+	for P in sdk/pyproject.toml cli/pyproject.toml; do \
+		if grep -qE '^version = "' $$P || ! grep -qE '^dynamic = \["version"\]' $$P; then \
+			printf '\033[1;31m✗ %s must take its version from the package (dynamic = ["version"]), not a second literal\033[0m\n' "$$P"; \
+			exit 1; \
+		fi; \
+	done; \
 	if [ "$$PP" = "$$APP" ] && [ "$$APP" = "$$SDK" ]; then \
-		printf '✓ version agrees across 3 sites: %s\n' "$$PP"; \
+		printf '✓ version agrees across 3 sites: %s (cli %s, single-sourced)\n' "$$PP" "$$CLI"; \
 	else \
 		printf '\033[1;31m✗ version drift across 3 sites:\033[0m\n'; \
-		printf '  pyproject.toml    : %s\n' "$$PP"; \
-		printf '  app/main.py       : %s\n' "$$APP"; \
-		printf '  sdk/pyproject.toml: %s\n' "$$SDK"; \
+		printf '  pyproject.toml                  : %s\n' "$$PP"; \
+		printf '  app/main.py                     : %s\n' "$$APP"; \
+		printf '  sdk/scaffold_client/_version.py : %s\n' "$$SDK"; \
 		printf '\033[1;33m  Fix: pick the release version (typically the latest git tag) and update all 3.\033[0m\n'; \
 		exit 1; \
 	fi

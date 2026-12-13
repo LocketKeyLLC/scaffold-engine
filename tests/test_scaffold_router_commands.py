@@ -197,7 +197,7 @@ class TestHandleCommand:
         skip" line rather than an empty list.
         """
         mock_get.return_value = _make_response(200, {
-            "status": "completed",
+            "job_status": "completed",   # §17.2805 — the real /exec/status key
             "nodes": [
                 {"node_key": "T1", "title": "Setup", "status": "done"},
             ],
@@ -1130,7 +1130,7 @@ class TestResultsCommand:
         with patch("scaffold_router._HTTP_SESSION.get") as mg:
             resp = MagicMock(status_code=200)
             resp.json.return_value = {
-                "status": "completed",
+                "job_status": "completed",
                 "compiled_output": "## Final Report\n\nHere is the output.",
             }
             mg.return_value = resp
@@ -1175,7 +1175,7 @@ class TestResultsCommand:
         with patch("scaffold_router._HTTP_SESSION.get") as mg:
             resp = MagicMock(status_code=200)
             resp.json.return_value = {
-                "status": "failed",
+                "job_status": "failed",
                 "error_summary": "verifier rejected T3 after max retries",
             }
             mg.return_value = resp
@@ -1186,7 +1186,7 @@ class TestResultsCommand:
     def test_dispatch_via_handle_command(self, pipe):
         with patch("scaffold_router._HTTP_SESSION.get") as mg:
             resp = MagicMock(status_code=200)
-            resp.json.return_value = {"status": "completed", "compiled_output": "DONE"}
+            resp.json.return_value = {"job_status": "completed", "compiled_output": "DONE"}
             mg.return_value = resp
             out = pipe._handle_command("/results job_xyz")
         assert "DONE" in out
@@ -1640,14 +1640,43 @@ class TestAssistChatMemory:
         responses[("get", f"/assist/{_UUID_A}")] = _make_response(
             200, {"session_id": _UUID_A, "job_id": "job-1", "status": "completed"},
         )
+        # §17.2805 — the real /exec/status shape (execution_handler.execution_status):
+        # `job_status` at the top, `status` only on each node.
         responses[("get", "/exec/status/")] = _make_response(
-            200, {"status": "completed", "compiled_output": "ok"},
+            200, {"job_id": "job-1", "job_title": "t", "job_status": "completed",
+                  "compiled_output": "ok", "nodes": [{"node_key": "T1", "status": "done"}]},
         )
         responses[("delete", "/assist/_chatmap/")] = _make_response(200, {"cleared": True})
 
-        list(pipe.pipe("/assist done", "m", [], self._body_with_chat("chat-E")))
+        out = "".join(pipe.pipe("/assist done", "m", [], self._body_with_chat("chat-E")))
         deletes = [e for e in log if e[0] == "delete" and "_chatmap/chat-E" in e[1]]
         assert deletes, f"expected DELETE /assist/_chatmap/chat-E on terminal status; got: {log}"
+        # §17.2805 — the job's real status is read: no false divergence warning.
+        assert "Session is terminal" not in out, out
+
+    @pytest.mark.parametrize("sess_status,job_status,warn", [
+        ("completed", "running", "Session is terminal (`completed`) but job is still `running`"),
+        ("active", "failed", "Job is terminal (`failed`) but session is still `active`"),
+        ("completed", "completed", None),
+    ])
+    def test_done_divergence_reads_job_status(self, pipe, monkeypatch, sess_status, job_status, warn):
+        log, responses = _http_call_log(monkeypatch)
+        responses[("get", "/assist/_chatmap/chat-E2")] = _make_response(
+            200, {"chat_id": "chat-E2", "session_id": _UUID_A, "last_node_key": None},
+        )
+        responses[("get", f"/assist/{_UUID_A}")] = _make_response(
+            200, {"session_id": _UUID_A, "job_id": "job-1", "status": sess_status},
+        )
+        responses[("get", "/exec/status/")] = _make_response(
+            200, {"job_id": "job-1", "job_status": job_status, "compiled_output": "ok",
+                  "nodes": [{"node_key": "T1", "status": "done"}, {"node_key": "T2", "status": "failed"}]},
+        )
+        responses[("delete", "/assist/_chatmap/")] = _make_response(200, {"cleared": True})
+        out = "".join(pipe.pipe("/assist done", "m", [], self._body_with_chat("chat-E2")))
+        if warn:
+            assert warn in out, out
+        else:
+            assert "Session is terminal" not in out and "Job is terminal" not in out, out
 
     def test_submit_uses_remembered_node_key(self, pipe, monkeypatch):
         """`/assist submit` with no node_key falls back to last_node_key

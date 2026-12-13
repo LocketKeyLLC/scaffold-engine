@@ -922,6 +922,55 @@ class PromptHistoryResponse(BaseModel):
     revisions: list[PromptRevision]
 
 
+# §17.2804 — the /prompts routes returned bare dicts, so docs/openapi.json had no
+# 200 schema for them and the §17.2183 client-contract scan could not see the CLI
+# reading `prompt` / `revision` / `created_at` — keys these routes never send.
+class PromptNodeSummary(BaseModel):
+    """One node in GET /prompts/{job_id} (prompt_inspector.list_prompts)."""
+    node_key: str
+    title: str | None = None
+    status: str | None = None
+    execution_order: int | None = None
+    has_template: bool = False
+    has_optimized: bool = False
+    template_preview: str = ""
+    optimized_preview: str = ""
+
+
+class PromptListResponse(BaseModel):
+    """Response for GET /prompts/{job_id}."""
+    job_id: str
+    node_count: int
+    nodes: list[PromptNodeSummary]
+
+
+class PromptDetailResponse(BaseModel):
+    """Response for GET /prompts/{job_id}/{node_key} (prompt_inspector.get_prompt).
+    The prompt that runs is ``optimized_prompt`` when set, else ``prompt_template``."""
+    job_id: str
+    node_key: str
+    title: str | None = None
+    status: str | None = None
+    execution_order: int | None = None
+    assigned_model: str | None = None
+    prompt_template: str = ""
+    optimized_prompt: str = ""
+    has_output: bool = False
+    output_preview: str = ""
+
+
+class PromptUpdateResponse(BaseModel):
+    """Response for POST /prompts/{job_id}/{node_key} (prompt_inspector.update_prompt).
+    ``revision_number`` is the revision that holds the PREVIOUS prompt (0 when
+    there was none)."""
+    job_id: str
+    node_key: str
+    updated: bool
+    revision_number: int
+    old_length: int
+    new_length: int
+
+
 
 # ---------------- Job + research-session management (Phase C) ----------------
 

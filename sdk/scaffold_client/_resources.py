@@ -111,6 +111,14 @@ class JobsResource:
         """``DELETE /jobs/{job_id}`` — hard delete; cascades to dag_nodes / logs."""
         return self._client.request("DELETE", f"/jobs/{job_id}")
 
+    def cancel(self, job_id: str, *, reason: str | None = None) -> dict[str, Any]:
+        """``POST /jobs/{job_id}/cancel`` (§17.322) — stop a non-terminal job,
+        including a detached /execute/all run (§17.1007: disconnecting does not
+        stop it). 409 → ``ConflictError`` when the job already completed or failed."""
+        return self._client.request(
+            "POST", f"/jobs/{job_id}/cancel", json={"reason": reason} if reason else None,
+        )
+
     def update(self, job_id: str, *, title: str) -> dict[str, Any]:
         """``PATCH /jobs/{job_id}`` — rename a job (title only for now)."""
         return self._client.request("PATCH", f"/jobs/{job_id}", json={"title": title})

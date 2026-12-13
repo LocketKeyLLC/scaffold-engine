@@ -30,7 +30,6 @@ Module contract:
 """
 from __future__ import annotations
 
-import base64
 import json
 import queue as _q
 import re
@@ -143,10 +142,11 @@ def resolve_session_id(
     returns None and every no-arg `/assist next|submit|guide|…` asked for an
     explicit id — even though the NL path and top-level `/next` already resume
     the sole active session via `_sole_active_session_via_work` (§17.646/562).
-    The slash subcommands were the one path left out. Falling back to the SAME
-    resolver (which returns None unless EXACTLY one session is active) closes
-    the gap without ambiguity — `/assist next` in the operator's chat now Just
-    Works."""
+    The slash subcommands were the one path left out; they fall back to the SAME
+    resolver. §17.2806 — since §17.770c that resolver answers the MOST RECENT of
+    several active sessions (not None), so a no-arg command acts on the newest
+    one; a node key it remembers is only used for that same session
+    (``_slash_recall_node_key``)."""
     if args and pipe._UUID_RE.match(args[0]):
         return args[0], args[1:]
     recalled = assist_recall(pipe, chat_id)
@@ -617,7 +617,7 @@ def dispatch_assist_sub(
             yield no_session_msg("submit"); return
         # Node key: explicit arg > remembered last_node_key (chatmap, then the
         # §17.740 work fallback for this no-chat_id OWUI setup).
-        node_key = _slash_recall_node_key(pipe, chat_id, rest[0] if rest else None)
+        node_key = _slash_recall_node_key(pipe, chat_id, rest[0] if rest else None, sid)
         if not node_key:
             yield (
                 "❌ No node specified and no recent step in chat memory. "
@@ -643,7 +643,7 @@ def dispatch_assist_sub(
     if sub == "skip":
         if not sid:
             yield no_session_msg("skip"); return
-        node_key = _slash_recall_node_key(pipe, chat_id, rest[0] if rest else None)
+        node_key = _slash_recall_node_key(pipe, chat_id, rest[0] if rest else None, sid)
         if not node_key:
             yield (
                 "❌ No node specified and no recent step in chat memory. "
@@ -1777,20 +1777,43 @@ def _recall_node_key(pipe, chat_id: str | None, node_key: str | None) -> str | N
     return (assist_recall(pipe, chat_id) or {}).get("last_node_key")
 
 
-def _slash_recall_node_key(pipe, chat_id: str | None, node_key: str | None) -> str | None:
+def _slash_recall_node_key(pipe, chat_id: str | None, node_key: str | None,
+                           sid: str | None = None) -> str | None:
     """§17.740 — node recall for `/assist submit|skip`: explicit arg > chatmap >
     the sole active session's current step (DB-derived). The work fallback is
     ONLY for the slash path (this no-chat_id OWUI setup); the NL path keeps its
     'no node → advance' behavior, so this is deliberately separate from
-    ``_recall_node_key``."""
-    nk = _recall_node_key(pipe, chat_id, node_key)
-    if nk:
-        return nk
+    ``_recall_node_key``.
+
+    §17.2806 — every recalled key must belong to ``sid``, the session the
+    command acts on. The chatmap and the /work fallback each remember ONE
+    session's step; since §17.770c /work answers the MOST RECENT of several
+    active sessions, so `/assist skip <older session>` took the newer
+    session's current step (a shared key like T4 skipped the wrong step). A
+    remembered key is used only when it was remembered for ``sid``; otherwise
+    the step is read off ``sid`` itself (GET /assist/{sid} → current_node_key)."""
+    if node_key:
+        return node_key
+    recalled = assist_recall(pipe, chat_id) or {}
+    if recalled.get("last_node_key") and (sid is None or recalled.get("session_id") == sid):
+        return recalled["last_node_key"]
     try:
-        return (pipe._sole_active_session_via_work() or {}).get("last_node_key")
+        work = pipe._sole_active_session_via_work() or {}
     except Exception as e:  # noqa: BLE001 — never break dispatch on the fallback
         pipe.logger.debug("_slash_recall_node_key work-fallback failed: %s", e)
+        work = {}
+    if work.get("last_node_key") and (sid is None or work.get("session_id") == sid):
+        return work["last_node_key"]
+    if not sid:
         return None
+    try:
+        r = _ss(pipe).get(f"{pipe.valves.orchestrator_url}/assist/{sid}",
+                          headers=pipe._auth_headers(), timeout=pipe.valves.request_timeout)
+        if r.status_code == 200 and isinstance(r.json(), dict):
+            return r.json().get("current_node_key") or None
+    except Exception as e:  # noqa: BLE001 — a failed read means "ask for the key", never a guess
+        pipe.logger.debug("_slash_recall_node_key session read failed sid=%s: %s", sid, e)
+    return None
 
 
 # Verbosity keyword heuristics (§17.627) — used when the classifier routes a
@@ -2984,7 +3007,7 @@ def hot_candidate(candidates: list, *, minutes: float) -> dict | None:
     return best
 
 
-def render_candidate_list(candidates: list) -> str:
+def render_candidate_list(candidates: list, pipe=None) -> str:
     """Offer the assistable jobs to choose from (ambiguous natural-start)."""
     lines = [
         "🤝 **I can walk you through one of these, step by step — which job?**",
@@ -3012,11 +3035,13 @@ def render_candidate_list(candidates: list) -> str:
     # REFERENCE-LINK DEFINITION, not an HTML comment: OWUI's markdown renderer
     # shows `<!--…-->` as visible literal text (verified in-browser) but renders
     # an unused `[label]: dest` definition as NOTHING, while both survive in the
-    # raw history OWUI replays. Payload base64url so the ids stay in the
-    # (invisible) destination; `ASSIST_PICK:` token kept for grep/recovery.
-    ids = ",".join(c.get("job_id", "") for c in candidates[:8])
-    enc = base64.urlsafe_b64encode(ids.encode()).decode().rstrip("=")
-    lines.append(f"\n\n[apick]: ASSIST_PICK:{enc}")
+    # raw history OWUI replays. The destination stays invisible;
+    # the `ASSIST_PICK:` token is kept for grep/recovery.
+    # §17.2809 — the pipeline holds the ids under a nonce; the marker carries
+    # only the nonce, and is honoured only next to this list's own text.
+    if pipe is not None:
+        ids = [c.get("job_id", "") for c in candidates[:8]]
+        lines.append("\n\n" + pipe._issue_action_marker("apick", ids, "\n".join(lines)))
     return "\n".join(lines)
 
 
@@ -3035,7 +3060,7 @@ def try_natural_start(pipe, msg: str, chat_id: str | None):
         return None  # no job matched — this is a new idea, let triage handle it.
     if not ambiguous:
         return assist_start(pipe, match["job_id"], chat_id=chat_id)
-    return iter([render_candidate_list(candidates)])
+    return iter([render_candidate_list(candidates, pipe)])
 
 
 def _next_step_footer(node_key: str | None) -> str:
@@ -3238,7 +3263,8 @@ def assist_done(
         yield "⚠️ Compiled output not available (unexpected reply shape)."; return
     compiled = d.get("compiled_output") or "_(no compiled output yet)_"
     sess_status = sess.get("status")
-    job_status = d.get("status", "?")
+    # §17.2805 — /exec/status carries `job_status`; `status` is only on each node.
+    job_status = _sr_ns(pipe)["_run_outcome"].job_status_of(d) or "?"
     # Reconciliation: session and job status come from two tables. They
     # can diverge if the assist branch left a step terminal while the
     # job stayed in an intermediate state. Surface the divergence so the

@@ -106,38 +106,58 @@ def test_doctor_translates_connection_failure_to_friendly_text(runner):
 # ---------------------------------------------------------------------------
 # ideate
 # ---------------------------------------------------------------------------
-def test_ideate_prints_job_id_and_next_step(runner):
-    response = {
-        "status": "awaiting_confirmation",
-        "job_id": "abc-123",
-        "feasibility": {"feasible": True, "confidence": 0.8, "summary": "Looks OK"},
-    }
+# §17.2802 — ideate starts Phase 1 with POST /ideate/start (job id at once) and
+# follows GET /jobs/{id}; fixtures are the real shapes of those two routes
+# (ideate_start_endpoint / JobDetailResponse), not the old POST /ideate body.
+_STARTED = {"job_id": "abc-123", "status": "refining"}
+_DETAIL = {
+    "id": "abc-123", "title": "a thing", "status": "awaiting_confirmation", "input_text": "build a thing",
+    "refined_brief": {"goal": "a thing"},
+    "feasibility": {"feasible": True, "confidence": 0.8, "summary": "Looks OK"},
+    "deliverable_kind": None, "has_compiled_output": False, "node_count": 0,
+}
+
+
+@pytest.fixture
+def no_poll_wait(monkeypatch):
+    monkeypatch.setattr("scaffold_cli.main._PHASE1_POLL_SECONDS", 0)
+
+
+def test_ideate_prints_job_id_and_next_step(runner, no_poll_wait):
     with patch("scaffold_cli.main.Client") as ClientCls:
-        ClientCls.return_value.__enter__.return_value.post.return_value = response
+        c = ClientCls.return_value.__enter__.return_value
+        c.post.return_value = _STARTED
+        c.get.side_effect = [{**_DETAIL, "status": "refining", "feasibility": None}, _DETAIL]
         res = runner.invoke(cli, ["ideate", "build", "a", "thing"])
-    assert res.exit_code == 0
+    assert res.exit_code == 0, res.output
     assert "abc-123" in res.output
     assert "awaiting_confirmation" in res.output
     assert "scaffold confirm abc-123" in res.output
     assert "Looks OK" in res.output
+    assert c.get.call_count == 2                      # followed Phase 1 until it left refining
 
 
-def test_ideate_passes_idea_text_to_orchestrator(runner):
+def test_ideate_passes_idea_text_to_orchestrator(runner, no_poll_wait):
     with patch("scaffold_cli.main.Client") as ClientCls:
-        post = ClientCls.return_value.__enter__.return_value.post
-        post.return_value = {"status": "awaiting_confirmation", "job_id": "x"}
+        c = ClientCls.return_value.__enter__.return_value
+        c.post.return_value = _STARTED
+        c.get.return_value = _DETAIL
         runner.invoke(cli, ["ideate", "build", "an", "indexer", "--domain", "rag"])
-    args, kwargs = post.call_args
+    args, kwargs = c.post.call_args
+    assert args[0] == "/ideate/start"                 # never the in-request POST /ideate
     assert kwargs.get("json") == {"idea": "build an indexer", "domain": "rag"}
+    assert c.get.call_args[0][0] == "/jobs/abc-123"
 
 
-def test_ideate_json_flag_emits_raw_response(runner):
-    response = {"status": "awaiting_confirmation", "job_id": "x"}
+def test_ideate_json_flag_emits_the_job_detail(runner, no_poll_wait):
     with patch("scaffold_cli.main.Client") as ClientCls:
-        ClientCls.return_value.__enter__.return_value.post.return_value = response
+        c = ClientCls.return_value.__enter__.return_value
+        c.post.return_value = _STARTED
+        c.get.return_value = _DETAIL
         res = runner.invoke(cli, ["ideate", "--json", "x"])
     parsed = json.loads(res.output)
-    assert parsed == response
+    assert parsed["job_id"] == "abc-123" and parsed["status"] == "awaiting_confirmation"
+    assert parsed["feasibility"]["summary"] == "Looks OK"
 
 
 def test_ideate_requires_text(runner):
@@ -757,8 +777,12 @@ def test_schedule_delete_with_yes_skips_confirmation(runner):
 
 
 def test_rag_posts_query_with_top_k(runner):
+    # §17.2804 — RagResultDict (app/modules/_rag_protocol.py): content + scores.final.
     response = {"results": [
-        {"score": 0.91, "domain": "rag", "text": "Milvus uses HNSW_SQ8 by default..."},
+        {"content": "Milvus uses HNSW_SQ8 by default...", "title": "Milvus index", "domain": "rag",
+         "confidence_score": 0.7, "entry_id": "e1", "version": 1, "source_type": "doc",
+         "scores": {"vector": 0.8, "keyword": 0.2, "rrf": 0.03, "rerank": 0.91, "final": 0.91,
+                    "quality_bump": 1.0}},
     ]}
     with patch("scaffold_cli.main.Client") as ClientCls:
         ClientCls.return_value.__enter__.return_value.post.return_value = response
@@ -768,7 +792,8 @@ def test_rag_posts_query_with_top_k(runner):
     assert kwargs["json"]["query"] == "milvus index"
     assert kwargs["json"]["top_k"] == 10
     assert res.exit_code == 0
-    assert "0.910" in res.output or "0.91" in res.output
+    assert "score=0.910" in res.output
+    assert "Milvus uses HNSW_SQ8" in res.output
 
 
 def test_optimize_posts_prompt_and_renders_result(runner):
@@ -1153,15 +1178,19 @@ def test_assist_status_renders_rollup(runner):
 
 def test_assist_next_prints_node_and_prompt(runner):
     with patch("scaffold_cli.main.Client") as ClientCls:
+        # §17.2804 — the real get_next_step shape (assist_agent): base_prompt /
+        # assembled_prompt, no `prompt` key.
         ClientCls.return_value.__enter__.return_value.get.return_value = {
-            "session_id": "sess-1",
-            "node_key": "T2",
-            "prompt": "Do the thing.",
+            "session_id": "sess-1", "job_id": "job-1",
+            "node_key": "T2", "title": "Open the router page", "tool": "Shell",
+            "base_prompt": "Do the thing.",
+            "assembled_prompt": "Do the thing.\n\nUpstream: T1 output",
+            "guidance_status": "none",
         }
         res = runner.invoke(cli, ["assist", "next", "sess-1"])
     assert res.exit_code == 0
-    assert "node: T2" in res.output
-    assert "Do the thing." in res.output
+    assert "node: T2 — Open the router page" in res.output
+    assert "Upstream: T1 output" in res.output
     assert "scaffold assist submit sess-1 T2" in res.output
 
 
@@ -1179,7 +1208,8 @@ def test_assist_next_handles_no_claimable_step(runner):
 def test_assist_submit_inline_output(runner):
     with patch("scaffold_cli.main.Client") as ClientCls:
         post = ClientCls.return_value.__enter__.return_value.post
-        post.return_value = {"status": "applied"}
+        post.return_value = {"session_id": "sess-1", "node_key": "T2", "status": "committed",
+                             "no_op": False, "next_node_key": "T3", "mirror_divergence": False}
         res = runner.invoke(cli, [
             "assist", "submit", "sess-1", "T2", "--output", "did the thing",
         ])
@@ -1192,7 +1222,55 @@ def test_assist_submit_inline_output(runner):
         "evidence_kind": "text",
         "action": "submit",
     }
-    assert "submitted T2" in res.output
+    assert "recorded T2 as done" in res.output
+    assert "scaffold assist next sess-1" in res.output and "next step: T3" in res.output
+
+
+@pytest.mark.parametrize("status,verdict,expect,code", [
+    ("step_incomplete", {"outcome": "incomplete", "reason": "only the package was installed",
+                         "suggestion": "start the service"}, "NOT marked done", 0),
+    ("step_unverified", {"outcome": "unclear", "reason": "nothing shows it finished"}, "could not be verified", 0),
+    ("verification_failed", {"outcome": "failed", "reason": "exit code 1", "grounded_by": "sandbox"},
+     "failed its check", 1),
+])
+def test_assist_submit_refused_commit_is_not_reported_as_submitted(runner, status, verdict, expect, code):
+    """§17.2803 — the engine answers 200 for a refused commit; the CLI printed a
+    green 'submitted T2' and pointed at `assist next` for every one of them."""
+    with patch("scaffold_cli.main.Client") as ClientCls:
+        ClientCls.return_value.__enter__.return_value.post.return_value = {
+            "session_id": "sess-1", "node_key": "T2", "status": status, "committed": False,
+            "no_op": False, "next_node_key": None, "success_verdict": verdict, "mirror_divergence": False}
+        res = runner.invoke(cli, ["assist", "submit", "sess-1", "T2", "--output", "ran it"])
+    assert res.exit_code == code, res.output
+    assert expect in res.output
+    assert "submitted T2" not in res.output and "recorded T2 as done" not in res.output
+    assert verdict["reason"] in res.output
+    assert "scaffold assist next" not in res.output
+    assert "scaffold assist submit sess-1 T2" in res.output
+
+
+def test_assist_submit_deliberating_and_divergence(runner):
+    with patch("scaffold_cli.main.Client") as ClientCls:
+        ClientCls.return_value.__enter__.return_value.post.return_value = {
+            "session_id": "sess-1", "node_key": "T2", "status": "deliberating", "no_op": False,
+            "decision_message": "Proposed: VLAN 20 for cameras.", "mirror_divergence": True}
+        res = runner.invoke(cli, ["assist", "submit", "sess-1", "T2", "--output", "use 20"])
+    assert res.exit_code == 0, res.output
+    assert "not settled yet" in res.output and "VLAN 20" in res.output
+    assert "mirror divergence" in res.output
+
+
+def test_long_assist_calls_do_not_use_the_30s_default(runner):
+    """§17.2802 — assist start/next/submit run model calls server-side."""
+    with patch("scaffold_cli.main.Client") as ClientCls:
+        c = ClientCls.return_value.__enter__.return_value
+        c.post.return_value = {"session_id": "sess-1", "status": "active", "node_key": "T2"}
+        c.get.return_value = {"session_id": "sess-1", "node_key": None, "status": "active"}
+        runner.invoke(cli, ["assist", "start", "job-1"])
+        runner.invoke(cli, ["assist", "next", "sess-1"])
+        runner.invoke(cli, ["assist", "submit", "sess-1", "T2", "--output", "x"])
+    timeouts = [call.kwargs.get("timeout") for call in ClientCls.call_args_list]
+    assert timeouts == [180.0, 180.0, 180.0], timeouts
 
 
 def test_assist_submit_reads_file_evidence(runner, tmp_path):
@@ -1513,11 +1591,23 @@ def test_rag_default_invocation_backwards_compatible(runner):
 # ---------------------------------------------------------------------------
 
 
+# §17.2804 — the /prompts fixtures are built from the route's response models
+# (vendored app/schemas.py), so a fixture cannot carry a key the engine never sends.
+from scaffold_client.schemas import (  # noqa: E402
+    PromptDetailResponse,
+    PromptHistoryResponse,
+    PromptListResponse,
+    PromptUpdateResponse,
+)
+
+
 def test_prompts_list_renders_table(runner):
-    response = {"job_id": "abc", "node_count": 2, "nodes": [
-        {"node_key": "T1", "revision": 1, "prompt": "Plan the refactor"},
-        {"node_key": "T2", "revision": 3, "prompt": "Implement it"},
-    ]}
+    response = PromptListResponse(job_id="abc", node_count=2, nodes=[
+        {"node_key": "T1", "title": "Plan", "status": "done", "has_template": True,
+         "template_preview": "Plan the refactor"},
+        {"node_key": "T2", "title": "Build", "status": "pending", "has_template": True, "has_optimized": True,
+         "template_preview": "Implement it", "optimized_preview": "Implement it, tests first"},
+    ]).model_dump(mode="json")
     with patch("scaffold_cli.main.Client") as ClientCls:
         get = ClientCls.return_value.__enter__.return_value.get
         get.return_value = response
@@ -1525,6 +1615,7 @@ def test_prompts_list_renders_table(runner):
     assert res.exit_code == 0
     assert "T1" in res.output and "T2" in res.output
     assert "Plan the refactor" in res.output
+    assert "Implement it, tests first" in res.output      # the optimized prompt is the one that runs
     args, _ = get.call_args
     assert args[0] == "/prompts/abc"
 
@@ -1541,28 +1632,30 @@ def test_prompts_list_handles_empty(runner):
 
 def test_prompts_get_prints_full_prompt(runner):
     with patch("scaffold_cli.main.Client") as ClientCls:
-        ClientCls.return_value.__enter__.return_value.get.return_value = {
-            "job_id": "abc", "node_key": "T2", "revision": 3,
-            "prompt": "Multi-line\nprompt body",
-        }
+        ClientCls.return_value.__enter__.return_value.get.return_value = PromptDetailResponse(
+            job_id="abc", node_key="T2", status="pending",
+            prompt_template="template text", optimized_prompt="Multi-line\nprompt body",
+        ).model_dump(mode="json")
         res = runner.invoke(cli, ["prompts", "get", "abc", "T2"])
     assert res.exit_code == 0
     assert "Multi-line" in res.output
     assert "prompt body" in res.output
-    assert "revision: 3" in res.output
+    assert "source: optimized_prompt" in res.output
+    assert "template text" not in res.output
 
 
 def test_prompts_history_renders_revisions(runner):
-    response = {"revisions": [
-        {"revision": 1, "created_at": "2026-05-01T10:00", "prompt": "v1"},
-        {"revision": 2, "created_at": "2026-05-02T10:00", "prompt": "v2"},
-    ]}
+    response = PromptHistoryResponse(job_id="abc", node_key="T2", current_prompt="v3", revision_count=2, revisions=[
+        {"revision_number": 2, "edited_at": "2026-05-02T10:00:00Z", "edited_by": "ops", "prompt_text": "v2 text"},
+        {"revision_number": 1, "edited_at": "2026-05-01T10:00:00Z", "prompt_text": "v1 text"},
+    ]).model_dump(mode="json")
     with patch("scaffold_cli.main.Client") as ClientCls:
         get = ClientCls.return_value.__enter__.return_value.get
         get.return_value = response
         res = runner.invoke(cli, ["prompts", "history", "abc", "T2"])
     assert res.exit_code == 0
     assert "2 revision" in res.output
+    assert "v2 text" in res.output and "2026-05-02" in res.output and "ops" in res.output
     args, _ = get.call_args
     assert args[0] == "/prompts/abc/T2/history"
 
@@ -1572,7 +1665,8 @@ def test_prompts_update_reads_file_and_posts(runner, tmp_path):
     f.write_text("Refactored prompt\nwith two lines\n")
     with patch("scaffold_cli.main.Client") as ClientCls:
         post = ClientCls.return_value.__enter__.return_value.post
-        post.return_value = {"revision": 4}
+        post.return_value = PromptUpdateResponse(job_id="abc", node_key="T2", updated=True, revision_number=4,
+                                                 old_length=10, new_length=30).model_dump(mode="json")
         res = runner.invoke(cli, [
             "prompts", "update", "abc", "T2", "--file", str(f),
         ])
@@ -1580,7 +1674,7 @@ def test_prompts_update_reads_file_and_posts(runner, tmp_path):
     args, kwargs = post.call_args
     assert args[0] == "/prompts/abc/T2"
     assert kwargs["json"]["prompt"].startswith("Refactored prompt")
-    assert "new revision: 4" in res.output
+    assert "previous prompt saved as revision 4" in res.output
 
 
 def test_prompts_update_rejects_empty_text(runner, tmp_path):
@@ -1663,8 +1757,10 @@ def test_gt_detail_prints_full_entry(runner):
 
 
 def test_gt_extract_posts_topic_and_queries(runner):
-    response = {"extracted": 7, "ingested": 6, "rejected": 1,
-                "target_file": "ground_truths/k8s.toon"}
+    # §17.2804 — gt_extractor.extract_ground_truths' real result shape.
+    response = {"status": "extracted", "topic": "kubernetes", "entry_count": 7, "entries": [],
+                "toon_rows": "", "target_file": "knowledge/k8s.toon", "search_results_used": 12,
+                "model_used": "m", "duration_ms": 900}
     with patch("scaffold_cli.main.Client") as ClientCls:
         post = ClientCls.return_value.__enter__.return_value.post
         post.return_value = response
@@ -1679,6 +1775,20 @@ def test_gt_extract_posts_topic_and_queries(runner):
     assert kwargs["json"]["topic"] == "kubernetes"
     assert kwargs["json"]["queries"] == ["lifecycle hooks", "init containers"]
     assert "extracted 7" in res.output
+
+
+@pytest.mark.parametrize("response,expect,code", [
+    ({"status": "empty", "topic": "k", "error": "LLM returned an empty entry array"}, "no entries extracted (empty)", 0),
+    ({"status": "parse_failed", "topic": "k", "error": "LLM did not produce a valid entries array",
+      "raw_output": "x"}, "no entries extracted (parse_failed)", 1),
+])
+def test_gt_extract_failure_is_not_green(runner, response, expect, code):
+    with patch("scaffold_cli.main.Client") as ClientCls:
+        ClientCls.return_value.__enter__.return_value.post.return_value = response
+        res = runner.invoke(cli, ["gt", "extract", "k"])
+    assert res.exit_code == code, res.output
+    assert expect in res.output and response["error"] in res.output
+    assert "extracted 0" not in res.output
 
 
 # ---------------------------------------------------------------------------

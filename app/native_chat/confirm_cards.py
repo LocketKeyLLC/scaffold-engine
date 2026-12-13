@@ -12,18 +12,55 @@ next turn. The marker reuses the pipeline's ``§17.660`` format (a markdown
 reference-link definition — renders as nothing, survives history replay). The
 OpenAI surface has no rendering quirk, but keeping one format means one mental
 model across both entry points.
+
+§17.2809 — the token is SIGNED. It was bare base64 JSON, so any assistant text
+in the replayed transcript that carried ``[nlc]: NL_CONFIRM:…`` (a model answer
+steered by injected research/RAG content) became a pending delete or research
+run on the next "yes". The token now carries an expiry and the card's visible
+text, under an HMAC-SHA256 (RFC 2104) keyed by a per-install secret derived
+from the engine's admin key; ``extract_pending`` checks the MAC with
+``hmac.compare_digest``, the expiry, and that the message still shows the
+card's own text. The legacy HTML-comment form is no longer read.
 """
 from __future__ import annotations
 
 import base64
+import hashlib
+import hmac
 import json
 import re
+import secrets
+import time
 from typing import Any
 
 _MARKER_PREFIX = "NL_CONFIRM:"
-# Matches the reference-link form the card emits, plus the legacy HTML-comment
-# form for cross-compat with anything that still writes it.
-_MARKER_RE = re.compile(r"(?:\[nlc\]:\s*|<!--\s*)NL_CONFIRM:([A-Za-z0-9_-]+)")
+# The reference-link form the card emits (§17.2809: the legacy HTML-comment form
+# is no longer read — it carried unsigned JSON).
+_MARKER_RE = re.compile(r"\[nlc\]:\s*NL_CONFIRM:([A-Za-z0-9_.-]+)")
+#: §17.2809 — how long a card stays answerable.
+CARD_TTL_SECONDS = 900
+_FALLBACK_KEY = secrets.token_bytes(32)    # only when the engine has no admin key (dev)
+
+
+def _key() -> bytes:
+    """Per-install MAC key: derived from the admin key, never the key itself."""
+    from app.config import settings
+    admin = settings.scaffold_api_key.get_secret_value() if settings.scaffold_api_key else ""
+    if not admin:
+        return _FALLBACK_KEY
+    return hashlib.sha256(b"scaffold-nl-confirm-v1|" + admin.encode("utf-8")).digest()
+
+
+def _norm(text: str) -> str:
+    return " ".join(str(text or "").split())
+
+
+def _b64(raw: bytes) -> str:
+    return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+
+
+def _unb64(text: str) -> bytes:
+    return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
 
 # §17.854 (audit G3) — a pending confirm commits only when the ENTIRE reply is
 # an affirmative, not just its first word. First-word matching on a broad verb
@@ -45,17 +82,37 @@ _NEGATIVE = frozenset({
 })
 
 
-def encode(intent: str, slots: dict[str, Any]) -> str:
-    """Encode a pending action into the base64url marker token."""
-    payload = json.dumps({"intent": intent, "slots": slots}, separators=(",", ":"))
-    b64 = base64.urlsafe_b64encode(payload.encode("utf-8")).decode("ascii").rstrip("=")
-    return b64
+def encode(intent: str, slots: dict[str, Any], human_text: str = "") -> str:
+    """Encode a pending action into the signed marker token ``<payload>.<mac>``:
+    payload = base64url(json({intent, slots, exp, text})), mac = HMAC-SHA256."""
+    payload = json.dumps({"intent": intent, "slots": slots, "exp": int(time.time()) + CARD_TTL_SECONDS,
+                          "text": _norm(human_text)}, separators=(",", ":")).encode("utf-8")
+    mac = hmac.new(_key(), payload, hashlib.sha256).digest()
+    return f"{_b64(payload)}.{_b64(mac)}"
 
 
 def render_card(intent: str, slots: dict[str, Any], human_text: str) -> str:
     """A confirm card: the human prompt plus the hidden marker line."""
-    token = encode(intent, slots)
+    token = encode(intent, slots, human_text)
     return f"{human_text}\n\n[nlc]: {_MARKER_PREFIX}{token}"
+
+
+def _verify(token: str, content: str) -> dict[str, Any] | None:
+    try:
+        body, _, mac = token.partition(".")
+        payload = _unb64(body)
+        if not mac or not hmac.compare_digest(_unb64(mac), hmac.new(_key(), payload, hashlib.sha256).digest()):
+            return None
+        data = json.loads(payload.decode("utf-8"))
+    except Exception:
+        return None
+    if not isinstance(data, dict) or not data.get("intent"):
+        return None
+    if int(data.get("exp") or 0) < time.time():
+        return None
+    if data.get("text") and data["text"] not in _norm(_MARKER_RE.sub("", content)):
+        return None                 # the card's own text is not in this message
+    return data
 
 
 def extract_pending(messages: list[dict[str, Any]]) -> dict[str, Any] | None:
@@ -76,19 +133,14 @@ def extract_pending(messages: list[dict[str, Any]]) -> dict[str, Any] | None:
             continue
     if not last_assistant:
         return None
-    match = _MARKER_RE.search(str(last_assistant.get("content") or ""))
-    if not match:
+    content = str(last_assistant.get("content") or "")
+    matches = _MARKER_RE.findall(content)
+    if len(matches) != 1:           # §17.2809 — one card per message; more is not ours
         return None
-    token = match.group(1)
-    padding = "=" * (-len(token) % 4)
-    try:
-        payload = json.loads(base64.urlsafe_b64decode(token + padding).decode("utf-8"))
-    except Exception:
+    payload = _verify(matches[0], content)
+    if payload is None:
         return None
-    intent = payload.get("intent")
-    if not intent:
-        return None
-    return {"intent": intent, "slots": payload.get("slots") or {}}
+    return {"intent": payload["intent"], "slots": payload.get("slots") or {}}
 
 
 def _first_word(text: str) -> str:
