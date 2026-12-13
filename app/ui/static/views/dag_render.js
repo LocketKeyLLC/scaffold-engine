@@ -106,6 +106,7 @@ export function createGraphCanvas(canvas) {
 
   function fit() {
     if (!svgRoot || !LAYOUT) return;
+    userMoved = false;
     const { width, height } = LAYOUT;
     const cw = canvas.clientWidth || 800,
       ch = canvas.clientHeight || 600;
@@ -179,37 +180,55 @@ export function createGraphCanvas(canvas) {
     gRoot.append(gNodes);
 
     canvas.replaceChildren(svgRoot);
-    wirePanZoom();
-    fit();
+    // §17.2754 — a re-render (the 4 s poll, a recolour) keeps the operator's pan/zoom; only the first
+    // render, a changed node set, or a view nobody moved is re-fitted.
+    const sig = keySig(data);
+    if (fittedKeys === null || sig !== fittedKeys || !userMoved) {
+      fit();
+      fittedKeys = sig;
+    } else applyTransform();
   }
 
-  function wirePanZoom() {
+  // §17.2754 (review-1212 clients3-3) — pan/zoom is wired ONCE per controller (the canvas element
+  // outlives every SVG a render puts in it), all under one AbortController that destroy() aborts. It
+  // used to be wired on every draw(): the live plan re-renders every 4 s, so after a minute 15 wheel
+  // handlers each multiplied the scale (one notch ≈ 5.5x) and the anonymous listeners never left.
+  const wiring = new AbortController();
+  let userMoved = false;     // the operator panned or zoomed: a re-render keeps their view
+  let fittedKeys = null;     // the node-key set the last fit() was for
+
+  /** The node-key set of a layout, order-independent. */
+  function keySig(L) {
+    return Object.keys((L && L.byKey) || {}).sort().join("\n");
+  }
+
+  (function wirePanZoom() {
+    const signal = wiring.signal;
     let dragging = false,
       sx = 0,
       sy = 0,
       ox = 0,
       oy = 0;
     canvas.addEventListener("mousedown", (e) => {
-      if (e.target.closest(".node")) return;
+      if (e.target && e.target.closest && e.target.closest(".node")) return;
       dragging = true;
       sx = e.clientX;
       sy = e.clientY;
       ox = view.tx;
       oy = view.ty;
       canvas.classList.add("grabbing");
-    });
-    window.addEventListener("mousemove", onMove);
-    window.addEventListener("mouseup", onUp);
-    function onMove(e) {
+    }, { signal });
+    window.addEventListener("mousemove", (e) => {
       if (!dragging) return;
       view.tx = ox + (e.clientX - sx);
       view.ty = oy + (e.clientY - sy);
+      userMoved = true;
       applyTransform();
-    }
-    function onUp() {
+    }, { signal });
+    window.addEventListener("mouseup", () => {
       dragging = false;
       canvas.classList.remove("grabbing");
-    }
+    }, { signal });
     canvas.addEventListener(
       "wheel",
       (e) => {
@@ -223,18 +242,12 @@ export function createGraphCanvas(canvas) {
         view.tx = mx - ((mx - view.tx) * ns) / view.scale;
         view.ty = my - ((my - view.ty) * ns) / view.scale;
         view.scale = ns;
+        userMoved = true;
         applyTransform();
       },
-      { passive: false }
+      { passive: false, signal }
     );
-    // Idempotent: a re-render replaces the SVG but re-runs wirePanZoom, so
-    // detach the prior window listeners before the new ones supersede them.
-    if (canvas._cleanupPZ) canvas._cleanupPZ();
-    canvas._cleanupPZ = () => {
-      window.removeEventListener("mousemove", onMove);
-      window.removeEventListener("mouseup", onUp);
-    };
-  }
+  })();
 
   return {
     render(nodes, opts = {}) {
@@ -256,7 +269,7 @@ export function createGraphCanvas(canvas) {
       return selected;
     },
     destroy() {
-      if (canvas._cleanupPZ) canvas._cleanupPZ();
+      wiring.abort();
       LAYOUT = null;
       nodeEls = [];
     },
