@@ -2181,6 +2181,9 @@ async def execute_next_node(
                 logger.error("single_step_pause_peek_failed job=%s err=%s", job_id, exc)
                 _ask_first = False
             if _ask_first:
+                # §17.2580 — the pause drafts and rehearses for minutes in its own sessions; end this session's open
+                # transaction (the job read and the budget gate) first, or its connection sits idle-in-transaction
+                await db.commit()
                 _asked = await _pause_for_decision(job_id)
                 if _asked is not None:
                     return dict(_asked)
@@ -2794,7 +2797,11 @@ async def execute_next_node(
         # §17.2005 — a check after the delivery reads the lab's pages as the running engine serves them
         try:
             from app.modules.lab_pages import block_for_step as _lab_pages_block
-            _lp = await _lab_pages_block(db, job_id, {**node, "node_key": node_key, "title": title, "tool": tool})
+            # §17.2579 — its own short session: the Phase-1 `db` closed at the marker above, and a query on it began a
+            # new transaction nothing closed -- a pooled connection idle-in-transaction through the whole generation
+            async with async_session() as _lp_db:
+                _lp = await _lab_pages_block(_lp_db, job_id,
+                                             {**node, "node_key": node_key, "title": title, "tool": tool})
             if _lp:
                 _grounding_blocks.append(_lp)
         except Exception as exc:
