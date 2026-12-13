@@ -24,8 +24,16 @@ function loadChatHistory() {
   try { return JSON.parse(sessionStorage.getItem(CHAT_STORE_KEY)) || []; }
   catch { return []; }
 }
+// §17.2727 (review-1212 clients-5) — an error reply is shown in the transcript but is not part of the
+// conversation: `ephemeral` entries are never persisted and never sent to /v1/chat/completions.
+export function persistable(messages) {
+  return (messages || []).filter((m) => m && !m.ephemeral);
+}
+export function chatRequestMessages(messages) {
+  return persistable(messages).map((m) => ({ role: m.role, content: m.content }));
+}
 function saveChatHistory(messages) {
-  try { sessionStorage.setItem(CHAT_STORE_KEY, JSON.stringify(messages)); }
+  try { sessionStorage.setItem(CHAT_STORE_KEY, JSON.stringify(persistable(messages))); }
   catch { /* quota / private mode — degrade to in-memory only */ }
 }
 
@@ -100,9 +108,9 @@ export default function compose(container) {
     el("div", { class: "row compose-convo-head" }, el("span", { class: "dim", text: "Conversation with the engine" }), el("span", { class: "spacer" }), clearBtn),
     transcript);
 
-  function bubble(role, content, live) {
+  function bubble(role, content, live, ephemeral) {
     const cls = role === "user" ? "op" : "as";
-    return el("div", { class: `msg ${cls}${live ? " streaming" : ""}` },
+    return el("div", { class: `msg ${cls}${live ? " streaming" : ""}${ephemeral && role !== "user" ? " msg-error" : ""}`, role: ephemeral && role !== "user" ? "alert" : null },
       el("div", { class: "msg-meta" }, el("span", { class: "msg-role", text: role === "user" ? "you" : "engine" })),
       el("div", { class: "msg-body md", html: mdToHtml(forDisplay(content)) || (live ? '<span class="spin"></span>' : "") }));
   }
@@ -110,7 +118,7 @@ export default function compose(container) {
     if (selectionWithin(transcript)) { renderDeferred = true; return; }   // §17.890
     renderDeferred = false;
     convo.hidden = !messages.length;
-    mount(transcript, ...messages.map((m) => bubble(m.role, m.content, false)));
+    mount(transcript, ...messages.map((m) => bubble(m.role, m.content, false, m.ephemeral)));
     stick();
   }
 
@@ -118,7 +126,8 @@ export default function compose(container) {
     const text = idea.value.trim();
     if (!text || streaming) return;
     idea.value = "";
-    messages.push({ role: "user", content: text });
+    const turn = { role: "user", content: text };
+    messages.push(turn);
     saveChatHistory(messages);
     renderTranscript();
     streaming = true;
@@ -141,7 +150,7 @@ export default function compose(container) {
     };
     try {
       for await (const { data } of api.stream("/v1/chat/completions", {
-        body: { model: MODEL, stream: true, messages: messages.map((m) => ({ role: m.role, content: m.content })) },
+        body: { model: MODEL, stream: true, messages: chatRequestMessages(messages) },
         signal: abort.signal,
       })) {
         if (disposed) break;
@@ -156,8 +165,16 @@ export default function compose(container) {
         const msg = e.status === 404
           ? "Asking the engine is switched off (NATIVE_OPENAI_ENABLED). Building still works."
           : e.detail || e.message || "stream error";
-        body.innerHTML = mdToHtml(`⚠ ${msg}`);
-        if (acc) { messages.push({ role: "assistant", content: acc }); saveChatHistory(messages); }
+        // §17.2727 — the error used to be written into the live bubble, which finally{} replaced with a
+        // re-render of `messages`: the operator saw their question and nothing else. It is now an entry.
+        if (acc) messages.push({ role: "assistant", content: acc });
+        else {
+          turn.ephemeral = true;               // unanswered: not resent as a second user turn in a row
+          if (!idea.value.trim()) idea.value = text;   // and back in the box to try again
+        }
+        messages.push({ role: "assistant", content: `⚠ ${msg}`, ephemeral: true });
+        saveChatHistory(messages);
+        toast(msg, "err");
       }
     } finally {
       streaming = false; abort = null;

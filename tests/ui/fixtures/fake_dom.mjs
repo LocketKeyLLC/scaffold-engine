@@ -67,12 +67,16 @@ export class FakeNode {
   }
   removeChild(c) { const i = this.childNodes.indexOf(c); if (i >= 0) this.childNodes.splice(i, 1); c.parentNode = null; return c; }
   remove() { if (this.parentNode) this.parentNode.removeChild(this); }
-  replaceChildren(...cs) { for (const c of this.childNodes) c.parentNode = null; this.childNodes = []; this.append(...cs); }
+  replaceChildren(...cs) { for (const c of this.childNodes) c.parentNode = null; this.childNodes = []; this._html = null; this.append(...cs); }
   replaceWith(n) { const p = this.parentNode; if (!p) return; const i = p.childNodes.indexOf(this); p._adopt(n); p.childNodes.splice(i, 1, n); this.parentNode = null; }
   contains(n) { while (n) { if (n === this) return true; n = n.parentNode; } return false; }
   get firstChild() { return this.childNodes[0] || null; }
   get lastChild() { return this.childNodes[this.childNodes.length - 1] || null; }
-  get textContent() { return this.nodeType === 3 ? this._text : this.childNodes.map((c) => c.textContent).join(""); }
+  get textContent() {
+    if (this.nodeType === 3) return this._text;
+    const html = this._html ? this._html.replace(/<[^>]*>/g, "").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&#39;/g, "'").replace(/&quot;/g, "\"").replace(/&amp;/g, "&") : "";
+    return html + this.childNodes.map((c) => c.textContent).join("");
+  }
   set textContent(v) { if (this.nodeType === 3) this._text = String(v); else this.replaceChildren(this.ownerDocument.createTextNode(String(v ?? ""))); }
   get innerHTML() { return this._html ?? this.textContent; }
   set innerHTML(v) { this.replaceChildren(); this._html = String(v); }
@@ -111,6 +115,8 @@ export function installFakeDom() {
     querySelector: (s) => doc.body.querySelector(s),
     querySelectorAll: (s) => doc.body.querySelectorAll(s),
     getElementById: (id) => doc.body._all().find((n) => n.id === id) || null,
+    getSelection: () => ({ rangeCount: 0, isCollapsed: true, toString: () => "" }),
+    contains: (n) => doc.body.contains(n),
   };
   doc.body = new FakeNode("body", doc);
   doc.documentElement = new FakeNode("html", doc);
