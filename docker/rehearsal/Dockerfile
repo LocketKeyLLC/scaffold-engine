@@ -4,7 +4,7 @@
 # route out, and nothing of the real machines but the copied files it is handed.
 # §17.2837 — Node 24 (Active LTS; Node 20 went EOL 2026-03-24), pinned by digest like every other image here.
 # Dependabot (docker + npm, /docker/rehearsal) keeps the digest and the locked modules current.
-FROM node:24-bookworm-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8
+FROM node:26-bookworm-slim@sha256:4a5807762790d6e489c993634938788d597859e636be4c5219f4f3690119ba2f
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 # hadolint ignore=DL3008
 RUN apt-get update && apt-get install -y --no-install-recommends python3 curl ca-certificates procps \
