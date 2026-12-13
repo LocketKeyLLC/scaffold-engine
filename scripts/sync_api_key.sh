@@ -27,6 +27,15 @@
 #   SCAFFOLD_BASHRC_PATH=/tmp/.bashrc ...
 #
 # Idempotent: silent on matches, summary on changes.
+#
+# §17.2849 — the API key is ALSO what stored secrets are encrypted with, unless SCAFFOLD_SECRET_KEY is set
+# (app/utils/secrets.py derives the Fernet key from SCAFFOLD_SECRET_KEY, else SCAFFOLD_API_KEY): provider keys
+# (provider_connections), runner secrets (runner_secrets) and MCP registry headers (mcp_registry, the runner token
+# included). Rotating the API key with SCAFFOLD_SECRET_KEY unset made every one of them undecryptable. So before a
+# NEW key is written, an unset SCAFFOLD_SECRET_KEY is pinned to the OLD key's value (0600, never printed): the
+# encryption key stays the same and only the API key changes. Rotating SCAFFOLD_SECRET_KEY itself is a different
+# operation — it needs a re-encrypt (decrypt every stored ciphertext with the old secret, encrypt with the new);
+# do not change it by hand.
 
 # §17.277 — strict mode. -e: exit on unhandled non-zero; -u: error
 # on unset vars; -o pipefail: surface non-final pipe failures. Each
@@ -89,6 +98,26 @@ echo
 
 CHANGED=0
 NOOP=0
+
+# ── 1b. keep the encryption key when the API key rotates (§17.2849) ──────────
+if [[ "$SOURCE" == "argument" && -f "$ENV_FILE" ]]; then
+    old_key="$(grep -E '^SCAFFOLD_API_KEY=' "$ENV_FILE" | tail -n1 | cut -d= -f2- || true)"
+    old_key="${old_key%\"}"; old_key="${old_key#\"}"; old_key="${old_key%\'}"; old_key="${old_key#\'}"
+    secret_set="$(grep -E '^SCAFFOLD_SECRET_KEY=.+' "$ENV_FILE" | tail -n1 | cut -d= -f2- || true)"
+    secret_set="${secret_set%\"}"; secret_set="${secret_set#\"}"
+    if [[ -n "$old_key" && "$old_key" != "$KEY" && -z "$secret_set" ]]; then
+        tmp="$ENV_FILE.tmp.$$"
+        (umask 077; : > "$tmp")
+        grep -vE '^SCAFFOLD_SECRET_KEY=' "$ENV_FILE" > "$tmp" || true
+        printf 'SCAFFOLD_SECRET_KEY=%s\n' "$old_key" >> "$tmp"
+        chmod --reference="$ENV_FILE" "$tmp"
+        mv "$tmp" "$ENV_FILE"
+        printf '  %s✓%s .env — SCAFFOLD_SECRET_KEY pinned to the previous key, so stored provider keys, runner secrets\n' \
+            "$C_OK" "$C_RST"
+        printf '      and MCP headers stay readable (value not shown). Restart the orchestrator to pick it up.\n'
+        CHANGED=$((CHANGED+1))
+    fi
+fi
 
 # ── 2. .env (only when KEY came from arg) ──────────────────────────────────
 if [[ "$SOURCE" == "argument" ]]; then
