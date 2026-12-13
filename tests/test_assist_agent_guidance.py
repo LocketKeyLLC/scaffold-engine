@@ -181,7 +181,8 @@ async def test_run_step_research_grounds_on_operator_notes_with_supersession():
         "id": "s", "job_id": "j", "status": "active", "current_node_key": "T1",
         "notes": [{"kind": "decision",
                    "text": "Operator has decided to set up the new Proxmox ISO "
-                           "first before other tasks."}],
+                           "first before other tasks.",
+                   "reset": {"active": True, "entity": None}}],   # §17.2531 — the explicit mark
         "metadata": {"environment": {
             "profile": "",
             "facts": ["A flash drive with the Proxmox ISO is plugged into the server."],

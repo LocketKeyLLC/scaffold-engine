@@ -322,6 +322,8 @@ def _rows_session(rows):
 
         async def _exec(sql, params=None):
             r = rows.pop(0) if len(rows) > 1 else rows[0]
+            if isinstance(r, dict) and "frames" in r and isinstance(params, dict) and "sent" in params:
+                r = {**r, "n": len(r["frames"]), "fresh": r["frames"][int(params["sent"]):]}   # §17.2530
             m = MagicMock()
             m.mappings.return_value.first.return_value = r
             return m

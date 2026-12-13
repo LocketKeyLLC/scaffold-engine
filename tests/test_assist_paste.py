@@ -251,3 +251,80 @@ def test_parse_with_context_finds_the_block_itself_and_falls_back_cleanly():
     assert len(p.entries) == 8
     assert len(ap.parse_with_context(LIVE_BLOCK_PASTE, []).entries) == 1    # no block → plain parse
     assert ap.parse_with_context("", guidance).entries == []
+
+
+# ── §17.2514 — heredocs from a REAL terminal (both echo shapes) ──────────────
+# Both transcripts below were captured from `bash --norc -i` under a pty
+# (PS1='root@pve:~# ', PS2='> '): line-by-line input echoes the body and the
+# terminator with PS2; a bracketed paste of the whole block echoes them bare
+# at one prompt, then a blank line, then all the output.
+
+HD_BLOCK = ("cat > /etc/demo/app.conf <<'EOF'\n"
+            "listen = 8080\n"
+            "EOF\n"
+            "systemctl restart demo\n"
+            "systemctl is-active demo")
+
+HD_PS2 = ("root@pve:~# cat > /etc/demo/app.conf <<'EOF'\n"
+          "> listen = 8080\n"
+          "> EOF\n"
+          "root@pve:~# systemctl restart demo\n"
+          "root@pve:~# systemctl is-active demo\n"
+          "active\n"
+          "root@pve:~# ")
+
+HD_BRACKETED = ("root@pve:~# cat > /etc/demo/app.conf <<'EOF'\n"
+                "listen = 8080\n"
+                "EOF\n"
+                "systemctl restart demo\n"
+                "systemctl is-active demo\n"
+                "\n"
+                "active\n"
+                "root@pve:~# ")
+
+
+def _with_sentinel(paste_lines: str, step: str = "T7") -> tuple[str, str]:
+    sent = ap.sentinel_for(step, HD_BLOCK)
+    tag = sent.split('"')[1]
+    return HD_BLOCK + "\n" + sent, paste_lines.rstrip().rstrip("#").rstrip() + "# " + sent + "\n" + tag + "\nroot@pve:~# "
+
+
+def test_issued_commands_skip_heredoc_bodies():
+    assert ap.issued_commands(HD_BLOCK) == [
+        "cat > /etc/demo/app.conf <<'EOF'", "systemctl restart demo", "systemctl is-active demo"]
+    # <<- with a tab-indented terminator, a here-string and arithmetic are not openers
+    assert ap.issued_commands("cat <<-END > f\n\tbody\n\tEND\nwc -l <<< hi\necho $((1<<3))") == [
+        "cat <<-END > f", "wc -l <<< hi", "echo $((1<<3))"]
+
+
+@pytest.mark.parametrize("paste", [HD_PS2, HD_BRACKETED], ids=["ps2", "bracketed"])
+def test_a_completed_heredoc_paste_closes_and_the_run_is_complete(paste):
+    p = ap.parse_paste(paste, issued=HD_BLOCK)
+    assert [e.command for e in p.entries] == ap.issued_commands(HD_BLOCK)
+    assert p.entries[0].heredoc and not p.heredoc_open and not p.continuation
+    assert "listen" not in " ".join(e.output for e in p.entries)          # the body is data, not output
+    v = ap.paste_verdict(paste, ["```bash\n" + HD_BLOCK + "\n```"])
+    assert v and v["outcome"] == "complete", v and v.get("reason")
+    assert ap.shape_guard(paste, HD_BLOCK) is None
+
+
+def test_a_completed_ps2_heredoc_paste_with_the_copy_button_sentinel():
+    block, paste = _with_sentinel(HD_PS2)
+    p = ap.parse_paste(paste)
+    assert p.sentinel_step == "T7" and p.sentinel_at_end and not p.heredoc_open
+    v = ap.paste_verdict(paste, ["```bash\n" + block + "\n```"])
+    assert v and v["outcome"] == "complete"
+
+
+def test_a_heredoc_left_open_is_hung_in_both_shapes():
+    ps2_open = "root@pve:~# cat > /etc/demo/app.conf <<'EOF'\n> listen = 8080\n> wor"
+    bare_open = "root@pve:~# cat > /etc/demo/app.conf <<'EOF'\nlisten = 8080\n"
+    for t in (ps2_open, bare_open):
+        p = ap.parse_paste(t)
+        assert p.heredoc_open and p.continuation
+        assert ap.heredoc_left_open(t)
+        assert "waiting for more input" in ap.shape_guard(t)
+    # Ctrl-C out of it: a fresh prompt comes back → not open any more
+    assert not ap.heredoc_left_open(ps2_open + "^C\nroot@pve:~# ")
+    for t in (HD_PS2, HD_BRACKETED):
+        assert not ap.heredoc_left_open(t)

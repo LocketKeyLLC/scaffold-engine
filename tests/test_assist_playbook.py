@@ -282,10 +282,16 @@ async def test_plan_correction_stages_proposal_on_domain_match():
         {"node_key": "T18", "prompt_template": "Configure quality profiles in the UI"},
     ]
     db.execute = AsyncMock(return_value=rows)
+    # §17.2516 — through the REAL stager (a fake one hid that the proposal had no `action`,
+    # so the shared sink refused it and every Apply 500'd).
+    from app.modules import assist_notes
     staged = {}
-    async def fake_stage(**kw):
+    real_stage = assist_notes._stage_replan_proposal
+
+    async def spy_stage(**kw):
         staged.update(kw)
-    with patch("app.modules.assist_notes._stage_replan_proposal", new=fake_stage):
+        return await real_stage(**kw)
+    with patch("app.modules.assist_notes._stage_replan_proposal", new=spy_stage):
         await _propose_plan_correction(
             session_id="s",
             ruled=["apt.servarr.com apt repository — fails to resolve DNS inside the containers"],
@@ -293,8 +299,46 @@ async def test_plan_correction_stages_proposal_on_domain_match():
             db=db,
         )
     assert [a["node_key"] for a in staged["affected"]] == ["T17"]
-    assert "GitHub tarball" in staged["affected"][0]["required_change"]
+    assert staged["affected"][0]["action"] == "revise"
+    assert "GitHub tarball" in staged["affected"][0]["proposed_change"]
     assert staged["note_kind"] == "constraint"
+    # the staged patch is what /replan/apply hands to apply_note_replan — every action is one it acts on
+    from app.modules.assist_replan import KNOWN_ACTIONS
+    import json as _json
+    patch_arg = next(c.args[1]["patch"] for c in db.execute.await_args_list
+                     if len(c.args) > 1 and isinstance(c.args[1], dict) and "patch" in c.args[1])
+    props = _json.loads(patch_arg)["pending_replan"]["proposals"]
+    assert props and all(pr["action"] in KNOWN_ACTIONS for pr in props)
+
+
+@pytest.mark.asyncio
+async def test_stage_refuses_a_proposal_the_sink_cannot_apply():
+    """§17.2516 — the old §17.882 shape (no action, `required_change`) is refused at stage time,
+    beside a valid one: a bad producer fails at its own call site, never as a stuck card."""
+    from app.modules.assist_notes import _stage_replan_proposal
+    db = AsyncMock()
+    for bad in ([{"node_key": "T17", "current_assumption": "x", "required_change": "y"}],
+                [{"node_key": "T1", "action": "revise", "proposed_change": "ok"},
+                 {"node_key": "T2", "action": "rename", "proposed_change": "?"}],
+                [{"action": "drop"}]):
+        with pytest.raises(ValueError, match="unknown action or no node_key"):
+            await _stage_replan_proposal(session_id="s", note_text="n", note_kind="constraint",
+                                         affected=bad, db=db)
+    db.execute.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_replan_apply_maps_an_unappliable_proposal_to_409():
+    from fastapi import HTTPException
+    from app.routers import assist as assist_router
+    db = AsyncMock()
+    with patch.object(assist_router.assist_agent, "get_session", AsyncMock(return_value={"id": "s"})), \
+         patch.object(assist_router.assist_agent, "apply_pending_replan",
+                      AsyncMock(side_effect=ValueError("apply_note_replan: unknown proposal action(s) ['None']"))):
+        with pytest.raises(HTTPException) as ei:
+            await assist_router.assist_replan_apply(
+                "eba60360-4153-4c7b-a0ee-c42d99768eb1", SimpleNamespace(decision="apply"), db=db)
+    assert ei.value.status_code == 409 and ei.value.detail["error_code"] == "replan_not_applicable"
 
 
 @pytest.mark.asyncio

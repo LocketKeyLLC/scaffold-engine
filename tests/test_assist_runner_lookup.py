@@ -40,8 +40,13 @@ def test_first_block_is_the_run_this_now_one_and_read_only_lines_are_the_lookup(
     mixed = GUIDE.replace("pve-firewall status\n", "systemctl restart pve-firewall\npve-firewall status\n")
     assert rl.is_lookup(mixed) is None
     # an older helper on the target refuses a form the engine now allows → the note says how to refresh it
-    note = rl.render_note("pve-runner", [{"id": "L1", "command": "dpkg -l x", "ok": True, "chars": 3}], "== L1 ==\n(refused by the local runner: mutation verb dpkg)\n")
+    # (§17.2519: run_probes' REAL shape — no section for a refused probe, the refusal on executed[].output/why)
+    refused_x = [{"id": "L1", "command": "dpkg -l x", "ok": False, "ran": False, "why": "the runner refused it",
+                  "output": "(refused by the local runner: mutation verb dpkg)", "chars": 49}]
+    note = rl.render_note("pve-runner", refused_x, "")
     assert "older than the engine's read-only rules" in note
+    assert "older than" not in rl.render_note("pve-runner", [{"id": "L1", "command": "dpkg -l x", "ok": True,
+                                                              "why": "", "output": "ii x", "chars": 4}], "== L1 ==\nii x\n")
     # a block that writes anywhere is NOT a look-up — it stays the operator's
     doing = "**Run this now:**\n\n```bash\nls /etc/pve/firewall/groups/\nsystemctl restart pve-firewall\n```\nThen tell me."
     assert rl.is_lookup(doing) is None
@@ -81,6 +86,8 @@ def test_reply_tail_keeps_the_last_guide_or_fix():
 async def test_run_turn_runs_the_lookup_and_reenters_with_the_output_bounded(monkeypatch):
     """The wiring: a turn ending on a read-only block → the runner runs it →
     the output re-enters as the operator's paste → at most MAX_AUTO_ROUNDS."""
+    from app.modules import assist_environment as _ae
+    monkeypatch.setattr(_ae, "get_environment", AsyncMock(return_value={}))   # §17.2532 — the kind gate fails closed
     from app.modules import assist_turn, assist_local_runner as lr
     seen = []
     async def _inner(*, session_id, message, command, node_key, history, db, handled, capture_node_key=None):
@@ -163,6 +170,8 @@ def test_block_location_and_runner_host_rule():
 
 @pytest.mark.asyncio
 async def test_lookup_skips_console_blocks_and_repeats(monkeypatch):
+    from app.modules import assist_environment as _ae
+    monkeypatch.setattr(_ae, "get_environment", AsyncMock(return_value={}))   # §17.2532 — the kind gate fails closed
     from app.modules import assist_turn, assist_local_runner as lr, engine_setup as es
     spec = MagicMock(); spec.name = "pve-runner"
     monkeypatch.setattr(lr, "runner_spec", AsyncMock(return_value=spec))
@@ -198,7 +207,7 @@ def test_verify_state_runs_every_batch_through_the_runner_and_repair_commit_repo
         "_blocked is seeded from the first batch and updated per batch, from nothing but probes that did not run"
     assert "blocked=_blocked" in blk, "the reasons must reach resolve_state_check"
     assert "_batches >= 12" in blk                                      # bounded
-    rs = inspect.getsource(r.assist_submit)
+    rs = inspect.getsource(r.submit_impl)
     assert rs.index("submit_step(") < rs.index("repoint_after_repair(") < rs.index('result["success_verdict"] = verdict')
     assert '_recipe_verdict is not None and result.get("status") == "committed"' in rs
     es_src = inspect.getsource(es.repoint_after_repair)
@@ -630,3 +639,73 @@ async def test_the_runner_will_not_run_a_lookup_that_addresses_the_wrong_resourc
     assert any(e[0] == "_record" for e in ev) and ran_cmds == ["qm config 106"]
     src = inspect.getsource(assist_turn._auto_lookup)
     assert "runner_lookup_skipped_wrong_kind" in src and "runner_lookup_kind_check_failed" in src
+
+
+@pytest.mark.asyncio
+async def test_a_lookup_that_did_not_run_is_recorded_as_not_run_not_as_no_output():
+    """§17.2519 — through the REAL run_probes: a refused probe and a timed-out one beside one
+    that ran and printed nothing. Only the last is an answer; the ledger must not file the
+    other two as '(no output)'."""
+    from unittest.mock import MagicMock, patch as _patch
+    answers = {"ss -tlnp": "(refused by the local runner: unknown form)",
+               "cat /etc/demo.conf": "(timed out after 20s)",
+               "grep -c listen /etc/hostname": ""}
+
+    async def fake_call(spec_, tool, args):
+        r = MagicMock(); r.text = answers[args["command"]]; r.is_error = False; r.structured = None
+        return r
+    spec = MagicMock(); spec.name = "pve-runner"
+    with _patch("app.modules.mcp_client.call_tool", new=fake_call):
+        pasted, executed = await rl.run_lookup(spec, list(answers))
+    rec = rl.record_text("pve-runner", executed, pasted)
+    body = rec.split("\n", 1)[1]
+    entries = dict(rl._LEDGER_LINE_RE.findall(body + "\n"))
+    assert entries["ss -tlnp"].startswith("(not run: the runner refused it")
+    assert entries["cat /etc/demo.conf"].startswith("(not run: it timed out on the machine")
+    assert entries["grep -c listen /etc/hostname"].strip() == "(no output)"
+    assert [rl.is_answer(entries[c]) for c in answers] == [False, False, True]
+    assert "older than the engine's read-only rules" in rl.render_note("pve-runner", executed, pasted)
+
+
+def test_runner_host_is_an_exact_identity_not_a_prefix():
+    """§17.2520 — hit AND miss for each shape: a guest on the same /24, a host whose name starts
+    with the runner's, an FQDN of the runner, and a line naming the runner and a guest together."""
+    kw = dict(host="pve", ip="10.20.30.43", user="root")
+    assert rl.location_is_runner_host("root@10.20.30.43", **kw) is True
+    assert rl.location_is_runner_host("root@10.20.30.120", **kw) is False          # same first octets
+    assert rl.location_is_runner_host("root@10.20.30.4", **kw) is False            # a prefix of .43
+    assert rl.location_is_runner_host("root@pve", **kw) is True
+    assert rl.location_is_runner_host("root@pve.lab.internal", **kw) is True       # FQDN of the runner
+    assert rl.location_is_runner_host("root@pve-backup", **kw) is False            # starts with 'pve'
+    assert rl.location_is_runner_host("root@pve2", **kw) is False
+    assert rl.location_is_runner_host("the host shell at 10.20.30.120", **kw) is False   # a bare address
+    assert rl.location_is_runner_host("root@pve, then root@10.20.30.120", **kw) is False  # two machines
+    assert rl.location_is_runner_host("root@pve", host=None, ip=None, user=None) is False  # identity unknown
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("broken", ["location", "kind"])
+async def test_auto_lookup_fails_closed_when_a_gate_cannot_be_checked(monkeypatch, broken):
+    """§17.2532 — a location / resource-kind check that raised let the look-up run anyway; a block
+    meant for a guest console then ran on the runner host. Control: with both gates healthy the
+    same reply runs."""
+    from app.modules import assist_turn, assist_local_runner as lr, engine_setup as es, assist_environment as ae
+    spec = MagicMock(); spec.name = "pve-runner"
+    monkeypatch.setattr(lr, "runner_spec", AsyncMock(return_value=spec))
+    monkeypatch.setattr(es, "ensure_helper_refresh_step", AsyncMock(return_value=None))
+    ctx = AsyncMock(return_value={"target_host": "pve", "target_ip": "10.20.30.43", "target_user": "root"})
+    env = AsyncMock(return_value={})
+    run = AsyncMock(return_value=("== L1 ==\nx\n", [{"id": "L1", "command": "ip a", "ok": True, "why": "", "chars": 1}]))
+    monkeypatch.setattr(es, "recipe_context", ctx)
+    monkeypatch.setattr(ae, "get_environment", env)
+    monkeypatch.setattr(rl, "run_lookup", run)
+    shell = "📍 On: the Proxmox host shell (root@pve)\n\n**Run this now:**\n```bash\nip a\n```"
+    ev = [e async for e in assist_turn._auto_lookup("s", shell, MagicMock(), set())]
+    assert any(e[0] == "_record" for e in ev)                          # control: healthy gates → it runs
+    run.reset_mock()
+    boom = AsyncMock(side_effect=RuntimeError("db hiccup"))
+    monkeypatch.setattr(es if broken == "location" else ae,
+                        "recipe_context" if broken == "location" else "get_environment", boom)
+    ev = [e async for e in assist_turn._auto_lookup("s", shell, MagicMock(), set())]
+    assert not any(e[0] == "_record" for e in ev)
+    run.assert_not_awaited()

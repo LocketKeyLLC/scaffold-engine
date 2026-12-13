@@ -693,7 +693,7 @@ def test_submit_endpoint_and_turn_loop_let_the_recipe_verify_its_own_steps():
     import inspect
     from app.routers import assist as r
     from app.modules import assist_agent, assist_turn
-    src = inspect.getsource(r.assist_submit)
+    src = inspect.getsource(r.submit_impl)
     assert src.index("verify_recipe_submit(") < src.index("verify_submit_outcome(")
     assert 'elif _recipe_verdict is not None:' in src and src.index("elif _recipe_verdict is not None:") < src.index("settings.assist_verify_on_submit:")
     blk = src.split("elif _recipe_verdict is not None:")[1].split("elif body.action")[0]
@@ -895,6 +895,8 @@ async def test_stale_helper_is_a_probe_class_with_a_one_paste_refresh(monkeypatc
 
 
 async def test_ensure_helper_refresh_step_inserts_before_the_current_step_and_diverts_the_lookup(monkeypatch):
+    from app.modules import assist_environment as _ae
+    monkeypatch.setattr(_ae, "get_environment", AsyncMock(return_value={}))   # §17.2532 — the kind gate fails closed
     import dataclasses
     from app.modules import assist_notes, assist_turn, assist_local_runner as lr, assist_runner_lookup as rl
     base = es.BY_ID["local_runner"]

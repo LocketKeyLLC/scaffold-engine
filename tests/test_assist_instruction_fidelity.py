@@ -7,6 +7,8 @@ All three cases are from live session 613dd1df (2026-09-06), not invented:
 """
 import inspect
 
+import pytest
+
 from app.modules.assist_directives import (
     apply_interactive_prompt,
     apply_interface_fidelity,
@@ -183,3 +185,43 @@ def test_all_three_reach_the_paths_that_produced_them():
 
     guide = inspect.getsource(assist_guide.generate_guidance)
     assert "repair_unescaped_expansions" in guide
+
+
+
+@pytest.mark.asyncio
+async def test_every_research_call_carries_the_same_prompt_plus_only_its_notice():
+    """§17.2529 — the main answer, the GUI retry and the grounding regeneration share ONE system
+    prompt (all directives, interface fidelity included) and ONE question-first, question-last user
+    message; each retry appends only its notice."""
+    from unittest.mock import AsyncMock, patch
+    from types import SimpleNamespace
+    from app.modules import assist_research_lib as rl, assist_policy, assist_evidence
+    calls: list[list[dict]] = []
+
+    async def fake_chat(_fn, messages, *a, **k):
+        calls.append(messages)
+        return SimpleNamespace(success=True, text="Open Datacenter, then run `pve-firewall status`.")
+
+    async def fake_verify(answer, *, regenerate, **kw):
+        await regenerate("\n\nNOTICE: these values are not in the sources: X")
+        return answer, {}
+
+    src = [{"url": "https://docs.vendor.test/fw", "title": "Firewall", "content": "Datacenter > Firewall"}]
+    with patch.object(rl, "_focus_web_query", AsyncMock(return_value="firewall gui")), \
+         patch.object(rl, "_confirm_query", AsyncMock(return_value=list(src))), \
+         patch.object(rl, "_deep_web_sources", AsyncMock(return_value=[])), \
+         patch.object(rl, "_documentation_sources", AsyncMock(return_value=[])), \
+         patch.object(rl, "chat_until_nonempty", side_effect=fake_chat), \
+         patch.object(assist_policy, "looks_like_gui_question", return_value=True), \
+         patch.object(assist_policy, "answer_dodges_the_interface", return_value=True), \
+         patch.object(assist_evidence, "verify_answer", side_effect=fake_verify):
+        await rl.research_one(question="how do I open port 8006 in the web UI firewall?",
+                              node_key="T9", job_context="PROJECT-CONTEXT " * 20)
+    assert len(calls) == 3, len(calls)
+    systems = {c[0]["content"] for c in calls}
+    assert len(systems) == 1, "a retry used a different system prompt"
+    base = calls[0][1]["content"]
+    assert base.startswith("Question: ") and base.rstrip().endswith("web UI firewall?")
+    for c in calls[1:]:
+        assert c[1]["content"].startswith(base), "a retry rebuilt the user message differently"
+    assert "REGENERATION NOTICE" in calls[1][1]["content"] and "NOTICE: these values" in calls[2][1]["content"]

@@ -109,3 +109,16 @@ async def test_forget_deletes_key():
     with patch.object(assist_session_map, "_client", AsyncMock(return_value=fake)):
         await assist_session_map.forget("chat-1")
     fake.delete.assert_awaited_once_with("assist:chatmap:v1:chat-1")
+
+
+@pytest.mark.asyncio
+async def test_rebinding_the_chat_to_a_new_session_drops_the_old_step():
+    """§17.2523 — chat moved from session A (last step T5) to session B: T5 is A's step, so B starts with
+    none; the same session keeps its step (the case above), and an explicit key always wins."""
+    for new_sid, node, want in (("sid-B", None, None), ("sid-A", None, "T5"), ("sid-B", "T2", "T2")):
+        fake = MagicMock()
+        fake.get = AsyncMock(return_value=json.dumps({"session_id": "sid-A", "last_node_key": "T5"}))
+        fake.set = AsyncMock()
+        with patch.object(assist_session_map, "_client", AsyncMock(return_value=fake)):
+            await assist_session_map.remember("chat-1", session_id=new_sid, last_node_key=node)
+        assert json.loads(fake.set.call_args.args[1]) == {"session_id": new_sid, "last_node_key": want}

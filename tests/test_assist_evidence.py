@@ -429,11 +429,14 @@ async def test_a_still_offtopic_answer_is_visibly_flagged(no_judge, valves):
 
 def test_the_synthesis_prompt_ends_with_the_question():
     """§17.1031 — the conversation block used to be the last thing the model
-    read; the question is now restated after it. Source-scan, both draws."""
+    read; the question is now restated after it. §17.2529 — the user message
+    is built ONCE and every call reuses it (behaviour pinned in
+    test_assist_instruction_fidelity); here: one construction, reused."""
     import inspect
     from app.modules import assist_research_lib as lib
     src = inspect.getsource(lib.research_one)
-    assert src.count("Answer THIS question (not an earlier one in the") == 2
+    assert src.count("Answer THIS question (not an earlier one in the") == 1
+    assert "_user_msg = _research_messages[1][\"content\"]" in src
 
 
 # ── §17.1032: a URL on the operator's own host is not a product claim ────
