@@ -43,6 +43,7 @@ from app.modules.paper_alpaca_paper_client import (
     AlpacaPaperClient,
     AlpacaSecretsMissingError,
 )
+from app.modules.paper_congressional_trade_ingestion import NOT_IMPLEMENTED_REASON
 from app.modules.paper_daily_signal_proposal_batch import run_daily_batch
 from app.modules.paper_day_start_equity_recording import record_day_start_equity
 from app.modules.paper_edgar_form_4_ingestion import SEC_USER_AGENT_SECRET, ingest_form_4_filings
@@ -99,8 +100,7 @@ ALPACA_KEYS = [ALPACA_API_KEY_SECRET_NAME, ALPACA_SECRET_KEY_SECRET_NAME]
 
 OK, UNAVAILABLE, FAILED = "ok", "unavailable", "failed"
 NOT_IMPLEMENTED = "not_implemented"
-CONGRESS_NOT_IMPLEMENTED = ("congressional trades are not read: no parser for the House Clerk or Senate eFD periodic "
-                            "transaction reports yet (the landing pages it fetched hold no trades)")
+CONGRESS_NOT_IMPLEMENTED = NOT_IMPLEMENTED_REASON
 
 
 def _status(state: str, detail: Any) -> dict[str, Any]:

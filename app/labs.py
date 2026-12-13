@@ -9,6 +9,7 @@ store the keys for an end-to-end trade that no code in the engine could place.""
 from __future__ import annotations
 
 import importlib
+import inspect
 import logging
 
 logger = logging.getLogger("scaffold")
@@ -49,6 +50,8 @@ async def shutdown_labs(labs: tuple[str, ...] | None = None) -> None:
             mod = importlib.import_module(f"app.modules.{lab}")
             stop = getattr(mod, "shutdown", None)
             if callable(stop):
-                await stop()
+                pending = stop()
+                if inspect.isawaitable(pending):
+                    await pending
         except Exception as exc:  # noqa: BLE001 - shutdown goes on
             logger.warning('event="lab_shutdown_failed" lab=%s error=%r', lab, exc)
