@@ -143,10 +143,11 @@ def resolve_session_id(
     returns None and every no-arg `/assist next|submit|guide|…` asked for an
     explicit id — even though the NL path and top-level `/next` already resume
     the sole active session via `_sole_active_session_via_work` (§17.646/562).
-    The slash subcommands were the one path left out. Falling back to the SAME
-    resolver (which returns None unless EXACTLY one session is active) closes
-    the gap without ambiguity — `/assist next` in the operator's chat now Just
-    Works."""
+    The slash subcommands were the one path left out; they fall back to the SAME
+    resolver. §17.2806 — since §17.770c that resolver answers the MOST RECENT of
+    several active sessions (not None), so a no-arg command acts on the newest
+    one; a node key it remembers is only used for that same session
+    (``_slash_recall_node_key``)."""
     if args and pipe._UUID_RE.match(args[0]):
         return args[0], args[1:]
     recalled = assist_recall(pipe, chat_id)
@@ -617,7 +618,7 @@ def dispatch_assist_sub(
             yield no_session_msg("submit"); return
         # Node key: explicit arg > remembered last_node_key (chatmap, then the
         # §17.740 work fallback for this no-chat_id OWUI setup).
-        node_key = _slash_recall_node_key(pipe, chat_id, rest[0] if rest else None)
+        node_key = _slash_recall_node_key(pipe, chat_id, rest[0] if rest else None, sid)
         if not node_key:
             yield (
                 "❌ No node specified and no recent step in chat memory. "
@@ -643,7 +644,7 @@ def dispatch_assist_sub(
     if sub == "skip":
         if not sid:
             yield no_session_msg("skip"); return
-        node_key = _slash_recall_node_key(pipe, chat_id, rest[0] if rest else None)
+        node_key = _slash_recall_node_key(pipe, chat_id, rest[0] if rest else None, sid)
         if not node_key:
             yield (
                 "❌ No node specified and no recent step in chat memory. "
@@ -1777,20 +1778,43 @@ def _recall_node_key(pipe, chat_id: str | None, node_key: str | None) -> str | N
     return (assist_recall(pipe, chat_id) or {}).get("last_node_key")
 
 
-def _slash_recall_node_key(pipe, chat_id: str | None, node_key: str | None) -> str | None:
+def _slash_recall_node_key(pipe, chat_id: str | None, node_key: str | None,
+                           sid: str | None = None) -> str | None:
     """§17.740 — node recall for `/assist submit|skip`: explicit arg > chatmap >
     the sole active session's current step (DB-derived). The work fallback is
     ONLY for the slash path (this no-chat_id OWUI setup); the NL path keeps its
     'no node → advance' behavior, so this is deliberately separate from
-    ``_recall_node_key``."""
-    nk = _recall_node_key(pipe, chat_id, node_key)
-    if nk:
-        return nk
+    ``_recall_node_key``.
+
+    §17.2806 — every recalled key must belong to ``sid``, the session the
+    command acts on. The chatmap and the /work fallback each remember ONE
+    session's step; since §17.770c /work answers the MOST RECENT of several
+    active sessions, so `/assist skip <older session>` took the newer
+    session's current step (a shared key like T4 skipped the wrong step). A
+    remembered key is used only when it was remembered for ``sid``; otherwise
+    the step is read off ``sid`` itself (GET /assist/{sid} → current_node_key)."""
+    if node_key:
+        return node_key
+    recalled = assist_recall(pipe, chat_id) or {}
+    if recalled.get("last_node_key") and (sid is None or recalled.get("session_id") == sid):
+        return recalled["last_node_key"]
     try:
-        return (pipe._sole_active_session_via_work() or {}).get("last_node_key")
+        work = pipe._sole_active_session_via_work() or {}
     except Exception as e:  # noqa: BLE001 — never break dispatch on the fallback
         pipe.logger.debug("_slash_recall_node_key work-fallback failed: %s", e)
+        work = {}
+    if work.get("last_node_key") and (sid is None or work.get("session_id") == sid):
+        return work["last_node_key"]
+    if not sid:
         return None
+    try:
+        r = _ss(pipe).get(f"{pipe.valves.orchestrator_url}/assist/{sid}",
+                          headers=pipe._auth_headers(), timeout=pipe.valves.request_timeout)
+        if r.status_code == 200 and isinstance(r.json(), dict):
+            return r.json().get("current_node_key") or None
+    except Exception as e:  # noqa: BLE001 — a failed read means "ask for the key", never a guess
+        pipe.logger.debug("_slash_recall_node_key session read failed sid=%s: %s", sid, e)
+    return None
 
 
 # Verbosity keyword heuristics (§17.627) — used when the classifier routes a
