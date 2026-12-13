@@ -1157,6 +1157,11 @@ class Pipeline:
             self._api_key_drift_detected = False
 
     def _auth_headers(self) -> dict:
+        """One engine key for every OWUI user. §17.2812 — this pipeline forwards
+        no OWUI user identity, so the OWUI front door is SINGLE-OPERATOR: every
+        OWUI account acts with this key (normally the admin key), outside the
+        §17.810 ownership/RBAC layer. `make doctor` warns when OWUI has more than
+        one account or open sign-up; per-user access belongs on the /ui SPA."""
         key = self.valves.api_key or os.getenv("SCAFFOLD_API_KEY", "")
         return {"X-API-Key": key}
 
