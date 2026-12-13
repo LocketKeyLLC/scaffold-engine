@@ -32,6 +32,28 @@ export function setNotFound(handler) {
   notFound = handler;
 }
 
+// §17.2714 (review-1212 clients-15) — a hash segment is untrusted text: a
+// pasted or truncated link ("#/job/abc%E0") makes decodeURIComponent throw
+// URIError, which used to escape dispatch (no view change, a global "URI
+// malformed" toast). A malformed escape now means "no route" → notFound. Job
+// ids are UUIDs everywhere in the engine, so a job param that is not one is
+// refused here, before a view interpolates it into an API path.
+const UUID_PARAM_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const UUID_PARAMS = new Set(["jobId", "jobA", "jobB"]);
+
+/** Pure: decode one path segment for `name`; null when it is malformed or a
+ *  job-id param is not a UUID. */
+export function decodeParam(name, seg) {
+  let v;
+  try { v = decodeURIComponent(seg); } catch { return null; }
+  if (UUID_PARAMS.has(name) && !UUID_PARAM_RE.test(v)) return null;
+  return v;
+}
+
+export function matchRoute(path) {
+  return match(path);
+}
+
 function match(path) {
   const segs = path.split("/").filter(Boolean);
   for (const r of routes) {
@@ -49,7 +71,11 @@ function match(path) {
           ok = false;
           break;
         }
-        if (seg != null) params[name] = decodeURIComponent(seg);
+        if (seg != null) {
+          const v = decodeParam(name, seg);
+          if (v == null) { ok = false; break; }
+          params[name] = v;
+        }
       } else if (p !== seg) {
         ok = false;
         break;
