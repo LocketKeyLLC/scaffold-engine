@@ -27,18 +27,30 @@ MAX_CHECKS = 30              # a 300-step job keeps its LAST 30 checks: the stat
 _SECTION = re.compile(r"^## Verify results\s*$", re.M)
 
 
+#: §17.2373 — the frame's own list of checks, which the engine writes ABOVE any machine output
+#: (`_frame_runbook`: "## Verify" then a ```bash block, one command per line)
+_FRAME_VERIFY = re.compile(r"^## Verify\s*\n```bash\n(.*?)\n```", re.M | re.S)
+
+
 def checks_in(output_text: str) -> list[dict]:
-    """Pure: ``[{command, recorded}]`` from a step's `## Verify results` section (`$ cmd` then its output)."""
-    m = _SECTION.search(output_text or "")
-    if not m:
+    """Pure: ``[{command, recorded}]`` from a step's `## Verify results` section (`$ cmd` then its output).
+
+    §17.2373 — a `$ ` line starts a check only when it IS one of the frame's own verify commands (the `## Verify`
+    block the engine wrote before anything ran): the results are written unindented, so a line of MACHINE output
+    that begins `$ ` became a scheduled command. A step whose record has no such block yields nothing to re-run."""
+    text_ = output_text or ""
+    fv = _FRAME_VERIFY.search(text_)
+    m = _SECTION.search(text_)
+    if not m or not fv:
         return []
-    body = (output_text or "")[m.end():]
+    known = {ln.strip() for ln in fv.group(1).splitlines() if ln.strip()}
+    body = text_[m.end():]
     nxt = re.search(r"^## ", body, re.M)
     if nxt:
         body = body[:nxt.start()]
     out: list[dict] = []
     for line in body.splitlines():
-        if line.startswith("$ "):
+        if line.startswith("$ ") and line[2:].strip() in known:
             out.append({"command": line[2:].strip(), "recorded": []})
         elif out:
             out[-1]["recorded"].append(line)
@@ -93,8 +105,10 @@ async def run_checks(db, job_id: str) -> dict[str, Any]:
         result["unread"] = len(checks)
         result["note"] = "no runner is connected"
         return await _record(db, job_id, result)
-    probes = [{"id": f"V{i}", "command": c["command"]} for i, c in enumerate(checks, 1)]
-    pasted, _executed = await _lr.run_probes(spec, probes)
+    # §17.2372 — the way the first verify ran them: a `$NAME` check with its stored value (run_verify's supervised
+    # path), a plain one read-only; a check whose value is not held is not sent and counts as unread below
+    from app.modules.supervised_runs import run_checks_with_their_values
+    pasted, _executed, _unread = await run_checks_with_their_values(db, spec, [c["command"] for c in checks])
     sections = dict(re.findall(r"^== (V\d+) ==\n(.*?)(?=^== V\d+ ==|\Z)", pasted or "", re.M | re.S))
     for i, c in enumerate(checks, 1):
         vid = f"V{i}"

@@ -423,6 +423,20 @@ def _clear_recent_sends():
     assist_turn._RECENT_SENDS.clear()
 
 
+@pytest.fixture(autouse=True)
+def _health_cache_per_test():
+    """§17.2603 — GET /health serves a cached composite result for a few seconds; a test that patches a probe
+    must not read the previous test's result."""
+    try:
+        from app.health import clear_health_cache
+    except Exception:  # pragma: no cover — app not importable in some lanes
+        yield
+        return
+    clear_health_cache()
+    yield
+    clear_health_cache()
+
+
 # §17.1935 — a lab delivered into the engine (`app/labs.py`) adds real modules under the names the engine's own tests
 # use as fixtures for the jobs that wrote it (`paper_trade_proposer`, `paper_fill_tracker`, …): live, delivering the
 # paper-trading lab turned 28 of those tests red -- the gates read the delivered module where the test hands in its

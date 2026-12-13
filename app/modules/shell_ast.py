@@ -78,6 +78,10 @@ class ShellFacts:
     piped_to_interpreter: bool = False                         # `… | sh`, `… | bash`, `… | python3`
     nested_scripts: list[str] = field(default_factory=list)    # `bash -c "…"`, `$(…)`, heredoc bodies
     parse_error: bool = False
+    #: §17.2318 — the NAME of every variable assignment, a command's prefix (`GIT_EXTERNAL_DIFF=x git diff`) or on
+    #: its own (`PATH=/tmp; cat x`), nested included. The argv never carried them, so a gate could not judge them.
+    assignments: list[str] = field(default_factory=list)       # a command's prefix: lands in its environment
+    bare_assignments: list[str] = field(default_factory=list)  # a statement of its own: a shell variable
 
 
 _parser = None
@@ -197,6 +201,11 @@ def analyze(cmd: str, *, _depth: int = 0) -> ShellFacts:
                          if x.type in ("command_name", "word", "string", "raw_string", "concatenation", "number")]
                 if _runs(words) in _INTERPRETERS:   # §17.2112 — `| /bin/bash`, `| sudo bash` are interpreters too
                     facts.piped_to_interpreter = True
+        elif t == "variable_assignment":
+            name = next((_text(ch, src) for ch in node.children if ch.type == "variable_name"), "")
+            name = name or _text(node, src).split("=", 1)[0]
+            prefix = node.parent is not None and node.parent.type == "command"
+            (facts.assignments if prefix else facts.bare_assignments).append(name)
         elif t == "command_substitution":
             inner = _text(node, src)
             inner = inner[2:-1] if inner.startswith("$(") else inner.strip("`")
@@ -228,6 +237,8 @@ def analyze(cmd: str, *, _depth: int = 0) -> ShellFacts:
             facts.commands.extend(sub.commands)
             facts.heads.extend(sub.heads)
             facts.redirect_targets.extend(sub.redirect_targets)
+            facts.assignments.extend(sub.assignments)
+            facts.bare_assignments.extend(sub.bare_assignments)
             facts.piped_to_interpreter = facts.piped_to_interpreter or sub.piped_to_interpreter
             facts.parse_error = facts.parse_error or sub.parse_error
     return facts

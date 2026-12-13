@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from sqlalchemy import text
 
+from app.authz import ADMIN_PRINCIPAL
 from app.config import settings
 from app.modules import decision_pause as dp
 from app.modules import execution_agent as ea
@@ -199,7 +200,7 @@ async def test_a_hands_on_step_parks_for_approval_runs_on_approval_and_the_run_c
          patch("app.modules.assist_supervised.run_block", AsyncMock(return_value=ran_block)), \
          patch("app.modules.assist_local_runner.run_probes", AsyncMock(return_value=("== V1 ==\nstatus: running\n", [{"id": "V1", "command": "pct status 111", "ok": True, "chars": 15}]))):
         async with ea.async_session() as db:
-            out = await dp.resolve_decision(db, job_id, "ADD50", choice="run")
+            out = await dp.resolve_decision(db, job_id, "ADD50", choice="run", principal=ADMIN_PRINCIPAL)
     assert out["outcome"] == "ran"
     n = (await db_session.execute(text("SELECT status, output_text, last_verification_reason FROM dag_nodes WHERE job_id=:j AND node_key='ADD50'"), {"j": job_id})).mappings().first()
     assert n["status"] == "done" and "## Executed on pve-runner" in n["output_text"] and "status: running" in n["output_text"]

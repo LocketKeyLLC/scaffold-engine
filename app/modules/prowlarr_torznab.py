@@ -78,7 +78,7 @@ def block(node: Optional[dict], prowlarr_guest: Callable[[], str]) -> Optional[t
     payload = f'python3 -c "{ADD_PY}" "<PROWLARR_API_KEY>" "{name}" "{url}"'
     cmds = [f"pct exec {gid} -- sh -c {_sq_payload(payload)}"]
     verify = [f'pct exec {gid} -- curl -s --fail-with-body -o /dev/null -w "prowlarr indexer API HTTP %{{http_code}}" '
-              f'-H "X-Api-Key: $PROWLARR_API_KEY" "http://127.0.0.1:{_PORT}/api/v1/indexer"']
+              f'-H @- "http://127.0.0.1:{_PORT}/api/v1/indexer" <<< "X-Api-Key: $PROWLARR_API_KEY"']   # §17.2360
     note = (f"added {name} to Prowlarr as the engine's own block (§17.1672): inside guest {gid}, with the key read there, "
             f"Prowlarr's own Generic Torznab template is posted with the URL {url} and the first app profile -- without "
             "forceSave, so Prowlarr tests it before it saves; an indexer already at that URL or with that name is "
@@ -132,7 +132,7 @@ def test_block(node: Optional[dict], prowlarr_guest: Callable[[], str], commands
     payload = f'python3 -c "{TEST_PY}" "<PROWLARR_API_KEY>" "{iid}"'
     cmds = [f"pct exec {gid} -- sh -c {_sq_payload(payload)}"]
     verify = [f'pct exec {gid} -- curl -s --fail-with-body -o /dev/null -w "prowlarr indexer {iid} HTTP %{{http_code}}" '
-              f'-H "X-Api-Key: $PROWLARR_API_KEY" "http://127.0.0.1:{_PORT}/api/v1/indexer/{iid}"']
+              f'-H @- "http://127.0.0.1:{_PORT}/api/v1/indexer/{iid}" <<< "X-Api-Key: $PROWLARR_API_KEY"']   # §17.2360
     note = (f"ran Prowlarr's own test on indexer {iid} as the engine's block (§17.1672b): inside guest {gid}, key read "
             "there, the indexer's full object is POSTed to /api/v1/indexer/test (what the Test button does) and one search "
             "runs through that indexer alone; the draft only read its `enable` flag.")

@@ -107,6 +107,19 @@ def require_admin_for(principal: Principal, wanted: bool, what: str) -> None:
         )
 
 
+#: §17.2594 — what a non-admin is refused when a call would reach the engine's shared runner
+RUNNER_WHAT = "run commands on the engine's shared runner"
+
+
+def require_runner_operator(principal: Principal) -> None:
+    """§17.2594 — the ONE check for anything that makes the engine's shared runner execute: the runner is the
+    operator's machine, shared by every job, so owning a job or a session is not enough (§17.2124). Called at the
+    chokepoint ``decision_pause.resolve_decision`` (a ``run`` answer on a parked hands-on step — the Run button and
+    the auto_run policy both arrive there), and by the routes that hand the runner work for later (an auto_run
+    level, a keep-checking schedule) or now (keep_checking/run, /assist/{sid}/run)."""
+    require_admin_for(principal, True, RUNNER_WHAT)
+
+
 def can_access(principal: Principal, owner: str | None) -> bool:
     """In-Python visibility check for an already-fetched row.
 

@@ -16,7 +16,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import asyncpg
 import pytest
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
+from tests._admin_caller import admin_caller
 from fastapi.testclient import TestClient
 from sqlalchemy import exc as sa_exc
 from starlette.requests import Request
@@ -76,7 +77,7 @@ def _deep(n: int) -> None:
 
 
 def _app() -> FastAPI:
-    app = FastAPI()
+    app = FastAPI(dependencies=[Depends(admin_caller)])   # §17.2607 — the operator reads what failed
     app.add_middleware(ErrorLoggingMiddleware)
     app.add_middleware(RequestIdMiddleware)
 

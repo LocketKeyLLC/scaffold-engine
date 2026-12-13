@@ -93,10 +93,6 @@ async def list_schedules(
     db: AsyncSession = Depends(get_db),
     principal: Principal = Depends(get_principal),
 ):
-    if limit < 1 or limit > 200:
-        raise HTTPException(status_code=422, detail="limit must be 1..200")
-    if offset < 0:
-        raise HTTPException(status_code=422, detail="offset must be >= 0")
     # §17.810 — non-admin sees only their own schedules; admin sees all.
     owner_clause, owner_params = owner_filter(principal, column="owner")
     where_sql = f"WHERE {owner_clause.removeprefix(' AND ')}" if owner_clause else ""

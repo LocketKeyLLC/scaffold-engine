@@ -105,6 +105,7 @@ class _Reader:
     def __init__(self, modules: dict[str, str]):
         self.parsed = {m: d for m, c in modules.items() if (d := _defs(c))}
         self.origins: set[str] = set()                       # the modules whose dict literals were reached
+        self._open: set[tuple[int, str, int | None]] = set()  # §17.2395 the names being read right now
 
     def returns(self, mod: str, fname: str, depth: int = 0) -> frozenset[str] | None:
         if depth > _MAX_DEPTH or mod not in self.parsed:
@@ -183,6 +184,18 @@ class _Reader:
         return None
 
     def _name(self, mod: str, fn: ast.AST, name: str, depth: int, index: int | None = None) -> frozenset[str] | None:
+        """§17.2395 — a name being read already (`signals = [s for s in signals if …]`, `x = x`, `a = b` / `b = a`)
+        is unknown: it recursed without end, and the RecursionError skipped every gate of the attempt."""
+        key = (id(fn), name, index)
+        if key in self._open:
+            return None
+        self._open.add(key)
+        try:
+            return self._name_values(mod, fn, name, depth, index)
+        finally:
+            self._open.discard(key)
+
+    def _name_values(self, mod: str, fn: ast.AST, name: str, depth: int, index: int | None) -> frozenset[str] | None:
         vals, stored, appended = self._assigned(fn, name)
         if not vals and not appended:
             return None                                      # a parameter, a global: not readable
@@ -1310,6 +1323,117 @@ def dropped_tests(output: str, prior: dict[str, list[str]] | None) -> list[str]:
     return found
 
 
+# ── §17.2405 a held test is kept RUNNING, not only by name ───────────────────────────────────────────────────
+
+_SKIP_MARK_RE = re.compile(r"\bmark\.(skip|skipif|xfail)\b")
+_SKIP_CALLS = frozenset({"skip", "xfail", "importorskip"})
+
+
+def _skip_calls(node: ast.AST) -> list[ast.Call]:
+    """`pytest.skip(…)` / `pytest.xfail(…)` / `pytest.importorskip(…)` calls under `node`."""
+    return [c for c in ast.walk(node) if isinstance(c, ast.Call) and isinstance(c.func, ast.Attribute)
+            and c.func.attr in _SKIP_CALLS and isinstance(c.func.value, ast.Name) and c.func.value.id == "pytest"]
+
+
+def _asserts(fn: ast.AST) -> bool:
+    """Whether a test checks anything: an `assert`, `pytest.raises`/`warns`, a mock's `assert_*`, `pytest.fail`."""
+    for n in ast.walk(fn):
+        if isinstance(n, ast.Assert):
+            return True
+        if isinstance(n, ast.Call):
+            name = n.func.attr if isinstance(n.func, ast.Attribute) else n.func.id if isinstance(n.func, ast.Name) else ""
+            if name.startswith("assert") or name in ("raises", "warns", "fail", "approx"):
+                return True
+    return False
+
+
+def _hollow(fn: ast.AST) -> bool:
+    """A body that does nothing: `pass`, `...`, a docstring, a bare `return`."""
+    body = fn.body                                            # type: ignore[attr-defined]
+    return all(isinstance(s, ast.Pass) or (isinstance(s, ast.Expr) and isinstance(s.value, ast.Constant))
+               or (isinstance(s, ast.Return) and s.value is None) for s in body)
+
+
+def _test_defs(tree: ast.Module) -> dict[str, ast.AST]:
+    out: dict[str, ast.AST] = {}
+    for n in tree.body:
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name.startswith("test"):
+            out[n.name] = n
+        elif isinstance(n, ast.ClassDef):
+            out[n.name] = n
+            for m in n.body:
+                if isinstance(m, (ast.FunctionDef, ast.AsyncFunctionDef)) and m.name.startswith("test"):
+                    out.setdefault(m.name, m)
+    return out
+
+
+def _marks(n: ast.AST) -> set[str]:
+    return {ast.unparse(d) for d in getattr(n, "decorator_list", []) if _SKIP_MARK_RE.search(ast.unparse(d))}
+
+
+def hollowed_tests(output: str, held: set[str] | frozenset[str], before: dict[str, str] | None = None) -> list[str]:
+    """§17.2405 — a test this step is held to (its earlier attempts' tests, §17.1864; the tests the module's file
+    already holds, §17.1992) that the draft keeps by NAME but no longer runs: a new `@pytest.mark.skip` / `skipif` /
+    `xfail`, a `pytest.skip()` / `xfail()` / `importorskip()` in its body or at the file's top (`pytestmark`
+    included), or a body that checks nothing (every assertion gone where the file's copy had one; `pass` where there
+    is no copy). Every name-based gate passed such a draft, and pytest exits 0 when every test is skipped -- the step
+    was recorded done with its own tests never run. `before`: path -> the test file as it stands (none: names only)."""
+    if not held:
+        return []
+    from app.sandbox.engine_tests import files_of
+    found: list[str] = []
+    for path, code in sorted(files_of({"output_text": output}).items()):
+        if not path.startswith("tests/"):
+            continue
+        try:
+            tree = ast.parse(code)
+        except SyntaxError:
+            continue
+        mine = {k: v for k, v in _test_defs(tree).items() if k in held}
+        if not mine:
+            continue
+        old_tree = None
+        if before and before.get(path):
+            try:
+                old_tree = ast.parse(before[path])
+            except SyntaxError:
+                old_tree = None
+        old = _test_defs(old_tree) if old_tree else {}
+        old_top = {ast.unparse(s) for s in old_tree.body} if old_tree else set()
+        names = ", ".join(f"`{k}`" for k in sorted(mine))
+        for s in tree.body:                                   # the whole file: `pytestmark`, a module-level skip
+            top = ast.unparse(s)
+            if top in old_top:
+                continue
+            if (isinstance(s, (ast.Assign, ast.AnnAssign)) and "pytestmark" in top and _SKIP_MARK_RE.search(top)) \
+                    or (isinstance(s, (ast.Expr, ast.Assign)) and _skip_calls(s)):
+                found.append(f"`{path}:{s.lineno}` skips the whole file (`{top[:100]}`), and with it the tests this "
+                             f"step is held to ({names}) -- remove it: a skipped test proves nothing, and the module "
+                             f"it would import must import")
+        for name, fn in sorted(mine.items(), key=lambda kv: kv[1].lineno):
+            prev = old.get(name)
+            added = _marks(fn) - (_marks(prev) if prev is not None else set())
+            if added:
+                found.append(f"`{path}:{fn.lineno}` marks `{name}`, a test this step is held to, "
+                             f"`@{sorted(added)[0]}` -- remove the mark and make it pass: a skipped or "
+                             f"expected-to-fail test proves nothing")
+                continue
+            if isinstance(fn, ast.ClassDef):
+                continue
+            prev_skips = {ast.unparse(c) for c in _skip_calls(prev)} if prev is not None else set()
+            new_skips = [c for c in _skip_calls(fn) if ast.unparse(c) not in prev_skips]
+            if new_skips:
+                found.append(f"`{path}:{new_skips[0].lineno}` calls `{ast.unparse(new_skips[0])[:80]}` in `{name}`, a "
+                             f"test this step is held to -- remove it and make the test pass: a skipped test proves "
+                             f"nothing")
+                continue
+            if (prev is not None and _asserts(prev) and not _asserts(fn)) or (prev is None and _hollow(fn)):
+                found.append(f"`{path}:{fn.lineno}` keeps `{name}`, a test this step is held to, but it no longer "
+                             f"checks anything (no `assert`, no `pytest.raises`, no `assert_*`) -- keep what it "
+                             f"asserted and make it pass")
+    return found
+
+
 def dropped_module_tests(output: str, mt: dict | None, skip: set[str] | frozenset[str] = frozenset()) -> list[str]:
     """§17.1992 — a step that edits a module in place and writes that module's test file keeps the tests the file
     already holds (`engine_source.module_tests`: another step's, or the engine tree's), by name, unless its own text
@@ -1733,13 +1857,22 @@ class _Fakes:
             for d, name in zip(reversed(decos), params[len(params) - len(decos):], strict=False):
                 self.bound.setdefault(name, []).append((fn.lineno, d))        # type: ignore[attr-defined]
 
+    @staticmethod
+    def _latest(hits: list[tuple[int, ast.AST]], before: int) -> ast.AST | None:
+        """§17.2397 — the binding on the latest line at or before `before` (a tie: the one recorded last). A scope
+        built breadth-first (`ast.walk`) records a nested earlier binding AFTER a later top-level one, and the last
+        recorded was taken: `if flag: c = MagicMock()` (line 7) beat `c = AsyncMock()` (line 8)."""
+        best, best_ln = None, -1
+        for ln, v in hits:
+            if best_ln <= ln <= before:
+                best, best_ln = v, ln
+        return best
+
     def last(self, name: str, before: int) -> ast.AST | None:
-        hits = [v for ln, v in self.bound.get(name, []) if ln <= before]
-        return hits[-1] if hits else None
+        return self._latest(self.bound.get(name, []), before)
 
     def chain(self, key: tuple[str, ...], before: int) -> ast.AST | None:
-        hits = [v for ln, v in self.chains.get(key, []) if ln <= before]
-        return hits[-1] if hits else None
+        return self._latest(self.chains.get(key, []), before)
 
 
 class _Val:
@@ -2346,9 +2479,11 @@ def _set_on(val: _Val, fakes: _Fakes) -> set[str]:
     return out
 
 
-def _result_uses(code: str, matches, local_of=None) -> dict | None:
+def _result_uses(code: str, matches, local_of=None, _expanding: frozenset[tuple[str, str]] = frozenset()) -> dict | None:
     """What a module does with what a call returns, over every `x = [await] <call>` whose call `matches`: a `called`
-    use, or None when the module never binds such a result."""
+    use, or None when the module never binds such a result. §17.2396 — `_expanding`: the (class, `self.x`) being
+    followed already; a method returning `self._client` while another assigns `self._client = self._ensure()` looped
+    without end (RecursionError, every gate of the attempt skipped)."""
     from app.modules.engine_source import _local_functions, _merge_uses, _new_use, _uses
     try:
         tree = ast.parse(code)
@@ -2367,6 +2502,8 @@ def _result_uses(code: str, matches, local_of=None) -> dict | None:
             # §17.1869 — `self._client = httpx.AsyncClient(…)`: what every method does with `self._client`, and what
             # the callers of a method that returns it do with that (live: `_ensure_client` returns it to `_request`)
             c = klass[id(fn)]
+            if (c.name, name) in _expanding:
+                return                                       # §17.2396 already being followed, further up
             methods = {m.name: m for m in c.body if isinstance(m, (ast.FunctionDef, ast.AsyncFunctionDef))}
             sub = _new_use()
             for m in methods.values():
@@ -2376,7 +2513,7 @@ def _result_uses(code: str, matches, local_of=None) -> dict | None:
                 if returns_it:
                     outer = _result_uses(code, lambda cl, mn=m.name: isinstance(cl.func, ast.Attribute)
                                          and cl.func.attr == mn and isinstance(cl.func.value, ast.Name)
-                                         and cl.func.value.id == "self")
+                                         and cl.func.value.id == "self", _expanding=_expanding | {(c.name, name)})
                     res = outer["called"]["then"] if outer else None
                 _merge_uses(sub, _uses(m, name, methods, res))
         else:
@@ -3246,6 +3383,9 @@ def undefined_test_names(files: dict[str, str], modules: dict[str, str]) -> list
 
 _SESSION_CALLS = frozenset({"execute", "commit", "rollback", "flush", "refresh", "scalar", "scalars", "close", "delete",
                             "merge", "get", "begin", "run_sync"})
+#: §17.2399 — names a plain `requests.Session` / `sqlite3` connection has too (sync there): claimed only of a name
+#: bound to an `AsyncSession` (`async with async_session() as x`, a parameter annotated `AsyncSession`)
+_SESSION_AMBIGUOUS = frozenset({"get", "close"})
 
 
 def unawaited_session_calls(files: dict[str, str]) -> list[str]:
@@ -3263,22 +3403,35 @@ def unawaited_session_calls(files: dict[str, str]) -> list[str]:
             continue
         parents = {id(c): p for p in ast.walk(tree) for c in ast.iter_child_nodes(p)}
         sessions: set[str] = set(_SESSION_PARAMS)
+        surely: set[str] = set()                         # §17.2399 names bound to an AsyncSession for certain
         for n in ast.walk(tree):
             if isinstance(n, (ast.With, ast.AsyncWith)):
                 for item in n.items:
                     if (isinstance(item.optional_vars, ast.Name) and isinstance(item.context_expr, ast.Call)
                             and _call_name(item.context_expr) == "async_session"):
                         sessions.add(item.optional_vars.id)
+                        surely.add(item.optional_vars.id)
+            elif isinstance(n, ast.arg) and n.annotation is not None and "AsyncSession" in ast.unparse(n.annotation):
+                sessions.add(n.arg)
+                surely.add(n.arg)
         for n in sorted((x for x in ast.walk(tree) if isinstance(x, ast.Call) and isinstance(x.func, ast.Attribute)
                          and isinstance(x.func.value, ast.Name) and x.func.value.id in sessions
                          and x.func.attr in _SESSION_CALLS), key=lambda x: x.lineno):
-            if isinstance(parents.get(id(n)), ast.Await):
+            if isinstance(parents.get(id(n)), (ast.Await, ast.withitem)):
+                continue                                 # §17.2399 `async with db.begin():` enters it, no coroutine
+            if n.func.attr in _SESSION_AMBIGUOUS and n.func.value.id not in surely:
                 continue
             # the enclosing function: a plain `def` cannot await -- the helper itself must become `async def`
             cur: ast.AST | None = n
             while cur is not None and not isinstance(cur, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 cur = parents.get(id(cur))
             in_sync_def = isinstance(cur, ast.FunctionDef)
+            if n.func.attr == "begin":                   # §17.2399 a transaction, not a coroutine
+                found.append(f"`{path}:{n.lineno}` calls `{n.func.value.id}.begin()` and neither enters nor awaits it: "
+                             f"on an `AsyncSession` it starts nothing until it is entered -- enter it with `async with "
+                             f"{n.func.value.id}.begin():` (or `await` it)"
+                             + (f", and make `{cur.name}` an `async def` the test awaits" if in_sync_def and cur is not None else ""))
+                continue
             found.append(f"`{path}:{n.lineno}` calls `{n.func.value.id}.{n.func.attr}(…)` without `await`: the session is "
                          f"an `AsyncSession`, and `{n.func.attr}` returns a coroutine (`'coroutine' object has no "
                          f"attribute 'scalar_one'`) -- `await {n.func.value.id}.{n.func.attr}(…)`"
@@ -5244,6 +5397,74 @@ def undefined_names(files: dict[str, str]) -> list[str]:
     return out
 
 
+#: §17.2394 — the standard-library modules `stdlib_attrs` may look into: plain libraries whose import runs no program
+#: (no `__main__`, no `antigravity`/`this`, no GUI). A draft names a module; the engine never imports what a draft names
+#: -- `from venv import __main__` ran venv's argument parser on the orchestrator's own argv and raised `SystemExit`
+#: out of every handler. A module not listed here is not judged (unknown, never a finding).
+STDLIB_INSPECTABLE = frozenset({
+    "abc", "argparse", "array", "ast", "asyncio", "base64", "binascii", "bisect", "bz2", "calendar", "cmath",
+    "codecs", "collections", "collections.abc", "colorsys", "concurrent", "concurrent.futures", "configparser",
+    "contextlib", "contextvars", "copy", "csv", "dataclasses", "datetime", "decimal", "difflib", "email",
+    "email.message", "email.mime", "email.mime.multipart", "email.mime.text", "email.utils", "enum", "errno",
+    "fnmatch", "fractions", "functools", "gc", "getpass", "gettext", "glob", "graphlib", "gzip", "hashlib", "heapq",
+    "hmac", "html", "html.parser", "http", "http.client", "http.cookies", "http.server", "importlib",
+    "importlib.metadata", "importlib.resources", "importlib.util", "inspect", "io", "ipaddress", "itertools", "json",
+    "keyword", "linecache", "locale", "logging", "logging.config", "logging.handlers", "lzma", "math", "mimetypes",
+    "numbers", "operator", "os", "os.path", "pathlib", "pickle", "platform", "pprint", "queue", "random", "re",
+    "reprlib", "sched", "secrets", "select", "selectors", "shlex", "shutil", "signal", "smtplib", "socket", "sqlite3",
+    "ssl", "stat", "statistics", "string", "struct", "subprocess", "sys", "tarfile", "tempfile", "textwrap",
+    "threading", "time", "timeit", "tokenize", "tomllib", "traceback", "types", "typing", "unicodedata", "unittest",
+    "unittest.mock", "urllib", "urllib.error", "urllib.parse", "urllib.request", "uuid", "warnings", "weakref", "xml",
+    "xml.dom", "xml.dom.minidom", "xml.etree", "xml.etree.ElementTree", "zipfile", "zlib", "zoneinfo",
+})
+
+_STDLIB_TABLE: dict[str, tuple[frozenset[str], frozenset[str]] | None] = {}
+
+
+def _stdlib_names(name: str) -> tuple[frozenset[str], frozenset[str]] | None:
+    """§17.2394 — (the names module `name` has, its submodules' names) for a module in `STDLIB_INSPECTABLE`; None for
+    any other (or one this Python lacks). Submodules are listed from the package's directory, never imported. Read once
+    per process: the table answers every later draft."""
+    if name in _STDLIB_TABLE:
+        return _STDLIB_TABLE[name]
+    if name not in STDLIB_INSPECTABLE:
+        return None
+    import importlib
+    import pkgutil
+    try:
+        mod = importlib.import_module(name)
+        subs = frozenset(i.name for i in pkgutil.iter_modules(getattr(mod, "__path__", None) or []))
+        entry: tuple[frozenset[str], frozenset[str]] | None = (frozenset(dir(mod)), subs)
+    except (KeyboardInterrupt, GeneratorExit):
+        raise
+    except BaseException as exc:                    # noqa: BLE001 — a listed module that will not load is unknown
+        if type(exc).__name__ == "CancelledError":
+            raise
+        entry = None
+    _STDLIB_TABLE[name] = entry
+    return entry
+
+
+def _stdlib_has(mod: str, attr: str) -> bool | None:
+    """§17.2394 — whether standard-library module `mod` has `attr` (an attribute or a submodule); None when unknown."""
+    if attr.startswith("__"):
+        return True                                 # a dunder (`__main__`, `__version__`): never judged
+    t = _stdlib_names(mod)
+    if t is None:
+        return None
+    return attr in t[0] or attr in t[1]
+
+
+def _stdlib_member_has(mod: str, member: str, attr: str) -> bool:
+    """§17.2394 — `mod.member` (a class or submodule of a listed standard-library module) has `attr`: read from the
+    already-loaded module (`datetime.time.min`), never by importing anything new."""
+    if _stdlib_names(mod) is None or member.startswith("__") or attr.startswith("__"):
+        return False
+    import sys
+    obj = getattr(sys.modules.get(mod), member, None)
+    return obj is not None and attr in dir(obj)
+
+
 def stdlib_attrs(files: dict[str, str]) -> list[str]:
     """§17.1897 — each `m.attr` read in a file where `m` is a standard-library module the file imports and the module
     has no such attribute (`import time` then `time.min`: `AttributeError: module 'time' has no attribute 'min'`), and
@@ -5251,8 +5472,8 @@ def stdlib_attrs(files: dict[str, str]) -> list[str]:
     runs the same Python. A name the file binds twice (two imports, or an assignment) is left alone. When another
     module the file imports from holds a `m` with that attribute (`datetime.time.min`), it is named.
     Live (5b4880c0 T5 a3, 2026-11-03 23:03 UTC): `datetime.combine(trading_day, time.min, …)` under `import time`,
-    one of the attempt's two failures."""
-    import importlib
+    one of the attempt's two failures.
+    §17.2394 — the module is read from `STDLIB_INSPECTABLE`'s table, never imported because a draft names it."""
     import sys
     found: list[str] = []
     for path, code in files.items():
@@ -5284,34 +5505,19 @@ def stdlib_attrs(files: dict[str, str]) -> list[str]:
                 for a in n.args.args + n.args.kwonlyargs + n.args.posonlyargs if not isinstance(n, ast.ClassDef) else []:
                     bound.setdefault(a.arg, []).append(("", n.lineno))
         aliases = {k: v[0] for k, v in bound.items() if len(v) == 1 and v[0][0]}
-        mods: dict[str, object] = {}
-
-        def load(name: str):
-            if name not in mods:
-                try:
-                    mods[name] = importlib.import_module(name)
-                except Exception:
-                    mods[name] = None
-            return mods[name]
-
         for mod, names in sorted(froms.items()):
-            m = load(mod)
-            if m is None:
-                continue
             for name in sorted(names):
-                if name != "*" and not hasattr(m, name) and load(f"{mod}.{name}") is None:
+                if name != "*" and _stdlib_has(mod, name) is False:
                     msg = f"`{path}` imports `{name}` from `{mod}`, which has no such name -- `ImportError` before any test runs"
                     if msg not in found:
                         found.append(msg)
         for n in sorted((x for x in ast.walk(tree) if isinstance(x, ast.Attribute) and isinstance(x.value, ast.Name)
                          and x.value.id in aliases), key=lambda x: x.lineno):
             modname, line = aliases[n.value.id]
-            m = load(modname)
-            if m is None or hasattr(m, n.attr) or load(f"{modname}.{n.attr}") is not None:
+            if _stdlib_has(modname, n.attr) is not False:
                 continue
             other = next((f"`{fm}.{n.value.id}` has `.{n.attr}`: `from {fm} import {n.value.id}`"
-                          for fm in sorted(froms) if (fmod := load(fm)) is not None
-                          and hasattr(getattr(fmod, n.value.id, None), n.attr)), "")
+                          for fm in sorted(froms) if _stdlib_member_has(fm, n.value.id, n.attr)), "")
             msg = (f"`{path}:{n.lineno}` reads `{n.value.id}.{n.attr}`, but the `{modname}` module (`import {modname}`, "
                    f"line {line}) has no `{n.attr}` -- `AttributeError` the instant it runs" + (f"; {other}" if other else ""))
             if msg not in found:
@@ -6010,6 +6216,7 @@ def fake_attrs_missing(files: dict[str, str]) -> list[str]:
                     and attrs.get(e.func.id) is not None else None)
 
         fixtures: dict[str, str] = {}
+        fixture_sets: dict[str, set[str]] = {}          # §17.2398 what a fixture sets on its fake before handing it
         for f in tree.body:
             if isinstance(f, (ast.FunctionDef, ast.AsyncFunctionDef)) and \
                     any("fixture" in ast.unparse(d) for d in f.decorator_list):
@@ -6019,12 +6226,20 @@ def fake_attrs_missing(files: dict[str, str]) -> list[str]:
                 kinds = {(_made(g) or (local.get(g.id) if isinstance(g, ast.Name) else None)) for g in gives}
                 if len(kinds) == 1 and (k := kinds.pop()):
                     fixtures[f.name] = k
+                    given = {g.id for g in gives if isinstance(g, ast.Name)}
+                    fixture_sets[f.name] = {
+                        x.attr for x in ast.walk(f) if isinstance(x, ast.Attribute) and isinstance(x.ctx, ast.Store)
+                        and isinstance(x.value, ast.Name) and x.value.id in given} | {
+                        x.args[1].value for x in ast.walk(f) if isinstance(x, ast.Call)
+                        and isinstance(x.func, ast.Name) and x.func.id == "setattr" and len(x.args) >= 2
+                        and isinstance(x.args[0], ast.Name) and x.args[0].id in given
+                        and isinstance(x.args[1], ast.Constant) and isinstance(x.args[1].value, str)}
         funcs = [f for f in ast.walk(tree) if isinstance(f, (ast.FunctionDef, ast.AsyncFunctionDef))
                  and not any(f in c.body for c in classes.values())]
         for fn in funcs:
             bound: dict[str, str] = {a.arg: fixtures[a.arg] for a in fn.args.args + fn.args.kwonlyargs
                                      if a.arg in fixtures}
-            set_here: dict[str, set[str]] = {}
+            set_here: dict[str, set[str]] = {a: set(fixture_sets.get(a, ())) for a in bound}
             for n in sorted((x for x in ast.walk(fn) if isinstance(x, (ast.Assign, ast.Attribute))),
                             key=lambda x: (getattr(x, "lineno", 0), getattr(x, "col_offset", 0))):
                 if isinstance(n, ast.Assign):

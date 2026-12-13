@@ -26,6 +26,8 @@ import re
 from dataclasses import dataclass, field
 from typing import Callable, Optional
 
+from app.modules.remote_cmd import Raw, script, sh_c
+
 logger = logging.getLogger("scaffold")
 
 TEMPLATE_MARK = "<!-- runbook-template:"
@@ -526,7 +528,22 @@ def derive_param(name: str, node: dict) -> str:
     return ""
 
 
-STEAM_REMOTE = '# §17.1320 -- repair what a failed attempt left in dpkg before any apt work\ndpkg --configure -a >/dev/null 2>&1 || true\nfor _p in $(dpkg -l 2>/dev/null | awk \'/^(i[^i ]|[^i ]i|rF|rH|rU)/ {print $2}\'); do dpkg --purge --force-remove-reinstreq "$_p" >/dev/null 2>&1 || true; done\ndpkg --add-architecture i386\napt-get update\napt-get install -y lib32gcc-s1 lib32stdc++6 curl tar\nid -u steam >/dev/null 2>&1 || useradd -m -s /bin/bash steam\ninstall -d -o steam -g steam /opt/steamcmd {INSTALL_DIR}\nchown -R steam:steam {INSTALL_DIR}   # §17.1323 -- an earlier attempt may have left root-owned files under it; the install user writes here\nif [ ! -x /opt/steamcmd/steamcmd.sh ]; then\n  curl -sSL https://steamcdn-a.akamaihd.net/client/installer/steamcmd_linux.tar.gz | tar -xz -C /opt/steamcmd\n  chown -R steam:steam /opt/steamcmd\nfi\nsu - steam -c \'/opt/steamcmd/steamcmd.sh +quit >/dev/null 2>&1 || true\'   # bootstrap: a fresh SteamCMD updates itself and exits\nsu - steam -c \'/opt/steamcmd/steamcmd.sh +force_install_dir {INSTALL_DIR} +login anonymous +app_update {APP_ID} validate +quit\'\nSTART="$(ls {INSTALL_DIR}/*.sh 2>/dev/null | head -n 1)"\n[ -n "$START" ] || { echo "FAILED: app {APP_ID} installed nothing runnable under {INSTALL_DIR}"; exit 1; }\nchmod +x "$START"\n[ -e /etc/systemd/system/{GAME}.service ] && cp -a /etc/systemd/system/{GAME}.service "/etc/systemd/system/{GAME}.service.bak.$(date +%Y%m%d%H%M%S)"\ncat > /etc/systemd/system/{GAME}.service <<EOF\n[Unit]\nDescription={GAME} dedicated server (Steam app {APP_ID})\nAfter=network-online.target\nWants=network-online.target\n[Service]\nType=simple\nUser=steam\nGroup=steam\nWorkingDirectory={INSTALL_DIR}\nExecStart=$START\nRestart=on-failure\nRestartSec=10\nLimitNOFILE=65535\n[Install]\nWantedBy=multi-user.target\nEOF\nsystemctl daemon-reload\nsystemctl enable {GAME}.service\necho "installed app {APP_ID} under {INSTALL_DIR}; start script $START; unit {GAME}.service enabled (not started)"'
+#: §17.2355 — the packages a failed attempt left BROKEN, and nothing else: dpkg's own status abbreviation, desired
+#: state install/remove/purge (never `h`old) with status Half-installed / Half-configured / Unpacked, or the
+#: reinst-required error flag; and never a package `apt-mark` holds. The §17.1320 awk over `dpkg -l` matched any
+#: second-column `i` (`hi` held, `it` triggers-pending, `pi`, `ri`) and force-purged a pinned driver as root. Every
+#: purge is named in the step output.
+DPKG_PURGE_BROKEN = (
+    "for _p in $(dpkg-query -W -f='${db:Status-Abbrev} ${binary:Package}\\n' 2>/dev/null"
+    " | awk -v holds=\"$(apt-mark showhold 2>/dev/null | tr '\\n' ' ')\""
+    " 'BEGIN { n = split(holds, h, \" \"); for (i = 1; i <= n; i++) held[h[i]] = 1 }"
+    " ($1 ~ /^[irp][HFU]/ || $1 ~ /^..R/) && !($2 in held) { print $2 }'); do"
+    " echo \"repairing dpkg: purging $_p (left half-installed by an earlier attempt)\";"
+    " dpkg --purge --force-remove-reinstreq \"$_p\" >/dev/null 2>&1 || true; done"
+)
+
+
+STEAM_REMOTE = '# §17.1320 -- repair what a failed attempt left in dpkg before any apt work\ndpkg --configure -a >/dev/null 2>&1 || true\n' + DPKG_PURGE_BROKEN + '\ndpkg --add-architecture i386\napt-get update\napt-get install -y lib32gcc-s1 lib32stdc++6 curl tar\nid -u steam >/dev/null 2>&1 || useradd -m -s /bin/bash steam\ninstall -d -o steam -g steam /opt/steamcmd {INSTALL_DIR}\nchown -R steam:steam {INSTALL_DIR}   # §17.1323 -- an earlier attempt may have left root-owned files under it; the install user writes here\nif [ ! -x /opt/steamcmd/steamcmd.sh ]; then\n  curl -sSL https://steamcdn-a.akamaihd.net/client/installer/steamcmd_linux.tar.gz | tar -xz -C /opt/steamcmd\n  chown -R steam:steam /opt/steamcmd\nfi\nsu - steam -c \'/opt/steamcmd/steamcmd.sh +quit >/dev/null 2>&1 || true\'   # bootstrap: a fresh SteamCMD updates itself and exits\nsu - steam -c \'/opt/steamcmd/steamcmd.sh +force_install_dir {INSTALL_DIR} +login anonymous +app_update {APP_ID} validate +quit\'\nSTART="$(ls {INSTALL_DIR}/*.sh 2>/dev/null | head -n 1)"\n[ -n "$START" ] || { echo "FAILED: app {APP_ID} installed nothing runnable under {INSTALL_DIR}"; exit 1; }\nchmod +x "$START"\n[ -e /etc/systemd/system/{GAME}.service ] && cp -a /etc/systemd/system/{GAME}.service "/etc/systemd/system/{GAME}.service.bak.$(date +%Y%m%d%H%M%S)"\ncat > /etc/systemd/system/{GAME}.service <<EOF\n[Unit]\nDescription={GAME} dedicated server (Steam app {APP_ID})\nAfter=network-online.target\nWants=network-online.target\n[Service]\nType=simple\nUser=steam\nGroup=steam\nWorkingDirectory={INSTALL_DIR}\nExecStart=$START\nRestart=on-failure\nRestartSec=10\nLimitNOFILE=65535\n[Install]\nWantedBy=multi-user.target\nEOF\nsystemctl daemon-reload\nsystemctl enable {GAME}.service\necho "installed app {APP_ID} under {INSTALL_DIR}; start script $START; unit {GAME}.service enabled (not started)"'
 
 INSTALL_STEAM_SERVER = Template(
     name="install_steam_server",
@@ -1016,7 +1033,9 @@ def secret_file_parts(spec: str) -> tuple[str, str]:
         # §17.1496 — a value the runner did not inject expands EMPTY here, and `cat >` would then
         # truncate the file to a newline; the write refuses first, with the name in the record.
         writes.append(f"    [ -n \"${{{name}:-}}\" ] || {{ echo \"FAILED: the runner holds no {name} for {path}\"; exit 1; }}\n")
-        writes.append(f"    pct exec \"$GID\" -- sh -c 'umask 077; mkdir -p {d}; cat > {path}' <<< \"${name}\" "
+        # §17.2354 — the path is a drafted value: one quoted word at each splice (remote_cmd), never pasted
+        _write = sh_c(script("umask", "077", Raw(";"), "mkdir", "-p", d, Raw(";"), "cat", Raw(">"), path))
+        writes.append(f"    pct exec \"$GID\" -- {_write} <<< \"${name}\" "
                       f"|| {{ echo \"FAILED: writing {path} into $GID\"; exit 1; }}\n")
         names.append(name)
     return "".join(writes), "".join(f" # ${n}" for n in dict.fromkeys(names))
@@ -1190,9 +1209,16 @@ def render(template: Template, values: dict) -> str:
     if "REMOTE_COMMANDS" in v:
         v["REMOTE_COMMANDS"] = read_only_remote(v["REMOTE_COMMANDS"])                          # §17.1634
     user_ph = f"<{v.get('GUEST_USER_NAME', 'GUEST_USER')}>"
+    # §17.2356 — the guest script travels in a `<<'REMOTE'` heredoc inside a HOST script; a body line `REMOTE` (the
+    # model's own heredoc, named the way the engine's runbooks name theirs) ended it there, and every later model
+    # line ran on the Proxmox host as root. The delimiter is chosen against the body it encloses.
+    from app.modules.remote_cmd import heredoc_delimiter
+    _delim = heredoc_delimiter("REMOTE", "\n".join(str(v.get(k) or "") for k in ("STRICT", "REMOTE_COMMANDS")))
 
     def fill(s: str) -> str:
         out = s
+        if _delim != "REMOTE":                      # the template's own opener and terminator, before any value lands
+            out = out.replace("<<'REMOTE'\n", f"<<'{_delim}'\n").replace("\nREMOTE\n", f"\n{_delim}\n")
         for _ in range(2):                          # §17.1322 — a default may name another value (INSTALL_DIR=/opt/{GAME})
             for k, val in v.items():
                 if k == "GUEST_USER":
@@ -1495,7 +1521,8 @@ _APT_RE = re.compile(r"(?<![\w-])(?:apt-get|apt|aptitude|dpkg)(?![\w-])")
 APT_REPAIR_PRELUDE = [
     "# §17.1320 -- repair what a failed attempt left in dpkg before any apt work (a half-installed package aborts every later install)",
     "dpkg --configure -a >/dev/null 2>&1 || true",
-    "for _p in $(dpkg -l 2>/dev/null | awk '/^(i[^i ]|[^i ]i|rF|rH|rU)/ {print $2}'); do dpkg --purge --force-remove-reinstreq \"$_p\" >/dev/null 2>&1 || true; done",
+    "apt-get -y -f install >/dev/null 2>&1 || true",
+    DPKG_PURGE_BROKEN,
 ]
 
 

@@ -20,7 +20,7 @@ from typing import Optional
 PROBED = ("jq", "python3", "curl", "wget")
 PROBE_ARGS = " ".join(PROBED)
 
-_REMOTE_RE = re.compile(r"<<'REMOTE'\n(?P<body>.*?)\nREMOTE\n", re.S)
+from app.modules.remote_cmd import REMOTE_HEREDOC_RE as _REMOTE_RE  # noqa: E402  # §17.2356 — one copy, suffixed delimiters too
 _WRAPPED_RE = re.compile(r"\bpct\s+exec\s+(?P<gid>\d{3,5})\s+--\s+(?:bash|sh)\s+-c\s+(?P<arg>'(?:[^']|'\"'\"')*'|\"(?:[^\"\\]|\\.)*\")")
 
 

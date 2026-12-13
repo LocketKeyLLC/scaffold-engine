@@ -15,7 +15,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
 import pytest
-from fastapi import FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException
+from tests._admin_caller import admin_caller
 from fastapi.testclient import TestClient
 
 from app.middleware.error_logging import (
@@ -63,7 +64,7 @@ def test_classify_unknown_returns_unrecoverable(exc):
 @pytest.fixture
 def app_with_endpoints():
     """App with a healthy endpoint and an exploding endpoint."""
-    app = FastAPI()
+    app = FastAPI(dependencies=[Depends(admin_caller)])   # §17.2607 — the operator reads what failed
     app.add_middleware(ErrorLoggingMiddleware)
 
     @app.get("/ok")
@@ -285,7 +286,7 @@ def test_wire_500_and_db_row_both_redact_secret(mock_session):
     used to keep raw text on the premise that /observability/errors was
     admin-only; it was not, and redaction at write time removes the premise."""
     leaked = "sk-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
-    app = FastAPI()
+    app = FastAPI(dependencies=[Depends(admin_caller)])   # §17.2607 — the operator reads what failed
     app.add_middleware(ErrorLoggingMiddleware)
 
     @app.get("/leak")
@@ -330,7 +331,7 @@ def _req_for(url: str) -> httpx.Request:
 
 
 def _app_raising(exc: Exception) -> FastAPI:
-    app = FastAPI()
+    app = FastAPI(dependencies=[Depends(admin_caller)])   # §17.2607 — the operator reads what failed
     app.add_middleware(ErrorLoggingMiddleware)
 
     @app.get("/boom")

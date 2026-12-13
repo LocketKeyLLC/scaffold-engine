@@ -278,15 +278,19 @@ def test_both_gates_run_in_frame_run():
     import app.modules.supervised_runs as sr
     src = inspect.getsource(sr.frame_run)
     assert "a_program_that_uses_a_name_it_never_defines(cmds, shape_files)" in src
-    assert "a_file_read_on_another_machine(cmds, shape_files)" in src
+    assert '("a_file_read_on_another_machine", _st2.a_file_read_on_another_machine),), cmds, shape_files)' in src  # §17.2357
 
 
 def test_a_signature_drift_in_the_service_gates_is_not_swallowed():
     """§17.1359 — a swallowed TypeError here once disabled ~15 gates for a day."""
     import pathlib as _p
-    src = (_p.Path(__file__).parents[1] / "app" / "modules" / "supervised_runs.py").read_text()
-    body = src.split("service_truth_gates_failed")[0]
-    assert "except TypeError:" in body.rsplit("_st.loopback_on_the_host", 1)[1]
+    import inspect
+
+    import app.modules.supervised_runs as sr
+    # §17.2357 — every service gate runs through judge_each_gate, which still raises a TypeError
+    assert "except TypeError:\n            raise" in inspect.getsource(sr.judge_each_gate)
+    assert '("loopback_on_the_host", _st.loopback_on_the_host)' in inspect.getsource(sr.frame_run)
+    assert _p.Path(__file__).exists()
 
 
 def test_an_unparseable_program_is_not_judged():

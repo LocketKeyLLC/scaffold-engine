@@ -96,17 +96,17 @@ def test_a_value_never_enters_the_command_the_runner_logs_or_runs():
     so argv never carries it."""
     src = pathlib.Path(ROOT / "scripts" / "local_runner_mcp.py").read_text(encoding="utf-8")
     run_sup = src[src.index("async def run_supervised"):src.index("    return mcp")]
-    assert "run_env = {**os.environ, **resolved}" in run_sup
+    assert "run_env = {**child_env(), **resolved}" in run_sup        # §17.2319 — never the service's environment
     assert 'log.warning("SUPERVISED id=%s RUN: %s", aid, run_cmd)' in run_sup
     # the command handed to the shell is the one that was approved, unmodified
     assert "run_cmd, feed = command, None" in run_sup
-    assert "create_subprocess_shell(\n            run_cmd" in run_sup and "env=run_env," in run_sup
+    assert "run_capped(run_cmd," in run_sup and "env=run_env or child_env(), feed=feed)" in run_sup
     # an unresolvable reference is refused, not expanded to the empty string
     assert 'unknown = [n for n, v in resolved.items() if not v]' in run_sup
     assert "neither the engine sent nor this runner's secrets file holds" in run_sup
     # §17.1720 — sudo drops the environment and LOGS what --preserve-env keeps: the values ride stdin
     assert "\"--preserve-env=\"" not in run_sup and "feed = stdin_for(refs, resolved)" in run_sup
-    assert "proc.communicate(feed)" in run_sup
+    assert "feed=feed" in run_sup
     # §17.1193 — a value the engine sends is bound to a reference the APPROVED
     # command already carries; anything else is refused, so `env` cannot be
     # used to smuggle environment into a block the operator agreed to.
