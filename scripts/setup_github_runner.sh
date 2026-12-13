@@ -28,6 +28,7 @@
 #
 # Usage:   sudo bash scripts/setup_github_runner.sh
 #          sudo bash scripts/setup_github_runner.sh --uninstall
+#          bash scripts/setup_github_runner.sh --preflight-only     (no root; just the fork-PR check)
 set -euo pipefail
 
 REPO="${REPO:-LocketKeyLLC/scaffold-engine}"
@@ -47,32 +48,51 @@ die() { printf '\033[1;31m✗ %s\033[0m\n' "$*" >&2; exit 1; }
 say() { printf '\033[1;36m→ %s\033[0m\n' "$*"; }
 ok()  { printf '\033[1;32m✓ %s\033[0m\n' "$*"; }
 
-[ "$(id -u)" -eq 0 ] || die "run me with sudo"
-command -v gh >/dev/null || die "the gh CLI is needed to mint a registration token"
+# §17.2852 — the preflight reads THIS checkout's workflows wherever the script is run from. It globbed the relative
+# `.github/workflows/*.yml`: run from any other directory it matched nothing and printed "none — ok", and it never
+# saw a *.yaml file. WORKFLOWS_DIR overrides the directory (the tests point it at fixtures).
+REPO_ROOT="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
+WORKFLOWS_DIR="${WORKFLOWS_DIR:-$REPO_ROOT/.github/workflows}"
 
 # ── preflight: re-assert the security property AT INSTALL TIME ───────────────
 # The tests assert this in CI; assert it again here, because this is the moment
 # the consequence becomes real.
+preflight() {
 say "preflight: no self-hosted job may be reachable from a fork pull request"
-python3 - "$RUNNER_LABEL" <<'PY' || die "preflight failed — do not install the runner"
-import glob, sys, yaml
-label = sys.argv[1]
+python3 - "$RUNNER_LABEL" "$WORKFLOWS_DIR" <<'PY' || die "preflight failed — do not install the runner"
+import glob, os, sys, yaml
+label, wdir = sys.argv[1], sys.argv[2]
+files = sorted(glob.glob(os.path.join(wdir, "*.yml")) + glob.glob(os.path.join(wdir, "*.yaml")))
+if not files:
+    print(f"  NO workflow files under {wdir} — cannot check anything")
+    sys.exit(1)
+# a fork can reach these: pull_request / pull_request_target directly, workflow_run through a fork PR's run
+FORK_REACHABLE = {"pull_request", "pull_request_target", "workflow_run"}
 bad = []
-for f in sorted(glob.glob(".github/workflows/*.yml")):
+for f in files:
     d = yaml.safe_load(open(f)) or {}
     trig = d.get("on") or d.get(True) or {}
-    names = set(trig) if isinstance(trig, dict) else {trig}
-    if not ({"pull_request", "pull_request_target"} & names):
+    names = set(trig) if isinstance(trig, dict) else set(trig) if isinstance(trig, list) else {trig}
+    if not (FORK_REACHABLE & names):
         continue
     for job, spec in (d.get("jobs") or {}).items():
-        ro = str(spec.get("runs-on", ""))
+        ro = str((spec or {}).get("runs-on", ""))
         if "self-hosted" in ro or label in ro:
-            bad.append(f"{f}::{job}")
+            bad.append(f"{os.path.basename(f)}::{job}")
 if bad:
     print("  REACHABLE FROM A FORK PR: " + ", ".join(bad))
     sys.exit(1)
-print("  none — ok")
+print(f"  none — ok ({len(files)} workflow files checked)")
 PY
+}
+
+if [ "${1:-}" = "--preflight-only" ]; then
+  preflight
+  exit 0
+fi
+[ "$(id -u)" -eq 0 ] || die "run me with sudo"
+command -v gh >/dev/null || die "the gh CLI is needed to mint a registration token"
+preflight
 
 if [ "${1:-}" = "--uninstall" ]; then
   say "removing the runner"
