@@ -460,6 +460,14 @@ export function helpControlLabels() {
   return Object.keys(ASSIST_HELP.controls);
 }
 
+/** Pure (§17.2732): a failed send — drop its hold, and put the text back in the box unless the box has new text. */
+export function releaseHeld(pendingOps, op, box, text) {
+  return {
+    pendingOps: (pendingOps || []).filter((o) => o !== op),
+    box: String(box || "").trim() ? box : String(text || ""),
+  };
+}
+
 /** Pure (§17.2731): may the step picker's Go jump to `target`? */
 export function pickerCanGo(target, currentKey) {
   return !!target && target !== currentKey;
@@ -842,13 +850,16 @@ export function renderChat(container, sessionId, opts = {}) {
     composerText.value = "";
     // §17.890 — quiet: the operator's message is already in the transcript
     // (typed-claim fall-through from doneNext); don't echo it twice.
-    if (!opts.quiet) appendBubble("operator", "submit", output);
+    // §17.2732 (review-1212 clients3-8) — held in pendingOps (as sendText does, §17.929), not a DOM-only
+    // bubble the next load() erases; and on failure the paste goes back in the box.
+    const held = opts.quiet ? null : holdOperator("submit", output);
     let res;
     try {
       res = await api.post(`/assist/${sessionId}/submit`, {
         node_key: nk, output, action: "submit", history: historyForGuide(),
       });
     } catch (e) {
+      releaseOperator(held, output);
       // §17.1052 — this path had no catch: a 409 (unclaimed step, finished
       // session) vanished and the ✓ press did nothing at all. Say what
       // happened, and for an unclaimed step claim it and try once more.
@@ -857,7 +868,7 @@ export function renderChat(container, sessionId, opts = {}) {
       const msg = errText(e);
       if (code === "must_claim_first" && !opts.retried) {
         await claimAndGuideNext();
-        return submitEvidence(nk, output, { ...opts, quiet: true, retried: true });
+        return submitEvidence(nk, output, { ...opts, retried: true });   // §17.2732 — the failed try released its hold; this one holds again
       }
       appendBubble("assistant", "error", `⚠️ Couldn't submit that for ${nk}: ${msg}`);
       toast(`Submit failed: ${msg}`, "err");
@@ -1030,10 +1041,16 @@ export function renderChat(container, sessionId, opts = {}) {
       const err = composerText.value.trim();
       if (!err) { toast("Paste the error into the box first.", "err"); return; }
       composerText.value = "";
-      appendBubble("operator", "fix", err);
-      const res = await api.post(`/assist/${sessionId}/fix`, {
-        error: err, node_key: workingKey(session, steps) || null, history: historyForGuide(),
-      });
+      const held = holdOperator("fix", err);   // §17.2732 — survives a re-render; back in the box on failure
+      let res;
+      try {
+        res = await api.post(`/assist/${sessionId}/fix`, {
+          error: err, node_key: workingKey(session, steps) || null, history: historyForGuide(),
+        });
+      } catch (e) {
+        releaseOperator(held, err);
+        throw e;                                 // verb() toasts it
+      }
       // §17.876 — same honest fallback as the server turn loop.
       appendBubble("assistant", "fix", res.fix || "I couldn't produce a fix this time — the model returned no usable answer after several attempts. Press the button again to retry, or paste just the last ~50 lines of the error output.");
       load();
@@ -1585,6 +1602,24 @@ export function renderChat(container, sessionId, opts = {}) {
   function appendBubble(role, kind, content) {
     transcript.append(bubble(role, kind, content, new Date().toISOString()));
     stick();
+  }
+
+  // §17.2732 (review-1212 clients3-8) — an operator paste sent by ✓ Done or 🔧 Fix is held like a typed
+  // message (§17.929): in pendingOps until the server's durable copy retires it, so a re-render mid-request
+  // keeps it. When the request FAILS the server never got it: drop the hold and put the text back in the
+  // box (unless the operator has typed something new there) — the paste is never lost.
+  function holdOperator(kind, content) {
+    const op = { role: "operator", kind, content, created_at: new Date().toISOString(), _pending: true };
+    pendingOps.push(op);
+    if (pendingOps.length > 50) pendingOps = pendingOps.slice(-50);
+    renderTranscript();
+    return op;
+  }
+  function releaseOperator(op, text) {
+    const r = releaseHeld(pendingOps, op, composerText.value, text);
+    pendingOps = r.pendingOps;
+    composerText.value = r.box;
+    if (op) renderTranscript();
   }
 
   // §17.1011 — progressive disclosure for walkthrough bubbles.
