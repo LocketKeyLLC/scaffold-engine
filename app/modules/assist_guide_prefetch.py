@@ -170,6 +170,28 @@ async def _prefetch(session_id: str, current_node_key: str) -> None:
             only_if_pending=True,
             db=db,
         )
+        # §17.2489 — writing the walkthrough can itself change the environment the fingerprint
+        # covers: ensure_guidance → resolve_placeholders auto-pins substitutions_by_node[nk]. A fingerprint taken
+        # BEFORE that judged every such pre-write stale on arrival (regenerated, the latency win lost). Re-take it
+        # from the environment as it stands after the write, and store that one.
+        if res.get("status") == "ready":
+            sess2 = (await db.execute(
+                text("SELECT id, job_id, status, current_node_key, metadata, notes "
+                     "FROM assist_sessions WHERE id = :sid"), {"sid": session_id},
+            )).mappings().first() or sess
+            mem2 = await assist_agent.assemble_generation_memory(session_id=session_id, nk=nk, sess=sess2, db=db,
+                                                                 ctx=ctx)
+            fp2 = fingerprint(ctx=ctx, node_description=node_row.get("description"),
+                              environment=mem2.environment, operator_notes=mem2.operator_notes)
+            if fp2 != fp:
+                await db.execute(text("""
+                    UPDATE assist_steps
+                       SET guidance_meta = jsonb_set(guidance_meta, '{prefetch,fp}', to_jsonb(CAST(:fp2 AS text)))
+                     WHERE session_id = :sid AND node_key = :nk
+                       AND guidance_meta->'prefetch'->>'fp' = :fp
+                """), {"fp2": fp2, "fp": fp, "sid": session_id, "nk": nk})
+                await db.commit()
+                logger.info("assist_guide_prefetch_refingerprinted sid=%s node_key=%s", session_id, nk)
         logger.info("assist_guide_prefetched sid=%s node_key=%s after=%s status=%s secs=%.1f",
                     session_id, nk, current_node_key, res.get("status"),
                     (datetime.now(timezone.utc) - started).total_seconds())
