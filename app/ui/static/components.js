@@ -17,6 +17,10 @@ export function makeClickable(node, handler, { role = "button", label } = {}) {
   if (label) node.setAttribute("aria-label", label);
   node.addEventListener("click", handler);
   node.addEventListener("keydown", (e) => {
+    // §17.2758 (review-1212 clients3-9) — only a key pressed ON the row activates it. A keydown that
+    // bubbled from a link or button inside the row (Home's "Continue →", the next-action chips) is
+    // that control's own activation; cancelling it here made those controls dead to the keyboard.
+    if (e.target !== node) return;
     if (e.key === "Enter" || e.key === " ") {
       e.preventDefault();
       handler(e);
@@ -316,10 +320,10 @@ function _modalShell(title, body, actions, label) {
     if (dialog) dialog.close();
     overlay.remove();
   };
-  return { overlay, card, close, arm(onCancel) {
+  return { overlay, card, close, arm(onCancel, { initialFocus } = {}) {
     entry.cancel = onCancel;
     overlay.addEventListener("click", (ev) => { if (ev.target === overlay) onCancel(); });
-    dialog = openDialog(card, { label: label || title, onClose: onCancel });
+    dialog = openDialog(card, { label: label || title, onClose: onCancel, initialFocus });
   } };
 }
 
@@ -336,7 +340,9 @@ export function askConfirm(message, { title = "Are you sure?", confirmText = "Co
                               onClick: () => finish(false) });
     const shell = _modalShell(title, el("p", { class: "modal-body", text: message }),
                               [ok, el("span", { class: "spacer" }), no], title);
-    shell.arm(() => finish(false));
+    // §17.2759 (review-1212 clients3-28) — a destructive confirm opens on Cancel (WAI-ARIA APG
+    // alertdialog: focus the least destructive action), so a reflexive Enter never stops or deletes.
+    shell.arm(() => finish(false), { initialFocus: danger ? no : undefined });
   });
 }
 
