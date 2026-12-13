@@ -47,6 +47,23 @@ test("frameMoved: 428, and a 409 naming the current frame or a withdrawal — no
   assert.equal(frameMoved(new Error("network")), false);
 });
 
+// §17.2721 (review-1212 clients3-2) — the Plan drawer on an operator step.
+test("an operator step shows its walkthrough and offers no free-text answer; a decision keeps both", async () => {
+  const noopEl = () => ({ appendChild() {}, append() {}, remove() {}, setAttribute() {}, addEventListener() {}, removeEventListener() {},
+    querySelector: () => null, querySelectorAll: () => [], classList: { add() {}, remove() {}, toggle() {} }, style: {}, dataset: {}, children: [], insertBefore() {} });
+  globalThis.document = { createElement: noopEl, createTextNode: noopEl, createDocumentFragment: noopEl, querySelector: () => null, querySelectorAll: () => [],
+    addEventListener() {}, removeEventListener() {}, body: noopEl(), documentElement: noopEl() };
+  globalThis.window.matchMedia = () => ({ matches: false, addEventListener() {} });
+  const { freeTextAllowed, parkedWalkthrough } = await import("../../app/ui/static/views/plan.js");
+  assert.equal(freeTextAllowed(YOURS_FRAME), false);
+  assert.equal(parkedWalkthrough(YOURS_FRAME), "Open the panel.");
+  assert.equal(parkedWalkthrough({ kind: "yours", part: "Plug in the drive." }), "Plug in the drive.");
+  const decision = { node_key: "T9", kind: "decision", options: [{ id: "a" }, { id: "b" }], walkthrough: "ignored" };
+  assert.equal(freeTextAllowed(decision), true);
+  assert.equal(parkedWalkthrough(decision), "");
+  assert.equal(freeTextAllowed(RUN_FRAME), true);
+});
+
 test("no view posts /decide except through postDecide (the frame_id cannot be forgotten)", () => {
   const root = new URL("../../app/ui/static/views/", import.meta.url);
   const hits = [];

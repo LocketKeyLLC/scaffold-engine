@@ -123,6 +123,17 @@ export function stepListModel(nodes, { filter = "all", query = "" } = {}) {
   return { rows, counts };
 }
 
+/** Pure (§17.2721): may this parked frame be answered in free text? An operator step ('yours') takes only its options. */
+export function freeTextAllowed(frame) {
+  return String((frame && frame.kind) || "") !== "yours";
+}
+
+/** Pure (§17.2721): the walkthrough an operator step carries (the same fields theater.showOperatorStep reads). */
+export function parkedWalkthrough(frame) {
+  if (!frame || String(frame.kind || "") !== "yours") return "";
+  return String(frame.walkthrough || frame.part || "").trim();
+}
+
 /** Pure: the accessible name of a reorder button. */
 export function moveLabel(key, title, dir) {
   return `Move ${[key, title].filter(Boolean).join(" ")} ${dir}`;
@@ -518,8 +529,10 @@ export function renderPlan(container, jobId, opts = {}) {
       actionRow = el("div", { class: "row row-wrap decision-actions" }, runBtn, selfBtn, skipBtn, redraftBtn);
     } else {
       // A decision node: each option is a choice; a free-text answer is also allowed.
-      const answerBtn = el("button", { class: "btn btn-sm", text: "Answer in my own words" });
-      answerBtn.onclick = () => { if (!note.value.trim()) { toast("Type your answer in the box first.", "warn"); note.focus(); return; } sendDecide(frame, note.value.trim(), "decided", { btns: [answerBtn] }); };
+      // §17.2721 (review-1212 clients3-2) — not on an operator step ('yours'): the server accepts only its
+      // options (done/skip, operator_steps.resolve_operator); a typed answer there always 422'd bad_choice.
+      const answerBtn = freeTextAllowed(frame) ? el("button", { class: "btn btn-sm", text: "Answer in my own words" }) : null;
+      if (answerBtn) answerBtn.onclick = () => { if (!note.value.trim()) { toast("Type your answer in the box first.", "warn"); note.focus(); return; } sendDecide(frame, note.value.trim(), "decided", { btns: [answerBtn] }); };
       const optBtns = options.map((o) => {
         const label = (o && (o.label || o.id)) || "";
         const b = el("button", { class: "btn btn-sm btn-primary", text: label, title: (o && o.tradeoff) || "" });
@@ -534,6 +547,8 @@ export function renderPlan(container, jobId, opts = {}) {
         parked.kind ? el("span", { class: "tag mono", text: String(parked.kind) }) : null),
       el("p", { class: "step-parked-q", text: parked.question || parked.title || "Awaiting your decision." }),
       parked.suggested ? el("p", { class: "dim", text: `Engine suggests: ${parked.suggested}` }) : null,
+      // §17.2721 — an operator step says what to do (theater.showOperatorStep shows the same walkthrough)
+      parkedWalkthrough(frame) ? el("div", { class: "md decision-walkthrough", html: mdToHtml(parkedWalkthrough(frame)) }) : null,
       cmds.length
         ? el("details", { class: "brief-details" }, el("summary", {}, `${cmds.length} command(s) it will run`), el("pre", { class: "md-pre", text: cmds.join("\n") }))
         : null,
