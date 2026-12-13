@@ -1243,6 +1243,7 @@ button.step-hero-loop.linklike:hover { color: var(--text); text-decoration: unde
 .lib-pager { gap: 8px; align-items: center; }
 .lib-row { margin-bottom: 8px; }
 .lib-summary { gap: 8px; align-items: center; cursor: pointer; flex-wrap: wrap; }
+.lib-more.hidden { display: none; }  /* §17.2765 */
 .lib-snippet { margin-top: 4px; font-size: 13px; }
 
 /* §17.817 — setup wizard */
