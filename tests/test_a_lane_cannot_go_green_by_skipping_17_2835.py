@@ -44,7 +44,10 @@ def test_the_ci_unit_lane_turns_it_on():
 
 
 def test_the_sandbox_tests_run_in_this_lane():
-    """The lanes now mount docker/: the coderunner isolation module is here to load."""
+    """The lanes now mount docker/. Where one does not, this skips with the phrase the CI enforcement fails on."""
     from pathlib import Path
 
+    if not (Path(__file__).resolve().parents[1] / "docker").is_dir():
+        pytest.skip("docker/ is not mounted in this lane")
     assert (Path(__file__).resolve().parents[1] / "docker" / "coderunner" / "isolation.py").is_file()
+    assert _lane_skips.is_missing_file_skip("docker/ is not mounted in this lane")
