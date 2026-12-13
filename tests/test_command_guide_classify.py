@@ -374,3 +374,17 @@ async def test_invalid_confidence_coerced_to_low():
     out = await _classify({"intent": "status", "confidence": "banana"})
     assert out["intent"] == "status"
     assert out["confidence"] == "low"
+
+
+async def test_a_non_string_slot_is_empty_not_a_crash_17_2693():
+    """§17.2693 -- the router model's arguments are not schema-checked upstream: a number or a list in a string slot
+    raised AttributeError (the chat turn failed, POST /route 500'd) instead of reading as empty."""
+    out = await _classify({"intent": "research_topic", "confidence": "high", "node_key": 3,
+                           "topic": ["zfs"], "query": {"q": 1}, "url": None, "cron": "  0 3 * * *  "})
+    assert (out["intent"], out["node_key"], out["topic"], out["query"], out["url"], out["cron"]) == (
+        "research_topic", "", "", "", "", "0 3 * * *")
+
+
+async def test_arguments_that_are_not_an_object_are_the_fallback_17_2693():
+    out = await _classify('{"intent": "status"}')        # a JSON string, not parsed upstream
+    assert out["intent"] == "none"
