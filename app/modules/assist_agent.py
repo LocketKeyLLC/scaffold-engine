@@ -4534,6 +4534,12 @@ async def abandon_session(*, session_id: str, db) -> dict:
     )).mappings().first()
     if not sess:
         raise ValueError(f"session not active or paused: {session_id}")
+    # §17.2495 — abandoning stops a handed-off step that is still running (fail closed)
+    try:
+        from app.modules.assist_handoff import cancel_handoff
+        await cancel_handoff(str(sess["job_id"]))
+    except Exception as exc:
+        logger.warning("assist_abandon_handoff_cancel_failed session_id=%s err=%r", session_id, exc)
     await db.execute(
         text("""
             UPDATE jobs SET status = 'cancelled',

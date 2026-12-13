@@ -134,6 +134,27 @@ def handoff_run_key(job_id: str) -> str:
     return f"assist_handoff:{job_id}"
 
 
+async def cancel_handoff(job_id: str) -> bool:
+    """§17.2495 — stop a job's in-flight single-step handoff on purpose (the job cancel and the session abandon
+    call this). Fail closed: the detached run is cancelled and its node ends 'failed', never 'done'."""
+    from app.modules import run_broker
+    return await run_broker.cancel(handoff_run_key(job_id))
+
+
+async def _fail_cancelled_node(job_id: str, node_key: str) -> None:
+    """§17.2495 — an operator cancel lands mid-node: the node ends 'failed' (its step stays 'handed_off', which the
+    mirror allows beside 'failed'), so nothing reads the cancelled work as finished and nothing re-runs it."""
+    async with async_session() as db6:
+        await db6.execute(
+            text("UPDATE dag_nodes SET status = 'failed', completed_at = NOW(), updated_at = NOW(), "
+                 "last_verification_reason = 'cancelled by the operator during an assist handoff' "
+                 "WHERE job_id = :jid AND node_key = :nk AND status = 'running'"),
+            {"jid": job_id, "nk": node_key},
+        )
+        await db6.commit()
+    logger.warning("assist_handoff_cancelled_node_failed job_id=%s node=%s", job_id, node_key)
+
+
 async def _restore_assist_mode(session_id: str, job_id: str) -> None:
     async with async_session() as db3:
         # Only restore if the session is still active.
@@ -253,7 +274,15 @@ async def _single_node_run(*, session_id: str, job_id: str, node_key: str) -> As
             })
     finally:
         # §17.410 — shielded: a cancellation must not abort the restore.
+        from app.modules import run_broker as _rb
+        # §17.2495 — an operator's cancel (POST /jobs/{id}/cancel, abandon) is a STOP: the node fails and assist
+        # mode is not restored over the cancel. Any other unfinished end gives the node back to the operator.
+        operator_cancel = _rb.is_cancelling(handoff_run_key(job_id))
+
         async def _settle() -> None:
+            if operator_cancel:
+                await _fail_cancelled_node(job_id, node_key)
+                return
             if not finished:
                 await _give_back_unfinished(session_id, job_id, node_key)
             await _restore_assist_mode(session_id, job_id)
