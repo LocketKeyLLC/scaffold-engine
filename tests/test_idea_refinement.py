@@ -367,3 +367,33 @@ def test_stored_title_decodes_html_entities_the_model_emitted():
     titles = [c.kwargs["set_columns"]["title"] for c in mock_tr.call_args_list
               if "title" in (c.kwargs.get("set_columns") or {})]
     assert titles == ["Docker volume sizes, flag >10 GB & sort"]
+
+
+# ===========================================================================
+# §17.2573 — an empty or goal-less brief fails the refine
+# ===========================================================================
+
+@pytest.mark.smoke
+@pytest.mark.parametrize("args", [
+    {},                                                         # a tool call with no arguments
+    {"title": "", "goals": ["g"]},                              # blank title
+    {"title": "T", "goals": []},                                # no goals
+    {"title": "T", "goals": ["  ", ""]},                        # blank goals
+    {"title": "T", "description": "d", "domain": "eng"},        # goals absent
+])
+def test_an_incomplete_brief_fails_the_refine(args):
+    db = _make_db()
+    resp = _make_llm_response(args=args)
+    with patch("app.modules.idea_refinement.model_router") as mock_mr:
+        mock_mr.tool_call = AsyncMock(return_value=resp)
+        from app.modules.idea_refinement import refine_idea
+        result = _run(refine_idea("Build something", db))
+    assert result["status"] == "failed", args
+
+
+@pytest.mark.smoke
+def test_missing_brief_fields_names_what_is_missing():
+    from app.modules.idea_refinement import missing_brief_fields
+    assert missing_brief_fields({"title": "T", "goals": ["g"]}) == []
+    assert missing_brief_fields({}) == ["title", "goals"]
+    assert missing_brief_fields(None) == ["title", "goals"]

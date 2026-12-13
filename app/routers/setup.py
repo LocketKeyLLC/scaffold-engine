@@ -23,12 +23,29 @@ logger = logging.getLogger("scaffold")
 router = APIRouter(tags=["Setup"])
 
 
+#: §17.2597 — what a non-admin key sees of a recipe: the static catalog text and the status word. The detected
+#: `status_detail` names the runner, its endpoint and its secret names, and `job_id`/`job_status` point at the
+#: admin's walkthrough job — the detail §17.2129 withholds on /setup/runner. Allow-list: a new field stays admin-only.
+RECIPE_FIELDS_FOR_ANY_KEY = ("id", "title", "summary", "why_off", "effort", "requires", "status")
+
+
+def recipe_for(principal: Principal, recipe: dict) -> dict:
+    if principal.is_admin:
+        return recipe
+    return {**{k: recipe.get(k) for k in RECIPE_FIELDS_FOR_ANY_KEY},
+            "status_detail": "", "job_id": None, "job_status": None}
+
+
 @router.get("/setup/recipes")
-async def list_setup_recipes(db: AsyncSession = Depends(get_db)) -> dict:
+async def list_setup_recipes(db: AsyncSession = Depends(get_db),
+                             principal: Principal = Depends(get_principal)) -> dict:
     """Every optional capability with its live status (on / off / blocked /
     in_progress / manual), the plain-words reason it ships off, and the job
-    carrying its walkthrough when one is open."""
-    return {"recipes": await engine_setup.list_recipes(db)}
+    carrying its walkthrough when one is open.
+
+    §17.2597 — a non-admin key gets the catalog and the status word only (``status_detail`` blank, no job ids):
+    the detail describes the operator's machine, as on /setup/runner (§17.2129)."""
+    return {"recipes": [recipe_for(principal, r) for r in await engine_setup.list_recipes(db)]}
 
 
 @router.get("/setup/runner")

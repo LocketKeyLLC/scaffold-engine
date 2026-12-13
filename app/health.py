@@ -327,6 +327,61 @@ async def _check_sidecar_cached(label: str) -> dict:
     return dict(await asyncio.shield(task))
 
 
+# §17.2603 — the Milvus probe runs on its OWN one-thread executor, and a new probe is not launched while one is
+# still running. It used to run on the default executor under wait_for(5 s): a timeout abandons the thread but
+# cannot stop it, so with Milvus hung every /health poll parked one more thread in the pool asyncio.to_thread
+# shares (the scrypt login verify, …) until it was exhausted.
+_MILVUS_PROBE_EXECUTOR = None
+_milvus_probe_inflight: dict = {"future": None}
+
+
+def _milvus_executor():
+    global _MILVUS_PROBE_EXECUTOR
+    if _MILVUS_PROBE_EXECUTOR is None:
+        from concurrent.futures import ThreadPoolExecutor
+        _MILVUS_PROBE_EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="health-milvus")
+    return _MILVUS_PROBE_EXECUTOR
+
+
+def milvus_probe_busy() -> bool:
+    """§17.2603 — a previous Milvus probe's thread has not returned yet (Milvus hung)."""
+    fut = _milvus_probe_inflight["future"]
+    return fut is not None and not fut.done()
+
+
+# §17.2603 — the LIVE dependency probes (Postgres, Ollama, Milvus) are shared for ``health_cache_ttl_s`` and each
+# computed once (single flight) however many callers poll at the same moment. /health is unauthenticated, so
+# without this every poll fanned out to all three. Only those probes are cached, each under its own name: the
+# rest of the response (the engine's own rollups — OOM blocks, calibration, warnings) is assembled fresh on every
+# call, so a cached answer can never stand in for state the engine changed in between. (A whole-response cache
+# did exactly that: two calls 0 s apart with different OOM rows returned the first call's blocks.)
+_probe_cache: dict[str, dict] = {}
+
+
+def clear_health_cache() -> None:
+    _probe_cache.clear()
+
+
+async def probe_cached(name: str, probe) -> dict:
+    """§17.2603 — ``await probe()`` behind a per-name TTL cache with single flight."""
+    ttl = float(settings.health_cache_ttl_s)
+    slot = _probe_cache.setdefault(name, {"at": 0.0, "result": None, "inflight": None})
+    if ttl > 0 and slot["result"] is not None and time.monotonic() - slot["at"] < ttl:
+        return slot["result"]
+    task = slot["inflight"]
+    if task is None or task.done() or task.get_loop() is not asyncio.get_running_loop():
+        task = asyncio.ensure_future(probe())
+        slot["inflight"] = task
+
+        def _store(t, _task=task, _slot=slot):
+            if _slot["inflight"] is _task:
+                _slot["inflight"] = None
+            if not t.cancelled() and t.exception() is None:
+                _slot.update(at=time.monotonic(), result=t.result())
+        task.add_done_callback(_store)
+    return await asyncio.shield(task)
+
+
 async def build_health_response(app, migration_state) -> dict:
     """Build the /health response dict. ``app`` supplies ``app.state``
     (reranker prewarm); ``migration_state`` is main.py's startup-migration
@@ -386,9 +441,12 @@ async def build_health_response(app, migration_state) -> dict:
                     stats = client.get_collection_stats("toon_v2")
                     entry_count = int(stats.get("row_count", 0))
                 return len(colls), entry_count
-            coll_count, entries = await asyncio.wait_for(
-                loop.run_in_executor(None, _sync), timeout=5.0
-            )
+            if milvus_probe_busy():
+                # §17.2603 — the last probe's thread is still stuck in Milvus: do not park another one
+                raise TimeoutError("previous milvus probe still running")
+            fut = loop.run_in_executor(_milvus_executor(), _sync)
+            _milvus_probe_inflight["future"] = fut
+            coll_count, entries = await asyncio.wait_for(asyncio.shield(fut), timeout=5.0)
             return {
                 "status": "up",
                 "latency_ms": round((time.monotonic() - t0) * 1000),
@@ -672,7 +730,8 @@ async def build_health_response(app, migration_state) -> dict:
 
     (pg, ollama, milvus, redis_pair, ngspice, verilator, symbiyosys, calibration,
      oom_alerts, host_oom_alerts, searxng, provider_rejections) = await asyncio.gather(
-        _check_pg(), _check_ollama(), _check_milvus(), _check_redis(),
+        probe_cached("postgresql", _check_pg), probe_cached("ollama", _check_ollama),     # §17.2603
+        probe_cached("milvus", _check_milvus), _check_redis(),
         _check_ngspice(), _check_verilator(), _check_symbiyosys(),
         _check_calibration(), _check_oom_alerts(), _check_host_oom_alerts(),
         # §17.985 — was `await _check_searxng()` AFTER this gather, so its

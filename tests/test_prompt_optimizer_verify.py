@@ -194,3 +194,14 @@ class TestLLMVerifyContract:
         kwargs = mr.tool_call.await_args.kwargs
         assert kwargs.get("role") == "model_verifier"
         assert "model" not in kwargs
+
+
+
+@pytest.mark.asyncio
+async def test_a_verifier_dispatch_error_fails_closed():
+    """§17.2581 — the fail-closed contract holds when the verifier call itself raises."""
+    from unittest.mock import AsyncMock, patch
+
+    from app.modules import prompt_optimizer as po
+    with patch.object(po.model_router, "tool_call", AsyncMock(side_effect=RuntimeError("provider down"))):
+        assert await po._llm_verify("orig", "opt") == (False, "verifier error")

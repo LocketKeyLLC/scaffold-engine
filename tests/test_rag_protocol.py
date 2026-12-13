@@ -154,6 +154,7 @@ def test_required_keys_snapshot_scores():
 def test_required_keys_snapshot_ingest_stats():
     assert _INGEST_STATS_REQUIRED_KEYS == frozenset({
         "new", "versioned", "rejected", "skipped_hash", "skipped_empty",
+        "embed_failed", "upsert_failed",  # §17.2636
     })
 
 
@@ -162,7 +163,8 @@ def test_required_keys_snapshot_ingest_stats():
 # ---------------------------------------------------------------------------
 
 def test_validate_ingest_stats_accepts_valid_shape():
-    stats = {"new": 1, "versioned": 0, "rejected": 0, "skipped_hash": 2, "skipped_empty": 0}
+    stats = {"new": 1, "versioned": 0, "rejected": 0, "skipped_hash": 2, "skipped_empty": 0,
+             "embed_failed": 0, "upsert_failed": 0}
     assert validate_ingest_stats(stats) == []
 
 

@@ -1085,10 +1085,12 @@ async def test_record_call_returns_resp_unchanged_on_success():
         text="hi", model="m", success=True, provider="ollama",
     )
     fake_record = AsyncMock(return_value=None)
+    await model_router.drain_telemetry()              # rows earlier tests queued are not this test's
     with patch("app.utils.cost_tracking.record_llm_call", new=fake_record):
         out = await model_router._record_call(resp)
+        await model_router.drain_telemetry()          # §17.2564 — the row is written by the telemetry writer
     assert out is resp
-    fake_record.assert_awaited_once_with(resp)
+    fake_record.assert_awaited_once_with(resp, accrue=False)
 
 
 @pytest.mark.asyncio
@@ -1103,6 +1105,7 @@ async def test_record_call_swallows_unexpected_exception_and_logs(caplog):
     with patch("app.utils.cost_tracking.record_llm_call", new=fake_record), \
          caplog.at_level("ERROR", logger="scaffold.router"):
         out = await model_router._record_call(resp)
+        await model_router.drain_telemetry()          # §17.2564
     assert out is resp
     assert any(
         "record_call_unexpected_escape" in r.message
@@ -1130,6 +1133,7 @@ async def test_record_call_swallows_import_error_and_logs(caplog):
     with patch("builtins.__import__", side_effect=_raising_import), \
          caplog.at_level("WARNING", logger="scaffold.router"):
         out = await model_router._record_call(resp)
+        await model_router.drain_telemetry()          # §17.2564
     assert out is resp
     assert any(
         "record_call_import_failed" in r.message

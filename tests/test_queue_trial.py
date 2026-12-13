@@ -167,3 +167,39 @@ async def test_apply_schema_runs_only_on_a_database_without_the_queue_tables(mon
     assert await q.apply_schema() is applied
     assert fake.ran == ([True] if applied else [])
     assert len(fake.queries) == 1 and "procrastinate_jobs" in fake.queries[0]
+
+
+# ── §17.2577 — the queue task runs every pass the in-process loop runs ──
+
+async def test_the_queue_sweep_runs_every_pass_the_loop_runs(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    import app.database as _db
+    from app.modules import cleanup as cl
+    from app.modules import cloud_role_tags as crt
+    from app.modules import flywheel as fw
+    from app.queue import cleanup_sweep
+    ran: list[str] = []
+
+    class _S:
+        async def __aenter__(self): return object()
+        async def __aexit__(self, *a): return False
+    monkeypatch.setattr(cl, "async_session", lambda: _S())
+    monkeypatch.setattr(_db, "async_session", lambda: _S())
+
+    def rec(name, ret):
+        async def f(*a, **k):
+            ran.append(name)
+            return ret
+        return AsyncMock(side_effect=f)
+    monkeypatch.setattr(cl, "reap_stale_jobs", rec("reap", 0))
+    monkeypatch.setattr(cl, "sweep_llm_traces", rec("traces", 3))
+    monkeypatch.setattr(cl, "sweep_expired", rec("ttl", {"expired_count": 0}))
+    monkeypatch.setattr(fw, "sweep_orphan_exemplars", rec("exemplars", 0))
+    monkeypatch.setattr(crt, "check_cloud_role_tags", rec("cloud_tags", None))
+    await cl._run_once()
+    loop_passes, ran[:] = list(ran), []
+    fn = getattr(cleanup_sweep, "func", cleanup_sweep)
+    out = await fn(123)
+    assert ran == loop_passes and set(loop_passes) == {"reap", "traces", "ttl", "exemplars", "cloud_tags"}
+    assert out["ts"] == 123 and out["traces"] == 3

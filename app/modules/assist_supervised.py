@@ -75,11 +75,89 @@ _CATASTROPHIC = (
 )
 
 
-def catastrophic(cmd: str) -> str:
-    """The reason this command is refused even with an approval, or ''."""
+#: §17.2330 — the same floor judged per command on its argv: `rm -rf /;`, `bash -c 'rm -rf /'`, `rm -rf /etc/`,
+#: `sudo rm -r -f /var/*`, `rm -rf "/"` and `echo y|mkfs.ext4 /dev/sdb` all slipped the flat-line regexes above.
+_CATASTROPHIC_DIRS = frozenset({"/", "/etc", "/boot", "/usr", "/bin", "/sbin", "/lib", "/lib64", "/var", "/home",
+                                "/root", "/dev", "/proc", "/sys", "/opt", "/srv"})
+_DISK_DESTROYERS = frozenset({"wipefs", "blkdiscard", "sgdisk", "sfdisk", "parted", "fdisk"})
+_CATASTROPHIC_PEEL = {"sudo": "ugpCDhRTU", "doas": "uC", "env": "uCS", "nohup": "", "nice": "n", "ionice": "cnp",
+                      "stdbuf": "ioe", "timeout": "sk", "setsid": "", "command": "", "exec": "a", "time": "fo",
+                      "xargs": "ILndaEsP"}
+
+
+def _catastrophic_argv(argv: list, depth: int = 0) -> str:
+    """The floor's reason for ONE simple command (wrappers peeled, `sh -c` scripts recursed), or ''."""
+    import posixpath
+    while argv:
+        head = argv[0].rsplit("/", 1)[-1]
+        if head not in _CATASTROPHIC_PEEL:
+            break
+        valued, i = _CATASTROPHIC_PEEL[head], 1
+        while i < len(argv) and (argv[i].startswith("-") or (head == "env" and "=" in argv[i])):
+            i += 2 if (argv[i].startswith("-") and len(argv[i]) == 2 and argv[i][1] in valued) else 1
+        if head == "timeout" and i < len(argv):
+            i += 1
+        argv = argv[i:]
+    if not argv:
+        return ""
+    head = argv[0].rsplit("/", 1)[-1]
+    args = argv[1:]
+    if head in ("sh", "bash", "dash", "zsh", "ksh", "ash") and depth < 3:
+        for k, a in enumerate(args):
+            if re.match(r"^-[A-Za-z]*c$", a) and k + 1 < len(args):
+                return catastrophic(args[k + 1], _depth=depth + 1)
+        return ""
+    flags = "".join(a[1:] for a in args if a.startswith("-") and not a.startswith("--"))
+    longs = [a for a in args if a.startswith("--")]
+    operands = [a for a in args if not a.startswith("-")]
+
+    def system_dir(p: str) -> bool:
+        if not p.startswith("/"):
+            return False
+        while p.endswith(("/*", "/.")):
+            p = p[:-2]
+        return posixpath.normpath(p or "/") in _CATASTROPHIC_DIRS
+
+    if head == "rm" and ("r" in flags.lower() or "--recursive" in longs) and any(system_dir(o) for o in operands):
+        return "recursive delete of a system directory"
+    if head.startswith("mkfs") or head in _DISK_DESTROYERS:
+        return "disk or filesystem destroyer"
+    if head == "dd" and any(re.match(r"^of=/dev/(?!null$|zero$)", a) for a in args):
+        return "dd onto a device"
+    if head in ("shutdown", "poweroff", "halt", "reboot") or (head == "init" and operands[:1] in (["0"], ["6"])) or (
+            head == "systemctl" and operands[:1] and operands[0] in ("poweroff", "halt", "reboot", "kexec")):
+        return "host power — do that by hand"
+    if head in ("iptables", "ip6tables") and ("F" in flags or "--flush" in longs):
+        return "firewall flush"
+    if head == "nft" and operands[:2] == ["flush", "ruleset"]:
+        return "firewall flush"
+    if (head == "systemctl" and operands[:1] and operands[0] in ("stop", "disable", "mask")
+            and any(o.startswith("local-runner-mcp") for o in operands[1:])) or (
+            head == "userdel" and "scaffold-runner" in operands) or (
+            head == "rm" and any("scaffold-runner" in o for o in operands)):
+        return "the runner's own service"
+    if head in ("chmod", "chown") and ("R" in flags or "--recursive" in longs) and any(
+            posixpath.normpath(o) == "/" for o in operands if o.startswith("/")):
+        return "recursive mode/owner change of /"
+    return ""
+
+
+def catastrophic(cmd: str, _depth: int = 0) -> str:
+    """The reason this command is refused even with an approval, or ''.
+
+    §17.2330 — the flat-line patterns run first (fork bomb, a redirect onto a device), then every command of the
+    line is judged on its own argv (`_catastrophic_argv`). A segment that cannot be split is judged flat only."""
     flat = " ".join((cmd or "").split())
     for rx, why in _CATASTROPHIC:
         if rx.search(flat):
+            return why
+    for seg in split_segments(cmd or ""):
+        try:
+            argv = shlex.split(seg)
+        except ValueError:
+            continue
+        why = _catastrophic_argv(argv, _depth)
+        if why:
             return why
     return ""
 
@@ -173,7 +251,11 @@ def read_only(cmd: str) -> tuple[bool, str]:
 def split_segments(cmd: str) -> list[str]:
     """§17.1151 — split on `||`, `&&`, `;`, `|` OUTSIDE quotes. The naive split
     broke `grep -E 'net0|hostpci'` into an unbalanced quote → "unparsable"
-    (live, three refusals in a row on the operator's step)."""
+    (live, three refusals in a row on the operator's step).
+
+    §17.2314 — and on EVERY other list operator the shell honours: a lone `&` (background, then the next command)
+    and an unquoted newline. `cat /etc/hosts & rm -rf /x` and `cat x<LF>touch y` were judged as ONE `cat` here and
+    then run by /bin/sh as two commands. `>&2`, `2>&1`, `&>/dev/null` and `|&` are redirections, not operators."""
     out: list[str] = []
     buf: list[str] = []
     q: str | None = None
@@ -192,7 +274,7 @@ def split_segments(cmd: str) -> list[str]:
             buf.append(ch); buf.append(cmd[i + 1]); i += 2; continue
         elif cmd.startswith(("||", "&&"), i):
             out.append("".join(buf)); buf = []; i += 2; continue
-        elif ch in (";", "|"):
+        elif ch in (";", "|", "\n") or (ch == "&" and cmd[i - 1:i] not in (">", "<") and cmd[i + 1:i + 2] != ">"):
             out.append("".join(buf)); buf = []
         else:
             buf.append(ch)
@@ -244,12 +326,47 @@ def mask_quoted(cmd: str) -> str:
 # The channel.
 # ---------------------------------------------------------------------------
 
+_APPROVAL_SALT = b"scaffold-runner-approvals-v2"
+
+
+def _approval_signing_key(token: str):
+    """§17.2324 — the engine's Ed25519 key for ONE runner: HKDF of the engine's own secret (SCAFFOLD_SECRET_KEY, else
+    the API key) with the runner token as context. Deterministic, so nothing new is stored; the runner receives only
+    the PUBLIC half (`--approval-pubkey`), so the transport token — which a read could once print — mints nothing.
+    None when the engine has no secret to derive from."""
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+    from app.utils.secrets import _derivation_secret
+    secret = _derivation_secret()
+    if not secret or not token:
+        return None
+    seed = HKDF(algorithm=hashes.SHA256(), length=32, salt=_APPROVAL_SALT,
+                info=token.encode()).derive(secret.encode())
+    return Ed25519PrivateKey.from_private_bytes(seed)
+
+
+def approval_public_key(token: str) -> str:
+    """The hex public key a runner installed for ``token`` verifies approvals with ('' when none can be derived)."""
+    from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+    key = _approval_signing_key(token)
+    return key.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw).hex() if key else ""
+
+
 def mint_approval(command: str, token: str, *, ttl: int = APPROVAL_TTL, now: Optional[int] = None) -> dict:
-    """A single-use, short-lived approval of these exact bytes."""
+    """A single-use, short-lived approval of these exact bytes.
+
+    §17.2324 — carries BOTH signatures: ``sig2`` (Ed25519, what a runner installed with ``--approval-pubkey``
+    verifies) and the legacy token HMAC ``sig`` (what a runner installed before helper v27 verifies)."""
     now = int(time.time()) if now is None else now
     aid, nonce, exp = secrets.token_hex(6), secrets.token_hex(12), now + int(ttl)
-    sig = hmac.new(approval_key(token), approval_message(aid, nonce, exp, command), hashlib.sha256).hexdigest()
-    return {"id": aid, "nonce": nonce, "exp": exp, "sig": sig}
+    message = approval_message(aid, nonce, exp, command)
+    sig = hmac.new(approval_key(token), message, hashlib.sha256).hexdigest()
+    out = {"id": aid, "nonce": nonce, "exp": exp, "sig": sig}
+    key = _approval_signing_key(token)
+    if key is not None:
+        out["sig2"] = key.sign(message).hex()
+    return out
 
 
 def runner_token(spec) -> str:

@@ -629,7 +629,7 @@ async def resolve_operator(db: AsyncSession, job_id: str, node_key: str, choice:
         if ch is None:
             return {"outcome": "no_channel"}
         spec, _policy = ch
-        pasted, _ran = await sr.run_verify(spec, chk, {})
+        pasted, _ran, _unread = await sr.run_checks_with_their_values(db, spec, chk)        # §17.2372 — not {}
         verdicts = await sr._verify_verdicts(str(waiting.get("title") or node_key), chk, pasted)
         confirmed = bool(verdicts) and all(v.get("verdict") == "confirmed" for v in verdicts)
         evidence = (pasted or "").strip()[:3000]
@@ -665,7 +665,7 @@ async def _resolve_also(db: AsyncSession, job_id: str, waiting: dict) -> list[st
             ch = await sr.channel(db)
             if ch is None:
                 continue
-            pasted, _ran = await sr.run_verify(ch[0], chk, {})
+            pasted, _ran, _unread = await sr.run_checks_with_their_values(db, ch[0], chk)   # §17.2372 — not {}
             verdicts = await sr._verify_verdicts(str(o.get("title") or nk), chk, pasted)
             if not (verdicts and all(v.get("verdict") == "confirmed" for v in verdicts)):
                 continue

@@ -312,7 +312,9 @@ _SHAPE_REFUSALS = ("substitution/heredoc", "redirect", "empty", "cannot report a
                    "which does not hold one",                       # §17.1383
                    "is spliced into `pct exec`'s command line",      # §17.1733
                    "has not been confirmed as one of this lab's machines",   # §17.1741
-                   "is a value the engine READS",                   # §17.1384
+                   "could not judge this block",                    # §17.2357 — a gate that raised: redraw, refuse again
+                   "OUTSIDE the file it edits",                     # §17.2359 — sed w/r/e
+                   "is a value the engine READS",                  # §17.1384
                    "nothing can give it the key",                   # §17.1385
                    "type-checked this program before offering it",  # §17.1380
                    "has no check at all",                           # §17.1345
@@ -472,6 +474,8 @@ _WHOSE_GAP: dict[str, str] = {
     "which does not hold one": "engine",          # §17.1383
     "is spliced into `pct exec`'s command line": "drafter",   # §17.1733 — only a redraft moves it to stdin
     "has not been confirmed as one of this lab's machines": "drafter",   # §17.1741 — identify without logging in
+    "could not judge this block": "drafter",      # §17.2357 — a different draft may be judgeable; it never runs unjudged
+    "OUTSIDE the file it edits": "drafter",       # §17.2359 — write the other file explicitly
     "the verify channel will refuse this check": "drafter",   # §17.1390 — write a read the channel takes
     "a credential into the block as a literal value": "drafter",   # §17.1391 — write the read
     "is fed input here without `--pass-stdin 1`": "drafter",       # §17.1397
@@ -3028,7 +3032,7 @@ _PROGRAM_CHANGE_RE = re.compile(
     r"method\s*=\s*['\"](?:POST|PUT|PATCH|DELETE)['\"]|['\"](?:POST|PUT|PATCH|DELETE)['\"]|\b(?:Request|urlopen)\([^)]*\bdata\s*=\s*(?!None\b)"
     r"|\bopen\([^)]*,\s*['\"][wax+]|\bsubprocess\b|\bos\.(?:system|remove|unlink|rename|replace|popen|makedirs|rmdir)\b"
     r"|\bshutil\.|\b(?:INSERT|UPDATE|DELETE|DROP|ALTER|CREATE)\s|\.write\(|\.write_text\(|\.unlink\(", re.I)
-_REMOTE_BODY_RE = re.compile(r"<<'REMOTE'\n(?P<body>.*?)\nREMOTE\n", re.S)
+from app.modules.remote_cmd import REMOTE_HEREDOC_RE as _REMOTE_BODY_RE  # §17.2356 — one copy, suffixed delimiters too
 
 
 #: §17.1694d — `pct exec N -- python3 - <<'TAG'` … `TAG`: the program travels on stdin into the guest
@@ -3451,22 +3455,30 @@ def _unescape_in_single_quotes(cmd: str) -> str:
     repair, and it is only ever applied where the quoting says the backslash
     cannot have been meant.
     """
-    out: list[str] = []
-    i, in_single = 0, False
-    while i < len(cmd):
-        c = cmd[i]
-        if c == "'":
-            in_single = not in_single
-            out.append(c)
-            i += 1
+    # §17.2370 — only inside the single-quoted word that IS an interpreter's `-c` program, found by a POSIX quote
+    # scanner that tracks double quotes and backslashes too. The old tracker flipped on every `'`, so an apostrophe
+    # inside "…" inverted it and `\"` in OTHER arguments was stripped, while the note said "nothing else was changed".
+    out, last = [], 0
+    spans = _single_quoted_spans(cmd)
+    for start, end in spans:
+        # the shell segment this word belongs to: from the last `|`/`;`/`&`/newline outside every quoted word
+        seg_from = max((k for k in range(start - 1) if cmd[k] in "|;&\n"
+                        and not any(s - 1 <= k <= e for s, e in spans)), default=-1) + 1
+        head = cmd[seg_from:start - 1]
+        if not (_INTERP_C_BEFORE_RE.search(head) or _PROGRAM_WRITER_RE.match(head)):
             continue
-        if in_single and c == "\\" and i + 1 < len(cmd) and cmd[i + 1] == '"':
-            out.append('"')                 # drop the backslash, keep the quote
-            i += 2
-            continue
-        out.append(c)
-        i += 1
-    return "".join(out)
+        out += [cmd[last:start], cmd[start:end].replace('\\"', '"')]
+        last = end
+    return "".join(out) + cmd[last:]
+
+
+#: §17.2370 — `python3 -c` / `python -I -c` / `perl -e`… right before a quoted program
+_INTERP_C_BEFORE_RE = re.compile(r"\b(?:python[0-9.]*|perl|ruby|node)(?:\s+-[A-Za-z]+)*\s+-[ce]\s*$")
+#: §17.2370 — or the lines of a program a `printf`/`echo` writes (the §17.1270 live shape: `printf '%s\n' '…' | tee x.py`)
+_PROGRAM_WRITER_RE = re.compile(r"^\s*(?:printf|echo)\b")
+
+
+# §17.2370 — the spans come from the module's ONE POSIX quote scanner, `_single_quoted_spans` (§17.1638, below)
 
 
 def repair_shell_quoted_payloads(commands: list[str]) -> tuple[list[str], list[dict]]:
@@ -3997,6 +4009,7 @@ def pipe_escapes_the_guest(commands: list[str]) -> list[dict]:
         guest = re.search(r"\b(\d{3,5})\b", segs[0])
         gid = guest.group(1) if guest else "the guest"
         out.append({"command": str(c), "why": (
+            # ast-grep-ignore: no-splice-into-sh-c (operator-facing prose, never run)
             f"this pipes out of {gid} and into `{after[0].split()[0]}` ON THE HOST. Everything after "
             f"`--` runs inside the guest; everything after the `|` does not — so the script fetched "
             f"in {gid} would be executed by the Proxmox host itself. Put the whole pipeline inside "
@@ -4060,7 +4073,7 @@ def pve_config_written_inside_a_guest(commands: list[str]) -> list[dict]:
 #: §17.1473 — what exists only on the Proxmox host: its cluster filesystem and its own tools.
 _HOST_ONLY_RE = re.compile(r"(?<![\w.-])(/etc/pve/[^\s'\"|;&)]*|\b(?:pvesh|pvesm|pve-firewall|pveversion|pvecm|qm|pct)\s+[a-z])")
 _IN_GUEST_SCRIPT_RE = re.compile(r"/tmp/in_(ct|vm)_(\d{3,5})(?:_agent)?\.sh$")
-_REMOTE_BLOCK_RE = re.compile(r"<<'REMOTE'\n([\s\S]*?)\nREMOTE\b")
+from app.modules.remote_cmd import REMOTE_HEREDOC_RE as _REMOTE_BLOCK_RE  # §17.2356 — one copy, suffixed delimiters too
 
 
 def host_only_inside_a_guest(commands: list[str], files: Optional[list[dict]] = None) -> list[dict]:
@@ -4076,7 +4089,7 @@ def host_only_inside_a_guest(commands: list[str], files: Optional[list[dict]] = 
         body = _REMOTE_BLOCK_RE.search(str((f or {}).get("content") or ""))
         if not body:
             continue
-        for ln in body.group(1).splitlines():
+        for ln in body.group("body").splitlines():
             if ln.lstrip().startswith("#"):
                 continue
             h = _HOST_ONLY_RE.search(ln)
@@ -5423,6 +5436,27 @@ def a_command_that_does_not_parse(commands: list[str]) -> list[dict]:
     return out
 
 
+def _compile_sed(flags: list[str], progs: list[str]):
+    """§17.2359 — compile a DRAFTED sed program, and do nothing else. GNU sed opens every `w FILE` (and `s///w FILE`)
+    output when it PARSES the script, even with no input: `sed -n -e 's/a/b/w /tmp/v' </dev/null` truncated
+    `/tmp/v` in the orchestrator at frame time, before anyone approved anything. `--sandbox` makes sed refuse
+    `e`/`r`/`w` instead; the run is also in a fresh empty directory with an empty environment, so a relative name
+    lands nowhere. ``None`` when sed could not be asked."""
+    import shutil
+    import subprocess
+    import tempfile
+    sed = shutil.which("sed")
+    if not sed:
+        return None
+    try:
+        with tempfile.TemporaryDirectory(prefix="sedprobe-") as d:
+            return subprocess.run([sed, "--sandbox", "-n", *flags, *sum((["-e", p] for p in progs), [])],
+                                  input="", text=True, capture_output=True, timeout=5, cwd=d,
+                                  env={"LC_ALL": "C"})
+    except Exception:
+        return None
+
+
 def a_sed_program_that_does_not_compile(commands: list[str]) -> list[dict]:
     """§17.1617 — a `sed` program that sed itself rejects. Each one is compiled against empty input (`sed -n -e PROG
     </dev/null`: no file, nothing edited) and refused when sed says it is invalid.
@@ -5431,7 +5465,6 @@ def a_sed_program_that_does_not_compile(commands: list[str]) -> list[dict]:
     runs to the end of the line, so the block's `}` can never come: "sed: -e expression #1, char 0: unmatched `{'".
     Run, it would have failed and opened nothing."""
     import shlex
-    import subprocess
     out: list[dict] = []
     for c in commands or []:
         c = str(c or "")
@@ -5460,11 +5493,17 @@ def a_sed_program_that_does_not_compile(commands: list[str]) -> list[dict]:
             if not progs:
                 continue
             flags = ["-E"] if any(a in ("-E", "-r", "--regexp-extended") for a in args) else []
-            try:
-                r = subprocess.run(["sed", "-n", *flags, *sum((["-e", p] for p in progs), [])],
-                                   input="", text=True, capture_output=True, timeout=5)
-            except Exception:
+            r = _compile_sed(flags, progs)
+            if r is None:
                 continue
+            if r.returncode != 0 and "sandbox mode" in r.stderr:
+                # §17.2359 — a `w FILE` / `r FILE` / `e CMD` (or `s///w FILE`) reaches OUTSIDE the edited file
+                out.append({"command": c[:200], "why": (
+                    "this sed program writes, reads or runs something OUTSIDE the file it edits (a `w`/`W`/`r`/`R`/`e` "
+                    "command, or the `w`/`e` flag of `s///`), which an in-place edit never needs and which sed does "
+                    "the moment it parses the program. Write the other file explicitly (`tee`, `cat >`), or drop the "
+                    "flag.")})
+                break
             if r.returncode != 0 and "sed:" in r.stderr:
                 out.append({"command": c[:200], "why": (
                     f"sed rejects this program (`{r.stderr.strip().splitlines()[-1][:160]}`), so the edit would fail and "
@@ -5511,6 +5550,7 @@ def secret_in_an_ssh_command_line(commands: list[str], files: Optional[list[dict
                    if single else
                    ": double-quoted, the value is spliced into ssh's arguments on this host and into the remote's "
                    "command line, where any process list shows it")
+                # ast-grep-ignore: no-splice-into-sh-c (operator-facing prose, never run)
                 + f". A secret goes to the remote on ssh's STDIN, which `sudo -S` reads: "
                   f"`ssh -o BatchMode=yes user@host \"sudo -S -p '' bash -c '<the commands, && between them>'\" "
                   f"<<< \"${names[0]}\"` -- one ssh, one sudo, the value in no command line.")})
@@ -5522,14 +5562,22 @@ _GUEST_EXEC_LINE_RE = re.compile(r"^\s*(?:pct\s+exec|qm\s+guest\s+exec)\s+(\d{3,
 
 
 _GUEST_SHELL_RE = re.compile(r"\b(?:ba|da)?sh\s+-c\s")
+#: §17.2360 — the argv a guest-exec hands the guest: everything after `pct exec N … --` / `qm guest exec N … --`
+_GUEST_EXEC_ARGV_RE = re.compile(r"\b(?:pct\s+exec|qm\s+guest\s+exec)\s+\d{3,5}\b[^\n]*?\s--\s")
 
 
 def _host_expanded_refs(line: str) -> list[str]:
     """The `$NAME`s the HOST shell expands INTO a guest shell script on this line (`… sh -c '…'`): outside single
     quotes, after the `sh -c`, and not the here-string after `<<<` (that is the value going on stdin -- the remedy).
     A value handed over as `env NAME="$S" prog` is not judged here (§17.1746 moved the engine's own qBittorrent reads,
-    which used it, to a here-string)."""
+    which used it, to a here-string).
+
+    §17.2360 — with or without `sh -c`: `pct exec 104 -- curl -H "X-Api-Key: $SONARR_API_KEY" …` puts the value into
+    `pct exec`'s and curl's argv exactly the same way, and seven of the engine's own capability checks emitted that
+    shape. Everything after the guest-exec `--` is judged."""
     g = _GUEST_SHELL_RE.search(line)
+    if not g:
+        g = _GUEST_EXEC_ARGV_RE.search(line)
     if not g:
         return []
     after = g.end()
@@ -5632,10 +5680,65 @@ def known_machine_addresses(env: Optional[dict], services: Optional[list] = None
     return {a for a in out if a}
 
 
+def secret_command_line_refusals(cmds: list[str], verify: list[str], files: Optional[list[dict]],
+                                 policy: Optional[dict], env: Optional[dict] = None, services: Optional[list] = None,
+                                 inventory: Optional[dict] = None, *, targets: bool = True) -> list[dict]:
+    """§17.2361 — the secret-in-a-command-line gates, as ONE set: frame_run runs it on the drafted shape and
+    resolve_run runs it again on what will actually run.
+
+    Live class (review 2026-12-12, runs-4): a secret the operator TYPES at approval is a `<NAME>` placeholder in the
+    frame, which none of these match; resolve_run then rewrote it to `$NAME` (`secret_ref_rewrite`) and re-ran only
+    `gate_block` -- so `pct exec 101 -- sh -c "…<JELLYFIN_ADMIN_PASSWORD>…"` reached the runner with the password in
+    `pct exec`'s argv. ``targets=False`` leaves out the known-machine check, which needs the pause's ledger (its
+    placeholders are judged at frame time instead).
+
+    Its refusals are its members' (registered in `_SHAPE_REFUSALS`): "is spliced into `pct exec`'s command line",
+    "has not been confirmed as one of this lab's machines", and the ssh one's "is inside an ssh command line"."""
+    out = (secret_in_an_ssh_command_line(cmds, files)
+           + secret_in_a_guest_exec_command_line(list(cmds) + list(verify or []), policy))     # §17.2360 — and checks
+    if targets:
+        out += a_secret_sent_to_an_unconfirmed_machine(list(cmds) + list(verify or []), policy, env, services,
+                                                       inventory, files=files)
+    return out
+
+
+def known_machine_names(env: Optional[dict], inventory: Optional[dict] = None) -> set[str]:
+    """§17.2362 — the hostnames this lab is KNOWN to have (lower-case): the system map's names and hostnames and the
+    inventory's guest names. Like the addresses, never an earlier step's output."""
+    out: set[str] = set()
+    for v in ((env or {}).get("system_state") or {}).values():
+        attrs = (v or {}).get("attrs") or {} if isinstance(v, dict) else {}
+        out |= {str(attrs.get(k) or "").lower() for k in ("hostname", "name", "host")}
+    out |= {str(n or "").lower() for n in ((inventory or {}).get("names") or {}).values()}
+    return {n for n in out if n}
+
+
+#: §17.2362 — `IP=192.168.1.50` / `HOST="laptop3"`: a literal a later `$IP` stands for
+_LITERAL_ASSIGN_RE = re.compile(r"""(?m)(?:^|[\s;])([A-Za-z_]\w*)=["']?([A-Za-z0-9][A-Za-z0-9.-]*)["']?(?=[\s;]|$)""")
+#: an ssh-family program, and the `[user@]host` word it logs into
+_LOGIN_TOOL_RE = re.compile(r"(?<![\w./-])(?:sshpass|ssh-copy-id|ssh|scp|rsync)(?![\w.-])")
+_LOGIN_TARGET_RE = re.compile(r"""(?<![\w.-])["']?[A-Za-z0-9_.${}-]*@["']?(\$\{?[A-Za-z_]\w*\}?|[A-Za-z0-9][A-Za-z0-9.-]*)""")
+
+
+def _login_targets(line: str) -> list[str]:
+    """§17.2362 — the hosts an ssh-family program on this line logs into (`user@host`, `"$U@$IP"`)."""
+    m = _LOGIN_TOOL_RE.search(line)
+    if not m:
+        return []
+    return [t.group(1).rstrip(".:") for t in _LOGIN_TARGET_RE.finditer(line[m.end():])]
+
+
 def a_secret_sent_to_an_unconfirmed_machine(commands: list[str], policy: Optional[dict], env: Optional[dict],
                                             services: Optional[list] = None,
-                                            inventory: Optional[dict] = None) -> list[dict]:
+                                            inventory: Optional[dict] = None,
+                                            files: Optional[list[dict]] = None) -> list[dict]:
     """§17.1741 — a stored secret goes only to a machine the engine knows.
+
+    §17.2362 — judged over the FILES too, and on login targets that are NAMES: CHANNEL_RULES teaches the script
+    shape (`MASS_PASSWORD="$MASS_PASSWORD" bash /tmp/x.sh`), so the §17.1741 incident drafted the recommended way
+    -- the `sshpass … @<ip>` lines inside the written script -- passed, as did `ssh user@laptop3`. An ssh-family
+    target (`ssh`/`sshpass`/`scp`/`ssh-copy-id`/`rsync`) must be a known address or a hostname the engine holds;
+    a target held in a variable that the same text assigns a literal is judged as that literal.
 
     Live (job f9ca3ee1 T2 "Identify laptop candidates", 2026-10-21): the step after a LAN scan, and BEFORE the
     operator confirms which devices are the laptops (T3), drafted `SSHPASS="$MASS_PASSWORD" sshpass -e ssh … @<ip>` to
@@ -5645,17 +5748,31 @@ def a_secret_sent_to_an_unconfirmed_machine(commands: list[str], policy: Optiona
     from app.modules.runbook_inputs import secret_name
     held = {str(x) for x in ((policy or {}).get("secrets") or [])} | {str(x) for x in ((policy or {}).get("held") or [])}
     known = known_machine_addresses(env, services, inventory)
+    known_names = known_machine_names(env, inventory)
+    texts = [("", str(c or "")) for c in commands or []] + \
+            [(str((f or {}).get("path") or "file") + ": ", str((f or {}).get("content") or "")) for f in files or []]
     out: list[dict] = []
-    for cmd in commands or []:
-        for line in str(cmd or "").splitlines():
-            names = [n for n in _ENV_REF_RE.findall(line) if n in held or secret_name(n)]
+    for where, body in texts:
+        assigned = dict(_LITERAL_ASSIGN_RE.findall(body))
+        for line in body.splitlines():
+            # §17.2361 — and a secret the operator will TYPE at approval (`<NAME>`), judged here where the ledger is
+            names = [n for n in _ENV_REF_RE.findall(line) + re.findall(r"<([A-Z][A-Z0-9_]{1,60})>", line)
+                     if n in held or secret_name(n)]
             if not names:
                 continue
             unknown = [ip for ip in dict.fromkeys(_TARGET_IP_RE.findall(line))
                        if not ip.startswith("127.") and ip not in ("0.0.0.0",) and ip not in known]
+            for t in _login_targets(line):
+                t = assigned.get(t[1:].strip("{}"), t) if t.startswith("$") else t
+                if t.startswith("$") or _TARGET_IP_RE.fullmatch(t):
+                    if _TARGET_IP_RE.fullmatch(t) and not t.startswith("127.") and t not in known and t not in unknown:
+                        unknown.append(t)
+                    continue                 # a run-time address (a measured guest's MAC → IP) is not judged here
+                if t.lower() not in known_names and t.lower() not in ("localhost",) and t not in unknown:
+                    unknown.append(t)
             if not unknown:
                 continue
-            out.append({"command": line.strip()[:200], "why": (
+            out.append({"command": (where + line.strip())[:200], "why": (
                 f"`${names[0]}` would be sent to {', '.join(unknown[:4])}, which has not been confirmed as one of this "
                 f"lab's machines: no fact, pin or measured service names it, only an earlier step's output (a scan lists "
                 f"whatever answered). A stored secret goes only to a machine the engine knows (§17.1741). Identify a "
@@ -6030,11 +6147,11 @@ def secret_inside_a_guest_script(files: Optional[list[dict]], secret_names: set[
         if not body:
             continue
         for name in sorted(secret_names or ()):
-            if re.search(rf"\$\{{?{re.escape(name)}\b|<{re.escape(name)}>", body.group(1)):   # §17.1589 — or its placeholder
+            if re.search(rf"\$\{{?{re.escape(name)}\b|<{re.escape(name)}>", body.group("body")):   # §17.1589 — or its placeholder
                 gid, vm = m.group(2), m.group(1) == "vm"
                 into = (f"qm guest exec {gid} --pass-stdin 1 -- sh -c 'umask 077; cat > <PATH>'" if vm else
                         f"pct exec {gid} -- sh -c 'umask 077; cat > <PATH>'")
-                if not secret_is_file_content(body.group(1), name):
+                if not secret_is_file_content(body.group("body"), name):
                     # §17.1494 — a password for a login is not a file to write: the call itself runs from the host
                     run = (f"qm guest exec {gid} --pass-stdin 1 -- sh -c '…'" if vm else f"pct exec {gid} -- sh -c '…'")
                     out.append({"command": f"(inside {'VM' if vm else 'CT'} {gid}) ${name}", "why": (
@@ -7863,6 +7980,28 @@ def _rewritten_for_display(runbook: str, cmds: list[str], verify: list[str], fil
     return head + "\n\n---\n\n## The model's draft, replaced by the block above\n\n" + _runbook_for_display(runbook, cmds)
 
 
+def judge_each_gate(gates, *args) -> list[dict]:
+    """§17.2357 — run each refusal gate on its own, and fail CLOSED: a gate that cannot judge the block refuses it.
+
+    The four service gates were one expression in one ``try``: `with_constants` raised `re.error` on a drafted
+    constant (`"^\\d+ lines"`), the ``except Exception`` logged it, and all four refusals were dropped for that draft
+    -- a block nothing judged, offered to run. Now one gate's error costs only that gate's verdict, and the verdict
+    it could not give is a refusal the operator sees (the block parks), never a silent pass. A ``TypeError`` is still
+    raised (§17.1359): a signature that no longer matches is a defect in this file, not a condition to park."""
+    out: list[dict] = []
+    for name, gate in gates:
+        try:
+            out += list(gate(*args) or [])
+        except TypeError:
+            raise
+        except Exception as exc:
+            logger.warning("gate_could_not_judge gate=%s err=%r", name, exc)
+            out.append({"command": "", "why": (
+                f"the engine's `{name}` check could not judge this block ({type(exc).__name__}: {str(exc)[:160]}), "
+                "so it is not offered to run unjudged — redraft it, or tell the engine what to change (§17.2357).")})
+    return out
+
+
 def frame_run(node: dict, runbook: str, spec, policy: dict, env: Optional[dict] = None,
               preconditions: Optional[list[dict]] = None, upstream: str = "",
               units: Optional[list[str]] = None, inventory: Optional[dict] = None,
@@ -8249,21 +8388,15 @@ def frame_run(node: dict, runbook: str, spec, policy: dict, env: Optional[dict] 
     # config the service rewrites itself.
     _svc_refused: list[dict] = []
     if services:
-        try:
-            from app.modules import service_truth as _st
-            _svc_refused = (_st.values_from_another_guest(cmds, files, services)
-                            + _st.edits_a_config_the_service_rewrites(cmds, files, services)
-                            # §17.1368 — and the same mistake from the host side
-                            + _st.loopback_on_the_host(cmds, files, services)
-                            # §17.1405 — and a write to a measured config that sudo does not cover
-                            + _st.a_redirect_sudo_does_not_cover(cmds, files, services))
-        except TypeError:
-            # §17.1359 — a swallowed TypeError here once disabled ~15 gates for a
-            # day. A signature that no longer matches is a defect in this file,
-            # not a condition to log past.
-            raise
-        except Exception as exc:
-            logger.warning("service_truth_gates_failed err=%r", exc)
+        from app.modules import service_truth as _st
+        _svc_refused = judge_each_gate((
+            ("values_from_another_guest", _st.values_from_another_guest),
+            ("edits_a_config_the_service_rewrites", _st.edits_a_config_the_service_rewrites),
+            # §17.1368 — and the same mistake from the host side
+            ("loopback_on_the_host", _st.loopback_on_the_host),
+            # §17.1405 — and a write to a measured config that sudo does not cover
+            ("a_redirect_sudo_does_not_cover", _st.a_redirect_sudo_does_not_cover),
+        ), cmds, files, services)
     # §17.1348 — a variable nothing sets expands to nothing, and the command runs
     # with an empty value rather than failing loudly.
     _empty_vars = variables_nothing_sets(cmds, files, policy)
@@ -8380,9 +8513,8 @@ def frame_run(node: dict, runbook: str, spec, policy: dict, env: Optional[dict] 
                                                           _develop.acceptance_checks(node))
     # §17.1367 — a value read from a machine, pasted into a shell word.
     refused = refused + a_machine_value_in_a_shell_word(cmds, shape_files)
-    refused = refused + secret_in_an_ssh_command_line(cmds, shape_files)
-    refused = refused + secret_in_a_guest_exec_command_line(cmds, policy)       # §17.1733
-    refused = refused + a_secret_sent_to_an_unconfirmed_machine(cmds, policy, env, services, inventory)   # §17.1741
+    # §17.1288b, §17.1733, §17.1741 — one set, which resolve_run runs again on the FINAL text (§17.2361)
+    refused = refused + secret_command_line_refusals(cmds, verify, shape_files, policy, env, services, inventory)
     refused = refused + a_command_that_does_not_parse(cmds)               # §17.1616
     from app.modules.arr_api_shapes import wrong_fields as _wrong_fields
     refused = refused + _wrong_fields(cmds, shape_files)                  # §17.1694
@@ -8459,13 +8591,9 @@ def frame_run(node: dict, runbook: str, spec, policy: dict, env: Optional[dict] 
     # can give it there: the one position the earlier refusals left with no answer.
     refused = refused + _mv.a_host_program_needs_a_key_only_the_guest_can_read(
         cmds, shape_files, policy)
-    try:
-        from app.modules import service_truth as _st2
-        refused = refused + _st2.a_file_read_on_another_machine(cmds, shape_files)
-    except TypeError:
-        raise
-    except Exception as exc:                   # pragma: no cover - defensive
-        logger.warning("file_machine_gate_failed err=%r", exc)
+    from app.modules import service_truth as _st2
+    refused = refused + judge_each_gate(                                # §17.2357 — fail closed, like the rest
+        (("a_file_read_on_another_machine", _st2.a_file_read_on_another_machine),), cmds, shape_files)
     # §17.1319 — a template's run is a LIST of phases; a refusal earned by the file they
     # all run repeats once per phase (live: nine identical lines for one finding). The
     # first command keeps it; the same words are not said again.
@@ -8838,6 +8966,14 @@ async def resolve_run(db: AsyncSession, job_id: str, node_key: str, choice: str,
     runnable, refused = _sw.gate_block(commands, policy.get("allow") or [])
     if refused:                                   # the policy changed since the frame was drawn, or a value broke the shape
         return {"outcome": "not_runnable", "refused": [{"command": mask_secrets(r["command"], values, need), "why": r["why"]} for r in refused]}
+    # §17.2361 — and the secret gates frame_run ran, on the FINAL text: a secret typed at approval is `$NAME` only now
+    _sec = secret_command_line_refusals(commands, verify_cmds,
+                                        [f for f in (waiting.get("files") or []) if isinstance(f, dict)],
+                                        {**policy, "held": list(policy.get("held") or [])
+                                         + [i["name"] for i in secrets_asked]}, targets=False)
+    if _sec:
+        return {"outcome": "not_runnable",
+                "refused": [{"command": mask_secrets(r["command"], values, need), "why": r["why"]} for r in _sec]}
     # §17.1457 — the last look before anything runs: the machine may have moved since the frame was drawn
     from app.modules.rewrite_guard import destructive_rewrites
     _lost = await destructive_rewrites(runnable, spec, [f for f in (waiting.get("files") or []) if (f or {}).get("path")])
@@ -10424,6 +10560,33 @@ async def run_verify(spec, verify_cmds: list[str], env: Optional[dict[str, str]]
     return pasted, ran
 
 
+async def run_checks_with_their_values(db, spec, verify_cmds: list[str]) -> tuple[str, list[dict], list[str]]:
+    """§17.2372 — ``(pasted, ran, unread)``: re-run checks the way the FIRST verify ran them -- a `$NAME` check gets
+    the stored value through `run_verify`'s supervised path; a check whose value the store does not hold is not
+    sent at all and comes back in ``unread`` (never judged "failed").
+
+    Live class (review 2026-12-12, runs-6): keep_checking re-ran every check through `run_probes`, which expands
+    nothing -- the §17.1281 failure (an empty key, a 401, a blank answer) returned as false "no longer holds"
+    pushes; operator_steps passed an EMPTY env to `run_verify`, the same class."""
+    from app.modules import runner_secrets as _rs
+    refs = sorted({n for c in verify_cmds for n in _SECRET_REF_RE.findall(c)})
+    values = await _rs.values_for(db, refs) if refs else {}
+    sendable, unread = [], []
+    for c in verify_cmds:
+        (unread if any(n not in values for n in _SECRET_REF_RE.findall(c)) else sendable).append(c)
+    if not sendable:
+        return "", [], unread
+    pasted, ran = await run_verify(spec, sendable, {n: values[n] for n in refs if n in values})
+    # the markers are numbered over what was SENT: map them back onto the caller's own order
+    pos = {i: verify_cmds.index(c) + 1 for i, c in enumerate(sendable, 1)}
+    pasted = re.sub(r"^== V(\d+) ==", lambda m: f"== V{pos.get(int(m.group(1)), m.group(1))} ==", pasted or "",
+                    flags=re.M)
+    for r in ran:
+        k = int(str(r.get("id", "V0"))[1:] or 0)
+        r["id"] = f"V{pos.get(k, k)}"
+    return pasted, ran, unread
+
+
 #: §17.1391 — a credential carried in the clear by the thing that asks for it:
 #: `X-Api-Key: <token>`, `X-Emby-Token: <token>`, `?api_key=<token>`,
 #: `Authorization: Bearer <token>`. The header NAME is kept so a reader can see
@@ -10899,6 +11062,21 @@ def _sq_payload(s: str) -> str:
     return "'" + s.replace("'", "'\\''") + "'"
 
 
+#: §17.2363 — characters a double-quoted shell word leaves alone (no `$`, backtick, `"` or `\`)
+_DQ_INERT_RE = re.compile(r"^[A-Za-z0-9 ._:,'&()!?+/=@%-]*$")
+
+
+def shell_data_arg(value: str) -> str:
+    """§17.2363 — a value taken from step text (a show, a series, a name) as ONE inert argument of a capability's
+    program, inside the guest's shell. Plain text keeps the double-quoted shape every reader knows (`"Scrubs"`);
+    anything a double quote would let the shell act on (`$(…)`, backticks, `$VAR`, `"`, `\\`) is `shlex.quote`d.
+    Live class (review 2026-12-12, runs2-4): the completeness rewrite stripped only `"` and `\\` from the title and
+    put it in `"{show}"`, so `$(reboot)` in a planner-written title ran as root in the guest."""
+    import shlex
+    v = str(value or "")
+    return f'"{v}"' if _DQ_INERT_RE.match(v) else shlex.quote(v)
+
+
 def _arr_guest(app: str, services: Optional[list], inventory: Optional[dict]) -> Optional[str]:
     """The container id running ``app`` (sonarr/radarr), from the measured services
     first, then the inventory names. None when neither names it."""
@@ -10943,12 +11121,14 @@ def rewrite_completeness_check(node: Optional[dict], commands: list[str], verify
     if not gid:
         return list(commands or []), list(verify or []), []
     m = _SHOW_FROM_TITLE_RE.search(text) or _SHOW_FROM_PROMPT_RE.search(str((node or {}).get("prompt_template") or ""))
-    show = re.sub(r'["\\]', "", (m.group(1).strip() if m else "")).strip()
+    show = (m.group(1).strip() if m else "").strip()
     if not show:
         return list(commands or []), list(verify or []), []
     port, keyname = _ARR_PORTS[app], f"{app.upper()}_API_KEY"
+    # §17.2363 — the show is the planner's words from the step title: DATA, one quoted word (`$(…)`, backticks and
+    # `$` in a title were expanded by the guest's root shell inside the old double-quoted `"{show}"`)
     payload = (f'curl -s --fail-with-body -H "X-Api-Key: <{keyname}>" '
-               f'"http://127.0.0.1:{port}/api/v3/series" | python3 -c "{_COMPLETENESS_PY}" "{show}"')
+               f'"http://127.0.0.1:{port}/api/v3/series" | python3 -c "{_COMPLETENESS_PY}" {shell_data_arg(show)}')
     run = f"pct exec {gid} -- sh -c {_sq_payload(payload)}"
     # §17.1505 — the verify runs through the READ-ONLY channel, which refuses `python3`
     # and command substitution (§17.1390), so it cannot be the parsed report. It is a
@@ -10957,8 +11137,8 @@ def rewrite_completeness_check(node: Optional[dict], commands: list[str], verify
     # up and a valid key), and the RUN's own output carries the per-season verdict. The
     # stored key `${keyname}` is host-expanded (run_verify injects it); no `$( … )`.
     check = (f'pct exec {gid} -- curl -s --fail-with-body -o /dev/null '
-             f'-w "{app} library HTTP %{{http_code}}" -H "X-Api-Key: ${keyname}" '
-             f'"http://127.0.0.1:{port}/api/v3/series"')
+             f'-w "{app} library HTTP %{{http_code}}" -H @- '
+             f'"http://127.0.0.1:{port}/api/v3/series" <<< "X-Api-Key: ${keyname}"')
     note = [{"why": (
         f"drafted the completeness check from the engine's own shape (§17.1504): it reads {app}'s library "
         f"`/series` inside guest {gid} and prints each season's `have X of Y` with a COMPLETE / MISSING verdict "
@@ -11043,8 +11223,8 @@ def rewrite_queue_missing(node: Optional[dict], commands: list[str], verify: lis
     run = f"pct exec {gid} -- sh -c {_sq_payload(payload)}"
     # read-only-safe verify (§17.1505): the command endpoint answers for an authenticated read.
     check = (f'pct exec {gid} -- curl -s --fail-with-body -o /dev/null '
-             f'-w "{app} command API HTTP %{{http_code}}" -H "X-Api-Key: ${keyname}" '
-             f'"http://127.0.0.1:{port}/api/v3/command"')
+             f'-w "{app} command API HTTP %{{http_code}}" -H @- '
+             f'"http://127.0.0.1:{port}/api/v3/command" <<< "X-Api-Key: ${keyname}"')
     note = [{"why": (
         f"drafted the queue from the engine's own shape (§17.1508): it reads {app}'s library inside guest {gid} "
         f"and, for each show with missing monitored episodes, triggers a per-series search (SeriesSearch → "
@@ -11153,11 +11333,11 @@ def rewrite_clear_stalled(node: Optional[dict], commands: list[str], verify: lis
     _series = next((m.group(1).strip() for m in re.finditer(r"""['"“‘]([A-Za-z0-9][\w .:&!,-]{2,60})['"”’]""", text)
                     if not re.search(r"(?i)\b(?:queue|stall|torrent|hash|metadata)\b", m.group(1))), "")
     payload = (f'python3 -c "{_CLEAR_STALLED_PY}" "<SONARR_API_KEY>"' + (f' "{_minh.group(1)}"' if _minh else "")
-               + (f' "--series={_series}"' if _series else ""))
+               + (" " + shell_data_arg("--series=" + _series) if _series else ""))      # §17.2363
     run = f"pct exec {gid} -- sh -c {_sq_payload(payload)}"
     check = (f'pct exec {gid} -- curl -s --fail-with-body -o /dev/null '
-             f'-w "sonarr queue API HTTP %{{http_code}}" -H "X-Api-Key: $SONARR_API_KEY" '
-             f'"http://127.0.0.1:8989/api/v3/queue?pageSize=1"')
+             f'-w "sonarr queue API HTTP %{{http_code}}" -H @- '
+             f'"http://127.0.0.1:8989/api/v3/queue?pageSize=1" <<< "X-Api-Key: $SONARR_API_KEY"')
     note = [{"why": (
         f"drafted the clear-stalled from the engine's own shape (§17.1515): inside guest {gid} it reads the "
         f"Sonarr queue, bulk-removes every stalled/errored item -- and every magnet that never fetched its metadata "
@@ -11292,8 +11472,8 @@ def rewrite_inventory_prowlarr_indexers(node: Optional[dict], commands: list[str
     # authenticated read of the same endpoint, witnessing that Prowlarr is up and the key
     # is valid. The RUN's own output carries the table; this only proves the read answers.
     check = (f'pct exec {gid} -- curl -s --fail-with-body -o /dev/null '
-             f'-w "prowlarr indexer API HTTP %{{http_code}}" -H "X-Api-Key: $PROWLARR_API_KEY" '
-             f'"http://127.0.0.1:{_PROWLARR_PORT}/api/v1/indexer"')
+             f'-w "prowlarr indexer API HTTP %{{http_code}}" -H @- '
+             f'"http://127.0.0.1:{_PROWLARR_PORT}/api/v1/indexer" <<< "X-Api-Key: $PROWLARR_API_KEY"')
     note = [{"why": (
         f"drafted the Prowlarr indexer inventory from the engine's own shape (§17.1523): inside guest {gid}, "
         f"WITHOUT stopping prowlarr.service (it is a read), it GETs /api/v1/indexer and /api/v1/indexerstatus and "
@@ -11367,8 +11547,8 @@ def rewrite_disable_failing_indexers(node: Optional[dict], commands: list[str], 
     payload = f'python3 -c "{_PROWLARR_DISABLE_FAILING_PY}" "<PROWLARR_API_KEY>"'
     run = f"pct exec {gid} -- sh -c {_sq_payload(payload)}"
     check = (f'pct exec {gid} -- curl -s --fail-with-body -o /dev/null '
-             f'-w "prowlarr indexer API HTTP %{{http_code}}" -H "X-Api-Key: $PROWLARR_API_KEY" '
-             f'"http://127.0.0.1:{_PROWLARR_PORT}/api/v1/indexer"')
+             f'-w "prowlarr indexer API HTTP %{{http_code}}" -H @- '
+             f'"http://127.0.0.1:{_PROWLARR_PORT}/api/v1/indexer" <<< "X-Api-Key: $PROWLARR_API_KEY"')
     note = [{"why": (
         f"drafted the disable-failing from the engine's own shape (§17.1524): inside guest {gid} it finds the "
         f"indexers Prowlarr auto-disabled after repeated failures and PUTs each one's OWN full object back with "
@@ -11552,8 +11732,8 @@ def rewrite_add_general_tv_indexers(node: Optional[dict], commands: list[str], v
     payload = f'python3 -c "{_PROWLARR_ADD_INDEXERS_PY}" "<PROWLARR_API_KEY>"'
     run = f"pct exec {gid} -- sh -c {_sq_payload(payload)}"
     check = (f'pct exec {gid} -- curl -s --fail-with-body -o /dev/null '
-             f'-w "prowlarr indexer API HTTP %{{http_code}}" -H "X-Api-Key: $PROWLARR_API_KEY" '
-             f'"http://127.0.0.1:{_PROWLARR_PORT}/api/v1/indexer"')
+             f'-w "prowlarr indexer API HTTP %{{http_code}}" -H @- '
+             f'"http://127.0.0.1:{_PROWLARR_PORT}/api/v1/indexer" <<< "X-Api-Key: $PROWLARR_API_KEY"')
     note = [{"why": (
         f"drafted the add-indexers from the engine's own shape (§17.1526/1528/1534): inside guest {gid} it makes "
         f"Prowlarr prefer IPv4 and restarts it via its OWN API so FlareSolverr's IPv4 clearance applies (Prowlarr "
@@ -11579,35 +11759,66 @@ _FS_IP = "192.168.1.26"
 _FS_TEMPLATE = "local:vztmpl/debian-12-standard_12.12-1_amd64.tar.zst"
 #: the host prologue: create (if absent) + start + wait-running + let the network settle. One host
 #: command, well inside the 180 s budget (create is quick, boot is the only wait).
-_FS_CREATE = (
-    "sh -c '"
-    f"if pct status {_FS_VMID} >/dev/null 2>&1; then echo \"CT {_FS_VMID} already exists: $(pct status {_FS_VMID})\"; "
-    # §17.1530 — a container that already exists is RIGHT-SIZED and recovered: FlareSolverr bundles
-    # Chromium and 1 GB OOM-wedged the guest (pct exec timed out on everything), so raise it to 2 GB
-    # and force a clean stop+start — that applies the new memory AND clears a hung guest. stop is
-    # forceful after its timeout, which `pct reboot` is not when the guest cannot shut itself down.
-    f"pct set {_FS_VMID} --memory 2048 --swap 1024; "
-    f"pct stop {_FS_VMID} >/dev/null 2>&1 || true; "
-    f"n=0; while [ $n -lt 12 ]; do pct status {_FS_VMID} | grep -q stopped && break; n=$((n+1)); sleep 3; done; "
-    f"pct start {_FS_VMID}; "
-    f"else pct create {_FS_VMID} {_FS_TEMPLATE} "
-    # §17.1530 — 2 GB/1 GB swap from the start: 1 GB could not hold FlareSolverr's Chromium.
-    "--hostname flaresolverr --cores 2 --memory 2048 --swap 1024 "
-    "--rootfs local-lvm:8 "
-    f"--net0 name=eth0,bridge=vmbr0,firewall=1,gw=192.168.1.1,ip={_FS_IP}/24,type=veth "
-    # §17.1519 — a nameserver, or the container inherits the host's Tailscale resolver
-    # (100.100.100.100) and cannot resolve public names, so apt/docker pulls hang. The working
-    # media CTs use the gateway; 1.1.1.1 is the fallback.
-    "--nameserver \"192.168.1.1 1.1.1.1\" "
-    "--features nesting=1,keyctl=1 --unprivileged 1 --onboot 1 --start 1 && echo \"created CT " + _FS_VMID + "\"; fi; "
-    f"pct status {_FS_VMID} | grep -q running || pct start {_FS_VMID}; "
-    f"n=0; while [ $n -lt 24 ]; do pct status {_FS_VMID} | grep -q running && break; n=$((n+1)); sleep 5; done; "
-    # §17.1517 — NO `pct exec` inside this host script: a nested guest-exec here made the host-tool
-    # gate read everything after it (the final `pct status`) as running in the guest and refuse the
-    # frame. A plain sleep lets the guest's network settle; the install command does its own waiting.
-    "sleep 10; "
-    f"echo \"CT {_FS_VMID} $(pct status {_FS_VMID})\"'"
-)
+#: §17.2366 — the host's gateway, read off its default route where the command runs (not the 2026-10-12 literal)
+_HOST_GW_READ = "gw=\"$(ip -4 route show default | sed -n \"1s/.* via \\([0-9.]*\\).*/\\1/p\")\""
+
+
+def _lxc_create_or_recover(vmid: str, hostname: str, ip: str) -> str:
+    """§17.1516/§17.1530/§17.1535 — create the engine's own service LXC, or recover the one it made.
+
+    §17.2366 — an id that already exists is touched only when it IS the engine's container: `pct config N` must
+    say `hostname: <hostname>`. Live risk (review 2026-12-12, runs2-10): 107/108 were the free ids measured on
+    2026-10-12, and the "already exists" branch resized, stopped and started -- and the next phases installed
+    Docker into -- whatever guest now held that id. The gateway is the host's own default route, read when it
+    runs. Built with remote_cmd (§17.2354): ids are digits, the hostname a plain name."""
+    from app.modules.remote_cmd import guest_prefix, safe_name, sh_c
+    guest_prefix(vmid)                                   # digits, or raise
+    if not safe_name(hostname) or not re.fullmatch(r"(?:\d{1,3}\.){3}\d{1,3}", ip):
+        raise ValueError(f"{hostname!r} / {ip!r}")
+    v = vmid
+    return sh_c(
+        f"{_HOST_GW_READ}; "
+        f"[ -n \"$gw\" ] || {{ echo \"FAILED: the host has no default route to take a gateway from\"; exit 1; }}; "
+        f"if pct status {v} >/dev/null 2>&1; then "
+        f"pct config {v} | grep -qx \"hostname: {hostname}\" || {{ echo \"FAILED: CT {v} exists and is not "
+        f"{hostname} ($(pct config {v} | sed -n \"s/^hostname: //p\")) -- nothing was changed; pick a free id\"; exit 1; }}; "
+        f"echo \"CT {v} already exists: $(pct status {v})\"; "
+        # §17.1530 — the engine's own container is RIGHT-SIZED and recovered: 1 GB OOM-wedged Chromium
+        f"pct set {v} --memory 2048 --swap 1024; "
+        f"pct stop {v} >/dev/null 2>&1 || true; "
+        f"n=0; while [ $n -lt 12 ]; do pct status {v} | grep -q stopped && break; n=$((n+1)); sleep 3; done; "
+        f"pct start {v}; "
+        f"else pct create {v} {_FS_TEMPLATE} "
+        f"--hostname {hostname} --cores 2 --memory 2048 --swap 1024 "
+        "--rootfs local-lvm:8 "
+        f"--net0 name=eth0,bridge=vmbr0,firewall=1,gw=$gw,ip={ip}/24,type=veth "
+        # §17.1519 — a nameserver, or the container inherits the host's Tailscale resolver
+        "--nameserver \"$gw 1.1.1.1\" "
+        f"--features nesting=1,keyctl=1 --unprivileged 1 --onboot 1 --start 1 && echo \"created CT {v}\"; fi; "
+        f"pct status {v} | grep -q running || pct start {v}; "
+        f"n=0; while [ $n -lt 24 ]; do pct status {v} | grep -q running && break; n=$((n+1)); sleep 5; done; "
+        # §17.1517 — NO `pct exec` inside this host script (the host-tool gate)
+        "sleep 10; "
+        f"echo \"CT {v} $(pct status {v})\"")
+
+
+def _detached_unit_phase(vmid: str, unit: str, log: str, last: bool) -> str:
+    """§17.1518/§17.1522 — wait on the detached install unit inside the engine's LXC (and, ``last``, report it)."""
+    from app.modules.remote_cmd import in_guest_sh
+    wait = ("n=0; while [ $n -lt 30 ]; do "
+            f"st=$(systemctl is-active {unit} 2>/dev/null); "
+            "case $st in active|activating|reloading|deactivating) n=$((n+1)); sleep 5;; *) break;; esac; done; ")
+    if not last:
+        return in_guest_sh(vmid, False, wait + f"echo wait-state:$(systemctl is-active {unit} 2>/dev/null)", "bash")
+    return in_guest_sh(vmid, False, wait + (
+        f"tail -n 30 {log} 2>/dev/null; "
+        f"final=$(systemctl is-active {unit} 2>/dev/null); "
+        f"ec=$(systemctl show {unit} -p ExecMainStatus --value 2>/dev/null); "
+        "if [ \"$final\" = failed ] || { [ -n \"$ec\" ] && [ \"$ec\" != 0 ]; }; "
+        f"then echo FAILED-{unit}-exit=$ec; exit 1; fi; echo {unit}-finished-ok-exit=$ec"), "bash")
+
+
+_FS_CREATE = _lxc_create_or_recover(_FS_VMID, "flaresolverr", _FS_IP)
 #: §17.1518 — the in-guest install script (apt + get.docker.com + the ~GB image pull). It is pushed
 #: into the guest as a FILE and run as a DETACHED systemd unit, because a raw `pct exec … <install>`
 #: runs synchronously and a long install is cut by the executor's 180 s command budget (live, the
@@ -11645,23 +11856,9 @@ _FS_START = (
 #: not `$SECONDS`: the runner demands a value for every `$NAME`-shaped variable it does not itself set,
 #: and `$SECONDS` (a bash built-in) is refused "neither the engine sent nor the secrets file holds";
 #: a locally-assigned `n` is not demanded (the create's own loop proved it).
-_FS_WAIT = (
-    f"pct exec {_FS_VMID} -- bash -c 'n=0; while [ $n -lt 30 ]; do "
-    "st=$(systemctl is-active scaffold-fs 2>/dev/null); "
-    "case $st in active|activating|reloading|deactivating) n=$((n+1)); sleep 5;; *) break;; esac; done; "
-    "echo wait-state:$(systemctl is-active scaffold-fs 2>/dev/null)'"
-)
+_FS_WAIT = _detached_unit_phase(_FS_VMID, "scaffold-fs", "/root/.fs.log", last=False)
 #: last: finish waiting, print the tail of the log, and fail the step if the unit failed.
-_FS_LAST = (
-    f"pct exec {_FS_VMID} -- bash -c 'n=0; while [ $n -lt 30 ]; do "
-    "st=$(systemctl is-active scaffold-fs 2>/dev/null); "
-    "case $st in active|activating|reloading|deactivating) n=$((n+1)); sleep 5;; *) break;; esac; done; "
-    "tail -n 30 /root/.fs.log 2>/dev/null; "
-    "final=$(systemctl is-active scaffold-fs 2>/dev/null); "
-    "ec=$(systemctl show scaffold-fs -p ExecMainStatus --value 2>/dev/null); "
-    "if [ \"$final\" = failed ] || { [ -n \"$ec\" ] && [ \"$ec\" != 0 ]; }; "
-    "then echo FAILED-scaffold-fs-exit=$ec; exit 1; fi; echo scaffold-fs-finished-ok-exit=$ec'"
-)
+_FS_LAST = _detached_unit_phase(_FS_VMID, "scaffold-fs", "/root/.fs.log", last=True)
 # §17.1542 — fire ONLY on a genuine FlareSolverr CONTAINER deploy, never on a step that merely names
 # it as a service to add/surface. Dropped the "add" lead verb and the "service"/"deploy"/"install"
 # tail keywords: "Add FlareSolverr and Byparr services" (a control-panel FEATURE step, developed on
@@ -11698,24 +11895,7 @@ def engine_deployed_services(names: list[str], measured: Optional[list] = None) 
             gid, ip = known[key]
             out.append(Service(guest=gid, unit="", name=key, state="running", address=ip, ports=("8191",)))   # both on :8191 (docker run -p 8191:8191)
     return out
-_BYPARR_CREATE = (
-    "sh -c '"
-    f"if pct status {_BYPARR_VMID} >/dev/null 2>&1; then echo \"CT {_BYPARR_VMID} already exists: $(pct status {_BYPARR_VMID})\"; "
-    f"pct set {_BYPARR_VMID} --memory 2048 --swap 1024; "
-    f"pct stop {_BYPARR_VMID} >/dev/null 2>&1 || true; "
-    f"n=0; while [ $n -lt 12 ]; do pct status {_BYPARR_VMID} | grep -q stopped && break; n=$((n+1)); sleep 3; done; "
-    f"pct start {_BYPARR_VMID}; "
-    f"else pct create {_BYPARR_VMID} {_FS_TEMPLATE} "
-    "--hostname byparr --cores 2 --memory 2048 --swap 1024 "
-    "--rootfs local-lvm:8 "
-    f"--net0 name=eth0,bridge=vmbr0,firewall=1,gw=192.168.1.1,ip={_BYPARR_IP}/24,type=veth "
-    "--nameserver \"192.168.1.1 1.1.1.1\" "
-    "--features nesting=1,keyctl=1 --unprivileged 1 --onboot 1 --start 1 && echo \"created CT " + _BYPARR_VMID + "\"; fi; "
-    f"pct status {_BYPARR_VMID} | grep -q running || pct start {_BYPARR_VMID}; "
-    f"n=0; while [ $n -lt 24 ]; do pct status {_BYPARR_VMID} | grep -q running && break; n=$((n+1)); sleep 5; done; "
-    "sleep 10; "
-    f"echo \"CT {_BYPARR_VMID} $(pct status {_BYPARR_VMID})\"'"
-)
+_BYPARR_CREATE = _lxc_create_or_recover(_BYPARR_VMID, "byparr", _BYPARR_IP)
 _BYPARR_INSTALL_BODY = (
     "export DEBIAN_FRONTEND=noninteractive\n"
     "apt-get update\n"
@@ -11741,22 +11921,8 @@ _BYPARR_START = (
     "-p StandardError=append:/root/.byparr.log bash /root/.byparr_install.sh\"\n"
     "echo started-scaffold-byparr'"
 )
-_BYPARR_WAIT = (
-    f"pct exec {_BYPARR_VMID} -- bash -c 'n=0; while [ $n -lt 30 ]; do "
-    "st=$(systemctl is-active scaffold-byparr 2>/dev/null); "
-    "case $st in active|activating|reloading|deactivating) n=$((n+1)); sleep 5;; *) break;; esac; done; "
-    "echo wait-state:$(systemctl is-active scaffold-byparr 2>/dev/null)'"
-)
-_BYPARR_LAST = (
-    f"pct exec {_BYPARR_VMID} -- bash -c 'n=0; while [ $n -lt 30 ]; do "
-    "st=$(systemctl is-active scaffold-byparr 2>/dev/null); "
-    "case $st in active|activating|reloading|deactivating) n=$((n+1)); sleep 5;; *) break;; esac; done; "
-    "tail -n 30 /root/.byparr.log 2>/dev/null; "
-    "final=$(systemctl is-active scaffold-byparr 2>/dev/null); "
-    "ec=$(systemctl show scaffold-byparr -p ExecMainStatus --value 2>/dev/null); "
-    "if [ \"$final\" = failed ] || { [ -n \"$ec\" ] && [ \"$ec\" != 0 ]; }; "
-    "then echo FAILED-scaffold-byparr-exit=$ec; exit 1; fi; echo scaffold-byparr-finished-ok-exit=$ec'"
-)
+_BYPARR_WAIT = _detached_unit_phase(_BYPARR_VMID, "scaffold-byparr", "/root/.byparr.log", last=False)
+_BYPARR_LAST = _detached_unit_phase(_BYPARR_VMID, "scaffold-byparr", "/root/.byparr.log", last=True)
 # §17.1542 — same tightening for Byparr: a genuine container deploy only, not "add … Byparr
 # services". Dropped "add"/"wire" lead verbs and the "service"/"deploy"/"install"/"proxy" tail.
 # "Deploy byparr-proxy as a new LXC" still matches (deploy verb + "new LXC" tail).
@@ -11771,7 +11937,7 @@ def rewrite_deploy_byparr(node: Optional[dict], commands: list[str], verify: lis
     is a Byparr deploy; otherwise untouched."""
     title = str((node or {}).get("title") or "")
     text = " ".join(str((node or {}).get(k) or "") for k in ("title", "description", "prompt_template"))
-    if not (_BYPARR_RE.search(title) or _BYPARR_RE.search(text)):
+    if not (_BYPARR_RE.search(title) or _BYPARR_RE.search(text)) or is_teardown_title(title):   # §17.2367
         return list(commands or []), list(verify or []), []
     from app.modules.machine_truth import place_guest as _pg
     if _pg(node) and str(_pg(node)) != str(_BYPARR_VMID):          # §17.1589 — placed elsewhere: not this deploy
@@ -11821,8 +11987,16 @@ def rewrite_set_container_nameserver(node: Optional[dict], commands: list[str], 
         return list(commands or []), list(verify or []), []
     if re.search(r"\bVM\s*#?\s*\d{2,4}\b", title):
         return list(commands or []), list(verify or []), []            # a VM's resolver is not `pct set`
-    m = _NS_CT_RE.search(title) or _NS_CT_RE.search(text)
-    gid = m.group(1) if m else None
+    # §17.2365 — the id is the TITLE's (or the guest of the app the title names), never one the description merely
+    # mentions: "Give the media container a working nameserver" whose body cited `pct exec 111 …` set the resolver
+    # on, and rebooted, CT 111. A description that names a different id than the title leaves the draft alone.
+    m = _NS_CT_RE.search(title)
+    gid = m.group(1) if m else (step_guest({"title": title}, services, inventory)[1] or None)
+    _others = {x for x in _NS_CT_RE.findall(text)} - ({gid} if gid else set())
+    if gid and _others:
+        return list(commands or []), list(verify or []), []
+    if not gid and _others:
+        return list(commands or []), list(verify or []), []
     if not gid and inventory:
         # fall back to the step's subject guest when the title names no id
         subj = (node or {}).get("subject") or (node or {}).get("guest")
@@ -11837,17 +12011,22 @@ def rewrite_set_container_nameserver(node: Optional[dict], commands: list[str], 
     _known = {str(k) for k in ((inventory or {}).get("cts") or {})} | {str(k) for k in ((inventory or {}).get("vms") or {})}
     if inventory and _known and str(gid) not in _known:
         return list(commands or []), list(verify or []), []     # measured: no such guest to repair
-    run = [
-        f"sh -c 'pct set {gid} --nameserver \"192.168.1.1 1.1.1.1\"; "
+    if not str(gid).isdigit():
+        return list(commands or []), list(verify or []), []
+    # §17.2365 — the gateway is the HOST's measured default route, read where the command runs, not a literal
+    from app.modules.remote_cmd import sh_c
+    run = [sh_c(
+        f"gw=\"$(ip -4 route show default | sed -n '1s/.* via \\([0-9.]*\\).*/\\1/p')\"; "
+        f"[ -n \"$gw\" ] || {{ echo \"FAILED: the host has no default route to take a gateway from\"; exit 1; }}; "
+        f"pct set {gid} --nameserver \"$gw 1.1.1.1\"; "
         f"pct status {gid} | grep -q running && pct reboot {gid}; "
         f"n=0; while [ $n -lt 24 ]; do pct status {gid} | grep -q running && break; n=$((n+1)); sleep 5; done; "
-        f"sleep 8; echo \"CT {gid} nameserver set to 192.168.1.1 1.1.1.1 and rebooted\"'"
-    ]
+        f"sleep 8; echo \"CT {gid} nameserver set to $gw 1.1.1.1 and rebooted\"")]
     check = [f"pct exec {gid} -- getent hosts deb.debian.org"]
     note = [{"why": (
         f"drafted the nameserver fix from the engine's own shape (§17.1519): the drafter put the fix inside "
         f"guest {gid}, where DNS is exactly what is broken. On the HOST it sets the container's resolver to "
-        f"192.168.1.1 1.1.1.1 (the gateway the working media containers use, plus a Cloudflare fallback) and "
+        f"the host's own default gateway (read off its route table when it runs) plus a Cloudflare fallback, and "
         f"reboots it so resolv.conf regenerates. Verify resolves a public name inside the guest.")}]
     return run, check, note
 
@@ -11867,7 +12046,7 @@ def rewrite_deploy_flaresolverr(node: Optional[dict], commands: list[str], verif
     rather than duplicated. Verify reads :8191 through the read-only channel (no python3/`$()`)."""
     title = str((node or {}).get("title") or "")
     text = " ".join(str((node or {}).get(k) or "") for k in ("title", "description", "prompt_template"))
-    if not (_FLARESOLVERR_RE.search(title) or _FLARESOLVERR_RE.search(text)):
+    if not (_FLARESOLVERR_RE.search(title) or _FLARESOLVERR_RE.search(text)) or is_teardown_title(title):   # §17.2367
         return list(commands or []), list(verify or []), []
     # §17.1589 — a step PLACED on another guest ("… fix its handler on container 111 … FlareSolverr") is that
     # guest's work, not this deploy: live, c2792d4b T7 "Fix remaining endpoint backends" was hijacked into a
@@ -11908,18 +12087,29 @@ _ORGANIZE_JELLYFIN_PY = (
     "libs=api('/Library/VirtualFolders') or []\n"
     "byname={l.get('Name'):l for l in libs}\n"
     "desired=[('Movies','movies','/media/movies'),('Shows','tvshows','/media/tv')]\n"
+    "FAILS=[]\n"
     "for name,ctype,path in desired:\n"
     "    cur=byname.get(name)\n"
     "    if cur and cur.get('CollectionType')==ctype and path in (cur.get('Locations') or []):\n"
     "        print('OK: %s already %s -> %s' % (name,ctype,path)); continue\n"
+    # §17.2369 — DRY is decided before anything is touched (the DELETE used to run first, dry or not), and the real
+    # path never leaves a library deleted: a library of the right type gets the path in place; one of the wrong type
+    # is replaced by creating the new one FIRST, under a temporary name, then deleting the old and renaming.
+    "    if DRY:\n"
+    "        print('WOULD SET: %s -> %s (%s)' % (name,ctype,path)); continue\n"
     "    try:\n"
-    "        if cur: api('/Library/VirtualFolders?name=%s&refreshLibrary=false' % q(name),'DELETE')\n"
-    "        if DRY:\n"
-    "            print('WOULD SET: %s -> %s (%s)' % (name,ctype,path)); continue\n"
-    "        api('/Library/VirtualFolders?name=%s&collectionType=%s&paths=%s&refreshLibrary=false' % (q(name),ctype,q(path)),'POST',{'LibraryOptions':{}})\n"
+    "        if cur and cur.get('CollectionType')==ctype:\n"
+    "            api('/Library/VirtualFolders/Paths?refreshLibrary=false','POST',{'Name':name,'PathInfo':{'Path':path}})\n"
+    "        elif cur:\n"
+    "            tmp=name+' (new)'\n"
+    "            api('/Library/VirtualFolders?name=%s&collectionType=%s&paths=%s&refreshLibrary=false' % (q(tmp),ctype,q(path)),'POST',{'LibraryOptions':{}})\n"
+    "            api('/Library/VirtualFolders?name=%s&refreshLibrary=false' % q(name),'DELETE')\n"
+    "            api('/Library/VirtualFolders/Name?name=%s&newName=%s&refreshLibrary=false' % (q(tmp),q(name)),'POST')\n"
+    "        else:\n"
+    "            api('/Library/VirtualFolders?name=%s&collectionType=%s&paths=%s&refreshLibrary=false' % (q(name),ctype,q(path)),'POST',{'LibraryOptions':{}})\n"
     "        print('SET: %s -> %s (%s)' % (name,ctype,path))\n"
     "    except Exception as e:\n"
-    "        print('FAILED %s: %r' % (name,e))\n"
+    "        FAILS.append(name); print('FAILED %s: %r' % (name,e))\n"
     "for l in libs[:8]:\n"
     "    nm=l.get('Name')\n"
     "    if nm not in ('Movies','Shows') and '/media' in (l.get('Locations') or []):\n"
@@ -11928,11 +12118,14 @@ _ORGANIZE_JELLYFIN_PY = (
     "        try:\n"
     "            api('/Library/VirtualFolders?name=%s&refreshLibrary=false' % q(nm),'DELETE'); print('REMOVED mixed library: %s' % nm)\n"
     "        except Exception as e:\n"
-    "            print('FAILED remove %s: %r' % (nm,e))\n"
-    "if not DRY:\n"
+    "            FAILS.append(nm); print('FAILED remove %s: %r' % (nm,e))\n"
+    "if DRY:\n"
+    "    print('RESULT: dry run, nothing changed')\n"
+    "elif FAILS:\n"
+    "    sys.exit('RESULT: FAILED for %s -- nothing else is claimed' % ', '.join(FAILS))\n"
+    "else:\n"
     "    try: api('/Library/Refresh','POST'); print('RESULT: libraries typed (Movies/TV Shows); scan triggered')\n"
     "    except Exception as e: print('RESULT: libraries set, scan trigger failed: %r' % e)\n"
-    "else: print('RESULT: dry run, nothing changed')\n"
 )
 #: the step that lays Jellyfin out like a streaming service.
 _ORGANIZE_RE = re.compile(r"\b(?:configure|organi[sz]e|arrange|set\s*up|lay\s*out)\b", re.I)
@@ -12021,14 +12214,17 @@ _SONARR_RENAME_PY = (
     "    api('/api/v3/config/naming/%s' % nm.get('id',1),'PUT',nm)\n"
     "    print('SET: renameEpisodes=true (episode format %s; season folder %s)' % (nm.get('standardEpisodeFormat'),nm.get('seasonFolderFormat')))\n"
     "series=api('/api/v3/series') or []\n"
-    "ids=[]\n"
-    # §17.1267 — a bounded slice at timeout=15: 10 x 15 s = 150 s inside the 180 s budget; a library
-    # with more series takes a second (idempotent) run, said in the output.
-    "for s in series[:10]:\n"
+    # §17.2368 — RESUMABLE: the series that still lack season folders are picked BEFORE the slice (no network to
+    # pick them), and each run takes the next 10 of them (§17.1267: 10 x 15 s inside the 180 s budget). Every series
+    # already in season folders -- including the ones this run fixed -- goes to ONE RenameSeries command. A run that
+    # left any for later says how many and exits 3 (not finished), so the step is not recorded done and the re-run
+    # makes progress. It used to take series[:10] unfiltered every run and exit 0: a library of >10 never progressed.
+    "work=[s for s in series if not s.get('seasonFolder')]\n"
+    "batch=work[:10]; left=len(work)-len(batch)\n"
+    "for s in series:\n"
+    "    if s.get('seasonFolder'): print('OK: %s already uses season folders' % (s.get('title') or ''))\n"
+    "for s in batch:\n"
     "    t=s.get('title') or ''\n"
-    "    ids.append(s.get('id'))\n"
-    "    if s.get('seasonFolder'):\n"
-    "        print('OK: %s already uses season folders' % t); continue\n"
     "    if DRY:\n"
     "        print('WOULD SET: %s seasonFolder=true' % t); continue\n"
     "    try:\n"
@@ -12036,23 +12232,27 @@ _SONARR_RENAME_PY = (
     "        api('/api/v3/series/%s' % s.get('id'),'PUT',s)\n"
     "        print('SET: %s seasonFolder=true' % t)\n"
     "    except Exception as e:\n"
-    "        print('FAILED %s: %r' % (t,e))\n"
-    "if len(series)>10:\n"
-    "    print('HELD: %d more series beyond the 10 this run takes -- run the step again for the rest' % (len(series)-10))\n"
+    "        s['seasonFolder']=False; print('FAILED %s: %r' % (t,e))\n"
+    "ids=[s.get('id') for s in series if s.get('seasonFolder')]\n"
     "if DRY:\n"
-    "    print('RESULT: dry run, nothing renamed'); sys.exit(0)\n"
-    "cmd=api('/api/v3/command','POST',{'name':'RenameSeries','seriesIds':ids}) or {}\n"
-    "cid=cmd.get('id'); st=cmd.get('status') or 'queued'\n"
+    "    print('RESULT: dry run, nothing renamed (%d series would get season folders now, %d in later runs)' % (len(batch),left)); sys.exit(0)\n"
+    "st='nothing to do'\n"
+    "if ids:\n"
+    "    cmd=api('/api/v3/command','POST',{'name':'RenameSeries','seriesIds':ids}) or {}\n"
+    "    cid=cmd.get('id'); st=cmd.get('status') or 'queued'\n"
     # the rename is Sonarr's own background command: poll it to a terminal state, bounded (8 x 15 s).
-    "for i in range(8):\n"
-    "    if st in ('completed','failed','aborted'): break\n"
-    "    time.sleep(15)\n"
-    "    try:\n"
-    "        st=(api('/api/v3/command/%s' % cid) or {}).get('status') or st\n"
-    "    except Exception as e:\n"
-    "        st='unknown (%r)' % e\n"
-    "print('RENAME: Sonarr command %s is %s for %d series' % (cid,st,len(ids)))\n"
+    "    for i in range(8):\n"
+    "        if st in ('completed','failed','aborted'): break\n"
+    "        time.sleep(15)\n"
+    "        try:\n"
+    "            st=(api('/api/v3/command/%s' % cid) or {}).get('status') or st\n"
+    "        except Exception as e:\n"
+    "            st='unknown (%r)' % e\n"
+    "    print('RENAME: Sonarr command %s is %s for %d series' % (cid,st,len(ids)))\n"
     "if st=='failed': sys.exit('RESULT: rename FAILED -- see Sonarr System > Events')\n"
+    "if left>0:\n"
+    "    print('REMAINING: %d series still without season folders -- this run did not finish; run the step again to continue' % left)\n"
+    "    sys.exit(3)\n"
     "print('RESULT: rename %s -- episode files now live at Series/Season N/Series - SxxEyy - Episode Title' % st)\n"
 )
 #: the step whose work is "rename/organize the episode files" (Sonarr's job, not Jellyfin's).
@@ -12089,8 +12289,8 @@ def rewrite_sonarr_rename_files(node: Optional[dict], commands: list[str], verif
     # §17.1505 — the verify is a plain authenticated READ of the setting the run changes (the stored
     # key `$SONARR_API_KEY` is host-expanded by run_verify; no `$( )`, no interpreter): it prints
     # Sonarr's naming config, so `renameEpisodes` is witnessed as a value, not inferred from exit 0.
-    check = (f'pct exec {gid} -- curl -s --fail-with-body -H "X-Api-Key: $SONARR_API_KEY" '
-             f'"http://127.0.0.1:8989/api/v3/config/naming"')
+    check = (f'pct exec {gid} -- curl -s --fail-with-body -H @- '
+             f'"http://127.0.0.1:8989/api/v3/config/naming" <<< "X-Api-Key: $SONARR_API_KEY"')
     note = [{"why": (
         f"drafted the rename from the engine's own shape (§17.1552): inside guest {gid} it turns on Sonarr's "
         f"episode renaming (keeping the configured formats), sets season folders on every series, and issues ONE "
@@ -12514,7 +12714,7 @@ def rewrite_prefer_ipv4_in_guest(node: Optional[dict], commands: list[str], veri
     # §17.1563b — any guest the step names: a known app, a MEASURED service (name + unit), an inventory name,
     # or "container N" with the unit measured on that guest (111 control-panel, 120 caddy, 130 pihole are not
     # *arr apps and the same dead IPv6 route hit them). §17.1570c — read off the step's OWN words.
-    app, gid, unit = _named_guest(_own_step_text(node), services, inventory)
+    app, gid, unit = step_guest(node, services, inventory)            # §17.2364 — title first
     if not gid:
         return list(commands or []), list(verify or []), []
     if not unit:
@@ -12546,9 +12746,8 @@ def _own_step_text(node: Optional[dict]) -> str:
     return re.sub(r"\[as in T\d+(?:v\d+)?: .*?\]", " ", _node_text(node), flags=re.S)
 
 
-def _named_guest(text: str, services: Optional[list], inventory: Optional[dict]) -> tuple[str, str, str]:
-    """§17.1570 — the guest a step names, as ``(name, gid, unit)``: a known app, a MEASURED service
-    (name + unit), an inventory name, or "container N". ``unit`` is "" when none was measured."""
+def _named_guest_by_name(text: str, services: Optional[list], inventory: Optional[dict]) -> tuple[str, str, str]:
+    """The guest of a known app or MEASURED service the text names (no ids)."""
     for a in _PREFER_IPV4_APPS:
         if re.search(rf"\b{a}\b", text, re.I):
             gid = _arr_guest(a, services, inventory)
@@ -12558,11 +12757,43 @@ def _named_guest(text: str, services: Optional[list], inventory: Optional[dict])
         nm = str(getattr(s, "name", "") or "").lower()
         if nm and re.search(rf"\b{re.escape(nm)}\b", text, re.I) and getattr(s, "guest", ""):
             return nm, str(getattr(s, "guest")), str(getattr(s, "unit", "") or "")
-    names = (inventory or {}).get("names") or {}
+    return "", "", ""
+
+
+def step_guest(node: Optional[dict], services: Optional[list], inventory: Optional[dict]) -> tuple[str, str, str]:
+    """§17.2364 — the guest a step is ABOUT, title first: its title's own words (an explicit id, then an app or
+    service or inventory name), and only when the title names none, the step's own text. Shared by every
+    capability that picks a guest from prose (disable-IPv6, prefer-IPv4, route inventory, endpoint probe,
+    nameserver), so all of them follow one rule."""
+    t = _named_guest(str((node or {}).get("title") or ""), services, inventory)
+    if t[1] or re.search(r"\b(?:container|ct|lxc)\s*\d{3}\b", str((node or {}).get("title") or ""), re.I):
+        return t
+    return _named_guest(_own_step_text(node), services, inventory)
+
+
+def _named_guest(text: str, services: Optional[list], inventory: Optional[dict]) -> tuple[str, str, str]:
+    """§17.1570 — the guest a step names, as ``(name, gid, unit)``: a known app, a MEASURED service
+    (name + unit), an inventory name, or "container N". ``unit`` is "" when none was measured.
+
+    §17.2364 — an explicit "container N" is the step's own word for WHICH guest and is never outvoted by an app
+    the text merely mentions: "Disable IPv6 on container 104 (sonarr)" whose description says the fix helps
+    Jellyfin was rewritten into Jellyfin's guest. When the explicit id and the named app's guest disagree, nothing
+    is named (the rewrite leaves the draft; the gates and the operator decide)."""
     m_ct = re.search(r"\b(?:container|ct|lxc)\s*(\d{3})\b", text, re.I)
+    named = _named_guest_by_name(text, services, inventory)
+    if m_ct:
+        gid = m_ct.group(1)
+        if named[1] and named[1] != gid:
+            return "", "", ""
+        if named[1] == gid:
+            return named
+    elif named[1]:
+        return named
+    names = (inventory or {}).get("names") or {}
     for g, nm in names.items():
         nm_s = str(nm or "")
-        if (nm_s and re.search(rf"\b{re.escape(nm_s)}\b", text, re.I)) or (m_ct and str(g) == m_ct.group(1)):
+        # §17.2364 — with an explicit id, only that id's own entry (another guest's name in the text does not win)
+        if (str(g) == m_ct.group(1)) if m_ct else bool(nm_s and re.search(rf"\b{re.escape(nm_s)}\b", text, re.I)):
             unit = next((str(getattr(s, "unit", "") or "") for s in services or []
                          if str(getattr(s, "guest", "")) == str(g) and getattr(s, "unit", "")), "")
             return nm_s.lower() or f"guest {g}", str(g), unit
@@ -12619,7 +12850,7 @@ def rewrite_verify_ipv6_disabled(node: Optional[dict], commands: list[str], veri
     if re.search(r"\bloopback\b|\blo\b", title, re.I) and not re.search(r"\beth\d|\bens\d", text):
         return list(commands or []), list(verify or []), []          # the loopback-intact check is its own step
     own = _own_step_text(node)
-    name, gid, _unit = _named_guest(own, services, inventory)
+    name, gid, _unit = step_guest(node, services, inventory)
     if not gid:
         return list(commands or []), list(verify or []), []
     m_if = re.search(r"\b(eth\d+|ens\d+|enp\w+|net\d+)\b", own) or re.search(r"\b(eth\d+|ens\d+|enp\w+|net\d+)\b", text)
@@ -12651,7 +12882,7 @@ def rewrite_disable_ipv6_in_guest(node: Optional[dict], commands: list[str], ver
     if _JF_OBSERVE_TITLE_RE.search(str((node or {}).get("title") or "")):
         return list(commands or []), list(verify or []), []
     own = _own_step_text(node)                       # §17.1570c — the guest is the step's own, never an inherited one
-    name, gid, _unit = _named_guest(own, services, inventory)
+    name, gid, _unit = step_guest(node, services, inventory)
     if not gid:
         return list(commands or []), list(verify or []), []
     m_if = re.search(r"\b(eth\d+|ens\d+|enp\w+|net\d+)\b", own) or re.search(r"\b(eth\d+|ens\d+|enp\w+|net\d+)\b", text)
@@ -12791,6 +13022,34 @@ def rewrite_verify_router_adverts_dropped(node: Optional[dict], commands: list[s
     return [run], [check], note
 
 
+#: §17.2367 — a title that UNDOES something: its lead verb (after an optional `T12:`-style key)
+_TEARDOWN_TITLE_RE = re.compile(
+    r"^\W*(?:[A-Za-z]*\d+[a-z]?\s*[:.-]\s*)?(?:remove|uninstall|delete|disable|stop|revert|roll\s*back|undo|"
+    r"tear\s*down|purge|deactivate|unload|unwire)\b", re.I)
+
+
+def is_teardown_title(title: str) -> bool:
+    """§17.2367 — does the step's title ask to UNDO a thing? One guard for every install-style capability: live
+    class (review 2026-12-12, runs2-3), "Remove the rafilter unit" matched the RA filter's install detector
+    (`rafilter` + `unit`) and was rewritten into write + enable + restart of the very unit it asked to remove."""
+    return bool(_TEARDOWN_TITLE_RE.search(str(title or "")))
+
+
+def _rafilter_uninstall() -> tuple[list[str], list[str], list[dict]]:
+    """§17.2367 — the RA filter's uninstall twin: stop and disable the oneshot, delete the bridge table, remove both
+    files, reload systemd; the check reads that neither file is left (read-only, one verdict word)."""
+    run = (f"systemctl disable --now {_RAFILTER_UNIT} 2>/dev/null; "
+           f"nft delete table {_RAFILTER_TABLE} 2>/dev/null; "
+           f"rm -f {_RAFILTER_FILE} /etc/systemd/system/{_RAFILTER_UNIT} && systemctl daemon-reload && "
+           f"echo 'RESULT: the bridge RA filter is removed ({_RAFILTER_UNIT} disabled, table and files deleted)'")
+    check = (f"systemctl is-enabled {_RAFILTER_UNIT} 2>&1; "
+             f"[ -e {_RAFILTER_FILE} ] || [ -e /etc/systemd/system/{_RAFILTER_UNIT} ] && echo STATE-WRONG || echo STATE-OK")
+    return [run], [check], [{"expect": {check: "STATE-OK"}, "why": (
+        f"drafted the RA filter's REMOVAL from the engine's own shape (§17.2367): the title asks to undo it, so on "
+        f"the Proxmox host it disables {_RAFILTER_UNIT}, deletes the `{_RAFILTER_TABLE}` table and both files — "
+        f"the install's exact inverse. The check reads that neither file is left.")}]
+
+
 def rewrite_drop_router_adverts_on_the_bridge(node: Optional[dict], commands: list[str], verify: list[str],
                                               services: Optional[list] = None,
                                               inventory: Optional[dict] = None) -> tuple[list[str], list[str], list[dict]]:
@@ -12814,6 +13073,9 @@ def rewrite_drop_router_adverts_on_the_bridge(node: Optional[dict], commands: li
     piece = bool(_RA_NAMED_RE.search(text) and _RA_PIECE_RE.search(text))
     if not (whole or piece):
         return list(commands or []), list(verify or []), []
+    if is_teardown_title(title):
+        # §17.2367 — "Remove/Disable the rafilter unit" is the filter's UNINSTALL, never its install
+        return _rafilter_uninstall()
     run = (f"test -x /usr/sbin/nft || {{ echo 'FAILED: /usr/sbin/nft is not installed on this host'; exit 1; }}; "
            f"mkdir -p /etc/scaffold && printf '{_RAFILTER_NFT}' > {_RAFILTER_FILE} && "
            f"printf '{_RAFILTER_UNIT_TEXT}' > /etc/systemd/system/{_RAFILTER_UNIT} && "
@@ -12908,7 +13170,7 @@ def rewrite_inventory_service_routes(node: Optional[dict], commands: list[str], 
     if _m and re.match(r"read\b", _m.group(0), re.I) and not _ROUTE_SERVICE_RE.search(text):
         return list(commands or []), list(verify or []), []
     own = _own_step_text(node)
-    name, gid, _unit = _named_guest(own, services, inventory)
+    name, gid, _unit = step_guest(node, services, inventory)
     if not gid:
         name, gid, _unit = _guest_by_name_fragment(own, services, inventory)    # "the panel backend" → control-panel
     if not gid:
@@ -12958,7 +13220,7 @@ def rewrite_probe_service_endpoints(node: Optional[dict], commands: list[str], v
     if title_changes_something(node) or not (_PROBE_ENDPOINTS_RE.search(text) and _AUTHENTICATED_RE.search(text)):
         return list(commands or []), list(verify or []), []   # §17.1602 — a change is not a probe
     own = _own_step_text(node)
-    name, gid, _unit = _named_guest(own, services, inventory)
+    name, gid, _unit = step_guest(node, services, inventory)
     if not gid:
         name, gid, _unit = _guest_by_name_fragment(own, services, inventory)
     if not gid or not logins:
@@ -13571,7 +13833,7 @@ def the_work_is_an_act(node: Optional[dict], frame: Optional[dict]) -> str:
     for f in (frame or {}).get("files") or []:
         body = str((f or {}).get("content") or "")
         remote = _REMOTE_HEREDOC_RE.search(body)
-        texts.append(remote.group(1) if remote else ("" if _SCAFFOLD_PATH_RE.fullmatch(str((f or {}).get("path") or ""))
+        texts.append(remote.group("body") if remote else ("" if _SCAFFOLD_PATH_RE.fullmatch(str((f or {}).get("path") or ""))
                                                      else body))
     for t in texts:
         m = _ACT_RE.search(t)
@@ -13726,7 +13988,7 @@ async def _goal_confirmed(title: str, verify_cmds: list[str], pasted: str) -> bo
     return ok
 
 
-_REMOTE_HEREDOC_RE = re.compile(r"<<'REMOTE'\n(.*?)\nREMOTE\n", re.S)
+from app.modules.remote_cmd import REMOTE_HEREDOC_RE as _REMOTE_HEREDOC_RE  # §17.2356 — one copy, suffixed delimiters too
 
 
 def _frame_runbook(waiting: dict, commands: list[str], verify_cmds: list[str]) -> str:
@@ -13753,7 +14015,7 @@ def _frame_runbook(waiting: dict, commands: list[str], verify_cmds: list[str]) -
     for f in (w.get("files") or []):
         m = _REMOTE_HEREDOC_RE.search(str((f or {}).get("content") or ""))
         if m:
-            inside += [ln for ln in m.group(1).splitlines()
+            inside += [ln for ln in m.group("body").splitlines()
                        if ln.strip() and not ln.startswith(("set ", "export DEBIAN_FRONTEND"))
                        and not ln.startswith((SECTION_OPEN, SECTION_CLOSE))]          # §17.2060 — the template's own
     if inside:
@@ -13812,6 +14074,9 @@ async def settle_interrupted(job_id: str, node_key: str, exc: BaseException) -> 
               f"check the machine, then reset the node to offer the block again")
     try:
         async with async_session() as db:
+            # §17.2374 — never wait forever on a row lock the CALLER may still hold (its uncommitted `done` UPDATE):
+            # a lock not granted in 5 s is logged and left to the orphan reaper, not a hung request
+            await db.execute(text("SET LOCAL lock_timeout = '5s'"))
             res = await db.execute(
                 text("UPDATE dag_nodes SET status = 'failed', last_verification_reason = :why, updated_at = NOW() "
                      "WHERE job_id = :jid AND node_key = :nk AND status = 'running'"),

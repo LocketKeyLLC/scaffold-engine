@@ -18,7 +18,16 @@ from __future__ import annotations
 import base64
 import logging
 import re
-from urllib.parse import quote, urlsplit
+from urllib.parse import urlsplit
+
+from app.utils.api_path import (
+    FILE_SEGMENT,
+    UnsafePathError,
+    checked,
+    multi_segment,
+    safe_segments,
+    segment,
+)
 
 logger = logging.getLogger("scaffold.research.github_page")
 
@@ -55,18 +64,33 @@ def github_route(url: str) -> dict | None:
         repo = repo[:-4]
     if owner.lower() in _RESERVED or not _NAME.match(owner) or not _NAME.match(repo):
         return None
-    base = {"owner": owner, "repo": repo}
-    rest = segs[2:]
-    if not rest:
-        return {**base, "kind": "readme"}
-    if rest[0] in ("issues", "pull") and len(rest) >= 2 and rest[1].isdigit():
-        return {**base, "kind": "issue", "number": int(rest[1])}
-    if rest[0] == "blob" and len(rest) >= 3:
-        return {**base, "kind": "blob", "ref": rest[1], "path": "/".join(rest[2:])}
-    if rest[0] == "releases" and len(rest) >= 3 and rest[1] == "tag":
-        return {**base, "kind": "release", "tag": "/".join(rest[2:])}
-    if rest[0] == "tree" and len(rest) == 2:
-        return {**base, "kind": "readme", "ref": rest[1]}
+    # §17.2634 — every value that reaches the token-authenticated API path is
+    # checked by the shared segment validator (no '.'/'..', literal or
+    # percent-encoded); a URL that fails maps to nothing (plain fetch).
+    try:
+        segment(owner)
+        segment(repo)
+        rest = segs[2:]
+        if not rest:
+            return {"owner": owner, "repo": repo, "kind": "readme"}
+        base = {"owner": owner, "repo": repo}
+        if rest[0] in ("issues", "pull") and len(rest) >= 2 and rest[1].isdigit():
+            return {**base, "kind": "issue", "number": int(rest[1])}
+        if rest[0] == "blob" and len(rest) >= 3:
+            path = "/".join(rest[2:])
+            segment(rest[1])
+            safe_segments(path, pattern=FILE_SEGMENT)
+            return {**base, "kind": "blob", "ref": rest[1], "path": path}
+        if rest[0] == "releases" and len(rest) >= 3 and rest[1] == "tag":
+            tag = "/".join(rest[2:])
+            safe_segments(tag)
+            return {**base, "kind": "release", "tag": tag}
+        if rest[0] == "tree" and len(rest) == 2:
+            segment(rest[1])
+            return {**base, "kind": "readme", "ref": rest[1]}
+    except UnsafePathError as e:
+        logger.warning("github_route_refused: url=%s reason=%s", url[:160], e)
+        return None
     return None
 
 
@@ -101,20 +125,21 @@ async def fetch_github_page(url: str, *, max_chars: int | None = None) -> dict |
     from app.utils.http_clients import get_github_client
 
     cap = max_chars or settings.research_max_url_bytes
-    o, r = quote(route["owner"]), quote(route["repo"])
     try:
+        o, r = segment(route["owner"]), segment(route["repo"])
+        prefix = f"/repos/{o}/{r}/"
         client = get_github_client()
         kind = route["kind"]
         if kind == "issue":
             n = route["number"]
-            resp = await client.get(f"/repos/{o}/{r}/issues/{n}")
+            resp = await client.get(checked(f"/repos/{o}/{r}/issues/{n}", prefix))
             check_github_rate_limit(resp)
             if resp.status_code != 200:
                 raise _Miss(f"http_{resp.status_code}")
             issue = resp.json()
             comments: list = []
             if issue.get("comments"):
-                cr = await client.get(f"/repos/{o}/{r}/issues/{n}/comments",
+                cr = await client.get(checked(f"/repos/{o}/{r}/issues/{n}/comments", prefix),
                                       params={"per_page": _MAX_COMMENTS})
                 check_github_rate_limit(cr)
                 if cr.status_code == 200 and isinstance(cr.json(), list):
@@ -123,7 +148,8 @@ async def fetch_github_page(url: str, *, max_chars: int | None = None) -> dict |
             title = f"{issue.get('title', '').strip()} · {route['owner']}/{route['repo']}#{n}"
             date = str(issue.get("updated_at") or issue.get("created_at") or "")[:10]
         elif kind == "release":
-            resp = await client.get(f"/repos/{o}/{r}/releases/tags/{quote(route['tag'], safe='')}")
+            tag = "%2F".join(multi_segment(route["tag"]).split("/"))
+            resp = await client.get(checked(f"/repos/{o}/{r}/releases/tags/{tag}", prefix))
             check_github_rate_limit(resp)
             if resp.status_code != 200:
                 raise _Miss(f"http_{resp.status_code}")
@@ -137,9 +163,10 @@ async def fetch_github_page(url: str, *, max_chars: int | None = None) -> dict |
                 path = f"/repos/{o}/{r}/readme"
                 params = {"ref": route["ref"]} if route.get("ref") else None
             else:
-                path = f"/repos/{o}/{r}/contents/{quote(route['path'])}"
-                params = {"ref": route["ref"]}
-            resp = await client.get(path, params=params)
+                fpath = multi_segment(route["path"], pattern=FILE_SEGMENT)
+                path = f"/repos/{o}/{r}/contents/{fpath}"
+                params = {"ref": safe_segments(route["ref"])[0]}
+            resp = await client.get(checked(path, prefix), params=params)
             check_github_rate_limit(resp)
             if resp.status_code != 200:
                 raise _Miss(f"http_{resp.status_code}")
@@ -155,6 +182,9 @@ async def fetch_github_page(url: str, *, max_chars: int | None = None) -> dict |
             text = raw.decode("utf-8", errors="replace")
             title = f"{route['owner']}/{route['repo']}: {data.get('path') or 'README'}"
             date = ""
+    except UnsafePathError as e:
+        logger.warning("github_page_refused_path: url=%s reason=%s", url[:160], e)
+        return None
     except _Miss as m:
         logger.info("github_page_api_miss: url=%s reason=%s", url[:160], m)
         return None

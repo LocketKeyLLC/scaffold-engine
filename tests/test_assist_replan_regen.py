@@ -106,8 +106,10 @@ class TestRegenerateSubgraph:
         db.execute = AsyncMock(side_effect=[
             _result(_subgraph_rows()),
             _result([{"title": "Pick libraries"}]),
-            _result(),  # UPDATE T2
-            _result(),  # UPDATE T3
+            _result([{"node_key": "T2"}]),  # UPDATE T2 ... RETURNING (§17.2572)
+            _result(),                       # its dag_node_edits row
+            _result([{"node_key": "T3"}]),  # UPDATE T3
+            _result(),
         ])
         db.commit = AsyncMock()
 
@@ -197,7 +199,8 @@ class TestRegenerateSubgraph:
         db.execute = AsyncMock(side_effect=[
             _result(_subgraph_rows()),
             _result([{"title": "Pick libraries"}]),
-            _result(),  # UPDATE T2
+            _result([{"node_key": "T2"}]),  # UPDATE T2 ... RETURNING (§17.2572)
+            _result(),                       # its dag_node_edits row
         ])
         db.commit = AsyncMock()
 
