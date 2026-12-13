@@ -261,7 +261,7 @@ def test_a_node_service_gets_the_kit_at_its_own_directory():
     kit = dv.kit_for(HOST, WS)
     assert sorted(kit) == ["/opt/control-panel-backend/scaffold-kit/remote.js",
                            "/opt/control-panel-backend/scaffold-kit/ue_settings.js"]
-    assert "sudo', 'tee'" in kit["/opt/control-panel-backend/scaffold-kit/remote.js"]
+    assert "'sudo', 'dd', `of=${path}`" in kit["/opt/control-panel-backend/scaffold-kit/remote.js"]   # §17.2449
     assert "OptionSettings=(" in kit["/opt/control-panel-backend/scaffold-kit/ue_settings.js"]
 
 

@@ -922,7 +922,7 @@ KIT_SUBDIR = "scaffold-kit"
 KIT_DOC = """THE ENGINE'S KIT (installed for you at {kit}/ on every delivery -- use it, do not write your own):
 - `const remote = require('{kit}/remote');` -- for ANYTHING on another machine. `host = {{address, user}}`.
   In a server, ALWAYS the promises form, awaited: `await remote.promises.readFile(host, path)` -> text (sudo cat).
-  `await remote.promises.writeFile(host, path, text, {{owner: 'user:group'}})` (sudo tee, the text travels on stdin).
+  `await remote.promises.writeFile(host, path, text, {{owner: 'user:group'}})` (sudo dd of=PATH, the text travels on stdin and nothing echoes back).
   `await remote.promises.exists(host, path)`. `await remote.promises.unit(host, 'stop'|'start'|'restart'|'is-active', unit)`.
   `await remote.promises.run(host, ['pct', 'list'])` -> stdout of a command run as that user (no sudo).
   The plain forms (`remote.readFile(...)`) and child_process's `execFileSync`/`execSync`/`spawnSync` BLOCK the
