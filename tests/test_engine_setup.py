@@ -386,6 +386,7 @@ async def test_the_engine_registers_the_runner_itself(monkeypatch):
     seen = {}
     async def fake_upsert(db, spec): seen["spec"] = spec; return spec
     monkeypatch.setattr(mcp_registry, "upsert_server", fake_upsert)
+    monkeypatch.setattr(mcp_registry, "get_server", AsyncMock(return_value=None))
     db = MagicMock(); db.commit = AsyncMock()
     ctx = {**es._UNKNOWN, "target_ip": "192.168.1.156", "target_host": "pve", "token": "tok"}
     assert await es.register_local_runner(db, ctx) is True
@@ -590,6 +591,7 @@ async def test_probe_local_runner_reads_the_registry_and_diagnoses_the_path(monk
     import asyncio
     from app.modules import assist_local_runner as lr, mcp_client
     spec = MagicMock(); spec.name = "pve-runner"; spec.endpoint = "http://192.168.1.156:8790/mcp/"; spec.command = None
+    spec.transport = "streamable_http"; spec.tls_fingerprint = None   # §17.2900 — the real spec shape
     db = MagicMock(); db.execute = AsyncMock(return_value=MagicMock(mappings=lambda: MagicMock(first=lambda: None)))
     monkeypatch.setattr(lr, "runner_spec", AsyncMock(return_value=None))
     pr = await es.probe_local_runner(db)
@@ -599,7 +601,7 @@ async def test_probe_local_runner_reads_the_registry_and_diagnoses_the_path(monk
     async def _tcp(host, port): return tcp.get(port, "open")
     monkeypatch.setattr(es, "_tcp", _tcp)
     http = {"status": 400}
-    async def _http(endpoint, headers): return http["status"]
+    async def _http(spec): return http["status"]
     monkeypatch.setattr(es, "_http_status", _http)
     # hit (a current helper announces its version in the tool description — §17.1151)
     _cur = [{"name": "run_readonly", "description": f"Run ONE read-only… (helper v{es.expected_helper_version()})"}]
@@ -872,12 +874,13 @@ async def test_repair_steps_take_the_deterministic_guide_path(monkeypatch):
 async def test_stale_helper_is_a_probe_class_with_a_one_paste_refresh(monkeypatch):
     from app.modules import assist_local_runner as lr, mcp_client
     spec = MagicMock(); spec.name = "pve-runner"; spec.endpoint = "http://192.168.1.156:8790/mcp/"; spec.command = None
+    spec.transport = "streamable_http"; spec.tls_fingerprint = None   # §17.2900 — the real spec shape
     spec.headers = {"X-Runner-Token": "tok123"}
     db = MagicMock(); db.execute = AsyncMock(return_value=MagicMock(mappings=lambda: MagicMock(first=lambda: None)))
     monkeypatch.setattr(lr, "runner_spec", AsyncMock(return_value=spec))
     async def _tcp(host, port): return "open"
     monkeypatch.setattr(es, "_tcp", _tcp)
-    async def _http(endpoint, headers): return 400
+    async def _http(spec): return 400
     monkeypatch.setattr(es, "_http_status", _http)
     monkeypatch.setattr(es, "_EXPECTED_HELPER_VERSION", "3")
     monkeypatch.setattr(mcp_client, "list_tools", AsyncMock(return_value=[{"name": "run_readonly", "description": "Run ONE read-only… Refuses anything that writes."}]))

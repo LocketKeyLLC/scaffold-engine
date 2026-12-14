@@ -215,7 +215,12 @@ async def _open_session(spec: McpServerSpec) -> AsyncIterator[Any]:
     # timeout: the answer arrives on the SSE stream, so that stream has to be
     # allowed to stay quiet for as long as the command may run.
     _timeout = httpx2.Timeout(connect=10.0, read=timeout + 30.0, write=30.0, pool=10.0)
-    async with httpx2.AsyncClient(headers=spec.headers or None, timeout=_timeout,
+    # §17.2900 — an https:// runner is reached only after its certificate matched the pinned SHA-256 (a bare
+    # handshake, nothing sent), and then over a context that trusts that one certificate. Raises -- fails closed --
+    # before the client exists, so no header (the runner token) can leave on a mismatch.
+    from app.modules import runner_tls
+    _verify = await runner_tls.client_verify(spec)
+    async with httpx2.AsyncClient(headers=spec.headers or None, timeout=_timeout, verify=_verify,
                                   event_hooks={"response": [_refusal_hook(spec.name)]}) as http_client:
         async with streamable_http_client(spec.endpoint, http_client=http_client) as streams:
             read, write = streams[0], streams[1]
@@ -272,6 +277,7 @@ def _spec_key(spec: Any) -> tuple:
         getattr(spec, "name", None),
         getattr(spec, "transport", None),
         getattr(spec, "endpoint", None),
+        getattr(spec, "tls_fingerprint", None),          # §17.2900 — a re-pinned runner is a new session
         _frozen(getattr(spec, "headers", None)),
         getattr(spec, "command", None),
         tuple(getattr(spec, "args", None) or ()),
