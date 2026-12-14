@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import pathlib
 import re
+import shlex
 
 import pytest
 
@@ -195,7 +196,11 @@ async def test_the_read_is_the_shape_the_runner_accepts(monkeypatch):
     await rp.an_in_place_edit_the_file_cannot_match(_Spec(), [FIXTURE], "101")
     assert seen
     for cmd in seen:
-        assert re.fullmatch(r'pct exec 101 -- grep -c -F -- "[^"]+" /\S+', cmd), cmd
+        # §17.2861 — the anchor and the path are `shlex.quote`d words now (single quotes when needed), still one
+        # bare `grep` with no shell in between
+        argv = shlex.split(cmd)
+        assert argv[:8] == ["pct", "exec", "101", "--", "grep", "-c", "-F", "--"] and len(argv) == 10, cmd
+        assert argv[9].startswith("/") and "sh" not in argv[:8], cmd
 
 
 @pytest.mark.asyncio

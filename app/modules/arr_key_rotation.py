@@ -27,6 +27,8 @@ from __future__ import annotations
 import re
 from typing import Optional
 
+from app.modules.remote_cmd import q  # §17.2863 — a measured unit/path is one quoted word on the host
+
 #: app -> (port, API version) for the *arr apps the engine knows
 ARR = {"radarr": ("7878", "v3"), "sonarr": ("8989", "v3"), "lidarr": ("8686", "v1"), "readarr": ("8787", "v1"),
        "prowlarr": ("9696", "v1")}
@@ -172,7 +174,7 @@ def block(node: Optional[dict], guest_of) -> Optional[tuple[list[str], list[str]
     status_read = ('curl -s -o /dev/null -w "' + app + ' HTTP %{http_code}" -H "X-Api-Key: ' + key + '" '
                    f"http://127.0.0.1:{port}/api/{ver}/system/status")
     verify = [f"pct exec {gx} -- sh -c {_sq(status_read)}"]
-    verify += [f"pct exec {g} -- systemctl is-active {u}" for g, (_p, units) in sorted(others.items()) for u in units]
+    verify += [f"pct exec {g} -- systemctl is-active {q(u)}" for g, (_p, units) in sorted(others.items()) for u in units]
     who = (["Prowlarr's " + app.capitalize() + " application"] if gp else []) + \
           [f"{', '.join(p)} in guest {g}" for g, (p, _u) in sorted(others.items())]
     note = (f"drafted the rotation from the engine's own shape (§17.1645): the new {app} key is generated INSIDE guest {gx} and "

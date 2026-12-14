@@ -18,6 +18,10 @@ files:
   - app/modules/run_broker.py
   - app/modules/unanswered.py
   - app/modules/remote_cmd.py
+  # §17.2860–2862 — the follow-up sites #1351 left
+  - app/modules/address_watch.py
+  - app/modules/runbook_preconditions.py
+  - app/modules/develop.py
 rule:
   any:
     - all:

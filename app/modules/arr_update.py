@@ -16,6 +16,8 @@ from __future__ import annotations
 import re
 from typing import Optional
 
+from app.modules.remote_cmd import q  # §17.2863 — a measured unit/path is one quoted word on the host
+
 #: app -> (release asset, port, API version)
 RELEASES = {
     "radarr": ("https://github.com/Radarr/Radarr/releases/download/v{v}/Radarr.master.{v}.linux-core-x64.tar.gz", "7878", "v3"),
@@ -87,8 +89,8 @@ def block(node: Optional[dict], services: Optional[list]) -> Optional[tuple[list
             f"systemctl start {unit}; rm -f {tgz}; echo SWAPPED {install} backups in {bak}")
     cmds = [f"pct exec {gid} -- sh -c {_sq(fetch)}",
             f"pct exec {gid} -- sh -c {_sq(swap)}",
-            f"pct exec {gid} -- python3 -c {_sq(WAIT_PY)} {port} {api} {version} {data}/config.xml"]
-    verify = [f"pct exec {gid} -- systemctl is-active {unit}"]
+            f"pct exec {gid} -- python3 -c {_sq(WAIT_PY)} {port} {api} {version} {q(data + '/config.xml')}"]
+    verify = [f"pct exec {gid} -- systemctl is-active {q(unit)}"]
     note = (f"drafted the update from the engine's own shape (§17.1656): {app} on guest {gid} is a release tarball under "
             f"{install} (measured ExecStart), not a package -- the official {version} release is fetched first while the "
             f"app runs, then the app is stopped, its database and config.xml are copied to {bak}/, the release is "
