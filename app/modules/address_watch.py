@@ -238,9 +238,10 @@ async def _add_repoint_step(db, job_id: str, node_key: str, plan: list[dict], st
     return new_key
 
 
-_GREP_ROOTS = "/etc /opt /srv /home /root"
-_GREP_SKIP = ("--exclude-dir=node_modules --exclude-dir=.git --exclude-dir=logs --exclude='*.bak*' --exclude='*.orig' "
-              "--exclude='*.old' --exclude='*.log'")
+#: §17.2860 — argv, not shell text: each is one word `remote_cmd.script` quotes at its splice
+_GREP_ROOTS = ("/etc", "/opt", "/srv", "/home", "/root")
+_GREP_SKIP = ("--exclude-dir=node_modules", "--exclude-dir=.git", "--exclude-dir=logs", "--exclude=*.bak*",
+              "--exclude=*.orig", "--exclude=*.old", "--exclude=*.log")
 
 
 _WHERE_RE = re.compile(r"^(?:(pct)\s+exec|(qm)\s+guest\s+exec)\s+(\d+)")
@@ -275,6 +276,7 @@ def stale_checks(stale: list) -> list[str]:
     """§17.1468 — one read per place the stale steps worked: a grep for the old address that must print nothing.
     Live: ADR1's "grep for it" named no command, so the frame refused it ("names no command the engine can run")."""
     from app.modules.machine_truth import subject_guest
+    from app.modules.remote_cmd import Raw, script, sh_c
     from app.modules.service_truth import in_guest
     out: list[str] = []
     for n, m, _label in stale:
@@ -286,10 +288,14 @@ def stale_checks(stale: list) -> list[str]:
                 vm = gid == m["id"] and bool(re.search(rf"\bVM\s*{gid}\b", _label))
             # §17.2441 — the same whole-token match as `_addr_re`: an unanchored `-e '192.168.1.10'` (dots any char)
             # listed a file naming 192.168.1.100, and the repoint's "prints nothing" check could never pass
-            c = (f"{in_guest(gid, vm)} sh -c \"grep -rIlE {_GREP_SKIP} -e '{_addr_ere(old)}' {_GREP_ROOTS} "
-                 f"2>/dev/null; true\"")
+            # §17.2860 — the address is one quoted word (`remote_cmd`), never pasted into the `sh -c` text: `old` is
+            # a reading of the guest, and `'{old}'` inside `sh -c "…"` let a value with a quote, `$(…)` or `;` in it
+            # end the pattern and run on the Proxmox host.
+            c = f"{in_guest(gid, vm)} " + sh_c(script("grep", "-rIlE", *_GREP_SKIP, "-e", _addr_ere(old),
+                                                      *_GREP_ROOTS, Raw("2>/dev/null; true")))
         else:
-            c = f"grep -rIlE -e '{_addr_ere(old)}' /etc/pve/firewall /etc/hosts 2>/dev/null; true"
+            c = script("grep", "-rIlE", "-e", _addr_ere(old), "/etc/pve/firewall", "/etc/hosts",
+                       Raw("2>/dev/null; true"))
         if c not in out:
             out.append(c)
     return out[:6]
