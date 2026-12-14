@@ -49,6 +49,7 @@ class Gate:
     surfaces: tuple[str, ...]
     since: str                      # the §17.x that introduced it
     what: str                       # one line, plain words
+    alias: str = ""                 # §17.2890 — the name a surface calls it by, when it imports it under another
 
 
 GATES: tuple[Gate, ...] = (

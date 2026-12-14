@@ -38,6 +38,8 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
+# §17.2890 — the fail-closed gate runner lives with the run-path registry (re-exported here under its old name)
+from app.modules.run_gates import judge_each_gate, with_codes  # noqa: F401
 
 logger = logging.getLogger("scaffold")
 
@@ -8143,28 +8145,6 @@ def _rewritten_for_display(runbook: str, cmds: list[str], verify: list[str], fil
     return head + "\n\n---\n\n## The model's draft, replaced by the block above\n\n" + _runbook_for_display(runbook, cmds)
 
 
-def judge_each_gate(gates, *args) -> list[dict]:
-    """§17.2357 — run each refusal gate on its own, and fail CLOSED: a gate that cannot judge the block refuses it.
-
-    The four service gates were one expression in one ``try``: `with_constants` raised `re.error` on a drafted
-    constant (`"^\\d+ lines"`), the ``except Exception`` logged it, and all four refusals were dropped for that draft
-    -- a block nothing judged, offered to run. Now one gate's error costs only that gate's verdict, and the verdict
-    it could not give is a refusal the operator sees (the block parks), never a silent pass. A ``TypeError`` is still
-    raised (§17.1359): a signature that no longer matches is a defect in this file, not a condition to park."""
-    out: list[dict] = []
-    for name, gate in gates:
-        try:
-            out += list(gate(*args) or [])
-        except TypeError:
-            raise
-        except Exception as exc:
-            logger.warning("gate_could_not_judge gate=%s err=%r", name, exc)
-            out.append({"command": "", "why": (
-                f"the engine's `{name}` check could not judge this block ({type(exc).__name__}: {str(exc)[:160]}), "
-                "so it is not offered to run unjudged — redraft it, or tell the engine what to change (§17.2357).")})
-    return out
-
-
 def frame_run(node: dict, runbook: str, spec, policy: dict, env: Optional[dict] = None,
               preconditions: Optional[list[dict]] = None, upstream: str = "",
               units: Optional[list[str]] = None, inventory: Optional[dict] = None,
@@ -8837,7 +8817,8 @@ def frame_run(node: dict, runbook: str, spec, policy: dict, env: Optional[dict] 
                 if cmds and not refused else
                 ("no runnable command was found in the runbook" if not cmds else
                  "some of its commands are not on the runner's allow-list — see the refusals")),
-        "runner": runner, "commands": cmds, "verify": verify, "refused": refused,
+        "runner": runner, "commands": cmds, "verify": verify,
+        "refused": with_codes(refused),             # §17.2890 — every refusal names its stable code
         "inputs": inputs,
         # §17.1271 — the operator approves the FILES as well as the commands, so
         # the frame carries each path, its size and its content.
@@ -9068,7 +9049,7 @@ async def resolve_run(db: AsyncSession, job_id: str, node_key: str, choice: str,
         return {"outcome": "runbook" if upd.rowcount else "node_gone", "node_status": "done"}
     # choice == "run"
     if waiting.get("refused") or not waiting.get("commands") or waiting.get("secrets_missing"):
-        return {"outcome": "not_runnable", "refused": waiting.get("refused") or [],
+        return {"outcome": "not_runnable", "refused": with_codes(waiting.get("refused") or []),
                 "secrets_missing": waiting.get("secrets_missing") or []}
     commands = [str(c) for c in waiting.get("commands") or []]
     # §17.1625 — the step's whole text: the frame's `description` is `description or prompt_template`, so a short
@@ -9101,10 +9082,10 @@ async def resolve_run(db: AsyncSession, job_id: str, node_key: str, choice: str,
             _stuck = [p for _c, p in _rw + _rwv if p]
             if _stuck:
                 # §17.1649 — never run a command the stored answer cannot reach: it would run with the bare placeholder
-                return {"outcome": "not_runnable", "refused": [{"command": "", "why": (
+                return {"outcome": "not_runnable", "refused": with_codes([{"command": "", "why": (
                     f"`<{name}>` sits where a stored value cannot reach -- {_stuck[0]} -- so the command would run with "
                     f"the literal text `<{name}>` (live, PK1 wrote it into CT 111's known_hosts). Redraft it so the value "
-                    f"is read in the same command that uses it.")}]}
+                    f"is read in the same command that uses it.")}])}
             commands, verify_cmds = [c for c, _p in _rw], [c for c, _p in _rwv]
         if need:
             commands = substitute(commands, values)
@@ -9112,15 +9093,15 @@ async def resolve_run(db: AsyncSession, job_id: str, node_key: str, choice: str,
         # §17.1649 — backstop: no asked placeholder may survive into what runs
         _left_ph = sorted({i["name"] for i in asked if any(f"<{i['name']}>" in c for c in commands + verify_cmds)})
         if _left_ph:
-            return {"outcome": "not_runnable", "refused": [{"command": "", "why": (
+            return {"outcome": "not_runnable", "refused": with_codes([{"command": "", "why": (
                 f"`<{_left_ph[0]}>` is still in the command after the answers were applied, so it would run with the "
-                f"placeholder itself (§17.1649).")}]}
+                f"placeholder itself (§17.1649).")}])}
     # §17.2056 — the same judgement `frame_run` made, on what is about to run: a frame parked before it, or a check
     # the frame never saw, is refused here -- before anything is claimed or sent -- never printed into the record
     _leaks = secret_output_refusals(commands, verify_cmds, [f for f in (waiting.get("files") or []) if isinstance(f, dict)])
     if _leaks:
         return {"outcome": "not_runnable",
-                "refused": [{"command": mask_secrets(r["command"], values, need), "why": r["why"]} for r in _leaks]}
+                "refused": with_codes([{"command": mask_secrets(r["command"], values, need), "why": r["why"]} for r in _leaks])}
     ch = await channel(db)
     if ch is None:
         return {"outcome": "no_channel"}
@@ -9129,7 +9110,7 @@ async def resolve_run(db: AsyncSession, job_id: str, node_key: str, choice: str,
     from app.modules import assist_local_runner as _lr
     runnable, refused = _sw.gate_block(commands, policy.get("allow") or [])
     if refused:                                   # the policy changed since the frame was drawn, or a value broke the shape
-        return {"outcome": "not_runnable", "refused": [{"command": mask_secrets(r["command"], values, need), "why": r["why"]} for r in refused]}
+        return {"outcome": "not_runnable", "refused": with_codes([{"command": mask_secrets(r["command"], values, need), "why": r["why"]} for r in refused])}
     # §17.2361 — and the secret gates frame_run ran, on the FINAL text: a secret typed at approval is `$NAME` only now
     _sec = secret_command_line_refusals(commands, verify_cmds,
                                         [f for f in (waiting.get("files") or []) if isinstance(f, dict)],
@@ -9137,12 +9118,12 @@ async def resolve_run(db: AsyncSession, job_id: str, node_key: str, choice: str,
                                          + [i["name"] for i in secrets_asked]}, targets=False)
     if _sec:
         return {"outcome": "not_runnable",
-                "refused": [{"command": mask_secrets(r["command"], values, need), "why": r["why"]} for r in _sec]}
+                "refused": with_codes([{"command": mask_secrets(r["command"], values, need), "why": r["why"]} for r in _sec])}
     # §17.1457 — the last look before anything runs: the machine may have moved since the frame was drawn
     from app.modules.rewrite_guard import destructive_rewrites
     _lost = await destructive_rewrites(runnable, spec, [f for f in (waiting.get("files") or []) if (f or {}).get("path")])
     if _lost:
-        return {"outcome": "not_runnable", "refused": [{"command": mask_secrets(r["command"], values, need), "why": r["why"]} for r in _lost]}
+        return {"outcome": "not_runnable", "refused": with_codes([{"command": mask_secrets(r["command"], values, need), "why": r["why"]} for r in _lost])}
     # §17.1466 — the addresses of the guests this block touches, read before it runs
     from app.modules import address_watch as _aw
     _aw_guests, _aw_before = await _aw.around_run(spec, runnable, waiting.get("files") or [])
@@ -12166,7 +12147,7 @@ def an_engine_service_it_cannot_place(node: Optional[dict], services: Optional[l
     if not why:
         return []
     return [{"command": "", "why": (
-        f"{ENGINE_SERVICE_UNPLACED} `{hostname}`: {why}. The engine no longer uses the id and address it measured "
+        f"the engine cannot place its own service container `{hostname}`: {why}. The engine no longer uses the id and address it measured "
         f"once (2026-10-12) -- it reads the host's guest list and the ledger when the step is drawn, and here it "
         f"could not, so nothing is offered to run (§17.2892).")}]
 
