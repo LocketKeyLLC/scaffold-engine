@@ -11,9 +11,18 @@ from __future__ import annotations
 
 import subprocess
 
-from app.modules.supervised_runs import (
-    rewrite_deploy_flaresolverr, _FS_VMID, _FS_IP, _FS_INSTALL_BODY, host_only_inside_a_guest,
-)
+from app.modules import supervised_runs as _sr
+from app.modules.supervised_runs import _FS_INSTALL_BODY, host_only_inside_a_guest
+
+# §17.2892 — the slot is read from the pause's guest list and the ledger (made-up values, not this lab's)
+INV = {"cts": {"101": "running", "102": "running"}, "vms": {"100": "running"},
+       "names": {"100": "game-vm", "101": "jellyfin", "102": "prowlarr"}}
+ENV = {"substitutions": {"FLARESOLVERR_IP": "10.20.30.26"}}
+_FS_VMID, _FS_IP = "103", "10.20.30.26"
+
+
+def rewrite_deploy_flaresolverr(node, commands, verify, services=None, inventory=INV, env=ENV):
+    return _sr.rewrite_deploy_flaresolverr(node, commands, verify, services, inventory, env)
 
 NODE = {"title": "Deploy FlareSolverr",
         "prompt_template": "Deploy a FlareSolverr service as its own new LXC so Prowlarr can route Cloudflare indexers through it."}
@@ -128,5 +137,5 @@ def test_frame_run_runs_the_deploy_before_the_key_reader():
     import inspect
     from app.modules import supervised_runs as sr
     src = inspect.getsource(sr)
-    assert "rewrite_deploy_flaresolverr(node, cmds, verify, services, inventory)" in src
+    assert "rewrite_deploy_flaresolverr(node, cmds, verify, services, inventory, env)" in src
     assert src.index("rewrite_deploy_flaresolverr(node, cmds") < src.index("read_on_the_machine(cmds")

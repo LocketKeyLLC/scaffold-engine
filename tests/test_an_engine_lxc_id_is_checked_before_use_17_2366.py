@@ -9,6 +9,10 @@ import subprocess
 
 from app.modules import supervised_runs as sr
 
+# §17.2892 — the deploys are built from a slot read at frame time (made-up values)
+_FS = sr.flaresolverr_deploy("107", "10.9.8.26")
+_BP = sr.byparr_deploy("108", "10.9.8.27")
+
 
 def _drive(tmp_path, create: str, hostname: str, exists: bool = True) -> tuple[int, str, list[str]]:
     log = tmp_path / "calls"
@@ -31,7 +35,7 @@ def _drive(tmp_path, create: str, hostname: str, exists: bool = True) -> tuple[i
 
 
 def test_an_id_held_by_another_guest_is_not_touched(tmp_path):
-    for create, mine in ((sr._FS_CREATE, "flaresolverr"), (sr._BYPARR_CREATE, "byparr")):
+    for create, mine in ((_FS[0], "flaresolverr"), (_BP[0], "byparr")):
         rc, out, calls = _drive(tmp_path, create, hostname="jellyfin")
         assert rc == 1 and "is not " + mine in out and "nothing was changed" in out
         assert not any(c.split()[0] in ("set", "stop", "start", "create") for c in calls), calls
@@ -39,18 +43,18 @@ def test_an_id_held_by_another_guest_is_not_touched(tmp_path):
 
 
 def test_the_engines_own_container_is_recovered(tmp_path):
-    rc, out, calls = _drive(tmp_path, sr._FS_CREATE, hostname="flaresolverr")
+    rc, out, calls = _drive(tmp_path, _FS[0], hostname="flaresolverr")
     assert rc == 0 and "already exists" in out
     assert "set 107 --memory 2048 --swap 1024" in calls and any(c.startswith("start 107") for c in calls)
 
 
 def test_a_new_container_takes_the_hosts_gateway(tmp_path):
-    rc, _out, calls = _drive(tmp_path, sr._BYPARR_CREATE, hostname="", exists=False)
+    rc, _out, calls = _drive(tmp_path, _BP[0], hostname="", exists=False)
     create = next(c for c in calls if c.startswith("create 108"))
     assert "gw=10.9.8.1," in create and "--nameserver 10.9.8.1 1.1.1.1" in create and "192.168.1.1" not in create
 
 
 def test_the_wait_phases_keep_their_shape_and_parse():
-    for c in (sr._FS_WAIT, sr._FS_LAST, sr._BYPARR_WAIT, sr._BYPARR_LAST):
+    for c in (_FS[2], _FS[-1], _BP[2], _BP[-1]):
         assert c.startswith(("pct exec 107 -- bash -c 'n=0;", "pct exec 108 -- bash -c 'n=0;"))
         assert subprocess.run(["bash", "-n", "-c", c], capture_output=True).returncode == 0
