@@ -1230,6 +1230,18 @@
             "title": "Port",
             "type": "integer"
           },
+          "tls_fingerprint": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tls Fingerprint"
+          },
           "token": {
             "anyOf": [
               {
@@ -3714,6 +3726,18 @@
             "minLength": 1,
             "title": "Name",
             "type": "string"
+          },
+          "tls_fingerprint": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tls Fingerprint"
           },
           "transport": {
             "enum": [
