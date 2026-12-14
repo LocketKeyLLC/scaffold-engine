@@ -11,6 +11,12 @@ TEARDOWNS = ["Remove the rafilter unit", "Uninstall scaffold-rafilter.service", 
              "T9: Tear down the router-advert nftables table", "Roll back the rafilter unit"]
 
 
+# §17.2892 — the deploys read their slot (made-up values, not this lab's)
+_INV = {"cts": {"107": "running", "108": "running", "111": "running"}, "vms": {},
+        "names": {"107": "flaresolverr", "108": "byparr", "111": "control-panel"}}
+_ENV = {"substitutions": {"FLARESOLVERR_IP": "10.20.30.26", "BYPARR_IP": "10.20.30.27"}}
+
+
 def test_every_teardown_title_gets_the_uninstall():
     for t in TEARDOWNS:
         cmds, verify, notes = sr.rewrite_drop_router_adverts_on_the_bridge({"title": t}, ["x"], ["y"])
@@ -38,6 +44,6 @@ def test_the_uninstall_check_reads_both_files(tmp_path):
 def test_a_teardown_never_claims_a_deploy():
     for t in ("Remove FlareSolverr container", "Stop the byparr container"):
         node = {"title": t}
-        assert sr.rewrite_deploy_flaresolverr(node, ["x"], ["y"])[2] == []
-        assert sr.rewrite_deploy_byparr(node, ["x"], ["y"])[2] == []
+        assert sr.rewrite_deploy_flaresolverr(node, ["x"], ["y"], None, _INV, _ENV)[2] == []
+        assert sr.rewrite_deploy_byparr(node, ["x"], ["y"], None, _INV, _ENV)[2] == []
     assert sr.is_teardown_title("Remove the rafilter unit") and not sr.is_teardown_title("Install the rafilter unit")

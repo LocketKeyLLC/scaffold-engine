@@ -23,16 +23,22 @@ T8 = {"node_key": "T8", "title": "Fix UI fetch error handling", "tool": "Shell",
                          "'Loading ...' with the error message from the JSON response. Preserve dark theme and all existing sections."}
 
 
+# §17.2892 — the deploys read their slot (made-up values, not this lab's)
+_INV = {"cts": {"107": "running", "108": "running", "111": "running"}, "vms": {},
+        "names": {"107": "flaresolverr", "108": "byparr", "111": "control-panel"}}
+_ENV = {"substitutions": {"FLARESOLVERR_IP": "10.20.30.26", "BYPARR_IP": "10.20.30.27"}}
+
+
 def test_a_deploy_claims_only_a_step_placed_on_its_own_guest():
-    assert sr.rewrite_deploy_flaresolverr(T7, ["x"], ["y"])[2] == []                                   # placed on 111: not this deploy
-    assert sr.rewrite_deploy_flaresolverr({"title": "Deploy FlareSolverr"}, ["x"], ["y"])[2]              # the deploy itself
-    assert sr.rewrite_deploy_flaresolverr({"title": "Stand up the FlareSolverr container"}, ["x"], ["y"])[2]
-    assert sr.rewrite_deploy_flaresolverr({"title": "Create FlareSolverr on container 107", "description": "its own LXC"}, ["x"], ["y"])[2]
+    assert sr.rewrite_deploy_flaresolverr(T7, ["x"], ["y"], None, _INV, _ENV)[2] == []                                   # placed on 111: not this deploy
+    assert sr.rewrite_deploy_flaresolverr({"title": "Deploy FlareSolverr"}, ["x"], ["y"], None, _INV, _ENV)[2]              # the deploy itself
+    assert sr.rewrite_deploy_flaresolverr({"title": "Stand up the FlareSolverr container"}, ["x"], ["y"], None, _INV, _ENV)[2]
+    assert sr.rewrite_deploy_flaresolverr({"title": "Create FlareSolverr on container 107", "description": "its own LXC"}, ["x"], ["y"], None, _INV, _ENV)[2]
     assert not sr._FLARESOLVERR_RE.search("FlareSolverr), fix its handler on container 111")           # adjacency, not anywhere
     assert sr._FLARESOLVERR_RE.search("the FlareSolverr LXC") and sr._FLARESOLVERR_RE.search("FlareSolverr proxy container")
     byparr = {"title": "Fix remaining endpoint backends", "prompt_template": "the Byparr health route on container 111"}
-    assert sr.rewrite_deploy_byparr(byparr, ["x"], ["y"])[2] == []
-    assert sr.rewrite_deploy_byparr({"title": "Deploy Byparr as its own LXC"}, ["x"], ["y"])[2]
+    assert sr.rewrite_deploy_byparr(byparr, ["x"], ["y"], None, _INV, _ENV)[2] == []
+    assert sr.rewrite_deploy_byparr({"title": "Deploy Byparr as its own LXC"}, ["x"], ["y"], None, _INV, _ENV)[2]
 
 
 def test_a_developed_delivery_is_never_rewritten_by_a_capability():

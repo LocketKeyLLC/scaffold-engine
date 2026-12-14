@@ -266,6 +266,7 @@ _NOT_ALLOWED = "not on the write-allow list"
 #: refusal-producing function and fails when one's text matches nothing here.
 _SHAPE_REFUSALS = ("substitution/heredoc", "redirect", "empty", "cannot report an HTTP error",
                    "takes loopback down with it",                   # §17.1570d
+                   "the engine cannot place its own service container",   # §17.2892
                    "prints a new secret once", "a file named as a secret",   # §17.1603
                    "runs only inside the container",                          # §17.1614
                    "does not parse on its own",                               # §17.1616
@@ -450,6 +451,7 @@ _WHOSE_GAP: dict[str, str] = {
     # ── the machine contradicts the block ────────────────────────────────────
     "which sudo LOGS": "machine",            # §17.1720 — the runner at hand must be updated; no redraft helps
     "is stopped (`": "machine",
+    "the engine cannot place its own service container": "machine",   # §17.2892 — the ledger/listing must hold it
     "fails before it starts": "machine",
     "is already taken on this host": "machine",
     "there is no guest": "machine",
@@ -8100,18 +8102,18 @@ def frame_run(node: dict, runbook: str, spec, policy: dict, env: Optional[dict] 
         _comp_notes = list(_comp_notes) + _pd_notes
     # §17.1526 — "add general-purpose public TV indexers": read the definition catalog and POST a
     # curated set of public no-login trackers not already present, deterministically.
-    _pa_cmds, _pa_verify, _pa_notes = rewrite_add_general_tv_indexers(node, cmds, verify, services, inventory)
+    _pa_cmds, _pa_verify, _pa_notes = rewrite_add_general_tv_indexers(node, cmds, verify, services, inventory, env)
     if _pa_notes:
         cmds, verify = _pa_cmds, _pa_verify
         _comp_notes = list(_comp_notes) + _pa_notes
     # §17.1516 — "deploy FlareSolverr": create its own LXC (host) and run the official Docker
     # container inside it, deterministically (the plan had only the decision, not the deploy step).
-    _fs_cmds, _fs_verify, _fs_notes = rewrite_deploy_flaresolverr(node, cmds, verify, services, inventory)
+    _fs_cmds, _fs_verify, _fs_notes = rewrite_deploy_flaresolverr(node, cmds, verify, services, inventory, env)
     if _fs_notes:
         cmds, verify = _fs_cmds, _fs_verify
         _comp_notes = list(_comp_notes) + _fs_notes
     # §17.1535 — "deploy Byparr" (FlareSolverr's Camoufox drop-in): same deploy shape, its own LXC.
-    _bp_cmds, _bp_verify, _bp_notes = rewrite_deploy_byparr(node, cmds, verify, services, inventory)
+    _bp_cmds, _bp_verify, _bp_notes = rewrite_deploy_byparr(node, cmds, verify, services, inventory, env)
     if _bp_notes:
         cmds, verify = _bp_cmds, _bp_verify
         _comp_notes = list(_comp_notes) + _bp_notes
@@ -8522,6 +8524,7 @@ def frame_run(node: dict, runbook: str, spec, policy: dict, env: Optional[dict] 
     refused = refused + _cannot_work(cmds, shape_files, node)             # §17.1717
     from app.modules.arr_api_shapes import calls_to_prowlarrs_resources as _prowlarrs
     refused = refused + _prowlarrs(cmds, verify, shape_files)             # §17.2030
+    refused = refused + an_engine_service_it_cannot_place(node, services, inventory, env)   # §17.2892
     refused = refused + a_sed_program_that_does_not_compile(cmds)         # §17.1617
     from app.modules.guest_evidence import tools_only_in_containers as _toic   # §17.1614
     refused = refused + _toic(upstream, list(cmds) + [str((f or {}).get("content") or "") for f in shape_files or []])
@@ -11586,7 +11589,9 @@ _PROWLARR_ADD_INDEXERS_PY = (
     "BASE='http://127.0.0.1:" + _PROWLARR_PORT + "'; KEY=sys.argv[1]\n"
     # §17.1535 — the indexer proxy points at BYPARR (FlareSolverr's Camoufox drop-in), not
     # FlareSolverr, because FlareSolverr can no longer clear these trackers (cookie-replay detection).
-    "FS_URL='http://192.168.1.27:8191/'\n"
+    # §17.2892 — the proxy's address is an argument the engine fills from what it holds (its own Byparr container's
+    # ledger address), never a literal measured once on 2026-10-12
+    "FS_URL=sys.argv[2]\n"
     "WANT=" + repr(list(_PROWLARR_TV_INDEXERS)) + "\n"
     "def api(p,method='GET',body=None):\n"
     "    r=urllib.request.Request(BASE+p,method=method,"
@@ -11717,19 +11722,32 @@ _PROWLARR_ADD_RE = re.compile(r"\badd\b.{0,40}\b(?:general|public|tv|more|new)?\
 _PROWLARR_ADD_NOT_RE = re.compile(r"\b(?:disable|remove|delete|sync|inventor|list|failing)\b", re.I)
 
 
+def is_add_indexers_title(title: str) -> bool:
+    """§17.1526 — an add-(general/public/tv)-indexers WRITE, not a disable/remove/sync/inventory step."""
+    return bool(_PROWLARR_ADD_RE.search(title or "")) and not _PROWLARR_ADD_NOT_RE.search(title or "")
+
+
 def rewrite_add_general_tv_indexers(node: Optional[dict], commands: list[str], verify: list[str],
                                     services: Optional[list] = None,
-                                    inventory: Optional[dict] = None) -> tuple[list[str], list[str], list[dict]]:
+                                    inventory: Optional[dict] = None,
+                                    env: Optional[dict] = None) -> tuple[list[str], list[str], list[dict]]:
     r"""§17.1526 — add general-purpose public (no-login) TV indexers, deterministically. Replaces
     the step's commands AND verify when the step is an add-indexers write and the Prowlarr guest
     is known; otherwise leaves the draft untouched."""
     title = str((node or {}).get("title") or "")
-    if not _PROWLARR_ADD_RE.search(title) or _PROWLARR_ADD_NOT_RE.search(title):
+    if not is_add_indexers_title(title):
         return list(commands or []), list(verify or []), []
     gid = _arr_guest("prowlarr", services, inventory)
     if not gid:
         return list(commands or []), list(verify or []), []
-    payload = f'python3 -c "{_PROWLARR_ADD_INDEXERS_PY}" "<PROWLARR_API_KEY>"'
+    # §17.2892 — the proxy points at the engine's OWN Byparr container, found by its hostname in this pause's guest list
+    # and addressed by the ledger; nothing held → the draft is left alone and `an_engine_service_it_cannot_place`
+    # refuses the frame with what is missing (fail closed, never the 2026-10-12 literal)
+    _bp_gid, _bp_ip, _bp_why = engine_lxc_slot("byparr", inventory, env, existing_only=True)
+    if _bp_why:
+        return list(commands or []), list(verify or []), []
+    fs_url = f"http://{_bp_ip}:8191/"
+    payload = f'python3 -c "{_PROWLARR_ADD_INDEXERS_PY}" "<PROWLARR_API_KEY>" "{fs_url}"'
     run = f"pct exec {gid} -- sh -c {_sq_payload(payload)}"
     check = (f'pct exec {gid} -- curl -s --fail-with-body -o /dev/null '
              f'-w "prowlarr indexer API HTTP %{{http_code}}" -H @- '
@@ -11737,7 +11755,7 @@ def rewrite_add_general_tv_indexers(node: Optional[dict], commands: list[str], v
     note = [{"why": (
         f"drafted the add-indexers from the engine's own shape (§17.1526/1528/1534): inside guest {gid} it makes "
         f"Prowlarr prefer IPv4 and restarts it via its OWN API so FlareSolverr's IPv4 clearance applies (Prowlarr "
-        f"#2810), ensures a FlareSolverr-type indexer-proxy pointed at BYPARR (host {_BYPARR_IP}:8191 — "
+        f"#2810), ensures a FlareSolverr-type indexer-proxy pointed at BYPARR (host {_bp_ip}:8191 on its own CT {_bp_gid} — "
         f"FlareSolverr's Camoufox drop-in, since FlareSolverr can no longer clear these trackers; operator "
         f"decision T1: keep the Cloudflare indexers working), then for each general/TV PUBLIC no-login tracker "
         f"this Prowlarr's catalog carries and not already present ({', '.join(_PROWLARR_TV_INDEXERS)}) POSTs the "
@@ -11748,14 +11766,63 @@ def rewrite_add_general_tv_indexers(node: Optional[dict], commands: list[str], v
 
 
 #: §17.1516 — deploy FlareSolverr as its OWN new LXC (operator decision ASK1), so Prowlarr can
-#: route its Cloudflare-gated indexers through it. Measured slot on this homelab (2026-10-12):
-#: containers 101-105/111/120/130 exist → next free id 107; LAN .20-.25 taken → .26 free; bridge
-#: vmbr0, gw .1, template local:vztmpl/debian-12-standard_12.12-1_amd64.tar.zst, rootfs local-lvm,
-#: all media CTs carry nesting=1. FlareSolverr's official image bundles Chromium, so the reliable
-#: path is a Debian LXC running the official container (nesting=1,keyctl=1 for Docker). Idempotent:
-#: the create is skipped if 107 already exists; the container is replaced, not duplicated.
-_FS_VMID = "107"
-_FS_IP = "192.168.1.26"
+#: route its Cloudflare-gated indexers through it. Bridge vmbr0, template
+#: local:vztmpl/debian-12-standard_12.12-1_amd64.tar.zst, rootfs local-lvm, nesting=1,keyctl=1 for Docker.
+#: FlareSolverr's official image bundles Chromium, so the reliable path is a Debian LXC running the official
+#: container. Idempotent: an existing container of the engine's (by hostname) is recovered, not duplicated.
+#:
+#: §17.2892 — the id and the address are no longer the 2026-10-12 measurement (107/.26, 108/.27): they are read when
+#: the frame is drawn (`engine_lxc_slot`) -- the id from this pause's guest list (the container already named
+#: `flaresolverr`/`byparr`, else the lowest free id, `pvesh get /cluster/nextid`'s rule), the address from the ledger
+#: (`FLARESOLVERR_IP` / `BYPARR_IP`). A slot the engine cannot read is refused, never guessed.
+_IPV4_FULL_RE = re.compile(r"(?:\d{1,3}\.){3}\d{1,3}")
+
+
+def _ledger_ip_key(hostname: str) -> str:
+    """§17.2892 — the ledger binding that holds an engine container's address: `byparr` → `BYPARR_IP`."""
+    return re.sub(r"[^A-Z0-9]", "_", str(hostname or "").upper()) + "_IP"
+
+
+def engine_lxc_slot(hostname: str, inventory: Optional[dict], env: Optional[dict] = None, *,
+                    existing_only: bool = False) -> tuple[str, str, str]:
+    """§17.2892 — ``(vmid, address, "")`` for the engine's own `hostname` container, or ``("", "", why)``.
+
+    The id: the guest this pause's `pct list`/`qm list` names `hostname` (exactly one), else -- unless
+    ``existing_only`` -- the lowest id from 100 that neither listing holds (the rule `pvesh get /cluster/nextid`
+    applies). A listing that was not read leaves the id unknown: a free-looking id may be held by the family nobody
+    read. The address: the ledger's `<HOSTNAME>_IP` binding, or the address the engine holds for that guest
+    (`inventory["addresses"]`, itself the ledger matched to the guest's name) -- exactly one, IPv4, not loopback.
+    The create still checks `pct config N` before touching an existing id (§17.2366), so an id taken between the
+    frame and the run is refused on the host, not reused."""
+    inv = inventory or {}
+    name = str(hostname or "").lower()
+    if not inv or not (inv.get("cts") or inv.get("vms") or inv.get("names")):
+        return "", "", f"this pause could not read the host's guest list, so the engine cannot place its `{name}` container"
+    mine = sorted({str(g) for g, n in (inv.get("names") or {}).items() if str(n or "").strip().lower() == name})
+    if len(mine) > 1:
+        return "", "", f"guests {', '.join(mine)} are all named `{name}`, so the engine cannot tell which is its own"
+    if mine:
+        vmid = mine[0]
+    elif existing_only:
+        return "", "", f"no guest on this host is named `{name}` (the engine's own container is not there)"
+    elif inv.get("unread"):
+        return "", "", (f"the host's {' and '.join(inv.get('unread') or [])} listing was not read, so a free id cannot be "
+                        f"chosen for the engine's `{name}` container")
+    else:
+        used = {int(g) for g in list((inv.get("cts") or {})) + list((inv.get("vms") or {})) if str(g).isdigit()}
+        vmid = str(next(i for i in range(100, 1_000_000) if i not in used))
+    cands = [str(a).strip() for a in ((inv.get("addresses") or {}).get(vmid) or [])] if mine else []
+    held = ((env or {}).get("substitutions") or {}).get(_ledger_ip_key(name))
+    if held:
+        cands.append(str(held).strip())
+    cands = [a for a in dict.fromkeys(cands) if _IPV4_FULL_RE.fullmatch(a) and not a.startswith(("127.", "0."))]
+    if len(cands) != 1:
+        return "", "", ((f"the engine holds {len(cands)} different addresses for its `{name}` container ({', '.join(cands)})"
+                         if cands else f"the engine holds no address for its `{name}` container")
+                        + f" -- record one as `{_ledger_ip_key(name)}` (a free address on the bridge's LAN)")
+    return vmid, cands[0], ""
+
+
 _FS_TEMPLATE = "local:vztmpl/debian-12-standard_12.12-1_amd64.tar.zst"
 #: the host prologue: create (if absent) + start + wait-running + let the network settle. One host
 #: command, well inside the 180 s budget (create is quick, boot is the only wait).
@@ -11818,7 +11885,6 @@ def _detached_unit_phase(vmid: str, unit: str, log: str, last: bool) -> str:
         f"then echo FAILED-{unit}-exit=$ec; exit 1; fi; echo {unit}-finished-ok-exit=$ec"), "bash")
 
 
-_FS_CREATE = _lxc_create_or_recover(_FS_VMID, "flaresolverr", _FS_IP)
 #: §17.1518 — the in-guest install script (apt + get.docker.com + the ~GB image pull). It is pushed
 #: into the guest as a FILE and run as a DETACHED systemd unit, because a raw `pct exec … <install>`
 #: runs synchronously and a long install is cut by the executor's 180 s command budget (live, the
@@ -11840,25 +11906,40 @@ _FS_INSTALL_BODY = (
 )
 #: start: write the script, push it into the guest, launch it as a transient systemd unit (NOT
 #: --collect, so the unit's ExecMainStatus is still readable after it finishes), then return at once.
-_FS_START = (
-    "sh -c 'cat > /tmp/fs_install.sh <<\"FSEOS\"\n"
-    + _FS_INSTALL_BODY
-    + "FSEOS\n"
-    f"pct push {_FS_VMID} /tmp/fs_install.sh /root/.fs_install.sh\n"
-    f"pct exec {_FS_VMID} -- bash -c \"systemctl stop scaffold-fs 2>/dev/null; "
-    "systemctl reset-failed scaffold-fs 2>/dev/null; rm -f /root/.fs.log; "
-    "systemd-run --unit scaffold-fs -p StandardOutput=append:/root/.fs.log "
-    "-p StandardError=append:/root/.fs.log bash /root/.fs_install.sh\"\n"
-    "echo started-scaffold-fs'"
-)
-#: wait: poll the unit ~30×5 s = 150 s (inside the 180 s budget), then report its state. Repeated
-#: across several commands so the whole install + image pull is covered. §17.1522 — a COUNTER loop,
-#: not `$SECONDS`: the runner demands a value for every `$NAME`-shaped variable it does not itself set,
-#: and `$SECONDS` (a bash built-in) is refused "neither the engine sent nor the secrets file holds";
-#: a locally-assigned `n` is not demanded (the create's own loop proved it).
-_FS_WAIT = _detached_unit_phase(_FS_VMID, "scaffold-fs", "/root/.fs.log", last=False)
-#: last: finish waiting, print the tail of the log, and fail the step if the unit failed.
-_FS_LAST = _detached_unit_phase(_FS_VMID, "scaffold-fs", "/root/.fs.log", last=True)
+def _detached_install_start(vmid: str, stem: str, marker: str, unit: str, log: str, body: str) -> str:
+    """§17.1518 — write the install script, push it into the engine's LXC, start it as a transient unit, return.
+
+    §17.2892 — built with remote_cmd (§17.2354): the id is digits and every other word is an engine name checked
+    against the allow-list; the host payload is one `shlex.quote`d word (the body carries no single quote)."""
+    from app.modules.remote_cmd import guest_prefix, safe_name, safe_path, sh_c
+    guest_prefix(vmid)                                   # digits, or raise
+    if not all(safe_name(w) for w in (stem, marker, unit)) or not safe_path(log) or "'" in body:
+        raise ValueError(f"{stem!r} / {marker!r} / {unit!r} / {log!r}")
+    script = "/tmp/" + stem + "_install.sh"
+    inside = "/root/." + stem + "_install.sh"
+    guest = ("systemctl stop " + unit + " 2>/dev/null; systemctl reset-failed " + unit + " 2>/dev/null; rm -f " + log
+             + "; systemd-run --unit " + unit + " -p StandardOutput=append:" + log + " -p StandardError=append:" + log
+             + " bash " + inside)
+    return sh_c("cat > " + script + ' <<"' + marker + '"\n' + body + marker + "\n"
+                + "pct push " + vmid + " " + script + " " + inside + "\n"
+                + "pct exec " + vmid + ' -- bash -c "' + guest + '"\n'
+                + "echo started-" + unit)
+
+
+def engine_lxc_deploy(vmid: str, ip: str, hostname: str, stem: str, marker: str, unit: str, body: str,
+                      waits: int = 6) -> list[str]:
+    """§17.1516/1518/1535 — the engine's own service LXC: create or recover (host), start the detached install, poll
+    it across ``waits`` phases (each inside the 180 s command budget: a COUNTER loop, not `$SECONDS`, §17.1522), and a
+    last phase that prints the log tail and fails the step if the unit failed. §17.2892 — built from the slot read
+    when the frame is drawn."""
+    log = f"/root/.{stem}.log"
+    wait = _detached_unit_phase(vmid, unit, log, last=False)
+    return ([_lxc_create_or_recover(vmid, hostname, ip), _detached_install_start(vmid, stem, marker, unit, log, body)]
+            + [wait] * waits + [_detached_unit_phase(vmid, unit, log, last=True)])
+
+
+def flaresolverr_deploy(vmid: str, ip: str) -> list[str]:
+    return engine_lxc_deploy(vmid, ip, "flaresolverr", "fs", "FSEOS", "scaffold-fs", _FS_INSTALL_BODY)
 # §17.1542 — fire ONLY on a genuine FlareSolverr CONTAINER deploy, never on a step that merely names
 # it as a service to add/surface. Dropped the "add" lead verb and the "service"/"deploy"/"install"
 # tail keywords: "Add FlareSolverr and Byparr services" (a control-panel FEATURE step, developed on
@@ -11875,27 +11956,83 @@ _FLARESOLVERR_RE = re.compile(r"\b(?:deploy|install|create|set\s*up|provision|st
 #: just points at it. Measured slot: next-free id 108, next-free LAN .27. Same shape as the
 #: FlareSolverr deploy (§17.1516/1530): 2 GB (Camoufox is a full Firefox), Docker via get.docker.com,
 #: the official image, detached install across wait phases, idempotent create + recover.
-_BYPARR_VMID = "108"
-_BYPARR_IP = "192.168.1.27"
 
 
-def engine_deployed_services(names: list[str], measured: Optional[list] = None) -> list:
+#: §17.2892 — the engine's own service containers: hostname → the title shape that deploys it
+ENGINE_LXC_DEPLOYS: dict[str, "re.Pattern[str]"] = {}
+
+
+def engine_deploy_target(node: Optional[dict], inventory: Optional[dict],
+                         env: Optional[dict] = None) -> tuple[str, str, str, str]:
+    """§17.2892 — ``(hostname, vmid, address, why)`` when this step deploys one of the engine's own service LXCs,
+    else ``("", "", "", "")``. ``why`` is non-empty when the step IS such a deploy and the engine cannot place it
+    (then the deploy rewrite leaves the draft alone and `an_engine_service_it_cannot_place` refuses the frame).
+
+    §17.1589 — a step PLACED on another guest is that guest's work, not this deploy."""
+    title = str((node or {}).get("title") or "")
+    text = " ".join(str((node or {}).get(k) or "") for k in ("title", "description", "prompt_template"))
+    if is_teardown_title(title):                                    # §17.2367
+        return "", "", "", ""
+    for hostname, rx in ENGINE_LXC_DEPLOYS.items():
+        if not (rx.search(title) or rx.search(text)):
+            continue
+        vmid, ip, why = engine_lxc_slot(hostname, inventory, env)
+        from app.modules.machine_truth import place_guest as _pg
+        placed = _pg(node)
+        if placed and str(placed) != str(vmid):
+            return "", "", "", ""
+        return hostname, vmid, ip, why
+    return "", "", "", ""
+
+
+#: §17.2892 — the marker of the refusal below (registered in `_SHAPE_REFUSALS` / `_WHOSE_GAP`: the machine's)
+ENGINE_SERVICE_UNPLACED = "the engine cannot place its own service container"
+
+
+def an_engine_service_it_cannot_place(node: Optional[dict], services: Optional[list], inventory: Optional[dict],
+                                      env: Optional[dict] = None) -> list[dict]:
+    """§17.2892 — a deploy of the engine's own FlareSolverr/Byparr container, or the add-indexers step that points
+    Prowlarr at Byparr, when the engine cannot read where that container is or goes.
+
+    Review 2026-12-12 (runs2-10): the deploys created CT 107/108 at 192.168.1.26/.27 and the indexer program pointed
+    at `http://192.168.1.27:8191/` -- the free slot measured on 2026-10-12, used for ever after. Now the slot is read
+    (`engine_lxc_slot`); when it cannot be, the step is refused with what is missing -- fail closed, never a guess."""
+    hostname, _vmid, _ip, why = engine_deploy_target(node, inventory, env)
+    if not why and is_add_indexers_title(str((node or {}).get("title") or "")) \
+            and _arr_guest("prowlarr", services, inventory):
+        hostname = "byparr"
+        why = engine_lxc_slot("byparr", inventory, env, existing_only=True)[2]
+    if not why:
+        return []
+    return [{"command": "", "why": (
+        f"{ENGINE_SERVICE_UNPLACED} `{hostname}`: {why}. The engine no longer uses the id and address it measured "
+        f"once (2026-10-12) -- it reads the host's guest list and the ledger when the step is drawn, and here it "
+        f"could not, so nothing is offered to run (§17.2892).")}]
+
+
+def engine_deployed_services(names: list[str], measured: Optional[list] = None,
+                             inventory: Optional[dict] = None, env: Optional[dict] = None) -> list:
     """§17.1591 — the services the ENGINE'S OWN DEPLOYS put on this host, as measured services, for a step that names
     them and whose unit-based measurement cannot see them (they run as Docker containers inside guests the read
     channel cannot exec into). Live (c2792d4b T7): FlareSolverr and Byparr were named, nothing was measured, the
     facts carried no address, and the model wrote `192.168.1.107` and kept `192.168.1.25:8192` — the engine had put
-    them on CT 107 (192.168.1.26:8191, §17.1516) and CT 108 (192.168.1.27:8191, §17.1535) itself."""
+    them on CT 107 (192.168.1.26:8191, §17.1516) and CT 108 (192.168.1.27:8191, §17.1535) itself.
+
+    §17.2892 — where they are is READ, not remembered: the guest this pause's listing names `flaresolverr`/`byparr`
+    and the address the ledger holds for it (`engine_lxc_slot`, existing only). A container the engine cannot find,
+    or one it holds no address for, is not answered for at all -- never the 2026-10-12 literals."""
     from app.modules.service_truth import ServiceTruth as Service
     have = {str(getattr(s, "name", "") or "").lower() for s in measured or []}
-    known = {"flaresolverr": (_FS_VMID, _FS_IP), "byparr": (_BYPARR_VMID, _BYPARR_IP)}
     out = []
     for n in names or []:
         key = str(n or "").lower()
-        if key in known and key not in have:
-            gid, ip = known[key]
+        if key in ENGINE_LXC_DEPLOYS and key not in have:
+            gid, ip, why = engine_lxc_slot(key, inventory, env, existing_only=True)
+            if why:
+                logger.info("engine_deployed_service_unplaced name=%s why=%s", key, why)
+                continue
             out.append(Service(guest=gid, unit="", name=key, state="running", address=ip, ports=("8191",)))   # both on :8191 (docker run -p 8191:8191)
     return out
-_BYPARR_CREATE = _lxc_create_or_recover(_BYPARR_VMID, "byparr", _BYPARR_IP)
 _BYPARR_INSTALL_BODY = (
     "export DEBIAN_FRONTEND=noninteractive\n"
     "apt-get update\n"
@@ -11910,47 +12047,36 @@ _BYPARR_INSTALL_BODY = (
     "if curl -sf http://127.0.0.1:8191/ >/dev/null 2>&1; then echo Byparr-ready-on-8191; "
     "else echo FAILED-byparr-not-up; docker logs byparr 2>&1 | tail -30; exit 1; fi\n"
 )
-_BYPARR_START = (
-    "sh -c 'cat > /tmp/byparr_install.sh <<\"BPEOS\"\n"
-    + _BYPARR_INSTALL_BODY
-    + "BPEOS\n"
-    f"pct push {_BYPARR_VMID} /tmp/byparr_install.sh /root/.byparr_install.sh\n"
-    f"pct exec {_BYPARR_VMID} -- bash -c \"systemctl stop scaffold-byparr 2>/dev/null; "
-    "systemctl reset-failed scaffold-byparr 2>/dev/null; rm -f /root/.byparr.log; "
-    "systemd-run --unit scaffold-byparr -p StandardOutput=append:/root/.byparr.log "
-    "-p StandardError=append:/root/.byparr.log bash /root/.byparr_install.sh\"\n"
-    "echo started-scaffold-byparr'"
-)
-_BYPARR_WAIT = _detached_unit_phase(_BYPARR_VMID, "scaffold-byparr", "/root/.byparr.log", last=False)
-_BYPARR_LAST = _detached_unit_phase(_BYPARR_VMID, "scaffold-byparr", "/root/.byparr.log", last=True)
+
+
+def byparr_deploy(vmid: str, ip: str) -> list[str]:
+    return engine_lxc_deploy(vmid, ip, "byparr", "byparr", "BPEOS", "scaffold-byparr", _BYPARR_INSTALL_BODY)
 # §17.1542 — same tightening for Byparr: a genuine container deploy only, not "add … Byparr
 # services". Dropped "add"/"wire" lead verbs and the "service"/"deploy"/"install"/"proxy" tail.
 # "Deploy byparr-proxy as a new LXC" still matches (deploy verb + "new LXC" tail).
 _BYPARR_RE = re.compile(r"\b(?:deploy|install|create|set\s*up|provision|stand\s*up)\b.*\bbyparr\b|\bbyparr\b(?:\s+\w+){0,2}\s+(?:container|lxc)\b", re.I)   # §17.1589
+# byparr first: "Deploy Byparr, FlareSolverr's drop-in" names both (before §17.2892 the Byparr rewrite ran last and won)
+ENGINE_LXC_DEPLOYS.update({"byparr": _BYPARR_RE, "flaresolverr": _FLARESOLVERR_RE})
 
 
 def rewrite_deploy_byparr(node: Optional[dict], commands: list[str], verify: list[str],
                           services: Optional[list] = None,
-                          inventory: Optional[dict] = None) -> tuple[list[str], list[str], list[dict]]:
+                          inventory: Optional[dict] = None,
+                          env: Optional[dict] = None) -> tuple[list[str], list[str], list[dict]]:
     r"""§17.1535 — "deploy Byparr" (FlareSolverr's Camoufox-based drop-in) as its own new LXC,
     deterministically, the same way the FlareSolverr deploy works. Replaces the draft when the step
     is a Byparr deploy; otherwise untouched."""
-    title = str((node or {}).get("title") or "")
-    text = " ".join(str((node or {}).get(k) or "") for k in ("title", "description", "prompt_template"))
-    if not (_BYPARR_RE.search(title) or _BYPARR_RE.search(text)) or is_teardown_title(title):   # §17.2367
+    hostname, vmid, ip, why = engine_deploy_target(node, inventory, env)    # §17.2892 — the slot, read
+    if hostname != "byparr" or why:
         return list(commands or []), list(verify or []), []
-    from app.modules.machine_truth import place_guest as _pg
-    if _pg(node) and str(_pg(node)) != str(_BYPARR_VMID):          # §17.1589 — placed elsewhere: not this deploy
-        return list(commands or []), list(verify or []), []
-    run = [_BYPARR_CREATE, _BYPARR_START, _BYPARR_WAIT, _BYPARR_WAIT, _BYPARR_WAIT,
-           _BYPARR_WAIT, _BYPARR_WAIT, _BYPARR_WAIT, _BYPARR_LAST]
-    check = [(f'pct exec {_BYPARR_VMID} -- curl -s -o /dev/null -w "byparr HTTP %{{http_code}}" '
+    run = byparr_deploy(vmid, ip)
+    check = [(f'pct exec {vmid} -- curl -s -o /dev/null -w "byparr HTTP %{{http_code}}" '
               f"http://127.0.0.1:8191/")]
     note = [{"why": (
         f"drafted the Byparr deploy from the engine's own shape (§17.1535): the engine's failure-research on the "
         f"indexer-add found FlareSolverr can no longer clear these trackers (Cloudflare cookie-replay detection) "
-        f"and recommended Byparr, its Camoufox-based drop-in. On the host it creates container {_BYPARR_VMID} "
-        f"({_BYPARR_IP} on vmbr0, 2 GB, nesting+keyctl for Docker) if absent, then runs "
+        f"and recommended Byparr, its Camoufox-based drop-in. On the host it creates container {vmid} "
+        f"({ip} on vmbr0, 2 GB, nesting+keyctl for Docker) if absent, then runs "
         f"ghcr.io/thephaseless/byparr on :8191 inside it (same port/API as FlareSolverr, so Prowlarr's proxy just "
         f"points at it). The install runs DETACHED across the wait phases; idempotent create + recover.")}]
     return run, check, note
@@ -12033,7 +12159,8 @@ def rewrite_set_container_nameserver(node: Optional[dict], commands: list[str], 
 
 def rewrite_deploy_flaresolverr(node: Optional[dict], commands: list[str], verify: list[str],
                                 services: Optional[list] = None,
-                                inventory: Optional[dict] = None) -> tuple[list[str], list[str], list[dict]]:
+                                inventory: Optional[dict] = None,
+                                env: Optional[dict] = None) -> tuple[list[str], list[str], list[dict]]:
     r"""§17.1516 — "deploy FlareSolverr" done deterministically, as its own new LXC.
 
     The plan carried only the ASK1 decision ("how should FlareSolverr run") and no step that
@@ -12044,28 +12171,23 @@ def rewrite_deploy_flaresolverr(node: Optional[dict], commands: list[str], verif
     the long apt + Docker install + image pull is polled across the wait phases, not cut by one
     command's budget. Idempotent: the create is skipped when 107 exists, and the container is replaced
     rather than duplicated. Verify reads :8191 through the read-only channel (no python3/`$()`)."""
-    title = str((node or {}).get("title") or "")
-    text = " ".join(str((node or {}).get(k) or "") for k in ("title", "description", "prompt_template"))
-    if not (_FLARESOLVERR_RE.search(title) or _FLARESOLVERR_RE.search(text)) or is_teardown_title(title):   # §17.2367
-        return list(commands or []), list(verify or []), []
-    # §17.1589 — a step PLACED on another guest ("… fix its handler on container 111 … FlareSolverr") is that
-    # guest's work, not this deploy: live, c2792d4b T7 "Fix remaining endpoint backends" was hijacked into a
-    # re-deploy of CT 107 (stop/start, docker run) and recorded done while the panel's handlers were never touched.
-    from app.modules.machine_truth import place_guest as _pg
-    if _pg(node) and str(_pg(node)) != str(_FS_VMID):
+    # §17.1589 — a step PLACED on another guest is that guest's work (live, c2792d4b T7 "Fix remaining endpoint
+    # backends" was hijacked into a re-deploy); §17.2367 — a teardown is never an install; §17.2892 — the slot, read
+    hostname, vmid, ip, why = engine_deploy_target(node, inventory, env)
+    if hostname != "flaresolverr" or why:
         return list(commands or []), list(verify or []), []
     # §17.1518 — create (host), then the detached install polled across six wait phases + a last
     # phase that fails the step if the unit failed. Six waits (~15 min) cover apt + the image pull.
-    run = [_FS_CREATE, _FS_START, _FS_WAIT, _FS_WAIT, _FS_WAIT, _FS_WAIT, _FS_WAIT, _FS_WAIT, _FS_LAST]
-    check = [(f'pct exec {_FS_VMID} -- curl -s -o /dev/null -w "flaresolverr HTTP %{{http_code}}" '
+    run = flaresolverr_deploy(vmid, ip)
+    check = [(f'pct exec {vmid} -- curl -s -o /dev/null -w "flaresolverr HTTP %{{http_code}}" '
               f"http://127.0.0.1:8191/")]
     note = [{"why": (
         f"drafted the FlareSolverr deploy from the engine's own shape (§17.1516/1518): the plan had only the "
         f"decision on how it should run, not a step that stands it up. On the host it creates container "
-        f"{_FS_VMID} (the measured next-free id, {_FS_IP} on vmbr0, Debian 12, nesting+keyctl for Docker) if "
+        f"{vmid} (read from this pause's guest list, {ip} from the ledger, on vmbr0, Debian 12, nesting+keyctl for Docker) if "
         f"it does not already exist, then runs the official FlareSolverr Docker container on :8191 inside it. "
         f"The long install (apt + image pull) runs as a DETACHED systemd unit polled across the wait phases, so "
-        f"it is not cut by one command's 180 s budget. Re-runnable: the create is skipped when {_FS_VMID} exists "
+        f"it is not cut by one command's 180 s budget. Re-runnable: the create is skipped when {vmid} exists "
         f"and the container is replaced, not duplicated.")}]
     return run, check, note
 

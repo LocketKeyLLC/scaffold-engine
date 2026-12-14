@@ -20,13 +20,19 @@ import unittest.mock as mock
 import urllib.request as ur
 import urllib.error as uerr
 
-from app.modules.supervised_runs import (
-    rewrite_add_general_tv_indexers, _PROWLARR_ADD_INDEXERS_PY, _PROWLARR_TV_INDEXERS, _FS_IP,
-)
+from app.modules import supervised_runs as _sr
+from app.modules.supervised_runs import _PROWLARR_ADD_INDEXERS_PY, _PROWLARR_TV_INDEXERS
 from app.modules import machine_values as mv
 
 SERVICES = [type("S", (), {"name": "prowlarr", "guest": "102", "ports": ("9696",)})()]
-INV = {"names": {"102": "prowlarr"}}
+# §17.2892 — Byparr's address is read from the ledger for the guest the listing names `byparr` (made-up values)
+INV = {"cts": {"102": "running", "108": "running"}, "names": {"102": "prowlarr", "108": "byparr"}}
+ENV = {"substitutions": {"BYPARR_IP": "10.20.30.27"}}
+FS_URL = "http://10.20.30.27:8191/"
+
+
+def rewrite_add_general_tv_indexers(node, commands, verify, services=None, inventory=None, env=ENV):
+    return _sr.rewrite_add_general_tv_indexers(node, commands, verify, services, inventory, env)
 NODE = {"title": "Add general TV indexers",
         "prompt_template": "Add general-purpose public indexers (no login) to Prowlarr for more TV sources."}
 
@@ -82,7 +88,7 @@ def test_the_loop_is_bounded_and_hang_safe_so_the_gates_are_clean():
 def test_the_proxy_host_points_at_the_deployed_byparr():
     # §17.1535 — the indexer proxy points at Byparr (FlareSolverr's drop-in), not FlareSolverr.
     cmds, _, _ = rewrite_add_general_tv_indexers(NODE, ["x"], ["y"], SERVICES, INV)
-    assert "http://192.168.1.27:8191/" in cmds[-1] and ("http://" + _FS_IP + ":8191/") not in cmds[-1]
+    assert FS_URL in cmds[-1] and "192.168.1." not in cmds[-1]          # §17.2892 — read, never the 2026-10-12 literal
 
 
 def test_it_classifies_by_shape_not_by_a_phrase_list():
@@ -125,7 +131,7 @@ def _run(responses):
 
     with mock.patch.object(ur, "urlopen", fake):
         import sys
-        sys.argv = ["-c", "thekey"]
+        sys.argv = ["-c", "thekey", FS_URL]
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
             try:
@@ -169,7 +175,7 @@ def test_the_tag_and_proxy_are_created_then_indexers_added_cf_via_flaresolverr()
     # proxy created with the deployed host and the flaresolverr tag
     proxy_post = next(b for (m, u, b) in seen if m == "POST" and u.split("?")[0].endswith("/api/v1/indexerproxy"))
     host_field = next(f for f in proxy_post["fields"] if f["name"] == "host")
-    assert host_field["value"] == "http://192.168.1.27:8191/" and proxy_post["tags"] == [3]
+    assert host_field["value"] == FS_URL and proxy_post["tags"] == [3]
     assert "PROXY: added Byparr" in out
     # 1337x added only on the retry carrying the tag; TorrentProject2 added directly
     assert "ADDED (direct): 1 - TorrentProject2" in out
@@ -193,7 +199,7 @@ def test_an_existing_flaresolverr_proxy_is_repointed_to_byparr():
     assert "PROXY: repointed to Byparr" in out
     put = next(b for (m, u, b) in seen if m == "PUT" and "/indexerproxy/1" in u)
     host = next(f["value"] for f in put["fields"] if f["name"] == "host")
-    assert host == "http://192.168.1.27:8191/" and 3 in put["tags"]
+    assert host == FS_URL and 3 in put["tags"]
     assert "ADDED (direct): 1 - EZTV" in out
 
 
@@ -261,7 +267,7 @@ def test_adding_nothing_with_real_failures_exits_nonzero_for_the_engines_researc
 
     import sys as _sys
     with mock.patch.object(ur, "urlopen", fake):
-        _sys.argv = ["-c", "k"]
+        _sys.argv = ["-c", "k", FS_URL]
         buf = io.StringIO()
         try:
             with contextlib.redirect_stdout(buf):
@@ -291,7 +297,7 @@ def test_all_already_present_exits_zero():
         return io.BytesIO(b"")
 
     with mock.patch.object(ur, "urlopen", fake):
-        _sys.argv = ["-c", "k"]
+        _sys.argv = ["-c", "k", FS_URL]
         buf = io.StringIO()
         try:
             with contextlib.redirect_stdout(buf):
@@ -339,5 +345,5 @@ def test_frame_run_runs_the_add_before_the_key_reader():
     import inspect
     from app.modules import supervised_runs as sr
     src = inspect.getsource(sr)
-    assert "rewrite_add_general_tv_indexers(node, cmds, verify, services, inventory)" in src
+    assert "rewrite_add_general_tv_indexers(node, cmds, verify, services, inventory, env)" in src
     assert src.index("rewrite_add_general_tv_indexers(node, cmds") < src.index("read_on_the_machine(cmds")
