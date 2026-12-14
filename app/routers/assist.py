@@ -687,9 +687,21 @@ async def assist_run_block(
     if not commands:
         raise HTTPException(status_code=422, detail="the block has no commands")
     runnable, refused = _sw.gate_block(commands, policy["allow"])
+    if not refused:
+        # §17.2890 — the final-text gates `resolve_run` applies (run_gates.RUN_GATES, path run_assist): a block
+        # approved in a walkthrough must not put a secret into its output (the record becomes a transcript turn) or
+        # onto `pct exec`'s / ssh's command line, nor rewrite what the machine holds, any more than a job step may
+        from app.modules import supervised_runs as _sr
+        from app.modules.rewrite_guard import destructive_rewrites
+        refused = (_sr.secret_output_refusals(commands, [], [])
+                   + _sr.secret_command_line_refusals(commands, [], [], policy, targets=False))
+        if not refused:
+            refused = await destructive_rewrites(runnable, spec, [])
     if refused:
-        logger.warning("supervised_block_refused sid=%s refused=%d first=%r why=%r",
-                       session_id, len(refused), refused[0]["command"][:80], refused[0]["why"])
+        from app.modules.run_gates import with_codes
+        refused = with_codes(refused)
+        logger.warning("supervised_block_refused sid=%s refused=%d first=%r code=%s why=%r",
+                       session_id, len(refused), refused[0]["command"][:80], refused[0]["code"], refused[0]["why"])
         return {"session_id": session_id, "executed": [], "refused": refused, "run_id": None,
                 "allow": policy["allow"]}
     node_key = body.node_key or sess.get("current_node_key")

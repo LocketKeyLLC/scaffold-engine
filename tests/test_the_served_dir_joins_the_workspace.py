@@ -33,5 +33,5 @@ def test_a_proxy_the_files_name_is_a_service_in_play():
     assert dv.proxies_in_workspace(WS) == ["byparr"] and dv.proxies_in_workspace({"/x/server.js": ""}) == []
     from app.modules import execution_agent as ea
     src = inspect.getsource(ea._pause_for_decision)
-    assert "_ws_proxies = supervised_runs.engine_deployed_services(develop.proxies_in_workspace(workspace), _services)" in src
+    assert "_ws_proxies = supervised_runs.engine_deployed_services(develop.proxies_in_workspace(workspace), _services, _inv, _env)" in src
     assert "_services.extend(_ws_proxies)" in src and src.index("_services.extend(_ws_proxies)") < src.index("facts = _st_dev.table(_services, _reading)")

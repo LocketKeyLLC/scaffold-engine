@@ -10,9 +10,18 @@ from __future__ import annotations
 
 import subprocess
 
-from app.modules.supervised_runs import (
-    rewrite_deploy_byparr, _BYPARR_VMID, _BYPARR_IP, _BYPARR_INSTALL_BODY, host_only_inside_a_guest,
-)
+from app.modules import supervised_runs as _sr
+from app.modules.supervised_runs import _BYPARR_INSTALL_BODY, host_only_inside_a_guest
+
+# §17.2892 — the slot is read from the pause's guest list and the ledger (made-up values, not this lab's)
+INV = {"cts": {"101": "running", "102": "running"}, "vms": {"100": "running"},
+       "names": {"100": "game-vm", "101": "jellyfin", "102": "prowlarr"}}
+ENV = {"substitutions": {"BYPARR_IP": "10.20.30.27", "FLARESOLVERR_IP": "10.20.30.26"}}
+_BYPARR_VMID, _BYPARR_IP = "103", "10.20.30.27"
+
+
+def rewrite_deploy_byparr(node, commands, verify, services=None, inventory=INV, env=ENV):
+    return _sr.rewrite_deploy_byparr(node, commands, verify, services, inventory, env)
 
 NODE = {"title": "Deploy byparr-proxy",
         "prompt_template": "Deploy byparr-proxy as a new LXC and wire it into Prowlarr as the indexer proxy for Cloudflare-protected indexers."}
@@ -87,14 +96,15 @@ def test_frame_run_runs_the_byparr_deploy():
     import inspect
     from app.modules import supervised_runs as sr
     src = inspect.getsource(sr)
-    assert "rewrite_deploy_byparr(node, cmds, verify, services, inventory)" in src
+    assert "rewrite_deploy_byparr(node, cmds, verify, services, inventory, env)" in src
 
 
 def test_a_panel_feature_step_naming_byparr_is_not_hijacked():
     # §17.1542 — "Add FlareSolverr and Byparr services" is a control-panel FEATURE step (add them to
     # the panel's service list), developed on CT 111 — NOT a Byparr container deploy. The deploy
     # capability must not fire on it (it did, replacing the develop delivery with `pct create 108`).
-    from app.modules.supervised_runs import rewrite_deploy_byparr, rewrite_deploy_flaresolverr
+    def rewrite_deploy_flaresolverr(node, c, v):
+        return _sr.rewrite_deploy_flaresolverr(node, c, v, None, INV, ENV)
     node = {"title": "Add FlareSolverr and Byparr services",
             "prompt_template": "Add FlareSolverr (192.168.1.26:8191) and Byparr (192.168.1.27:8191) to the panel's service list."}
     out, _, notes = rewrite_deploy_byparr(node, ["x"], ["y"])
