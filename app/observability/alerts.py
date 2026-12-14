@@ -35,6 +35,7 @@ from typing import Any
 from sqlalchemy import text
 
 from app.config import mask_webhook_url, settings
+from app.utils.savepoint import savepoint
 
 logger = logging.getLogger("scaffold.alerts")
 
@@ -72,16 +73,18 @@ async def _is_in_cooldown(db, dedup_key: str, cooldown_seconds: int) -> bool:
     if not dedup_key or cooldown_seconds <= 0:
         return False
     try:
-        row = await db.execute(
-            text(
-                "SELECT 1 FROM system_alerts "
-                "WHERE dedup_key = :k "
-                "  AND created_at >= NOW() - make_interval(secs => :w) "
-                "LIMIT 1"
-            ),
-            {"k": dedup_key, "w": cooldown_seconds},
-        )
-        return row.first() is not None
+        # §17.2873 — the caller's session (emit's INSERT runs next on it): a failed probe must not abort it
+        async with savepoint(db):
+            row = await db.execute(
+                text(
+                    "SELECT 1 FROM system_alerts "
+                    "WHERE dedup_key = :k "
+                    "  AND created_at >= NOW() - make_interval(secs => :w) "
+                    "LIMIT 1"
+                ),
+                {"k": dedup_key, "w": cooldown_seconds},
+            )
+            return row.first() is not None
     except Exception as exc:
         logger.debug("alert_dedup_check_failed: err=%s (assuming not in cooldown)", exc)
         return False

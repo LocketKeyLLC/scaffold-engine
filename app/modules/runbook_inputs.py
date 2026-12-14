@@ -409,35 +409,37 @@ async def job_environment(db, job_id: str) -> dict:
 async def _job_environment_ledger(db, job_id: str) -> dict:
     from sqlalchemy import text
     from app.modules.assist_environment import _environment_from_metadata
+    from app.utils.savepoint import savepoint
     try:
-        row = (await db.execute(
-            text("SELECT metadata FROM assist_sessions WHERE job_id = :jid ORDER BY updated_at DESC LIMIT 1"),
-            {"jid": job_id})).mappings().first()
-        if row and row.get("metadata"):
-            env = _environment_from_metadata(row["metadata"])
+        async with savepoint(db):  # §17.2872 — fail-open on the caller's session: a failed read must not abort it
+            row = (await db.execute(
+                text("SELECT metadata FROM assist_sessions WHERE job_id = :jid ORDER BY updated_at DESC LIMIT 1"),
+                {"jid": job_id})).mappings().first()
+            if row and row.get("metadata"):
+                env = _environment_from_metadata(row["metadata"])
+                if env.get("facts") or env.get("substitutions") or env.get("system_state"):
+                    return env
+            row = (await db.execute(text("SELECT metadata FROM jobs WHERE id = :jid"), {"jid": job_id})).mappings().first()
+            env = _environment_from_metadata((row or {}).get("metadata")) if row else {}
             if env.get("facts") or env.get("substitutions") or env.get("system_state"):
                 return env
-        row = (await db.execute(text("SELECT metadata FROM jobs WHERE id = :jid"), {"jid": job_id})).mappings().first()
-        env = _environment_from_metadata((row or {}).get("metadata")) if row else {}
-        if env.get("facts") or env.get("substitutions") or env.get("system_state"):
+            # §17.1607 — a job with no ledger of its own (started from the API, or a job no assist session drove) reads
+            # its OWNER's newest ledger: the operator's machines, pins and facts are theirs, not one session's. Live
+            # (job 0fb4ea7f, 2026-10-15): T2 asked for ai-vm's login while the operator's ledger held PALWORLD_USER and
+            # 40 facts -- "The engine already has ALL of that information"; the panel job c2792d4b ran with no ledger
+            # too, which is why §17.1312's address gate stayed silent there.
+            row = (await db.execute(text("""
+                SELECT s.id, s.metadata FROM assist_sessions s
+                  JOIN jobs j ON j.id = s.job_id
+                 WHERE j.owner IS NOT DISTINCT FROM (SELECT owner FROM jobs WHERE id = :jid)
+                   AND (jsonb_array_length(COALESCE(s.metadata->'environment'->'facts', '[]'::jsonb)) > 0
+                        OR COALESCE(s.metadata->'environment'->'substitutions', '{}'::jsonb) <> '{}'::jsonb)
+                 ORDER BY s.updated_at DESC LIMIT 1"""), {"jid": job_id})).mappings().first()
+            if row and row.get("metadata"):
+                inherited = _environment_from_metadata(row["metadata"])
+                if inherited.get("facts") or inherited.get("substitutions") or inherited.get("system_state"):
+                    return {**inherited, "inherited_from": str(row["id"])}
             return env
-        # §17.1607 — a job with no ledger of its own (started from the API, or a job no assist session drove) reads
-        # its OWNER's newest ledger: the operator's machines, pins and facts are theirs, not one session's. Live
-        # (job 0fb4ea7f, 2026-10-15): T2 asked for ai-vm's login while the operator's ledger held PALWORLD_USER and
-        # 40 facts -- "The engine already has ALL of that information"; the panel job c2792d4b ran with no ledger
-        # too, which is why §17.1312's address gate stayed silent there.
-        row = (await db.execute(text("""
-            SELECT s.id, s.metadata FROM assist_sessions s
-              JOIN jobs j ON j.id = s.job_id
-             WHERE j.owner IS NOT DISTINCT FROM (SELECT owner FROM jobs WHERE id = :jid)
-               AND (jsonb_array_length(COALESCE(s.metadata->'environment'->'facts', '[]'::jsonb)) > 0
-                    OR COALESCE(s.metadata->'environment'->'substitutions', '{}'::jsonb) <> '{}'::jsonb)
-             ORDER BY s.updated_at DESC LIMIT 1"""), {"jid": job_id})).mappings().first()
-        if row and row.get("metadata"):
-            inherited = _environment_from_metadata(row["metadata"])
-            if inherited.get("facts") or inherited.get("substitutions") or inherited.get("system_state"):
-                return {**inherited, "inherited_from": str(row["id"])}
-        return env
     except Exception:
         return {}
 

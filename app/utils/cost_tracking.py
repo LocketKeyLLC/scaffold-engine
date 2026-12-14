@@ -35,6 +35,8 @@ from typing import Iterator, Optional
 
 from sqlalchemy import text
 
+from app.utils.savepoint import savepoint
+
 logger = logging.getLogger("scaffold.cost_tracking")
 
 # ContextVars carry job/node identity across the async boundary into
@@ -212,15 +214,17 @@ async def _lookup_rate_exact(db, provider: str, model: str) -> tuple[float, floa
     if not provider or not model:
         return None
     try:
-        row = await db.execute(
-            text(
-                "SELECT input_per_1m_usd, output_per_1m_usd "
-                "FROM model_costs "
-                "WHERE provider = :p AND model = :m"
-            ),
-            {"p": provider, "m": model},
-        )
-        rec = row.first()
+        # §17.2874 — the caller's session (the cost row is written next on it): a failed lookup must not abort it
+        async with savepoint(db):
+            row = await db.execute(
+                text(
+                    "SELECT input_per_1m_usd, output_per_1m_usd "
+                    "FROM model_costs "
+                    "WHERE provider = :p AND model = :m"
+                ),
+                {"p": provider, "m": model},
+            )
+            rec = row.first()
     except Exception:
         return None
     if rec is None:

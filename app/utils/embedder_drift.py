@@ -27,6 +27,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
+from app.utils.savepoint import savepoint
 
 logger = logging.getLogger("scaffold.embedder_drift")
 
@@ -62,13 +63,14 @@ async def check_embedder_drift(db: AsyncSession) -> dict:
     # sees the old label as "stored" and reports drift once, then self-heals.)
     current = f"{settings.model_embedder_pipeline}:d{settings.embedding_dim}"
     try:
-        row = await db.execute(
-            text(
-                "SELECT value FROM cache_metadata WHERE key = :k"
-            ),
-            {"k": _METADATA_KEY},
-        )
-        stored = row.scalar()
+        async with savepoint(db):  # §17.2875 — the caller's session: a failed read must not abort it
+            row = await db.execute(
+                text(
+                    "SELECT value FROM cache_metadata WHERE key = :k"
+                ),
+                {"k": _METADATA_KEY},
+            )
+            stored = row.scalar()
     except Exception as exc:
         logger.warning("embedder_drift_check_failed: err=%s", exc)
         return {"outcome": "skipped", "reason": "db_read_failed", "error": str(exc)}
@@ -86,6 +88,10 @@ async def check_embedder_drift(db: AsyncSession) -> dict:
             )
             await db.commit()
         except Exception as exc:
+            try:
+                await db.rollback()  # §17.2875 — a failed write/commit leaves the session unusable until rolled back
+            except Exception:  # noqa: BLE001 — a dead connection's rollback may itself raise
+                pass
             logger.warning("embedder_drift_insert_failed: err=%s", exc)
             return {"outcome": "skipped", "reason": "db_write_failed", "error": str(exc)}
         logger.info(
@@ -169,6 +175,10 @@ async def check_embedder_drift(db: AsyncSession) -> dict:
         )
         await db.commit()
     except Exception as exc:
+        try:
+            await db.rollback()  # §17.2875 — a failed write/commit leaves the session unusable until rolled back
+        except Exception:  # noqa: BLE001 — a dead connection's rollback may itself raise
+            pass
         logger.warning("embedder_drift_upsert_failed: err=%s", exc)
         return {
             "outcome": "drift",
