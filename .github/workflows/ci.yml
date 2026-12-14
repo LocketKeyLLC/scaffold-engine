@@ -273,8 +273,13 @@ jobs:
         # -4404 and -4406 (dumps heap overflows), -4405 (loads use-after-free). Accepted by the operator with an
         # expiry. The ignore stops applying on ORJSON_IGNORE_UNTIL, so the step fails again until someone re-checks
         # OSV; when Dependabot bumps orjson to a fixed version, delete the ignore with it.
+        # §17.2859 (2026-12-14) — re-checked: still no fixed release (OSV modified 2026-12-10, PyPI latest 3.13.0);
+        # no version avoids all four (-4403 since 2.0.10, -4405 since 3.5.0) and pymilvus needs >=3.10.15. Not
+        # reached by engine data: pymilvus runs orjson on JSON/dynamic fields (toon_v2 has neither -- guarded by
+        # tests/test_orjson_ignore_holds_17_2859.py) and on index/search params the engine builds itself.
+        # Extended one month.
         env:
-          ORJSON_IGNORE_UNTIL: "2026-12-25"
+          ORJSON_IGNORE_UNTIL: "2027-01-14"
         run: |
           ign=()
           if [[ "$(date -u +%F)" < "$ORJSON_IGNORE_UNTIL" ]]; then

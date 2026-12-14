@@ -40,6 +40,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import settings
 # §17.2890 — the fail-closed gate runner lives with the run-path registry (re-exported here under its old name)
 from app.modules.run_gates import judge_each_gate, with_codes  # noqa: F401
+from app.utils.savepoint import savepoint
 
 logger = logging.getLogger("scaffold")
 
@@ -1070,10 +1071,11 @@ async def inherit_referenced_step_text(db: AsyncSession, job_id: str, node: dict
     if not refs:
         return node
     try:
-        rows = (await db.execute(
-            text("SELECT node_key, title, description, prompt_template FROM dag_nodes "
-                 "WHERE job_id = :jid AND node_key = ANY(:keys)"),
-            {"jid": job_id, "keys": refs})).mappings().all()
+        async with savepoint(db):  # §17.2871 — fail-soft on the caller's session: a failed read must not abort it
+            rows = (await db.execute(
+                text("SELECT node_key, title, description, prompt_template FROM dag_nodes "
+                     "WHERE job_id = :jid AND node_key = ANY(:keys)"),
+                {"jid": job_id, "keys": refs})).mappings().all()
     except Exception as exc:
         logger.warning("referenced_step_lookup_failed job=%s node=%s err=%r", job_id, node.get("node_key"), exc)
         return node
@@ -1085,13 +1087,14 @@ async def inherit_referenced_step_text(db: AsyncSession, job_id: str, node: dict
             # §17.1573b — one more level when the dependency is itself anaphoric ("loads the table")
             if _depth == 0 and _ANAPHORIC_RE.search(body) and not _NAMES_ITS_OBJECT_RE.search(body):
                 try:
-                    deps = (await db.execute(
-                        text("SELECT depends_on FROM dag_nodes WHERE job_id = :jid AND node_key = :k"),
-                        {"jid": job_id, "k": r["node_key"]})).scalar()
-                    up = (await db.execute(
-                        text("SELECT node_key, title, description, prompt_template FROM dag_nodes "
-                             "WHERE job_id = :jid AND node_key = ANY(:keys)"),
-                        {"jid": job_id, "keys": [str(d) for d in (deps or [])]})).mappings().all()
+                    async with savepoint(db):  # §17.2871
+                        deps = (await db.execute(
+                            text("SELECT depends_on FROM dag_nodes WHERE job_id = :jid AND node_key = :k"),
+                            {"jid": job_id, "k": r["node_key"]})).scalar()
+                        up = (await db.execute(
+                            text("SELECT node_key, title, description, prompt_template FROM dag_nodes "
+                                 "WHERE job_id = :jid AND node_key = ANY(:keys)"),
+                            {"jid": job_id, "keys": [str(d) for d in (deps or [])]})).mappings().all()
                     for u in up:
                         ub = " ".join(str(u.get(k) or "").strip() for k in ("title", "description", "prompt_template") if u.get(k))
                         if ub and f"[as in {u['node_key']}:" not in str(node.get("description") or ""):
@@ -4287,12 +4290,13 @@ async def recover_prior_attempt(db: AsyncSession, job_id: str, node: dict) -> di
     if str(out.get("output_text") or "").strip() and str(out.get("last_verification_reason") or "").strip():
         return out                       # the live row still has it
     try:
-        row = (await db.execute(
-            text("SELECT before FROM dag_node_edits "
-                 " WHERE job_id = :j AND node_key = :nk AND op = 'reset' "
-                 "   AND before ? 'output_text' "
-                 " ORDER BY created_at DESC, id DESC LIMIT 1"),   # §17.2078 — a tie: the later row
-            {"j": job_id, "nk": out.get("node_key")})).scalar()
+        async with savepoint(db):  # §17.2871 — fail-soft on the caller's session
+            row = (await db.execute(
+                text("SELECT before FROM dag_node_edits "
+                     " WHERE job_id = :j AND node_key = :nk AND op = 'reset' "
+                     "   AND before ? 'output_text' "
+                     " ORDER BY created_at DESC, id DESC LIMIT 1"),   # §17.2078 — a tie: the later row
+                {"j": job_id, "nk": out.get("node_key")})).scalar()
     except Exception as exc:
         logger.warning("prior_attempt_unreadable job=%s node=%s err=%r",
                        job_id, out.get("node_key"), exc)

@@ -121,32 +121,13 @@ def find_swallow_then_reuse(root: Path = ROOT):
     return hits
 
 
-#: §17.2578 — a RATCHET, not an exemption list to grow: the fail-open-on-the-caller's-session sites the extended scan
-#: found on 2026-12-12 outside the execution/plan/cost area (which was fixed in the same change). Each owner removes
-#: its line when it wraps the statement in `savepoint(db)`; a NEW site fails, and a listed site that no longer
-#: matches fails too (the list cannot rot).
-_CALLER_SESSION_DEBT = frozenset("""
-app/modules/assist_state_check.py get_pending_state_check
-app/modules/assist_state_check.py state_check_done_on_step
-app/modules/runbook_inputs.py _job_environment_ledger
-app/modules/supervised_runs.py inherit_referenced_step_text
-app/modules/supervised_runs.py recover_prior_attempt
-app/observability/alerts.py _is_in_cooldown
-app/observability/calibration_watchdog.py _saw_calibration_today
-app/utils/cost_tracking.py _lookup_rate_exact
-app/utils/embedder_drift.py check_embedder_drift
-""".split("\n")) - {""}
-
-
+#: §17.2578 / §17.2876 — the 2026-12-12 ratchet (`_CALLER_SESSION_DEBT`, nine fail-open-on-the-caller's-session
+#: sites outside the execution area) is paid off and deleted: the gate is strict, every site fails.
 def test_no_swallowed_db_error_is_followed_by_session_reuse():
-    raw = find_swallow_then_reuse()
-    found = {h.split(":")[0] + " " + h.split(" ")[1] for h in raw}
-    stale = sorted(_CALLER_SESSION_DEBT - found)
-    assert not stale, "fixed -- remove from _CALLER_SESSION_DEBT:\n" + "\n".join(stale)
-    hits = [h for h in raw if h.split(":")[0] + " " + h.split(" ")[1] not in _CALLER_SESSION_DEBT]
+    hits = find_swallow_then_reuse()
     assert not hits, (
-        "a swallowed DB error followed by more statements on the same session — "
-        "wrap the optional statements in `async with savepoint(db):` (app.utils.savepoint) (or "
+        "a swallowed DB error followed by more statements on the same session, or a fail-open return on the "
+        "caller's session -- wrap the optional statements in `async with savepoint(db):` (app.utils.savepoint) (or "
         "`await db.rollback()` after a swallowed commit):\n" + "\n".join(hits)
     )
 

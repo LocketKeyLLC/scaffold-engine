@@ -556,7 +556,9 @@ async def a_bare_append_lands_in_the_last_section(spec, texts: list[str], gid: s
         # it as a pair, so every call raised ValueError into `unmet`'s warning and this
         # rule never once fired in production. A mocked read hid it: all four of its
         # tests stubbed `_read` with a 2-tuple the real function never returns.
-        out_text = await _read(spec, f"pct exec {here} -- sh -c 'grep -c \"^\\[\" {path}'")
+        # §17.2861 — argv, not `sh -c '… {path}'`: the path is the DRAFT's own text (`>> "/a'; id; '"`), and pasted
+        # into the single-quoted payload it closed the quote on the Proxmox host. No shell is needed to count.
+        out_text = await _read(spec, _guest_read(here, "grep", "-c", "^\\[", path))
         if not str(out_text or "").strip():
             # §17.1363 — "nothing is refused out of blindness" was right and silent:
             # the blindness itself is now in the frame.
@@ -703,7 +705,7 @@ async def an_in_place_edit_the_file_cannot_match(spec, texts: list[str], gid: st
         where, count = "", None
         for cand in [path] + [c for c in (copied_from(texts, path),) if c and c != path]:
             got = str(await _read(
-                spec, f'pct exec {here} -- grep -c -F -- "{anchor}" {cand}') or "").strip()
+                spec, _guest_read(here, "grep", "-c", "-F", "--", anchor, cand)) or "").strip()
             tail = got.split("\n")[-1].strip() if got else ""
             if tail.isdigit():
                 where, count = cand, int(tail)
@@ -823,7 +825,7 @@ async def writes_where_the_check_does_not_read(spec, texts: list[str], verify: l
                        or (m.group("el") or m.group("key") or m.group("jkey") or "").lower().startswith(name)
                        for m in _WRITES_NAME_RE.finditer(joined)):
                 continue
-            got = await _read(spec, f'pct exec {gid} -- grep -c -i -F -- "{name}" {cfg}')
+            got = await _read(spec, _guest_read(gid, "grep", "-c", "-i", "-F", "--", name, cfg))
             tail = str(got or "").strip().split("\n")[-1].strip()
             if not tail.isdigit():
                 if reading is not None:
@@ -1238,6 +1240,14 @@ def _step_that_starts(gid: str, plan: Optional[list[dict]]) -> Optional[str]:
         if gid in title and re.search(r"\bstart\b", title, re.I):
             return f"{n.get('node_key')} · {title[:60]}"
     return None
+
+
+def _guest_read(gid, *argv) -> str:
+    """§17.2861 — a read run INSIDE guest ``gid`` with no shell in between: every word of ``argv`` one quoted word
+    (`remote_cmd.in_guest`). The runner hands the text to the Proxmox host's shell, so a path, a name or an anchor
+    taken from a draft or a guest was code there whenever it carried a quote, `$(…)`, `;` or a newline."""
+    from app.modules.remote_cmd import in_guest
+    return in_guest(gid, False, *argv)
 
 
 async def _read(spec, command: str) -> str:

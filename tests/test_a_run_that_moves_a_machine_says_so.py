@@ -87,10 +87,11 @@ def test_the_repoint_names_a_check_for_each_place():
     stale = [(json.loads(ln), {"id": "106", "old": "192.168.1.106", "new": "192.168.1.44"}, "VM 106 (palworld-server)")
              for ln in (FIX / "adr1_stale_steps_2026_10_11.jsonl").read_text().splitlines()]
     cs = aw.stale_checks(stale)
-    assert any(c.startswith("qm guest exec 106 -- sh -c \"grep -rIl") for c in cs), cs
-    assert any(c.startswith("pct exec 111 -- sh -c \"grep -rIl") for c in cs), cs
+    assert any(c.startswith("qm guest exec 106 -- sh -c 'grep -rIl") for c in cs), cs   # §17.2860: one quoted word
+    assert any(c.startswith("pct exec 111 -- sh -c 'grep -rIl") for c in cs), cs   # §17.2860: one quoted word
     assert f"grep -rIlE -e '{aw._addr_ere('192.168.1.106')}' /etc/pve/firewall /etc/hosts 2>/dev/null; true" in cs   # §17.2441
-    assert all("--exclude='*.bak*'" in c for c in cs if "exec" in c)
+    import shlex   # §17.2860 — the payload is one quoted word: read the exclude off the inner argv
+    assert all("--exclude=*.bak*" in shlex.split(shlex.split(c)[-1]) for c in cs if "exec" in c)
     from app.modules import operator_steps as ops
     desc = "Done when nothing still names it — each of these prints nothing: " + ", ".join(f"`{c}`" for c in cs)
     assert ops.checks({"description": desc}) == cs
