@@ -18,6 +18,8 @@ from __future__ import annotations
 import re
 from typing import Optional
 
+from app.modules.remote_cmd import q  # §17.2863 — a measured unit/path is one quoted word on the host
+
 #: what a step must ask about for this check to be its answer
 _API_WORDS_RE = re.compile(r"\b(?:api|apis|routes?|endpoints?)\b", re.I)
 #: §17.1651 — or about what the PAGE shows: its sections, real data, "Loading"
@@ -128,7 +130,7 @@ def sections_runbook(service, reads: dict, login: Optional[tuple] = None) -> str
             + (" with the login the engine holds" if login else "") + "; it must answer 2xx and carry every field "
             "that section reads, or the section renders an error, blanks or \"Loading\".\n\n"
             "## Run this\n\n```bash\n" + sections_command(service, reads, login) + "\n```\n\n"
-            "## Verify\n\n```bash\n" + f"pct exec {service.guest} -- systemctl is-active {service.unit}" + "\n```\n")
+            "## Verify\n\n```bash\n" + f"pct exec {service.guest} -- systemctl is-active {q(service.unit)}" + "\n```\n")
 
 
 def _sq(s: str) -> str:
@@ -163,7 +165,7 @@ def runbook(service, routes: list[str], login: Optional[tuple] = None) -> str:
             "## Run this\n\n```bash\n" + check_command(service, routes, login) + "\n```\n\n"
             # the run IS the check (it fails on any route); the read-only verify channel carries no secret, so its
             # check is the one that needs none: the service still active after every route was called
-            "## Verify\n\n```bash\n" + f"pct exec {service.guest} -- systemctl is-active {service.unit}" + "\n```\n")
+            "## Verify\n\n```bash\n" + f"pct exec {service.guest} -- systemctl is-active {q(service.unit)}" + "\n```\n")
 
 
 def login_for(service, logins: Optional[list[dict]]) -> Optional[tuple]:

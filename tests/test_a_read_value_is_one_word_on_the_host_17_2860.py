@@ -289,3 +289,53 @@ def test_the_host_runner_still_takes_every_new_shape(monkeypatch):
     for c in cs:
         ok, why = r.read_only(c)
         assert ok, (c, why)
+
+
+
+# ------------------------------------------------------------------ §17.2863 sibling host-level pastes
+
+
+def _sonarr(unit: str, data: str) -> ServiceTruth:
+    return ServiceTruth(guest="104", unit=unit, name="sonarr", state="active", user="sonarr", group="sonarr",
+                        argv="/opt/Sonarr/Sonarr -nobrowser", data_dir=data, ports=("8989",))
+
+
+_T5 = {"node_key": "T5", "title": "Update Sonarr to 4.0.20.3014", "tool": "Shell"}
+
+
+def test_an_arr_update_keeps_a_plain_unit_and_data_dir_byte_identical():
+    from app.modules import arr_update as au
+    cmds, verify, _ = au.block(_T5, [_sonarr("sonarr.service", "/var/lib/sonarr")])
+    assert verify == ["pct exec 104 -- systemctl is-active sonarr.service"]
+    assert cmds[-1].endswith(" 8989 v3 4.0.20.3014 /var/lib/sonarr/config.xml"), cmds[-1]
+
+
+def test_an_arr_update_quotes_a_measured_unit_and_data_dir_on_the_host(tmp_path):
+    from app.modules import arr_update as au
+    for v in HOSTILE_PATHS:
+        cmds, verify, _ = au.block(_T5, [_sonarr("sonarr.service", v)])
+        argv = shlex.split(cmds[-1])
+        assert argv[:6] == ["pct", "exec", "104", "--", "python3", "-c"] and argv[-1] == v + "/config.xml", argv
+        assert len(argv) == 11, argv
+    stub = tmp_path / "bin" / "systemctl"
+    for u in ("son'arr.service", "x;touch PWNED.service", "$(touch PWNED).service", "a\\x2db.service"):
+        _cmds, verify, _ = au.block(_T5, [_sonarr(u, "/var/lib/sonarr")])
+        assert shlex.split(verify[0]) == ["pct", "exec", "104", "--", "systemctl", "is-active", u], verify
+        stub.parent.mkdir(exist_ok=True)
+        stub.write_text('#!/bin/sh\n{ printf systemctl; for a in "$@"; do printf \'\\037%s\' "$a"; done; '
+                        'printf \'\\036\'; } >> "$ARGV_LOG"\n')
+        stub.chmod(0o755)
+        assert _shell_run(tmp_path, verify[0]) == [["systemctl", "is-active", u]], (u, verify)
+        (tmp_path / "argv.log").unlink(missing_ok=True)
+
+
+def test_an_api_route_check_quotes_the_measured_unit():
+    from app.modules import api_route_check as arc
+    plain = ServiceTruth(guest="111", unit="control-panel.service", name="control-panel", state="active",
+                         ports=("3092",))
+    assert "pct exec 111 -- systemctl is-active control-panel.service\n" in arc.runbook(plain, ["/api/a"], None)
+    for u in ("cp'x.service", "x;touch PWNED.service", "$(touch PWNED).service"):
+        svc = ServiceTruth(guest="111", unit=u, name="control-panel", state="active", ports=("3092",))
+        for text in (arc.runbook(svc, ["/api/a"], None), arc.sections_runbook(svc, {"/api/a": ["x"]}, None)):
+            line = text.split("## Verify\n\n```bash\n", 1)[1].split("\n", 1)[0]
+            assert shlex.split(line) == ["pct", "exec", "111", "--", "systemctl", "is-active", u], line
