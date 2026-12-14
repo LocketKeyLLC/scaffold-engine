@@ -140,3 +140,18 @@ async def test_embedder_drift_read_failure_keeps_the_callers_work(monkeypatch):
     out = await _caller_keeps_its_transaction(
         monkeypatch, embedder_drift, lambda db: embedder_drift.check_embedder_drift(db))
     assert out["outcome"] == "skipped" and out["reason"] == "db_read_failed", out
+
+
+async def test_embedder_drift_failed_write_leaves_the_session_usable(monkeypatch):
+    """The write blocks COMMIT inside the try, so a savepoint there would be committed with the outer transaction:
+    the handler rolls back instead, and the caller's session answers its next statement."""
+    _need_db()
+    monkeypatch.setattr(embedder_drift, "_METADATA_KEY", f"t17_2875_{uuid.uuid4().hex[:10]}")  # stored is None
+
+    def insert_fails(sql, *a, **k):
+        return _real_text("SELECT 1/0") if "INSERT" in sql else _real_text(sql)
+    monkeypatch.setattr(embedder_drift, "text", insert_fails)
+    async with _async_session() as db:
+        out = await embedder_drift.check_embedder_drift(db)
+        assert out["outcome"] == "skipped" and out["reason"] == "db_write_failed", out
+        assert (await db.execute(_real_text("SELECT 41 + 1"))).scalar() == 42
