@@ -109,6 +109,15 @@ updates:
     open-pull-requests-limit: 3
     commit-message:
       prefix: "deps(compose)"
+    # §17.2858 — a major postgres or milvus is a data-format migration (Postgres cannot open an older major's
+    # data dir without dump/restore or pg_upgrade; Milvus 3 is the parked corpus upgrade), not a digest roll.
+    # Grouped with the safe bumps it made the whole weekly PR unmergeable (#1372: postgres 16→19, milvus 2.5→3.0).
+    # Those upgrades are planned by hand; minor/patch/digest bumps still come through.
+    ignore:
+      - dependency-name: "postgres"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "milvusdb/milvus"
+        update-types: ["version-update:semver-major"]
     groups:
       compose-images:
         patterns: ["*"]
