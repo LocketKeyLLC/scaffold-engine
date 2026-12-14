@@ -267,6 +267,7 @@ _NOT_ALLOWED = "not on the write-allow list"
 _SHAPE_REFUSALS = ("substitution/heredoc", "redirect", "empty", "cannot report an HTTP error",
                    "takes loopback down with it",                   # §17.1570d
                    "the engine cannot place its own service container",   # §17.2892
+                   "is held in a variable the engine cannot resolve to one of this lab's machines",   # §17.2893
                    "prints a new secret once", "a file named as a secret",   # §17.1603
                    "runs only inside the container",                          # §17.1614
                    "does not parse on its own",                               # §17.1616
@@ -476,6 +477,7 @@ _WHOSE_GAP: dict[str, str] = {
     "which does not hold one": "engine",          # §17.1383
     "is spliced into `pct exec`'s command line": "drafter",   # §17.1733 — only a redraft moves it to stdin
     "has not been confirmed as one of this lab's machines": "drafter",   # §17.1741 — identify without logging in
+    "is held in a variable the engine cannot resolve to one of this lab's machines": "drafter",   # §17.2893
     "could not judge this block": "drafter",      # §17.2357 — a different draft may be judgeable; it never runs unjudged
     "OUTSIDE the file it edits": "drafter",       # §17.2359 — write the other file explicitly
     "the verify channel will refuse this check": "drafter",   # §17.1390 — write a read the channel takes
@@ -5722,6 +5724,143 @@ _LOGIN_TOOL_RE = re.compile(r"(?<![\w./-])(?:sshpass|ssh-copy-id|ssh|scp|rsync)(
 _LOGIN_TARGET_RE = re.compile(r"""(?<![\w.-])["']?[A-Za-z0-9_.${}-]*@["']?(\$\{?[A-Za-z_]\w*\}?|[A-Za-z0-9][A-Za-z0-9.-]*)""")
 
 
+#: §17.2893 — `IP=$(…)` / `IP="$(…)"`: a variable whose value a command substitution prints at run time
+_SUBST_ASSIGN_RE = re.compile(r"""(?:^|[\s;(])([A-Za-z_]\w*)=["']?\$\(""", re.M)
+#: `IP="$OTHER"` / `IP=${OTHER}`: a variable that only copies another
+_COPY_ASSIGN_RE = re.compile(r"""(?:^|[\s;])([A-Za-z_]\w*)=["']?\$\{?([A-Za-z_]\w*)\}?["']?(?=[\s;]|$)""", re.M)
+_MAC_RE = re.compile(r"(?<![0-9A-Fa-f:])(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}(?![0-9A-Fa-f:])")
+#: `MAC="bc:24:11:…"` — a literal MAC a later `$MAC` stands for
+_MAC_ASSIGN_RE = re.compile(r"""(?:^|[\s;])([A-Za-z_]\w*)=["']?((?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2})["']?(?=[\s;]|$)""", re.M)
+#: a read that maps a MAC to the address it holds now: the neighbour table, an ARP/nmap sweep's own report
+_MAC_LOOKUP_RE = re.compile(r"\bip\s+(?:-4\s+)?(?:neigh|neighbour|neighbor|n)\b|\barp\b|\bnmap\b|\barp-scan\b")
+#: `MAC=$(qm config 106 | …)` — the MAC Proxmox holds for a guest
+_GUEST_MAC_READ_RE = re.compile(r"\b(?:qm|pct)\s+config\s+[\"']?(\$\{?[A-Za-z_]\w*\}?|\d{3,5})")
+
+
+def _subst_body(body: str, start: int) -> str:
+    """The text of the `$( … )` that opens at ``start`` (just past `$(`), balanced on parentheses."""
+    depth, i = 1, start
+    while i < len(body) and depth:
+        depth += {"(": 1, ")": -1}.get(body[i], 0)
+        i += 1
+    return body[start:i - 1]
+
+
+def known_machine_macs(env: Optional[dict]) -> set[str]:
+    """§17.2893 — the MACs the engine's ledger holds (facts, pins, the system map), lower-case."""
+    e = env or {}
+    led = json.dumps({k: e.get(k) for k in ("facts", "substitutions", "system_state")}, default=str)
+    return {m.lower() for m in _MAC_RE.findall(led)}
+
+
+#: `name() { … }` — a shell function the same text defines (its body is what a `$(name …)` runs)
+_SHELL_FUNC_RE = re.compile(r"(?m)^\s*(?:function\s+)?([A-Za-z_][\w-]*)\s*\(\)\s*\{")
+
+
+def _shell_functions(body: str) -> dict[str, str]:
+    """§17.2893 — ``{name: body}`` for the functions the text defines, balanced on braces."""
+    out: dict[str, str] = {}
+    for m in _SHELL_FUNC_RE.finditer(body):
+        depth, k = 1, m.end()
+        while k < len(body) and depth:
+            depth += {"{": 1, "}": -1}.get(body[k], 0)
+            k += 1
+        out[m.group(1)] = body[m.end():k - 1]
+    return out
+
+
+def _with_called_functions(sub: str, funcs: dict[str, str]) -> str:
+    """The substitution's text with the bodies of the functions it calls appended (one level per call)."""
+    called = [f for f in funcs if re.search(rf"(?<![\w-]){re.escape(f)}(?![\w-])", sub)]
+    return sub + "".join("\n" + funcs[f] for f in called)
+
+
+def resolve_login_variable(var: str, body: str, env: Optional[dict], inventory: Optional[dict] = None,
+                           _depth: int = 0) -> tuple[str, str]:
+    """§17.2893 — what a login target held in ``$var`` stands for, judged from the same text and what the engine holds.
+
+    Returns ``("value", literal)`` for a literal the text assigns or a ledger binding of that name (judged like any
+    literal target), ``("engine", "")`` for the engine's own MAC → address template -- every assignment of the
+    variable is printed by a neighbour/ARP/nmap read (directly or through a function the text defines, like the
+    templates' `wait_for_address`) that looks for a MAC the engine holds: a ledger MAC, or one read off
+    `qm|pct config N` (the hypervisor's own record) for a guest this host lists -- or reads back the file the same
+    text wrote that variable into (`printf '%s' "$IP" > "$IPFILE"`). ``("", "")`` when nothing the engine holds says
+    which machine it is (then the gate refuses).
+    """
+    if _depth > 3:
+        return "", ""
+    lit = dict(_LITERAL_ASSIGN_RE.findall(body))
+    if var in lit:
+        return "value", lit[var]
+    subs = (env or {}).get("substitutions") or {}
+    if var in subs and str(subs[var] or "").strip():
+        return "value", str(subs[var]).strip()
+    copies = dict(_COPY_ASSIGN_RE.findall(body))
+    if var in copies and copies[var] != var:
+        return resolve_login_variable(copies[var], body, env, inventory, _depth + 1)
+    macs = known_machine_macs(env)
+    inv = inventory or {}
+    listed = {str(g) for g in list((inv.get("cts") or {})) + list((inv.get("vms") or {}))}
+    funcs = _shell_functions(body)
+    lookups, other = 0, 0
+    for m in _SUBST_ASSIGN_RE.finditer(body):
+        if m.group(1) != var:
+            continue
+        raw = _subst_body(body, m.end())
+        if _reads_back_its_own_record(var, raw, body):
+            continue                                   # the value an earlier pass of this text found, kept in a file
+        sub = _with_called_functions(raw, funcs)
+        if _MAC_LOOKUP_RE.search(sub) and _looks_up_a_known_mac(sub, body, macs, listed, lit, env, funcs):
+            lookups += 1
+        else:
+            other += 1
+    if lookups and not other:
+        return "engine", ""
+    return "", ""
+
+
+def _reads_back_its_own_record(var: str, sub: str, body: str) -> bool:
+    """`IP="$(cat "$IPFILE")"` where the same text writes only `$IP` into that file: no new source of the value."""
+    m = re.fullmatch(r"""\s*cat\s+["']?(\$\{?[A-Za-z_]\w*\}?|/[\w./-]+)["']?(?:\s+2>\s*/dev/null)?(?:\s*\|\|\s*true)?\s*""", sub)
+    if not m:
+        return False
+    f = re.escape(m.group(1))
+    writes = re.findall(rf"""([^\n]*)>\s*["']?{f}["']?""", body)
+    return bool(writes) and all(re.search(rf"\$\{{?{re.escape(var)}\}}?(?!\w)", w) for w in writes)
+
+
+def _looks_up_a_known_mac(sub: str, body: str, macs: set[str], listed: set[str], lit: dict, env: Optional[dict],
+                          funcs: dict[str, str]) -> bool:
+    """§17.2893 — the lookup filters for a MAC the engine holds: a literal ledger MAC, or `$M` that the text assigns a
+    ledger MAC or reads off `qm|pct config N` (`N` literal or a literal-assigned id) for a guest this host lists --
+    any guest when this pause could not read the listing: the hypervisor's own config is the record then."""
+    if any(x.lower() in macs for x in _MAC_RE.findall(sub)):
+        return True
+    mac_lit = {k: v.lower() for k, v in _MAC_ASSIGN_RE.findall(body)}
+    for ref in dict.fromkeys(re.findall(r"\$\{?([A-Za-z_]\w*)\}?", sub)):
+        if ref in mac_lit and mac_lit[ref] in macs:
+            return True
+        subs_v = str(((env or {}).get("substitutions") or {}).get(ref) or "").lower()
+        if subs_v and subs_v in macs:
+            return True
+        for m in _SUBST_ASSIGN_RE.finditer(body):
+            if m.group(1) != ref:
+                continue
+            g = _GUEST_MAC_READ_RE.search(_with_called_functions(_subst_body(body, m.end()), funcs))
+            if not g:
+                continue
+            gid = g.group(1)
+            if gid.startswith("$"):
+                gid = str(lit.get(gid[1:].strip("{}"), ""))
+            if gid.isdigit() and (not listed or gid in listed):
+                return True
+    return False
+
+
+#: §17.2893 — the marker of the refusal for a login target the engine cannot resolve (`_SHAPE_REFUSALS`: drafter's)
+UNRESOLVED_LOGIN_TARGET = "is held in a variable the engine cannot resolve to one of this lab's machines"
+
+
 def _login_targets(line: str) -> list[str]:
     """§17.2362 — the hosts an ssh-family program on this line logs into (`user@host`, `"$U@$IP"`)."""
     m = _LOGIN_TOOL_RE.search(line)
@@ -5756,6 +5895,7 @@ def a_secret_sent_to_an_unconfirmed_machine(commands: list[str], policy: Optiona
     out: list[dict] = []
     for where, body in texts:
         assigned = dict(_LITERAL_ASSIGN_RE.findall(body))
+        unresolved: list[str] = []
         for line in body.splitlines():
             # §17.2361 — and a secret the operator will TYPE at approval (`<NAME>`), judged here where the ledger is
             names = [n for n in _ENV_REF_RE.findall(line) + re.findall(r"<([A-Z][A-Z0-9_]{1,60})>", line)
@@ -5765,13 +5905,34 @@ def a_secret_sent_to_an_unconfirmed_machine(commands: list[str], policy: Optiona
             unknown = [ip for ip in dict.fromkeys(_TARGET_IP_RE.findall(line))
                        if not ip.startswith("127.") and ip not in ("0.0.0.0",) and ip not in known]
             for t in _login_targets(line):
-                t = assigned.get(t[1:].strip("{}"), t) if t.startswith("$") else t
-                if t.startswith("$") or _TARGET_IP_RE.fullmatch(t):
-                    if _TARGET_IP_RE.fullmatch(t) and not t.startswith("127.") and t not in known and t not in unknown:
+                if t.startswith("$"):
+                    # §17.2893 — a variable target is judged as what it stands for: a literal or ledger binding is
+                    # judged as that value; the engine's own MAC → address template (a lookup of a MAC the engine
+                    # holds) passes; anything else -- a loop variable, a scan's output, a value nobody pinned --
+                    # cannot be judged, so it is refused (fail closed), never waved through as "run-time".
+                    kind, val = resolve_login_variable(t[1:].strip("{}"), body, env, inventory)
+                    if kind == "engine":
+                        continue
+                    if kind != "value":
+                        if t not in unresolved:
+                            unresolved.append(t)
+                        continue
+                    t = val
+                if _TARGET_IP_RE.fullmatch(t):
+                    if not t.startswith("127.") and t not in known and t not in unknown:
                         unknown.append(t)
-                    continue                 # a run-time address (a measured guest's MAC → IP) is not judged here
+                    continue
                 if t.lower() not in known_names and t.lower() not in ("localhost",) and t not in unknown:
                     unknown.append(t)
+            if unresolved and not unknown:
+                out.append({"command": (where + line.strip())[:200], "why": (
+                    f"`${names[0]}` would be sent to the machine in `{unresolved[0]}`, which {UNRESOLVED_LOGIN_TARGET}: "
+                    f"nothing in this block or the engine's ledger says which machine that is, so the gate cannot judge "
+                    f"it -- and a stored secret goes only to a machine the engine knows (§17.1741, §17.2893). Write the "
+                    "confirmed address or hostname, or find the address the engine's way: `MAC=$(qm config <id> | …)` "
+                    "for a guest this host lists (or a MAC the ledger holds), then `IP=$(ip neigh show | grep -i "
+                    "\"$MAC\" | …)` or the address beside that MAC in nmap's own report.")})
+                break
             if not unknown:
                 continue
             out.append({"command": (where + line.strip())[:200], "why": (
