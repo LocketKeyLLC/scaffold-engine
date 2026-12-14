@@ -13,6 +13,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from sqlalchemy import text
 
+from app.authz import ADMIN_PRINCIPAL
 from app.modules import decision_pause as dp
 from app.modules import supervised_runs as sr
 
@@ -73,7 +74,7 @@ async def test_resolve_decision_releases_its_own_lock_and_the_node_is_settled():
             with patch.object(sr, "resolve_run", new=dies_after_the_done_update), \
                  patch("app.modules.execution_agent.unmet_dependencies", new=AsyncMock(return_value=[])):
                 with pytest.raises(RuntimeError):
-                    await asyncio.wait_for(dp.resolve_decision(db, jid, "T1", choice="run"), 30)
+                    await asyncio.wait_for(dp.resolve_decision(db, jid, "T1", choice="run", principal=ADMIN_PRINCIPAL), 30)
         async with async_session() as db:
             row = (await db.execute(text("SELECT status, last_verification_reason FROM dag_nodes "
                                          "WHERE job_id = :j AND node_key = 'T1'"), {"j": jid})).first()
