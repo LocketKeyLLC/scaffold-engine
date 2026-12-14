@@ -288,7 +288,7 @@ services:
     networks:
       - ai-network
   scaffold-postgres:
-    image: postgres:16@sha256:2586e2a95d1c9b31cb2967feb562948f7d364854453d703039b6efa45fe48417
+    image: postgres:16@sha256:ce81150802644ddfac1db4da9e63be6f2a3818aa6ee98a7a28838aeea65dc37a
     container_name: scaffold-postgres
     logging: *default-logging
     mem_limit: 1g
@@ -730,7 +730,7 @@ services:
       scaffold-redis:
         condition: service_healthy
   milvus-standalone:
-    image: milvusdb/milvus:v2.5.27@sha256:ea3b924dfb2129fa2daca569eab657b4fcebc4baaed5706cf30d51e19d99b0c9
+    image: milvusdb/milvus:v2.6.28@sha256:1c0ca725606660bccb044061eaa8e55ff799e7c89d9283c77ee4b72f17fbc730
     container_name: milvus-standalone
     logging: *default-logging
     mem_limit: 3g
@@ -1005,7 +1005,7 @@ services:
   # internal rehearsal network only, data on tmpfs. It holds no engine data: the sandbox builds a template from the
   # repo's own schema files, copies it per test run and drops the copy. The password guards nothing reachable.
   scaffold-enginetest-db:
-    image: postgres:16@sha256:2586e2a95d1c9b31cb2967feb562948f7d364854453d703039b6efa45fe48417
+    image: postgres:16@sha256:ce81150802644ddfac1db4da9e63be6f2a3818aa6ee98a7a28838aeea65dc37a
     container_name: scaffold-enginetest-db
     logging: *default-logging
     mem_limit: 768m
@@ -1069,7 +1069,7 @@ services:
   # UI + OTLP/HTTP both on :6006 (loopback-published for the operator UI).
   # License: Elastic License 2.0 (source-available, not OSI-OSS) — see §17.435.
   scaffold-phoenix:
-    image: arizephoenix/phoenix@sha256:25bd4fd8b2ad7ac99677247ff0aab899c42b0c3452f8302b7d2feaba190a75d6
+    image: arizephoenix/phoenix@sha256:e45e02e58beb664c52af2f251cd808c5ee5326caa5ee2868fc9bf01e72ae41ed
     container_name: scaffold-phoenix
     profiles: ["observability"]
     logging: *default-logging
