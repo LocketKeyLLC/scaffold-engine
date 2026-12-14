@@ -47,6 +47,7 @@ from app.config import settings
 from app.providers.base import Tool
 
 from app.utils.cost_tracking import tagged_calls
+from app.utils.savepoint import savepoint
 
 logger = logging.getLogger("scaffold")
 
@@ -2179,8 +2180,9 @@ async def start_state_check(*, db, session_id: str, node_key: Optional[str], on_
 
 async def get_pending_state_check(*, db, session_id: str) -> Optional[dict]:
     try:
-        meta = (await db.execute(text("SELECT metadata FROM assist_sessions WHERE id = :sid"),
-                                 {"sid": session_id})).scalar()
+        async with savepoint(db):  # §17.2870 — fail-open on the caller's session: a failed read must not abort it
+            meta = (await db.execute(text("SELECT metadata FROM assist_sessions WHERE id = :sid"),
+                                     {"sid": session_id})).scalar()
         if isinstance(meta, str):
             meta = json.loads(meta)
         p = (meta or {}).get("pending_state_check") if isinstance(meta, dict) else None
@@ -2411,8 +2413,9 @@ def _repair_terms(text_value: str) -> set[str]:
 
 async def state_check_done_on_step(*, db, session_id: str, node_key: Optional[str]) -> bool:
     try:
-        meta = (await db.execute(text("SELECT metadata FROM assist_sessions WHERE id = :sid"),
-                                 {"sid": session_id})).scalar()
+        async with savepoint(db):  # §17.2870 — fail-open on the caller's session
+            meta = (await db.execute(text("SELECT metadata FROM assist_sessions WHERE id = :sid"),
+                                     {"sid": session_id})).scalar()
         if isinstance(meta, str):
             meta = json.loads(meta)
         checks = (meta or {}).get("state_checks") if isinstance(meta, dict) else None

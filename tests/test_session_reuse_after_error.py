@@ -126,11 +126,6 @@ def find_swallow_then_reuse(root: Path = ROOT):
 #: its line when it wraps the statement in `savepoint(db)`; a NEW site fails, and a listed site that no longer
 #: matches fails too (the list cannot rot).
 _CALLER_SESSION_DEBT = frozenset("""
-app/modules/assist_state_check.py get_pending_state_check
-app/modules/assist_state_check.py state_check_done_on_step
-app/modules/runbook_inputs.py _job_environment_ledger
-app/modules/supervised_runs.py inherit_referenced_step_text
-app/modules/supervised_runs.py recover_prior_attempt
 app/observability/alerts.py _is_in_cooldown
 app/observability/calibration_watchdog.py _saw_calibration_today
 app/utils/cost_tracking.py _lookup_rate_exact
