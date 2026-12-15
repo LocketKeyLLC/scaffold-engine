@@ -273,6 +273,16 @@ def doctor(ctx: click.Context) -> None:
         click.echo(f"unexpected response: {data!r}")
         sys.exit(1)
 
+    if data.get("detail") == "liveness":
+        # §17.2940 — the engine answered key-less: only its verdict, no per-subsystem detail.
+        verdict = str(data.get("status", "?"))
+        click.secho(f"  {verdict:<10}", fg="green" if verdict == "healthy" else "red", nl=False)
+        click.echo("engine (no per-subsystem detail: no valid API key was sent)")
+        _hint("set SCAFFOLD_API_KEY (or pass --api-key) to see each subsystem.")
+        if verdict != "healthy":
+            sys.exit(1)
+        return
+
     checks = data.get("checks", {})
     if not checks:
         click.echo(_json.dumps(data, indent=2))

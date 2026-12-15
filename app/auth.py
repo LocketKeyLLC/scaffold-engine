@@ -8,6 +8,7 @@ from app.config import settings
 from app.database import async_session
 from app.authz import ADMIN_PRINCIPAL, principal_for_key_row
 from app.modules.api_keys import resolve_key
+from app.utils.exc_text import describe_exc
 
 _logger = logging.getLogger(__name__)
 
@@ -66,6 +67,58 @@ _AUTH_EXEMPT_PREFIXES = ("/ui/",)
 _AUTH_EXEMPT_GET_PATHS = frozenset({"/research/pdf"})
 
 
+async def _authenticate(request: Request, key: str) -> bool:
+    """The one key check: the master key (constant-time) or, in multi-user mode, a live scoped key.
+
+    On success the caller's Principal is attached to ``request.state``. Shared by ``require_api_key`` and
+    §17.2940's ``caller_holds_a_key`` so the /health detail gate cannot drift from the API gate."""
+
+    # §17.596 — HTTP headers decode as latin-1, so a non-ASCII byte in the
+    # X-API-Key value yields a str that secrets.compare_digest rejects with
+    # `TypeError: comparing strings with non-ASCII characters`. Left uncaught
+    # it escapes the auth dependency as a 500 + an error_logs row (and can trip
+    # the unresolved-errors watchdog at threshold=1) instead of the intended
+    # 401 — the same failure class §17.441 fixed for RecursionError. Treat the
+    # TypeError as a failed comparison.
+    #
+    # Master key is checked first (constant-time) and, on match, authenticates
+    # as the admin/bootstrap key regardless of mode. The ``_RAW_KEY`` guard
+    # prevents an empty master (allowed in multi-user mode) from matching an
+    # empty/omitted header via compare_digest("", "").
+    try:
+        is_admin = bool(_RAW_KEY) and key is not None and secrets.compare_digest(key, _RAW_KEY)
+    except TypeError:
+        is_admin = False
+    if is_admin:
+        # §17.810 — the master key authenticates as the admin principal. Attach
+        # it so downstream handlers (get_principal) see full-visibility identity.
+        request.state.principal = ADMIN_PRINCIPAL
+        return True
+
+    # §17.807 — multi-user mode: a presented key that isn't the master may still
+    # be a live scoped key (api_keys, mig 066), matched by SHA-256 digest. The
+    # DB is consulted only here (non-admin key + multi-user on), so single-user
+    # installs keep the pure in-memory compare above with no per-request query.
+    #
+    # §17.810 — resolve to the key's Principal (identity from its owner tag, role
+    # from the row) and attach it to request.state so job endpoints can scope by
+    # owner. A missing/revoked key yields None → falls through to 401.
+    if settings.multi_user_enabled and key:
+        try:
+            async with async_session() as session:
+                row = await resolve_key(session, key)
+                if row is not None:
+                    request.state.principal = principal_for_key_row(row)
+                    return True
+        except TypeError:
+            # Non-ASCII header byte reaches hashlib as-is (utf-8 encodable), so
+            # this is unreachable in practice; kept symmetric with the master
+            # path so a lookup fault still degrades to a clean 401, not a 500.
+            pass
+
+    return False
+
+
 async def require_api_key(
     request: Request,
     key: str | None = Security(api_key_header),
@@ -86,53 +139,33 @@ async def require_api_key(
     if settings.scaffold_auth_disabled:
         return ""
 
-    # §17.596 — HTTP headers decode as latin-1, so a non-ASCII byte in the
-    # X-API-Key value yields a str that secrets.compare_digest rejects with
-    # `TypeError: comparing strings with non-ASCII characters`. Left uncaught
-    # it escapes the auth dependency as a 500 + an error_logs row (and can trip
-    # the unresolved-errors watchdog at threshold=1) instead of the intended
-    # 401 — the same failure class §17.441 fixed for RecursionError. Treat the
-    # TypeError as a failed comparison.
-    #
-    # Master key is checked first (constant-time) and, on match, authenticates
-    # as the admin/bootstrap key regardless of mode. The ``_RAW_KEY`` guard
-    # prevents an empty master (allowed in multi-user mode) from matching an
-    # empty/omitted header via compare_digest("", "").
-    try:
-        is_admin = bool(_RAW_KEY) and key is not None and secrets.compare_digest(key, _RAW_KEY)
-    except TypeError:
-        is_admin = False
-    if is_admin and key is not None:
-        # §17.810 — the master key authenticates as the admin principal. Attach
-        # it so downstream handlers (get_principal) see full-visibility identity.
-        request.state.principal = ADMIN_PRINCIPAL
+    if key is not None and await _authenticate(request, key):
         return key
-
-    # §17.807 — multi-user mode: a presented key that isn't the master may still
-    # be a live scoped key (api_keys, mig 066), matched by SHA-256 digest. The
-    # DB is consulted only here (non-admin key + multi-user on), so single-user
-    # installs keep the pure in-memory compare above with no per-request query.
-    #
-    # §17.810 — resolve to the key's Principal (identity from its owner tag, role
-    # from the row) and attach it to request.state so job endpoints can scope by
-    # owner. A missing/revoked key yields None → falls through to 401.
-    if settings.multi_user_enabled and key:
-        try:
-            async with async_session() as session:
-                row = await resolve_key(session, key)
-                if row is not None:
-                    request.state.principal = principal_for_key_row(row)
-                    return key
-        except TypeError:
-            # Non-ASCII header byte reaches hashlib as-is (utf-8 encodable), so
-            # this is unreachable in practice; kept symmetric with the master
-            # path so a lookup fault still degrades to a clean 401, not a 500.
-            pass
 
     raise HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
         detail="Invalid or missing API key",
     )
+
+
+async def caller_holds_a_key(request: Request) -> bool:
+    """§17.2940 — may this caller read an auth-exempt route's operator detail (/health's ``checks``)?
+
+    /health stays key-less so container healthchecks and uptime pingers keep working, but its dependency detail
+    (model names, pool URLs, cache sizes, alert destinations, error text) is for keyed callers. True when the
+    X-API-Key header passes the same check every other route uses, or when auth is explicitly disabled (then
+    every route is open anyway). Fails closed: any fault in the lookup (DB down for a scoped key) is False, never
+    a 500 on the liveness probe."""
+    if settings.scaffold_auth_disabled:
+        return True
+    key = request.headers.get("X-API-Key")
+    if not key:
+        return False
+    try:
+        return await _authenticate(request, key)
+    except Exception as exc:  # the liveness body must still answer
+        _logger.warning("health_key_check_failed: %s", describe_exc(exc)[:200])
+        return False
 
 
 # §17.788 — auth for the native OpenAI surface (/v1/*). OpenAI clients send the

@@ -197,10 +197,9 @@ run_research() {
     # making real forward progress (7+ batches success on the hybrid-
     # search source before the curl bail). 60 min gives 1.5-2× headroom
     # over observed wall times while still bounding pathological wedges.
-    if ! curl -sS -N \
+    if ! scaffold_curl -sS -N \
         --max-time 3600 \
         -H "Content-Type: application/json" \
-        -H "X-Api-Key: $SCAFFOLD_API_KEY" \
         -X POST "$ORCHESTRATOR_URL/research" \
         -d "$payload" \
         -o "$curl_log"; then
@@ -232,19 +231,17 @@ run_research() {
 
 # ── Pre-flight ────────────────────────────────────────────────────────
 ORCHESTRATOR_URL="${ORCHESTRATOR_URL:-http://localhost:8000}"
-SCAFFOLD_API_KEY="${SCAFFOLD_API_KEY:-}"
-if [[ -z "$SCAFFOLD_API_KEY" ]]; then
-    if [[ -f /mnt/adamssd/scaffold-engine/.env ]]; then
-        SCAFFOLD_API_KEY="$(grep ^SCAFFOLD_API_KEY /mnt/adamssd/scaffold-engine/.env | cut -d= -f2-)"
-    fi
-fi
-if [[ -z "$SCAFFOLD_API_KEY" ]]; then
+# §17.2941 — the key comes from the environment or the repo's .env (read as text, never sourced) and is sent by
+# scaffold_curl through curl's stdin, never on argv; /health's milvus.entry_count is keyed detail (§17.2940).
+# shellcheck source=engine_key.sh
+. "$(dirname "${BASH_SOURCE[0]}")/engine_key.sh"
+if [[ -z "$(scaffold_api_key)" ]]; then
     err "SCAFFOLD_API_KEY not set and not in .env — export it or add to .env first"
     exit 2
 fi
 
 # Snapshot the entry count up front so we can tell whether anything landed.
-PRE_COUNT="$(curl -sS --max-time 5 "$ORCHESTRATOR_URL/health" \
+PRE_COUNT="$(scaffold_curl -sS --max-time 5 "$ORCHESTRATOR_URL/health" \
     | python3 -c 'import json,sys; print(json.load(sys.stdin)["checks"]["milvus"]["entry_count"])' \
     2>/dev/null || echo "")"
 if [[ -z "$PRE_COUNT" ]]; then
@@ -303,8 +300,7 @@ fi
 # unless --force is set. Detected once at start; the script doesn't
 # re-check between sources because each well-formed run finalizes its
 # own session before the next starts.
-RUNNING_JSON="$(curl -sS --max-time 5 \
-    -H "X-Api-Key: $SCAFFOLD_API_KEY" \
+RUNNING_JSON="$(scaffold_curl -sS --max-time 5 \
     "$ORCHESTRATOR_URL/research/sessions?status=running" 2>/dev/null || echo '{"total":-1}')"
 RUNNING_COUNT="$(printf '%s' "$RUNNING_JSON" | python3 -c \
     'import json,sys
@@ -398,7 +394,7 @@ done
 
 # ── Summary ───────────────────────────────────────────────────────────
 hdr "Summary"
-POST_COUNT="$(curl -sS --max-time 5 "$ORCHESTRATOR_URL/health" \
+POST_COUNT="$(scaffold_curl -sS --max-time 5 "$ORCHESTRATOR_URL/health" \
     | python3 -c 'import json,sys; print(json.load(sys.stdin)["checks"]["milvus"]["entry_count"])' \
     2>/dev/null || echo "?")"
 info "ingested: $INGESTED  failed: $FAILED  Milvus entry_count: $PRE_COUNT → $POST_COUNT"

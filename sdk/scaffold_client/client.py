@@ -126,7 +126,8 @@ class Client:
     def health(self) -> dict[str, Any]:
         """``GET /health`` — concurrent dep probe (Postgres, Milvus, Redis, Ollama).
 
-        No auth required; safe to call without an API key.
+        Safe to call without an API key, but then only ``status`` comes back (``detail: "liveness"``,
+        empty ``checks``); the per-dependency detail needs the key (§17.2940).
         """
         return self.request("GET", "/health")
 

@@ -11,6 +11,10 @@ set -uo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ENV_FILE="$REPO_ROOT/.env"
+# §17.2941 — scaffold_curl sends X-API-Key (read from env/.env as text, never on argv): /health gives its
+# per-dependency detail only to a keyed caller (§17.2940).
+# shellcheck source=engine_key.sh
+. "$REPO_ROOT/scripts/engine_key.sh"
 EXPLAIN=0
 
 for arg in "$@"; do
@@ -189,13 +193,17 @@ fi
 hdr "Orchestrator /health"
 explain "The /health endpoint runs concurrent dependency probes (Postgres, Ollama, Milvus, Redis) and is the canonical 'is the system actually working' check. If this fails, all other failures are downstream."
 
-HEALTH_JSON="$(curl -sf --max-time 5 http://localhost:8000/health 2>/dev/null || true)"
+HEALTH_JSON="$(SCAFFOLD_ENV_FILE="$ENV_FILE" scaffold_curl -sf --max-time 5 http://localhost:8000/health 2>/dev/null || true)"
 if [[ -z "$HEALTH_JSON" ]]; then
     fail "orchestrator /health unreachable at http://localhost:8000"
 else
     pass "/health responding"
     # Pretty-parse subsystems if jq present, else grep.
-    if command -v jq >/dev/null 2>&1; then
+    if command -v jq >/dev/null 2>&1 \
+        && [[ "$(printf '%s' "$HEALTH_JSON" | jq -r '.detail // "full"' 2>/dev/null)" == "liveness" ]]; then
+        # §17.2940 — the key was missing or refused: only the verdict came back, not the per-subsystem detail.
+        warn "/health says '$(printf '%s' "$HEALTH_JSON" | jq -r '.status')' but gave no detail — no valid key (SCAFFOLD_API_KEY in the environment or $ENV_FILE)"
+    elif command -v jq >/dev/null 2>&1; then
         for sub in postgresql ollama milvus redis; do
             status="$(printf '%s' "$HEALTH_JSON" | jq -r ".checks.${sub}.status // \"?\"" 2>/dev/null)"
             case "$status" in
@@ -291,7 +299,7 @@ hdr "Auth posture"
 explain "SCAFFOLD_AUTH_DISABLED=true bypasses the X-API-Key gate entirely — every endpoint is reachable without a key. The orchestrator surfaces this in /health.auth_enabled so misconfiguration is visible to operators without grepping boot logs. RED if disabled."
 
 if docker ps --format '{{.Names}}' | grep -qx scaffold-orchestrator; then
-    AUTH_ENABLED="$(curl -sS --max-time 5 http://localhost:8000/health 2>/dev/null \
+    AUTH_ENABLED="$(SCAFFOLD_ENV_FILE="$ENV_FILE" scaffold_curl -sS --max-time 5 http://localhost:8000/health 2>/dev/null \
         | python3 -c 'import json,sys
 try: print(json.load(sys.stdin).get("auth_enabled"))
 except Exception: print("")' 2>/dev/null || true)"

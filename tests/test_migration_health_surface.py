@@ -17,6 +17,9 @@ from fastapi.testclient import TestClient
 import app.main as main_mod  # alias BEFORE the `app` rebind below
 from app.auth import require_api_key
 from app.main import app  # FastAPI instance (shadows the `app` package name)
+from app.config import settings
+
+_KEY = {"X-API-Key": settings.scaffold_api_key.get_secret_value()}  # §17.2940 — /health detail is for keyed callers
 
 
 @pytest.fixture
@@ -41,7 +44,7 @@ def test_health_surfaces_migration_failure(client, monkeypatch):
         main_mod, "_MIGRATION_STATE",
         {"status": "error", "detail": "065_widget.sql: relation does not exist"},
     )
-    body = client.get("/health").json()
+    body = client.get("/health", headers=_KEY).json()
     assert "warnings" in body
     assert any("startup migration FAILED" in w for w in body["warnings"])
     assert any("065_widget.sql" in w for w in body["warnings"])
@@ -49,5 +52,5 @@ def test_health_surfaces_migration_failure(client, monkeypatch):
 
 def test_health_no_migration_warning_when_clean(client, monkeypatch):
     monkeypatch.setattr(main_mod, "_MIGRATION_STATE", None)
-    body = client.get("/health").json()
+    body = client.get("/health", headers=_KEY).json()
     assert not any("startup migration FAILED" in w for w in body.get("warnings", []))

@@ -26,6 +26,16 @@ def _run(coro):
     return asyncio.new_event_loop().run_until_complete(coro)
 
 
+def _keyed_request():
+    """§17.2940 — /health gives its detail only to a keyed caller; these tests read the detail, so they call the
+    route the way the SPA, doctor and the pipelines do: with the engine's own key."""
+    from starlette.requests import Request
+    from app.config import settings as _s
+    key = _s.scaffold_api_key.get_secret_value()
+    return Request({"type": "http", "method": "GET", "path": "/health", "query_string": b"",
+                    "headers": [(b"x-api-key", key.encode())]})
+
+
 # ---------------------------------------------------------------------------
 # /health — direct-call tests
 # ---------------------------------------------------------------------------
@@ -124,7 +134,7 @@ def _call_health(pg_up=True, ollama_up=True, milvus_up=True, pg_base_exc=False):
             old_state = getattr(app, "state", None)
             app.state = fake_state
             try:
-                return await health()
+                return await health(_keyed_request())
             finally:
                 if old_state is not None:
                     app.state = old_state
@@ -284,7 +294,7 @@ def _call_health_with_sidecars(*, ngspice_up=True, verilator_up=True, symbiyosys
             old_state = getattr(app, "state", None)
             app.state = fake_state
             try:
-                return await health()
+                return await health(_keyed_request())
             finally:
                 if old_state is not None:
                     app.state = old_state
@@ -462,7 +472,7 @@ def _call_health_with_calibration(*, last_row=None, db_raises=False):
             old_state = getattr(app, "state", None)
             app.state = fake_state
             try:
-                return await health()
+                return await health(_keyed_request())
             finally:
                 if old_state is not None:
                     app.state = old_state
@@ -672,7 +682,7 @@ def _call_health_with_oom(*, rows=None, host_rows=None, db_raises=False, window_
                 old_state = getattr(app, "state", None)
                 app.state = fake_state
                 try:
-                    return await health()
+                    return await health(_keyed_request())
                 finally:
                     if old_state is not None:
                         app.state = old_state
