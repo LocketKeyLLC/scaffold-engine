@@ -27,6 +27,17 @@ from app import health as health_mod
 from app.logging_config import quiet_chatty_libraries
 from app.middleware.performance import PerformanceMiddleware
 
+
+def _keyed_request():
+    """§17.2940 — /health gives its detail only to a keyed caller; these tests read the detail, so they call the
+    route the way the SPA, doctor and the pipelines do: with the engine's own key."""
+    from starlette.requests import Request
+    from app.config import settings as _s
+    key = _s.scaffold_api_key.get_secret_value()
+    return Request({"type": "http", "method": "GET", "path": "/health", "query_string": b"",
+                    "headers": [(b"x-api-key", key.encode())]})
+
+
 SIDECARS = ("ngspice", "verilator", "symbiyosys")
 # invented hosts: a fixture never carries a live address
 _SIDECAR_URLS = {"ngspice": "http://sim-spice.lab.test:8101", "verilator": "http://sim-rtl.lab.test:8102",
@@ -163,7 +174,7 @@ def _call_health_n(n: int, sc: _Sidecars) -> list[dict]:
         app.state = SimpleNamespace(reranker_prewarmed_at="2026-11-01T00:00:00+00:00", reranker_prewarm_elapsed_s=1.0,
                                     reranker_prewarm_error=None, reranker_prewarm_skipped=False)
         try:
-            return [await health() for _ in range(n)]
+            return [await health(_keyed_request()) for _ in range(n)]
         finally:
             app.state = old
     return _with(_health_patches(sc, ollama_hits), polls)

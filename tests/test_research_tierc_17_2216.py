@@ -93,7 +93,7 @@ async def test_url_mode_ingests_nothing_when_every_extract_batch_fails():
          patch.object(ra, "fetch_github_page", AsyncMock(return_value=None)), \
          patch.object(ra, "_robots_allowed", AsyncMock(return_value=True)), \
          patch.object(ra, "_fetch_url_bounded", AsyncMock(return_value="<html>x</html>")), \
-         patch("asyncio.to_thread", AsyncMock(return_value=body)), \
+         patch.object(ra, "_extract_page", AsyncMock(return_value=(body, ""))), \
          patch.object(ra, "_extract_page_title", AsyncMock(return_value="Page")), \
          patch.object(ra, "_bounded_tool_call", AsyncMock(return_value=_failed_llm())), \
          patch.object(ra, "ingest_entries", ingest), \
@@ -187,7 +187,7 @@ async def test_research_fetch_reads_github_through_the_api_and_the_rest_as_html(
     html_fetch = AsyncMock(return_value="<html>page</html>")
     with patch.object(ra, "fetch_github_page", AsyncMock(side_effect=_gh)), \
          patch.object(ra, "_fetch_url_bounded", html_fetch), \
-         patch.object(ra, "_extract_text_and_date", return_value=("Page text " * 30, "")):
+         patch.object(ra, "_extract_page", AsyncMock(return_value=("Page text " * 30, ""))):
         pages = await ra._fetch_and_extract([
             {"url": "https://github.com/jellyfin/jellyfin/issues/15261"},
             {"url": "https://forum.test/t/1"},

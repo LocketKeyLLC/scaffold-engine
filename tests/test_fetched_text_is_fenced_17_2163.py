@@ -78,7 +78,7 @@ async def test_research_extraction_prompts_fence_page_text():
          patch.object(ra, "_guard_and_create_session", AsyncMock(return_value=("42", None))), \
          patch.object(ra, "_robots_allowed", AsyncMock(return_value=True)), \
          patch.object(ra, "_fetch_url_bounded", AsyncMock(return_value="<html>x</html>")), \
-         patch("asyncio.to_thread", AsyncMock(return_value=_INJECTED + " body" * 60)), \
+         patch.object(ra, "_extract_page", AsyncMock(return_value=(_INJECTED + " body" * 60, ""))), \
          patch.object(ra.model_router, "generate", AsyncMock(return_value=resp)), \
          patch.object(ra.model_router, "tool_call", tool_call), \
          patch.object(ra, "ingest_entries", AsyncMock(return_value={"new": 1, "versioned": 0, "rejected": 0,

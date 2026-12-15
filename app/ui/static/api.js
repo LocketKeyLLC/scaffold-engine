@@ -15,6 +15,7 @@ export function getKey() {
 export function setKey(k) {
   if (k) storage.set(KEY_STORAGE, k);
   else storage.remove(KEY_STORAGE);
+  clearMemo("health");   // §17.2940 — the /health detail depends on the key: never serve the other key's answer
 }
 export function hasKey() {
   return !!getKey();
@@ -289,10 +290,13 @@ export function clearMemo(key) {
 
 export const MEMO_TTL_MS = { health: 8000, status: 4000, account: 60000, firstRun: 60000 };
 
-// ── Health (unauthenticated) ──────────────────────────────────────────
+// ── Health (key-less liveness; the detail needs the key) ──────────────
+// §17.2940 — /health answers without a key, but only with the verdict: the
+// per-dependency `checks` (the status and setup views read them) come back
+// only when X-API-Key is sent, so send it whenever there is one.
 export function health() {
   return memoized("health", MEMO_TTL_MS.health, async () => {
-    const resp = await fetch("/health");
+    const resp = await fetch("/health", { headers: authHeaders() });
     return resp.json();
   });
 }

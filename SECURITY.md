@@ -26,7 +26,9 @@ scaffold-engine is designed to run self-hosted on a trusted machine. The orchest
 by default; every route requires the API key (or a signed-in console credential) except these, by design
 (`app/auth.py`):
 
-- `GET /health`, `/`, and the Prometheus metrics path (`/metrics` by default) — read-only, no PII.
+- `GET /health`, `/`, and the Prometheus metrics path (`/metrics` by default) — read-only, no PII. Without a key,
+  `/health` answers only the verdict (`status`, `auth_enabled`, `timestamp`, `detail: "liveness"`); the
+  per-dependency `checks` and `warnings` need a valid `X-API-Key` (§17.2940).
 - `/ui/*` — the operator console's static assets only; every API call the console makes is authenticated.
 - `GET /research/pdf` — a redirect to the requested PDF, key-less so a browser can open it.
 - `/auth/login` and `/auth/account/status` — the sign-in flow itself (throttled).
