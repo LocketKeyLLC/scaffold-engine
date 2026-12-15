@@ -289,7 +289,7 @@ make key-delegate-map SERVICE=owui USER_ID=<your OWUI user id> ROLE=admin IDENTI
 
 The pipelines send each OWUI user's id in `X-Scaffold-On-Behalf-Of`. The engine honours that header only for a service key. Each OWUI user becomes the `user`-role identity `owui/<id>` and sees only their own jobs. Only `key-delegate-map` can give a user another identity or the admin role, because OWUI's own role is never trusted. Any other key that sends the header keeps acting as itself, and the engine logs a warning. `ROLE` on the service key applies only to calls that carry no user. Every chat turn carries one, so `ROLE=user` is the least-privileged choice.
 
-> **Admin-only surfaces.** The OpenAI-compatible `/v1` API and the MCP server at `/mcp` accept only the **master admin key** and are not per-user. They reach the pipeline through an internal loopback that authenticates as the master key, so they operate with admin visibility by design. Per-user access is the JSON API and the `/ui` SPA (both send `X-API-Key` and are fully scoped).
+> **Every surface is per-user.** The OpenAI-compatible `/v1` API and the MCP server at `/mcp` (and stdio with `SCAFFOLD_MCP_KEY`) accept the same keys as the JSON API — master, scoped, and a service key with `X-Scaffold-On-Behalf-Of` — and act as the caller: a `user` key sees only its own jobs and sessions and is refused admin-only operations. The access table per surface is in [SECURITY.md](SECURITY.md).
 
 > **What can go wrong:**
 > - Minted a key but the user still gets 401 → confirm `MULTI_USER_ENABLED=true` is actually set in the *running* container: `docker exec scaffold-orchestrator printenv MULTI_USER_ENABLED`. It's read at startup, so a `.env` edit needs `docker compose up -d`.

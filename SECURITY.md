@@ -34,6 +34,21 @@ by default; every route requires the API key (or a signed-in console credential)
 - `/auth/login` and `/auth/account/status` — the sign-in flow itself (throttled).
 - `GET /setup/runner/local_runner_mcp.py` — the runner helper a target machine fetches with plain `curl`.
 
+### Who can do what, per surface
+
+Every keyed surface resolves its caller through the same check (`app/auth.py` `principal_for_key`): the master key
+(`SCAFFOLD_API_KEY`) is the admin principal; with `MULTI_USER_ENABLED=true` a scoped key (`make key-add`) is its
+owner with the key's role (`admin` or `user`); a service key (`SERVICE=1`) that sends `X-Scaffold-On-Behalf-Of`
+acts as that front-door user (role `user` unless the operator mapped it, §17.2960). A `user` principal sees and
+changes only rows it owns (jobs, sessions, decisions, research); admin-only operations answer 403 (§17.810).
+
+| Surface | Credential | Principal | Ownership and admin-only operations |
+|---|---|---|---|
+| HTTP API (every route not exempt above) | `X-API-Key` | as above | each route owner-scopes its rows (404 for another user's); key management, model roles/connections/undo, engine config and log level, observability, the shared runner and GitHub pushes are admin-only (403) |
+| `/v1/*` OpenAI surface (`NATIVE_OPENAI_ENABLED`) | `Authorization: Bearer` or `X-API-Key` | as above (§17.3010) | the chat reaches the engine in-process **as the caller** (its key and On-Behalf-Of user are forwarded), so it gets exactly the HTTP API's answers: a user key lists only its own jobs and is told 403 for admin-only reads such as the engine config |
+| `/mcp` Streamable HTTP (`MCP_SERVER_ENABLED`) | `Authorization: Bearer` or `X-API-Key` | as above (§17.3011) | `ideate`, `run_job`, `job_status`, `job_results`, `list_jobs`, `research`, `research_sessions`: owner-scoped (another user's job answers "job not found"; new jobs and sessions are owned by the caller); `rag_query`: the shared corpus, any key; `model_changes`: admin only (MCP tool error for a user key). A tool the server does not list in `app/mcp_server.py` `TOOL_ACCESS` is admin-only |
+| stdio MCP (`docker exec -i scaffold-orchestrator python -m app.mcp_server`) | container exec; optional `SCAFFOLD_MCP_KEY` (+ `SCAFFOLD_MCP_ON_BEHALF_OF`) | admin without a key (exec already holds every container credential); with a key, that key's principal — a key that does not authenticate stops the server | same tool rules as `/mcp` |
+
 Surfaces an operator can choose to publish beyond loopback:
 
 - **LAN overlay** (`docker-compose.lan.yml`, and `docker-compose.lan-ui.yml` for Open WebUI): binds the engine

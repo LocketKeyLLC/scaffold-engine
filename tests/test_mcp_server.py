@@ -231,3 +231,14 @@ async def test_stdio_principal_defaults_to_admin_and_refuses_a_bad_key():
     assert await mcp_server.resolve_stdio_principal({"SCAFFOLD_MCP_KEY": MASTER}) is ADMIN_PRINCIPAL
     with pytest.raises(SystemExit):
         await mcp_server.resolve_stdio_principal({"SCAFFOLD_MCP_KEY": "not-a-key"})
+
+
+def test_security_md_documents_every_mcp_tool():
+    """The per-surface access table must name every published tool (docs drift from TOOL_ACCESS otherwise)."""
+    import pathlib
+    policy = pathlib.Path(__file__).resolve().parents[1] / "SECURITY.md"
+    if not policy.exists():
+        pytest.skip("host-only: SECURITY.md not mounted")
+    text_ = policy.read_text()
+    missing = [name for name in mcp_server.TOOL_ACCESS if f"`{name}`" not in text_]
+    assert len(mcp_server.TOOL_ACCESS) >= 9 and not missing, missing

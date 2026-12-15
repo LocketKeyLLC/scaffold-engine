@@ -42,7 +42,7 @@ from mcp.server.mcpserver import Context
 from mcp.server.mcpserver.exceptions import ToolError
 from sqlalchemy import text
 
-from app.authz import ADMIN_PRINCIPAL, Principal, can_access, owner_filter
+from app.authz import ADMIN_PRINCIPAL, Principal, can_access
 from app.config import settings
 from app.database import async_session
 
@@ -139,6 +139,12 @@ def _caller(ctx: Context | None, tool: str) -> Principal:
     return principal
 
 
+def _owner_param(principal: Principal) -> str | None:
+    """The ``:owner`` bind of the tools' static ``(CAST(:owner AS text) IS NULL OR owner = :owner)`` predicate: None
+    (no restriction) for an admin, the identity for anyone else — ``authz.owner_filter``'s rule without SQL building."""
+    return None if principal.is_admin else principal.identity
+
+
 async def _visible_job(db, principal: Principal, job_id: str) -> bool:
     """May ``principal`` see this job? A missing job and another user's job answer alike (no existence leak)."""
     row = (await db.execute(text("SELECT owner FROM jobs WHERE id = :id"), {"id": job_id})).first()
@@ -227,15 +233,13 @@ async def job_results(job_id: str, ctx: Context | None = None) -> dict[str, Any]
         return {"error": "job_id must be a valid UUID", "job_id": job_id}
     from app.modules.execution_handler import node_outputs
 
-    # SAFE: owner_clause carries a bind placeholder only (:principal_owner); the value flows through params.
-    owner_clause, owner_params = owner_filter(principal, column="owner")
     async with async_session() as db:
         row = (await db.execute(
             text(
                 "SELECT title, status, deliverable_kind, compiled_output "
-                f"FROM jobs WHERE id = :id{owner_clause}"
+                "FROM jobs WHERE id = :id AND (CAST(:owner AS text) IS NULL OR owner = :owner)"
             ),
-            {"id": job_id, **owner_params},
+            {"id": job_id, "owner": _owner_param(principal)},
         )).mappings().first()
         if not row:
             return {"error": f"job not found: {job_id}"}
@@ -256,19 +260,14 @@ async def list_jobs(limit: int = 20, status: str | None = None, ctx: Context | N
     filter by status (e.g. 'completed', 'executing', 'awaiting_confirmation')."""
     principal = _caller(ctx, "list_jobs")
     limit = max(1, min(int(limit), 100))
-    sql = (
-        "SELECT id, title, status, job_type, created_at, completed_at "
-        "FROM jobs WHERE TRUE{where} ORDER BY created_at DESC LIMIT :lim"
+    sql = text(
+        "SELECT id, title, status, job_type, created_at, completed_at FROM jobs "
+        "WHERE (CAST(:owner AS text) IS NULL OR owner = :owner) AND (CAST(:st AS text) IS NULL OR status = :st) "
+        "ORDER BY created_at DESC LIMIT :lim"
     )
-    # SAFE: the fragments carry bind placeholders only (:st, :principal_owner); values flow through params.
-    owner_clause, owner_params = owner_filter(principal, column="owner")
-    params: dict[str, Any] = {"lim": limit, **owner_params}
-    where = owner_clause
-    if status:
-        where += " AND status = :st"
-        params["st"] = status
+    params = {"lim": limit, "owner": _owner_param(principal), "st": status or None}
     async with async_session() as db:
-        rows = (await db.execute(text(sql.format(where=where)), params)).mappings().all()
+        rows = (await db.execute(sql, params)).mappings().all()
     return {
         "count": len(rows),
         "jobs": [
@@ -330,16 +329,15 @@ async def research_sessions(limit: int = 10, ctx: Context | None = None) -> dict
     first — the way to locate a session started by `research`."""
     principal = _caller(ctx, "research_sessions")
     limit = max(1, min(int(limit), 50))
-    # SAFE: owner_clause carries a bind placeholder only (:principal_owner); the value flows through params.
-    owner_clause, owner_params = owner_filter(principal, column="owner")
     async with async_session() as db:
         rows = (await db.execute(
             text(
                 "SELECT id, topic, status, depth, coverage_pct, "
                 "total_entries_ingested, created_at, completed_at "
-                f"FROM research_sessions WHERE TRUE{owner_clause} ORDER BY created_at DESC LIMIT :lim"
+                "FROM research_sessions WHERE (CAST(:owner AS text) IS NULL OR owner = :owner) "
+                "ORDER BY created_at DESC LIMIT :lim"
             ),
-            {"lim": limit, **owner_params},
+            {"lim": limit, "owner": _owner_param(principal)},
         )).mappings().all()
     return {
         "count": len(rows),
