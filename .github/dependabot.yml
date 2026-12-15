@@ -116,8 +116,10 @@ updates:
     ignore:
       - dependency-name: "postgres"
         update-types: ["version-update:semver-major"]
+      # §17.2878 — Milvus minors are format upgrades too (2.6 adds the streaming node and a new WAL and has its own upgrade path; #1377), so only
+      # patch and digest bumps come through for it.
       - dependency-name: "milvusdb/milvus"
-        update-types: ["version-update:semver-major"]
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
     groups:
       compose-images:
         patterns: ["*"]
