@@ -102,7 +102,7 @@ class TestTopicFetchRoutesThroughGuard:
             return None if "private" in url else "x" * 500
 
         with patch.object(research_agent, "_fetch_url_bounded", side_effect=fake_bounded), \
-             patch.object(research_agent.trafilatura, "extract", return_value="y" * 200):
+             patch.object(research_agent, "_extract_page", AsyncMock(return_value=("y" * 200, ""))):
             out = await research_agent._fetch_and_extract([
                 {"url": "http://public.example.com/a"},
                 {"url": "http://private.internal/b"},

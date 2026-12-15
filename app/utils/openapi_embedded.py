@@ -26,6 +26,9 @@ _MAX_FIELDS = 80
 #: §17.2643 — schema nodes one document's walk may visit, and how deep any descent may go
 _MAX_NODES = 2000
 _MAX_WALK_DEPTH = 12
+#: §17.2931 — `$ref` hops one lookup may follow. Each lookup is not a budgeted node, so a 3,000-hop chain (180 KB)
+#: re-walked per parameter took 44 s; a real schema's alias chain is a handful of hops.
+_MAX_REF_HOPS = 32
 
 
 def _docs(obj, found: list[dict], depth: int = 0) -> None:
@@ -66,11 +69,13 @@ class Budget:
 
 
 def _ref_chain(doc: dict, node, seen: frozenset = frozenset()) -> tuple[dict, frozenset]:
-    """`node` with its local `$ref` chain followed, and the refs followed on the way."""
+    """`node` with its local `$ref` chain followed (at most `_MAX_REF_HOPS` hops), and the refs followed on the way."""
+    hops = 0
     while isinstance(node, dict) and isinstance(node.get("$ref"), str) and node["$ref"].startswith("#/"):
         ref = node["$ref"]
-        if ref in seen:
+        if ref in seen or hops >= _MAX_REF_HOPS:
             return {}, seen
+        hops += 1
         seen = seen | {ref}
         cur = doc
         for part in ref[2:].split("/"):

@@ -27,8 +27,6 @@ import time
 from datetime import datetime, timezone
 from typing import AsyncGenerator
 
-import trafilatura
-
 from app import model_router
 from app.config import settings, get_model
 from app.utils.progress import ProgressTracker
@@ -43,6 +41,13 @@ from app.utils.llm_parsing import parse_json_array, parse_json_object, strip_thi
 from app.utils.tool_call_args import read_tool_args
 from app.utils.exc_text import describe_exc  # §17.2084
 from app.modules.untrusted import fence as _fence  # §17.2163
+# §17.2930 — the pure page extraction lives in app/utils/page_text.py so it can run in a killable child
+# (app/utils/page_extract.py); these names stay importable from here.
+from app.utils.page_extract import PageExtractFailed, PageExtractTimeout, run_extract
+from app.utils.page_text import (  # noqa: F401
+    _json_outline, _non_html_text, _xml_outline, _xml_text,
+    extract_text_and_date as _extract_text_and_date,
+)
 
 # Re-exports for test patches and existing call sites — keeps
 # `app.modules.research_agent.X` working after the 2026-05-05 split.
@@ -200,131 +205,14 @@ def _specifics_for_contradiction(content: str) -> list[dict]:
 # Web fetch + extract
 # =============================================================================
 
-def _json_outline(v, path: str = "", depth: int = 0, out: list[str] | None = None) -> list[str]:
-    """§17.1947 — a JSON document as the fields it has: `filings.recent.accessionNumber: list of str, e.g.
-    "0000320193-25-000079"` -- one line per key, a list read by its first item, a value cut short."""
-    out = [] if out is None else out
-    if len(out) >= 400 or depth > 6:
-        return out
-    if isinstance(v, dict):
-        for k, x in list(v.items())[:80]:
-            _json_outline(x, f"{path}.{k}" if path else str(k), depth + 1, out)
-    elif isinstance(v, list):
-        first = v[0] if v else None
-        if isinstance(first, (dict, list)):
-            _json_outline(first, f"{path}[]", depth + 1, out)
-        else:
-            kind = type(first).__name__ if v else "empty"
-            out.append(f"{path}: list of {kind}" + (f", e.g. {str(first)[:80]!r}" if v else ""))
-    else:
-        out.append(f"{path}: {type(v).__name__}, e.g. {str(v)[:80]!r}")
-    return out
 
-
-def _xml_outline(el, path: str = "", depth: int = 0, out: list[str] | None = None,
-                 seen: set[str] | None = None, many: bool = False) -> list[str]:
-    """§17.1975 — an XML document as the elements it has, like `_json_outline`: `informationTable.infoTable[].cusip:
-    e.g. '02005N100'` -- one line per element path, namespaces dropped, a repeated element read by its first item, an
-    attribute as `@name`."""
-    out = [] if out is None else out
-    seen = set() if seen is None else seen
-    if len(out) >= 400 or depth > 8:
-        return out
-    name = str(el.tag).rsplit("}", 1)[-1]
-    here = (f"{path}.{name}" if path else name) + ("[]" if many else "")
-    for k, v in list(el.attrib.items())[:20]:
-        at = f"{here}@{str(k).rsplit('}', 1)[-1]}"
-        if at not in seen:
-            seen.add(at)
-            out.append(f"{at}: e.g. {str(v)[:80]!r}")
-    kids = list(el)
-    if not kids:
-        if here not in seen:
-            seen.add(here)
-            out.append(f"{here}: e.g. {(el.text or '').strip()[:80]!r}")
-        return out
-    tags = [str(k.tag) for k in kids]
-    done: set[str] = set()
-    for k in kids:
-        if str(k.tag) in done:
-            continue                                                   # a repeated element: its first item
-        done.add(str(k.tag))
-        _xml_outline(k, here, depth + 1, out, seen, many=tags.count(str(k.tag)) > 1)
-    return out
-
-
-def _xml_text(body: str) -> str | None:
-    """§17.1975 — an XML body that is not an HTML page, as its element outline; None for HTML or what does not parse.
-    Live (2026-11-21): a real 13F information table (`Archives/edgar/data/…/….xml`) loaded through the engine's fetch
-    and trafilatura kept the values and dropped every tag -- `ALLY FINL INC / COM / 02005N100`, no `nameOfIssuer`."""
-    if re.search(r"<!doctype\s+html|<html[\s>]", body[:2000], re.I):
-        return None
-    import defusedxml.ElementTree as _det                              # untrusted XML (XXE / entity expansion)
-    try:
-        root = _det.fromstring(body.lstrip().encode("utf-8"))
-    except Exception:
-        return None
-    lines = _xml_outline(root)
-    tags = [str(k.tag) for k in root]
-    reps = ", ".join(f"{t.rsplit('}', 1)[-1]} ×{tags.count(t)}" for t in dict.fromkeys(tags) if tags.count(t) > 1)
-    ns = str(root.tag)[1:].split("}", 1)[0] if str(root.tag).startswith("{") else ""
-    return (f"XML document `{str(root.tag).rsplit('}', 1)[-1]}`" + (f", namespace `{ns}`" if ns else "")
-            + (f" ({reps})" if reps else "")
-            + "; its elements (a repeated element read by its first item):\n" + "\n".join(lines))
-
-
-def _non_html_text(body: str) -> str | None:
-    """§17.1947 — a body that is not HTML, as text the research can read: a JSON document as its field outline, plain
-    text (a pipe-delimited file, a CSV) as its first lines. None for HTML. Live (5b4880c0, 2026-11-19): the SEC's own
-    submissions JSON (`data.sec.gov/submissions/CIK….json`, the field names three audit lines called UNVERIFIED) and
-    FINRA's daily short-sale file (`Date|Symbol|ShortVolume|…`) both loaded and both came back empty -- trafilatura
-    extracts HTML only."""
-    if is_pdf_text(body):
-        return body                                                    # §17.2029 a PDF's text, read whole
-    head = body.lstrip()[:1]
-    if head == "<":
-        return _xml_text(body)                                         # §17.1975 an XML document; HTML stays None
-    if body.lstrip().startswith("%PDF"):
-        return None
-    sample = body[:4000]
-    if sample and sum(1 for ch in sample if not ch.isprintable() and ch not in "\r\n\t") > len(sample) // 20:
-        return None                                                    # a binary body read as text
-    if head in "{[":
-        import json as _json
-        try:
-            doc = _json.loads(body)
-        except ValueError:
-            return None
-        return "JSON document; its fields (a list read by its first item):\n" + "\n".join(_json_outline(doc))
-    lines = body.splitlines()
-    if not lines:
-        return None
-    shown = lines[:40]
-    return (f"Plain-text file, {len(lines)} lines; the first {len(shown)}:\n" + "\n".join(x[:300] for x in shown))
-
-
-def _extract_text_and_date(html: str) -> tuple[str, str]:
-    """Body text plus the page's declared publication date (§17.1027), in ONE
-    worker thread — trafilatura parses the tree once per call, so the metadata
-    pass is a second parse; bounded by the same byte cap as the fetch."""
-    if (plain := _non_html_text(html)) is not None:                  # §17.1947 a JSON document, a data file
-        return plain, ""
-    from app.utils.html_extract import extract_text, extract_metadata  # §17.1442 — one parse at a time
-    text_out = extract_text(html, output_format="txt", with_metadata=False)
-    # §17.1929 — an API reference page's endpoint as its embedded OpenAPI document states it (method, path, parameters,
-    # body and response fields): text extraction keeps only the summary line of such a page
-    from app.utils.openapi_embedded import SECTION_HEAD, embedded_openapi_text
-    api = embedded_openapi_text(html)
-    if api:
-        text_out = (text_out or "").rstrip() + "\n\n" + SECTION_HEAD + api
-    date = ""
-    if text_out:
-        try:
-            md = extract_metadata(html)
-            date = str(getattr(md, "date", "") or "") if md else ""
-        except Exception:
-            date = ""
-    return text_out or "", date
+async def _extract_page(html: str) -> tuple[str, str]:
+    """§17.2930 — a fetched page's text and declared date, extracted in a child process killed at
+    `research_page_extract_timeout` (`PageExtractTimeout`). A thread running trafilatura could not be stopped:
+    5 MB of plain paragraphs held one for 182 s. A body that is already a PDF's text is returned as it is."""
+    if is_pdf_text(html):
+        return html, ""                                                # §17.2029 read whole, nothing to parse
+    return await run_extract("page", html)
 
 
 #: §17.812 / §17.2645 — the honest summary of a run that collected nothing.
@@ -336,9 +224,9 @@ NO_SOURCES_SUMMARY = (
 )
 
 
-def _url_mode_text(html: str) -> str:
-    """§17.2642 — URL mode's page text, through the same extraction as topic mode."""
-    return _extract_text_and_date(html)[0]
+async def _url_mode_text(html: str) -> str:
+    """§17.2642 — URL mode's page text, through the same extraction as topic mode (`_extract_page`, §17.2930)."""
+    return (await _extract_page(html))[0]
 
 
 def _ingest_lost(stats: dict) -> int:
@@ -524,7 +412,18 @@ async def _fetch_and_extract(
                 if not html:
                     _tick(url, ok=False, reason=fail.get("reason", "fetch_error"))
                     return None
-                text_out, page_date = await asyncio.to_thread(_extract_text_and_date, html)
+                try:
+                    text_out, page_date = await _extract_page(html)
+                except PageExtractTimeout:
+                    # §17.2930 — a counted skip: the reason rides the fetch progress and the batch summary
+                    logger.warning("page_extract_timeout: url=%s chars=%d timeout_s=%s",
+                                   url, len(html), settings.research_page_extract_timeout)
+                    _tick(url, ok=False, reason="extract_timeout")
+                    return None
+                except PageExtractFailed as e:
+                    logger.info("page_extract_failed: url=%s error=%s", url, e)
+                    _tick(url, ok=False, reason="extract_failed")
+                    return None
                 if not text_out or len(text_out) < 100:
                     _tick(url, ok=False, reason="no_content")
                     return None
@@ -3014,7 +2913,13 @@ async def _run_research_url_mode(
         # §17.2642 — the one extraction path topic mode uses (`_extract_text_and_date`): a JSON / XML / plain-text
         # URL reads through `_non_html_text`, an API reference page gains its embedded OpenAPI text. URL mode ran
         # trafilatura alone, so a JSON URL failed "No extractable content" while topic mode read it.
-        text_content = await asyncio.to_thread(_url_mode_text, html or "")
+        # §17.2930 — in a child killed at research_page_extract_timeout; a timeout is this run's error.
+        try:
+            text_content = await _url_mode_text(html or "")
+        except PageExtractTimeout as exc:
+            logger.warning("page_extract_timeout: url=%s chars=%d timeout_s=%s",
+                           url, len(html or ""), settings.research_page_extract_timeout)
+            raise RuntimeError(f"Text extraction of {url} stopped: {exc}") from exc
     if not text_content or len(text_content) < 100:
         raise RuntimeError(
             f"No extractable content at {url} "
