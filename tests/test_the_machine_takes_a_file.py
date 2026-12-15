@@ -1536,16 +1536,20 @@ def test_the_guest_word_for_the_placeholder():
 
 # ───── §17.1288i — a ladder with one rung left is not a loop
 
+#: §17.2893 — the ledger ADD82's drafts were written from: VM 106's MAC (the step's own text named it)
+ADD82_LEDGER = {"profile": "You work as root@pve.", "facts": ["VM 106 palworld-server net0 MAC bc:24:11:e8:9f:7a"]}
+
+
 def test_the_live_1142_runbook_passes_every_shape_gate():
     from app.modules import supervised_runs as sr
     runbook = _fx("add82_runbook_1142.md")
     policy = {"allow": ["ANY"], "sudo": True, "helper": "24", "secrets": ["MASS_PASSWORD"], "can_write_files": True}
     spec = type("S", (), {"name": "pve-runner", "headers": {}})()
-    frame = sr.frame_run(ADD82, runbook, spec, policy, env={"profile": "You work as root@pve."})
+    frame = sr.frame_run(ADD82, runbook, spec, policy, env=ADD82_LEDGER)     # §17.2893 — the MAC it looks up is held
     assert frame["refused"] == [], [r["why"][:90] for r in frame["refused"]]
     assert [i["name"] for i in frame["inputs"]] == ["PALWORLD_USER"] and frame["inputs"][0]["suggestions"] == []
     stopped = [{"command": "ssh …", "why": "VM 106 is stopped (`qm list`, read just now) and nothing in this block starts it"}]
-    frame = sr.frame_run(ADD82, runbook, spec, policy, env={"profile": "x"}, preconditions=stopped)
+    frame = sr.frame_run(ADD82, runbook, spec, policy, env={**ADD82_LEDGER, "profile": "x"}, preconditions=stopped)
     assert len(frame["refused"]) == 1 and "run" not in {o["id"] for o in frame["options"]}
 
 
@@ -1584,8 +1588,11 @@ def test_the_live_1145_runbook_is_clean_at_the_frame():
     runbook = _fx("add82_runbook_1145.md")
     policy = {"allow": ["ANY"], "sudo": True, "helper": "24", "secrets": ["MASS_PASSWORD"], "can_write_files": True}
     spec = type("S", (), {"name": "pve-runner", "headers": {}})()
-    frame = sr.frame_run(ADD82, runbook, spec, policy, env={"profile": "You work as root@pve."})
+    frame = sr.frame_run(ADD82, runbook, spec, policy, env=ADD82_LEDGER)     # §17.2893 — the MAC it looks up is held
     assert frame["refused"] == [], [r["why"][:120] for r in frame["refused"]]
+    # §17.2893 — with no ledger holding that MAC, the address the script finds is nobody's: the login is refused
+    bare = sr.frame_run(ADD82, runbook, spec, policy, env={"profile": "You work as root@pve."})
+    assert [r for r in bare["refused"] if sr.UNRESOLVED_LOGIN_TARGET in r["why"]]
     assert [i["name"] for i in frame["inputs"]] == ["PALWORLD_USER"] and "run" in {o["id"] for o in frame["options"]}
 
 
@@ -1714,7 +1721,7 @@ def test_the_live_1155_runbook_is_refused_for_its_three_faults():
     from app.modules import supervised_runs as sr
     rb = _fx("add82_runbook_1155.md")
     spec = type("S", (), {"name": "pve-runner", "headers": {}})()
-    frame = sr.frame_run(ADD82, rb, spec, POLICY_MASS, env={"profile": "root@pve"})
+    frame = sr.frame_run(ADD82, rb, spec, POLICY_MASS, env={**ADD82_LEDGER, "profile": "root@pve"})   # §17.2893
     kinds = sr.refusal_kinds(frame)
     assert kinds == {"asks the operator for a password the runner holds",
                      "is not waiting for the guest"}, [r["why"][:100] for r in frame["refused"]]

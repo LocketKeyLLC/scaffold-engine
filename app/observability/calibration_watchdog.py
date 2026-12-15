@@ -27,6 +27,7 @@ from sqlalchemy import text
 from app.config import settings
 from app.database import async_session
 from app.observability import alerts as _alerts
+from app.utils.savepoint import savepoint
 
 logger = logging.getLogger("scaffold.calibration_watchdog")
 
@@ -55,16 +56,17 @@ async def _saw_calibration_today(db, today: date) -> bool:
     presence of any same-day calibration alert is sufficient evidence.
     """
     try:
-        row = await db.execute(
-            text(
-                "SELECT 1 FROM system_alerts "
-                "WHERE kind LIKE 'calibration.%' "
-                "  AND created_at::date = :d "
-                "LIMIT 1"
-            ),
-            {"d": today},
-        )
-        return row.first() is not None
+        async with savepoint(db):  # §17.2873 — the caller's session: a failed probe must not abort it
+            row = await db.execute(
+                text(
+                    "SELECT 1 FROM system_alerts "
+                    "WHERE kind LIKE 'calibration.%' "
+                    "  AND created_at::date = :d "
+                    "LIMIT 1"
+                ),
+                {"d": today},
+            )
+            return row.first() is not None
     except Exception as exc:
         logger.debug("watchdog_db_probe_failed: err=%s", exc)
         # Fail SAFE: if we can't tell, assume the cron fired. This avoids

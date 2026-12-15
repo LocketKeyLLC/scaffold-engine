@@ -500,7 +500,11 @@ def derived_from_files(host: Host, files: Optional[dict[str, str]], port: str) -
 def journal_check(host: Host) -> str:
     """§17.1586 — the unit's own journal since the restart: what the service SAID while the checks called it."""
     tool = f"qm guest exec {host.guest} --" if host.vm else f"pct exec {host.guest} --"
-    return f"{tool} sh -c 'journalctl -u {host.unit} --since -3min --no-pager -o cat | tail -n 40'"
+    # §17.2862 — the unit is one quoted word (`remote_cmd`): pasted into the single-quoted payload, a measured unit
+    # name with a quote in it closed the payload on the Proxmox host. A plain name gives the same text as before.
+    from app.modules.remote_cmd import Raw, script, sh_c
+    return f"{tool} " + sh_c(script("journalctl", "-u", host.unit, "--since", "-3min", "--no-pager", "-o", "cat",
+                                    Raw("| tail -n 40")))
 
 
 def with_journal(checks: list[str], host: Host) -> list[str]:

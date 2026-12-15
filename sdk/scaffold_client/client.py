@@ -12,6 +12,7 @@ SSE-streamed endpoints (``/research``, ``/execute/all``, ``/research/reply``,
 """
 from __future__ import annotations
 
+import time
 from typing import Any
 
 import httpx
@@ -87,14 +88,36 @@ class Client:
         *,
         params: dict[str, Any] | None = None,
         json: dict[str, Any] | None = None,
+        idempotency_key: str | None = None,
     ) -> Any:
-        """Generic dispatch. Raises ``ScaffoldError`` subclass on failure."""
-        try:
-            resp = self._http.request(method, path, params=params, json=json)
-        except Exception as exc:
-            raise _transport.translate_request_error(exc, url=self.base_url) from None
-        _transport.raise_for_status(resp)
-        return _transport.parse_body(resp)
+        """Generic dispatch. Raises ``ScaffoldError`` subclass on failure.
+
+        §17.2911 — with ``idempotency_key`` the request carries ``Idempotency-Key`` and is retried (same key) on a
+        transport failure or a 409 + Retry-After, up to ``_transport.IDEMPOTENT_ATTEMPTS``; the orchestrator runs
+        the action once and answers a repeat with the stored response."""
+        if idempotency_key is None:
+            try:
+                resp = self._http.request(method, path, params=params, json=json)
+            except Exception as exc:
+                raise _transport.translate_request_error(exc, url=self.base_url) from None
+            _transport.raise_for_status(resp)
+            return _transport.parse_body(resp)
+        headers = {_transport.IDEMPOTENCY_HEADER: idempotency_key}
+        attempt = 0
+        while True:
+            try:
+                resp = self._http.request(method, path, params=params, json=json, headers=headers)
+            except Exception as exc:
+                delay = _transport.idempotent_retry_delay(attempt, None)
+                if delay is None:
+                    raise _transport.translate_request_error(exc, url=self.base_url) from None
+            else:
+                delay = _transport.idempotent_retry_delay(attempt, resp)
+                if delay is None:
+                    _transport.raise_for_status(resp)
+                    return _transport.parse_body(resp)
+            time.sleep(delay)
+            attempt += 1
 
     # ------------------------------------------------------------------
     # Top-level workflow methods.
@@ -130,10 +153,12 @@ class Client:
         *,
         domain: str | None = None,
         model: str | None = None,
+        idempotency_key: str | None = None,
     ) -> dict[str, Any]:
         """``POST /ideate`` — Phase 1: refine + assess feasibility, halt for confirmation."""
         body = _drop_none({"idea": idea, "domain": domain, "model": model})
-        return self.request("POST", "/ideate", json=body)
+        return self.request("POST", "/ideate", json=body,
+                            idempotency_key=idempotency_key or _transport.new_idempotency_key())
 
     def ideate_start(
         self,
@@ -141,13 +166,15 @@ class Client:
         *,
         domain: str | None = None,
         model: str | None = None,
+        idempotency_key: str | None = None,
     ) -> dict[str, Any]:
         """``POST /ideate/start`` — async kickoff: returns ``{job_id, status}``
         immediately and runs Phase 1 refinement in the background. Use when you
         want the job id up front (e.g. to redirect to a detail/status view)
         rather than blocking for the full refined brief like :meth:`ideate`."""
         body = _drop_none({"idea": idea, "domain": domain, "model": model})
-        return self.request("POST", "/ideate/start", json=body)
+        return self.request("POST", "/ideate/start", json=body,
+                            idempotency_key=idempotency_key or _transport.new_idempotency_key())
 
     def confirm(
         self,

@@ -31,6 +31,7 @@ from app.config import settings
 from app.database import async_session, get_db
 from app.utils.savepoint import savepoint
 from app.modules import assist_agent, assist_policy, assist_session_map
+from app.modules.idempotency import IdempotencyContext, idempotency_context, run_idempotent
 from app.utils.ids import UuidPath, is_uuid
 
 logger = logging.getLogger("scaffold")
@@ -687,9 +688,21 @@ async def assist_run_block(
     if not commands:
         raise HTTPException(status_code=422, detail="the block has no commands")
     runnable, refused = _sw.gate_block(commands, policy["allow"])
+    if not refused:
+        # §17.2890 — the final-text gates `resolve_run` applies (run_gates.RUN_GATES, path run_assist): a block
+        # approved in a walkthrough must not put a secret into its output (the record becomes a transcript turn) or
+        # onto `pct exec`'s / ssh's command line, nor rewrite what the machine holds, any more than a job step may
+        from app.modules import supervised_runs as _sr
+        from app.modules.rewrite_guard import destructive_rewrites
+        refused = (_sr.secret_output_refusals(commands, [], [])
+                   + _sr.secret_command_line_refusals(commands, [], [], policy, targets=False))
+        if not refused:
+            refused = await destructive_rewrites(runnable, spec, [])
     if refused:
-        logger.warning("supervised_block_refused sid=%s refused=%d first=%r why=%r",
-                       session_id, len(refused), refused[0]["command"][:80], refused[0]["why"])
+        from app.modules.run_gates import with_codes
+        refused = with_codes(refused)
+        logger.warning("supervised_block_refused sid=%s refused=%d first=%r code=%s why=%r",
+                       session_id, len(refused), refused[0]["command"][:80], refused[0]["code"], refused[0]["why"])
         return {"session_id": session_id, "executed": [], "refused": refused, "run_id": None,
                 "allow": policy["allow"]}
     node_key = body.node_key or sess.get("current_node_key")
@@ -1027,8 +1040,11 @@ async def assist_list_turns(session_id: UuidPath, limit: int = Query(200, ge=1, 
 
 
 @router.post("/assist/{session_id}/submit")
-async def assist_submit(session_id: UuidPath, body: AssistSubmitInput, db=Depends(get_db)):
-    return await submit_impl(session_id, body, db=db)
+async def assist_submit(session_id: UuidPath, body: AssistSubmitInput, db=Depends(get_db),
+                        idem: IdempotencyContext | None = Depends(idempotency_context)):
+    """Record the operator's evidence (or a skip) for a step. §17.2910 — an ``Idempotency-Key`` makes a retry
+    return the first answer instead of verifying and committing the step again."""
+    return await run_idempotent(idem, lambda: submit_impl(session_id, body, db=db))
 
 
 async def submit_impl(session_id: str, body: AssistSubmitInput, db, *, auto_handoff: bool = True):

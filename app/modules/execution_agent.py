@@ -4167,7 +4167,7 @@ async def _pause_for_decision(job_id: str, _depth: int = 0) -> dict | None:
                     _services += await _st.read_services(spec, _g, mentioned=_named,
                                                         reading=_reading, vm=_g in _vms and _g not in _cts) or []
             # §17.1591 — the engine's own deploys (Docker inside CT 107/108) are services the step may name
-            _own = supervised_runs.engine_deployed_services(_named, _services)
+            _own = supervised_runs.engine_deployed_services(_named, _services, _inv, _env)
             if _own:
                 _services += _own
                 logger.info("services_from_engine_deploys job=%s names=%s", job_id, [s.name for s in _own])
@@ -4421,7 +4421,7 @@ async def _pause_for_decision(job_id: str, _depth: int = 0) -> dict | None:
                 logger.info("develop_served_dirs_added job=%s node=%s dirs=%s", job_id, _nk_dev, _widened)
                 workspace = await develop.read_workspace(spec, host)
             # §17.1592 — a proxy the service's own files name is a service in play, named by the step or not
-            _ws_proxies = supervised_runs.engine_deployed_services(develop.proxies_in_workspace(workspace), _services)
+            _ws_proxies = supervised_runs.engine_deployed_services(develop.proxies_in_workspace(workspace), _services, _inv, _env)
             if _ws_proxies:
                 _services.extend(_ws_proxies)
                 logger.info("services_from_engine_deploys_by_workspace job=%s node=%s names=%s", job_id, _nk_dev, [s.name for s in _ws_proxies])

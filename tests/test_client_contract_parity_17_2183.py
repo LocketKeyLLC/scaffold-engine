@@ -50,6 +50,8 @@ _PY_CALLS = {
     "get": "GET", "post": "POST", "put": "PUT", "patch": "PATCH", "delete": "DELETE",
     "get_or_none": "GET",
     "request": None, "_request": None, "stream": None, "_stream": None,
+    # §17.2912 — the pipeline's keyed POST (a plain function, or looked up by name from the router's namespace)
+    "_post_idempotent": "POST",
 }
 
 _PY_FILES = sorted(
@@ -190,9 +192,16 @@ def _py_calls(path: Path):
                     and len(sub.targets) == 1 and isinstance(sub.targets[0], ast.Name):
                 assigned[id(sub.value)] = sub.targets[0].id
         for call in ast.walk(fn):
-            if not (isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)):
+            if not isinstance(call, ast.Call):
                 continue
-            name = call.func.attr
+            if isinstance(call.func, ast.Attribute):
+                name = call.func.attr
+            elif isinstance(call.func, ast.Name):
+                name = call.func.id
+            elif isinstance(call.func, ast.Subscript) and isinstance(call.func.slice, ast.Constant):
+                name = call.func.slice.value
+            else:
+                continue
             if name not in _PY_CALLS:
                 continue
             args = list(call.args)

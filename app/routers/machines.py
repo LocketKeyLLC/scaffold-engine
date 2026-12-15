@@ -51,6 +51,10 @@ class ConnectInput(BaseModel):
     name: str = Field(default="pve-runner", min_length=1, max_length=64)
     token: str | None = Field(default=None, max_length=256)
     label: str | None = Field(default=None, max_length=200)
+    #: §17.2900 — the SHA-256 the helper printed at `--install --tls` (`AB:CD:…` or `sha256:<hex>`). Set: the
+    #: runner is reached over https and only if it presents that certificate. "": back to plain http. Omitted:
+    #: a pin already held for this same address is kept.
+    tls_fingerprint: str | None = Field(default=None, max_length=200)
 
 
 class SecretInput(BaseModel):
@@ -144,6 +148,7 @@ async def list_machines(db: AsyncSession = Depends(get_db)) -> dict:
     # §17.2313 — whether it ANSWERS, asked (cached `runner_reach_max_age_seconds`). `connected` below only says a
     # runner is set up; for a week it read "Connected" while the runner refused every request with a 401.
     from app.modules import runner_reach as _reach
+    from app.modules import runner_tls as _tls
     reach = await _reach.reach_for(db)
     return {
         "reach": reach,
@@ -156,6 +161,10 @@ async def list_machines(db: AsyncSession = Depends(get_db)) -> dict:
             "endpoint": endpoint or None,
             "enabled": bool(getattr(spec, "enabled", False)),
             "description": getattr(spec, "description", None),
+            # §17.2900 — whether the token travels in the clear, and the pin the operator compares with the install
+            "tls_fingerprint": (_tls.display(spec.tls_fingerprint)
+                                if getattr(spec, "tls_fingerprint", None) else None),
+            "unencrypted": _tls.is_unencrypted(spec),
         } if spec is not None else None,
         "write_channel": {
             "checked": known_policy,
@@ -217,7 +226,8 @@ async def connect_machine(body: ConnectInput, db: AsyncSession = Depends(get_db)
     later that nothing is there.
     """
     from app.modules import engine_setup as _es
-    from app.modules.mcp_registry import McpServerSpec, upsert_server
+    from app.modules import runner_tls
+    from app.modules.mcp_registry import McpServerSpec, get_server, upsert_server
 
     host = body.host.strip()
     if not _HOST_RE.match(host):
@@ -226,11 +236,19 @@ async def connect_machine(body: ConnectInput, db: AsyncSession = Depends(get_db)
     if not token:
         import secrets as _secrets
         token = _secrets.token_hex(24)
+    if body.tls_fingerprint is None:
+        pin = runner_tls.kept_pin(await get_server(db, body.name.strip()), host, body.port)
+    else:
+        try:
+            pin = runner_tls.normalize_fingerprint(body.tls_fingerprint) if body.tls_fingerprint.strip() else None
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc))
     spec = McpServerSpec(
         name=body.name.strip(), transport="streamable_http",
-        endpoint=f"http://{host}:{body.port}/mcp/",
+        endpoint=runner_tls.runner_endpoint(host, body.port, pin),
         headers={"X-Runner-Token": token}, enabled=True,
         description=f"{_es.LOCAL_RUNNER_MARK} {body.label or ('connected from Settings → Machines')}",
+        tls_fingerprint=pin,
     )
     try:
         spec.validate()
@@ -249,7 +267,8 @@ async def connect_machine(body: ConnectInput, db: AsyncSession = Depends(get_db)
         logger.warning("machines_cache_clear_failed err=%r", exc)
     logger.warning("machine_connected name=%s endpoint=%s", spec.name, spec.endpoint)
     probe = await _es.probe_local_runner(db)
-    return {"name": spec.name, "endpoint": spec.endpoint, "token": token, "probe": probe}
+    return {"name": spec.name, "endpoint": spec.endpoint, "token": token, "probe": probe,
+            "tls_fingerprint": runner_tls.display(pin) if pin else None}
 
 
 @router.post("/setup/machines/probe")
