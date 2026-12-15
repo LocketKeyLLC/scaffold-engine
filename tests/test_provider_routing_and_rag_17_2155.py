@@ -342,7 +342,7 @@ async def test_url_mode_ignores_a_model_chosen_source():
          patch.object(ra, "_guard_and_create_session", AsyncMock(return_value=("42", None))), \
          patch.object(ra, "_robots_allowed", AsyncMock(return_value=True)), \
          patch.object(ra, "_fetch_url_bounded", AsyncMock(return_value="<html>x</html>")), \
-         patch("asyncio.to_thread", AsyncMock(return_value="Clean article body " * 30)), \
+         patch.object(ra, "_extract_page", AsyncMock(return_value=("Clean article body " * 30, ""))), \
          patch.object(ra.model_router, "generate", AsyncMock(return_value=resp)), \
          patch.object(ra.model_router, "tool_call", AsyncMock(return_value=resp)), \
          patch.object(ra, "ingest_entries", _ingest), \
