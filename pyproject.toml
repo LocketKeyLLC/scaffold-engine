@@ -47,6 +47,12 @@ ignore = ["F401", "F841"]
 # `del`s them; ruff's flow analysis misreads the post-`del` refs as undefined.
 "pipelines/scaffold_router.py" = ["F821"]
 
+[tool.ruff.lint.flake8-bugbear]
+# §17.2955 — FastAPI's parameter markers are declarations, not shared mutable defaults (B008); read by the B/S
+# ratchet (scripts/ruff_ratchet.py), which records the B and S families without adding them to `select` above.
+extend-immutable-calls = ["fastapi.Depends", "fastapi.Query", "fastapi.Path", "fastapi.Header", "fastapi.Body",
+                          "fastapi.File", "fastapi.Form", "fastapi.Security", "fastapi.Cookie"]
+
 [tool.pytest.ini_options]
 minversion = "8.0"
 testpaths = ["tests"]
