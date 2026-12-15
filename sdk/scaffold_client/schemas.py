@@ -1566,6 +1566,11 @@ class ReportRead(BaseModel):
     formal_depth_reached: int | None = None
     formal_iterations: int | None = None
     formal_properties: str = ""
+    # §17.2971 — the DUT the formal check ran on, pinned by its sha256, and whether the delivered design carries it:
+    # "identical" (it is the simulated DUT), "resimulated" (the rewrite passed the sizing's testbench) or
+    # "not_resimulated" (the verdict does not cover the design)
+    formal_dut_sha256: str = ""
+    formal_delivery: str = ""
 
 
 # ---------------------------------------------------------------------------

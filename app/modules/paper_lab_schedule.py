@@ -12,7 +12,7 @@ backtest pauses the strategy and asks.
 Runs (registered by `paper_wire_engine_entry_module.install`, on the engine's one APScheduler):
 
   - `run_daily_ingestion` (weekdays 11:00 UTC, before the 13:00 batch): Form 4 for the allow-list's companies,
-    congressional disclosures, FINRA daily short volume, news for a rotating slice of the allow-list, Reddit.
+    Congress members' periodic transaction reports (§17.2970), FINRA daily short volume, news for a rotating slice of the allow-list, Reddit.
   - `run_scheduled_daily_batch` (the existing 13:00 job): records the day-start equity from the paper account, then
     proposes unless the strategy is paused.
   - `run_eod_snapshot` (weekdays 21:30 UTC, after the close): per-position P&L with the account's own cash and
@@ -43,7 +43,7 @@ from app.modules.paper_alpaca_paper_client import (
     AlpacaPaperClient,
     AlpacaSecretsMissingError,
 )
-from app.modules.paper_congressional_trade_ingestion import NOT_IMPLEMENTED_REASON
+from app.modules.paper_congressional_trade_ingestion import SENATE_CONSENT_NAME, ingest_congress_ptrs
 from app.modules.paper_daily_signal_proposal_batch import run_daily_batch
 from app.modules.paper_day_start_equity_recording import record_day_start_equity
 from app.modules.paper_edgar_form_4_ingestion import SEC_USER_AGENT_SECRET, ingest_form_4_filings
@@ -99,8 +99,6 @@ STRATEGY_WITHDRAWN_MARK = "strategy_question_withdrawn"
 ALPACA_KEYS = [ALPACA_API_KEY_SECRET_NAME, ALPACA_SECRET_KEY_SECRET_NAME]
 
 OK, UNAVAILABLE, FAILED = "ok", "unavailable", "failed"
-NOT_IMPLEMENTED = "not_implemented"
-CONGRESS_NOT_IMPLEMENTED = NOT_IMPLEMENTED_REASON
 
 
 def _status(state: str, detail: Any) -> dict[str, Any]:
@@ -186,6 +184,21 @@ async def _ingest_form_4(client: Any, email: str) -> dict[str, Any]:
     return {"companies": len(ciks), "written": sum(written.values()), "errors": errors}
 
 
+async def _ingest_congress(client: Any, email: Optional[str], now: datetime) -> dict[str, Any]:
+    """§17.2970 — Congress PTRs. Issuer names map to allow-list tickers through SEC's titles when the SEC contact
+    is stored (a reported ticker needs no name); the Senate is read only once the operator stored their consent."""
+    names: dict[str, str] = {}
+    if email:
+        headers = {"User-Agent": SEC_USER_AGENT_TEMPLATE.format(email=email)}
+        try:
+            names = issuer_tickers(await _company_titles(client, headers, sorted(ALLOW_LIST)))
+        except Exception as exc:  # noqa: BLE001 - a reported ticker still resolves without the name map
+            logger.warning('event="paper_congress_names_unavailable" error=%r', exc)
+    async with async_session() as db:
+        agreed = SENATE_CONSENT_NAME in await stored_names(db, [SENATE_CONSENT_NAME])
+        return await ingest_congress_ptrs(client, db, now=now, names=names, senate_agreed=agreed)
+
+
 async def run_daily_ingestion(*, now: Optional[datetime] = None) -> dict[str, Any]:
     """Fill the point-in-time store before the daily batch reads it. Returns one status per source."""
     now = now or datetime.now(timezone.utc)
@@ -195,10 +208,9 @@ async def run_daily_ingestion(*, now: Optional[datetime] = None) -> dict[str, An
         report["form_4"] = (await _guarded("form_4", lambda: _ingest_form_4(client, email))
                             if email else _sec_unavailable())
 
-        # §17.2675 -- not implemented: the fetch stored the House and Senate disclosure LANDING pages (two HTML
-        # bodies, once), which can never yield a ticker; the report said "ok, stored 2". It says what it is until a
-        # parser for the House Clerk / Senate eFD periodic-transaction records exists.
-        report["congress"] = _status(NOT_IMPLEMENTED, CONGRESS_NOT_IMPLEMENTED)
+        # §17.2970 -- the chambers' periodic transaction reports (was §17.2675's not_implemented): the House
+        # Clerk's index + e-filed PTR text, the Senate's eFD once the operator consents; skips counted with reasons
+        report["congress"] = await _guarded("congress", lambda: _ingest_congress(client, email, now))
 
         report["finra"] = await _guarded("finra", lambda: ingest_finra_files(
             source="short_interest", release_dates=[_previous_weekday(now.date())], http_get=client.get,

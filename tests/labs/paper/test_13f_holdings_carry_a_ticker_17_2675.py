@@ -1,5 +1,5 @@
 """§17.2675 — a 13F holding is stored with the ticker of its issuer and becomes a ``13f_holding`` signal (weighted as
-13F, never as a Form 4); Congress says it is not implemented instead of "ok, stored 2"; Reddit's tickers list is
+13F, never as a Form 4); Congress reads the chambers' PTRs (§17.2970) instead of "ok, stored 2"; Reddit's tickers list is
 read through the allow-list (§17.2712).
 
 Before: the 13F ingester stored every holding under source ``sec_edgar`` with ``ticker: None`` (the information
@@ -70,12 +70,29 @@ async def test_a_13f_option_position_and_a_reddit_post_read_as_they_are():
 
 
 @pytest.mark.asyncio
-async def test_congress_says_it_is_not_implemented(monkeypatch):
+async def test_congress_reads_the_chambers_reports_not_landing_pages(monkeypatch):
+    """§17.2970 (was §17.2675's not_implemented): the daily run reads the PTRs; with no index served and no Senate
+    consent stored it reports zero reports read and the Senate's skip with its reason -- never "ok, stored 2"."""
     from app.modules import paper_lab_schedule as pls
+    from app.modules import paper_congressional_trade_ingestion as cg
     from unittest.mock import AsyncMock
     monkeypatch.setattr(pls, "_sec_contact_email", AsyncMock(return_value=None))
     monkeypatch.setattr(pls, "ingest_finra_files", AsyncMock(return_value={}))
     monkeypatch.setattr(pls, "ingest_news_batch", AsyncMock(return_value={}))
     monkeypatch.setattr(pls, "ingest_reddit_posts", AsyncMock(return_value=0))
+
+    class _Client:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        async def get(self, url, **kw):
+            from types import SimpleNamespace
+            return SimpleNamespace(status_code=404, content=b"", raise_for_status=lambda: None)
+    monkeypatch.setattr(pls.httpx, "AsyncClient", lambda *a, **kw: _Client())
     report = await pls.run_daily_ingestion(now=datetime(2026, 11, 24, 11, tzinfo=timezone.utc))
-    assert report["congress"] == {"status": "not_implemented", "detail": pls.CONGRESS_NOT_IMPLEMENTED}
+    assert report["congress"]["status"] == "ok"
+    assert report["congress"]["detail"]["house"]["read"] == 0
+    assert report["congress"]["detail"]["senate"]["skipped"] == {cg.SKIP_SENATE_AGREEMENT: 1}

@@ -71,6 +71,11 @@ from app.sim.symbiyosys import (
     run_symbiyosys,
 )
 from app.utils.llm_parsing import parse_json_object
+from app.sim._measure import drop_unmeasured, literal_kpis
+from app.sim.measure_harness import harness_nonce, read_kpis, refuse_printing
+from app.sim.device_sizing import _check_constraints
+from app.sim.dut_pin import _strip_comments, pinned_source, same_dut, sha256_text
+from app.sim.verilator import run_verilator
 
 logger = logging.getLogger("scaffold")
 
@@ -232,10 +237,6 @@ _HARNESS_ASSERT = re.compile(r"\bassert\s*(?:property\s*)?\(")
 _HARNESS_COVER = re.compile(r"\bcover\s*(?:property\s*)?\(")
 
 
-def _strip_comments(sv: str) -> str:
-    return re.sub(r"/\*.*?\*/", " ", re.sub(r"//[^\n]*", " ", sv or ""), flags=re.S)
-
-
 def dut_refusal(dut: str) -> str | None:
     """§17.2695 — why a proposed DUT is refused before any run: it carries its own verification statements."""
     text_ = _strip_comments(dut)
@@ -256,6 +257,36 @@ def harness_refusal(properties: str) -> str | None:
     if not _HARNESS_COVER.search(text_):
         return "the harness has no cover: add one reachable after reset so a PASS is not vacuous"
     return None
+
+
+#: §17.2971 — the formal PASS was about a rewrite that fails the sizing's own testbench (or cannot be put in it)
+VERDICT_RESIM_FAIL = "RESIM_FAIL"
+
+
+async def resimulate_pinned_dut(simulated_source: str, dut: str, top_module: str, spec_json: dict[str, Any],
+                                *, db: AsyncSession) -> tuple[list[str], uuid.UUID | None]:
+    """§17.2971 — run the pinned DUT in the sizing's testbench and re-check the spec's constraints. Returns the gaps
+    (empty: it passes as the simulated DUT did) and the Verilator run's id."""
+    source = pinned_source(simulated_source, dut, top_module)
+    if source is None:
+        return [("the formal DUT cannot be put in the sizing's testbench (it defines none of the simulated "
+                 "modules, or redefines the testbench top): the verdict would cover a DUT nobody simulated")], None
+    printing = refuse_printing(dut)
+    if printing is not None:
+        return [f"the formal DUT is not re-simulated: {printing}"], None
+    # §17.2972 -- the engine harness measures; the source runs exactly as pinned (its hash is what the report
+    # looks for), and a DUT that prints is refused above, so the stored nonce cannot be forged
+    nonce = harness_nonce(source)
+    sim = await run_verilator(source, top_module=top_module, db=db)
+    if not sim.ok:
+        return [f"the pinned DUT fails the sizing's testbench: verilator exit={sim.exit_code} "
+                f"timed_out={sim.timed_out} build_failed={sim.build_failed}"], sim.sim_run_id
+    if nonce is not None:
+        measurements, faked = read_kpis(sim.stdout, nonce), []
+    else:   # a sizing from before §17.2972: the model's own testbench printed the KPIs
+        measurements, faked = drop_unmeasured(sim.measurements, literal_kpis(source))
+    gaps = faked + _check_constraints(spec_json, measurements)
+    return [f"the pinned DUT re-simulated: {g}" for g in gaps], sim.sim_run_id
 
 
 class DigitalSizingNotFoundError(LookupError):
@@ -288,6 +319,8 @@ class FormalVerifyResult:
     depth_reached: int | None = None
     iterations: int = 0
     final_dut: str = ""
+    #: §17.2971 — sha256 of ``final_dut``, the exact text the formal check ran on
+    final_dut_sha256: str = ""
     final_properties: str = ""
     top_module: str = DEFAULT_FORMAL_TOP
     mode: str = ""
@@ -669,6 +702,18 @@ async def verify_design(
                 f"vacuous: the cover run returned {witness.verdict} -- a cover is unreachable under the "
                 "assumptions, so the PASS proves nothing; fix the DUT or the reset/input assumptions")
 
+    # §17.2971 -- the verdict is about the pinned DUT text; when it is not the simulated DUT, that text is put in
+    # the sizing's testbench and re-simulated, and a failure there is no PASS
+    if converged and not same_dut(last_dut, dut_seed):
+        resim_gaps, resim_run = await resimulate_pinned_dut(
+            dut_seed, last_dut, str(sizing.get("top_module") or "tb"), spec_json, db=db)
+        if resim_run is not None:
+            sim_run_ids.append(resim_run)
+        if resim_gaps:
+            converged = False
+            last_verdict = VERDICT_RESIM_FAIL
+            loop_errors.extend(resim_gaps)
+
     if not converged and not loop_errors:
         loop_errors.append(
             f"not proven after {len(history)} iterations; "
@@ -708,6 +753,7 @@ async def verify_design(
         depth_reached=last_depth_reached,
         iterations=len(history),
         final_dut=last_dut,
+        final_dut_sha256=sha256_text(last_dut) if last_dut else "",
         final_properties=last_properties,
         top_module=DEFAULT_FORMAL_TOP,
         mode=mode,

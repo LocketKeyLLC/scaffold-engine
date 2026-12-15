@@ -14,6 +14,7 @@ from sqlalchemy import text
 from app.database import async_session
 from app.modules import operator_ask
 from app.modules import paper_13f_holdings_ingestion as thirteen_f
+from app.modules import paper_congressional_trade_ingestion as pls_congress
 from app.modules import paper_lab_schedule as pls
 from app.modules import paper_operator_approval_gate as gate
 from app.modules.paper_alpaca_paper_client import AlpacaSecretsMissingError
@@ -69,8 +70,6 @@ ROUTES = {
     FINRA_DAY: FakeResponse(text_body="Date|Symbol|ShortVolume|ShortExemptVolume|TotalVolume|Market\n"   # §17.2043: the real file's shape
                                  "20261123|AAPL|9758284.194435|27391.310000|16888251.033617|B,Q,N\n"
                                  "20261123|MSFT|3667369.018560|20396|8092743.376544|B,Q,N\n2\n"),
-    "https://disclosures-clerk.house.gov": FakeResponse(text_body="<html>house</html>"),
-    "https://efdsearch.senate.gov": FakeResponse(text_body="<html>senate</html>"),
 }
 
 
@@ -134,7 +133,10 @@ async def test_daily_ingestion_fills_the_point_in_time_store_the_batch_reads(
 
     assert report["finra"]["status"] == "ok"
     assert report["finra"]["detail"] == {"ingested_items": 2, "signals": 2}
-    assert report["congress"]["status"] == "not_implemented"   # §17.2675 -- landing pages are not trades
+    # §17.2970 -- the House index (none served: 404) and the Senate's counted skip without the operator's consent
+    assert report["congress"]["status"] == "ok"
+    assert report["congress"]["detail"]["house"]["listed"] == 0
+    assert list(report["congress"]["detail"]["senate"]["skipped"]) == [pls_congress.SKIP_SENATE_AGREEMENT]
     assert FINRA_DAY in client.urls  # the previous weekday's file
     items = await get_data_as_of(datetime(2026, 11, 25, tzinfo=timezone.utc))
     assert {p.get("symbol") for p in items if p.get("symbol")} == {"AAPL", "MSFT"}
@@ -154,7 +156,7 @@ async def test_without_keys_each_source_says_what_is_missing_and_the_rest_run(
     assert "SEC_CONTACT_EMAIL" in report["form_4"]["detail"]
     assert report["reddit"] == {"status": "unavailable", "detail": "Missing Reddit secrets: REDDIT_CLIENT_ID"}
     assert report["finra"]["status"] == "failed"
-    assert report["congress"]["status"] == "not_implemented"
+    assert report["congress"]["status"] == "ok"
     assert report["news"] == {"status": "ok", "detail": {"AAPL": 1, "MSFT": 0}}
 
 

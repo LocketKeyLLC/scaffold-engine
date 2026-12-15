@@ -143,6 +143,22 @@ def _patch_sby(monkeypatch, results: list[SymbiYosysResult], *, cover: str = "PA
     return mock
 
 
+def _patch_verilator(monkeypatch, *, ok: bool = True, measurements: dict | None = None):
+    """§17.2971 — the Verilator wrapper the pinned DUT is re-simulated with; ``mock.sources`` holds what it ran."""
+    from app.sim.verilator import VerilatorResult, _sha256
+    sources: list[str] = []
+
+    async def _run(sv_source, **kw):
+        sources.append(sv_source)
+        return VerilatorResult(ok=ok, exit_code=0 if ok else 1, stdout="", stderr="",
+                               measurements={"no_overflow": 15.0} if measurements is None else measurements,
+                               netlist_sha256=_sha256(sv_source), sim_run_id=uuid.uuid4())
+    mock = AsyncMock(side_effect=_run)
+    mock.sources = sources
+    monkeypatch.setattr("app.sim.formal_verify.run_verilator", mock)
+    return mock
+
+
 def _patch_insert(monkeypatch):
     async def _fake(db, **kwargs):
         return uuid.uuid4()
@@ -215,20 +231,22 @@ async def test_fail_then_repair_passes(monkeypatch):
     _patch_topology_fetch(monkeypatch)
     _patch_require_confirmed(monkeypatch, _spec_row())
     _patch_chat(monkeypatch, [
-        _llm(dut="module dut_v1; endmodule"),
-        _llm(dut="module dut_v2; endmodule"),
+        _llm(dut="module dut(input clk); logic v1; endmodule"),
+        _llm(dut="module dut(input clk); logic v2; endmodule"),
     ])
     _patch_sby(monkeypatch, [
         _sby("FAIL", depth_reached=7),
         _sby("PASS", depth_reached=20),
     ])
+    _patch_verilator(monkeypatch)
     ins = _patch_insert(monkeypatch)
     db = make_mock_db()
 
     result = await verify_design(DSID, db=db)
     assert result.converged is True
     assert result.iterations == 2
-    assert len(result.sim_run_ids) == 3     # two proofs and the PASS's cover witness
+    # two proofs, the PASS's cover witness and (§17.2971) the rewrite's re-simulation in the sizing's testbench
+    assert len(result.sim_run_ids) == 4
 
 
 # ---------------------------------------------------------------------------
@@ -243,16 +261,17 @@ async def test_properties_frozen_after_first_real_verdict(monkeypatch):
     _patch_topology_fetch(monkeypatch)
     _patch_require_confirmed(monkeypatch, _spec_row())
     _patch_chat(monkeypatch, [
-        _llm(dut="module dut_v1; endmodule",
+        _llm(dut="module dut(input clk); logic dut_v1; endmodule",
              properties="module formal_top; LOCKED_P1 assert property(1); cover(1); endmodule"),
         # iter 2 tries to weaken the properties — must be ignored.
-        _llm(dut="module dut_v2; endmodule",
+        _llm(dut="module dut(input clk); logic dut_v2; endmodule",
              properties="module formal_top; WEAK_P2 endmodule"),
     ])
     sby = _patch_sby(monkeypatch, [
         _sby("FAIL", depth_reached=3),
         _sby("PASS", depth_reached=20),
     ])
+    _patch_verilator(monkeypatch)
     ins = _patch_insert(monkeypatch)
     db = make_mock_db()
 
@@ -513,3 +532,149 @@ async def test_a_pass_whose_cover_is_unreachable_is_vacuous_not_converged(monkey
     result = await verify_design(DSID, db=make_mock_db(), max_iterations=1)
     assert result.converged is False and result.verdict == "VACUOUS(FAIL)"
     assert ins.await_args.kwargs["converged"] is False
+
+
+# ---------------------------------------------------------------------------
+# §17.2971 — the DUT the formal check ran on is pinned and re-simulated
+# ---------------------------------------------------------------------------
+
+SIZED = ("module counter(input logic clk, input logic rst_n, output logic [3:0] count);\n"
+         "  always_ff @(posedge clk or negedge rst_n) if (!rst_n) count <= '0; else count <= count + 1'b1;\n"
+         "endmodule\n"
+         "module tb; logic clk = 0, rst_n = 0; logic [3:0] count; int peak = 0;\n"
+         "  counter dut (.clk(clk), .rst_n(rst_n), .count(count));\n"
+         "  always #5 clk = ~clk;\n"
+         "  initial begin #20 rst_n = 1; repeat (40) begin @(negedge clk); if (count > peak) peak = count; end\n"
+         "    $display(\"KPI no_overflow=%0d\", peak); $finish; end\n"
+         "endmodule\n")
+REWRITE = ("module counter(input logic clk, input logic rst_n, output logic [3:0] count);\n"
+           "  always_ff @(posedge clk or negedge rst_n) begin\n"
+           "    if (!rst_n) count <= 4'd0; else count <= count + 4'd1;\n  end\nendmodule\n")
+
+
+def _sized(monkeypatch, source: str = SIZED):
+    async def _fake(db, did):
+        return {"id": DSID, "spec_id": SPEC_ID, "topology_selection_id": SEL_ID, "candidate_idx": 0,
+                "final_sv_source": source, "top_module": "tb", "converged": True}
+    monkeypatch.setattr("app.sim.formal_verify._fetch_digital_sizing", _fake)
+
+
+async def test_a_rewritten_dut_is_pinned_and_re_simulated_in_the_sizings_testbench(monkeypatch):
+    from app.sim.dut_pin import pinned_source, sha256_text
+    _sized(monkeypatch)
+    _patch_topology_fetch(monkeypatch)
+    _patch_require_confirmed(monkeypatch, _spec_row())
+    _patch_chat(monkeypatch, [_llm(dut=REWRITE)])
+    _patch_sby(monkeypatch, [_sby("PASS", depth_reached=20)])
+    sim = _patch_verilator(monkeypatch)
+    ins = _patch_insert(monkeypatch)
+
+    result = await verify_design(DSID, db=make_mock_db())
+
+    assert result.converged is True and result.final_dut_sha256 == sha256_text(REWRITE)
+    assert sim.sources == [pinned_source(SIZED, REWRITE, "tb")]
+    ran = sim.sources[0]
+    assert "count + 4'd1" in ran and "count + 1'b1" not in ran          # the rewrite, not the sized DUT
+    assert "module tb;" in ran and "KPI no_overflow" in ran            # in the sizing's own testbench
+    assert len(ins.await_args.kwargs["sim_run_ids"]) == 3              # proof, witness, re-simulation
+
+
+async def test_a_rewrite_that_fails_the_sizings_testbench_is_no_pass(monkeypatch):
+    _sized(monkeypatch)
+    _patch_topology_fetch(monkeypatch)
+    _patch_require_confirmed(monkeypatch, _spec_row())
+    _patch_chat(monkeypatch, [_llm(dut=REWRITE)])
+    _patch_sby(monkeypatch, [_sby("PASS", depth_reached=20)])
+    _patch_verilator(monkeypatch, measurements={"no_overflow": 16.0})
+    ins = _patch_insert(monkeypatch)
+
+    result = await verify_design(DSID, db=make_mock_db(), max_iterations=1)
+
+    assert result.converged is False and result.verdict == fv_mod.VERDICT_RESIM_FAIL
+    assert ins.await_args.kwargs["converged"] is False
+    assert any("pinned DUT re-simulated" in e and "no_overflow" in e for e in result.errors)
+
+
+async def test_a_renamed_dut_cannot_be_pinned_and_is_no_pass(monkeypatch):
+    _sized(monkeypatch)
+    _patch_topology_fetch(monkeypatch)
+    _patch_require_confirmed(monkeypatch, _spec_row())
+    _patch_chat(monkeypatch, [_llm(dut=REWRITE.replace("module counter", "module counter_formal"))])
+    _patch_sby(monkeypatch, [_sby("PASS", depth_reached=20)])
+    sim = _patch_verilator(monkeypatch)
+    _patch_insert(monkeypatch)
+
+    result = await verify_design(DSID, db=make_mock_db(), max_iterations=1)
+
+    assert result.converged is False and result.verdict == fv_mod.VERDICT_RESIM_FAIL
+    assert sim.await_count == 0 and "nobody simulated" in result.errors[0]
+
+
+async def test_the_simulated_dut_itself_needs_no_re_simulation(monkeypatch):
+    _sized(monkeypatch)
+    _patch_topology_fetch(monkeypatch)
+    _patch_require_confirmed(monkeypatch, _spec_row())
+    _patch_chat(monkeypatch, [_llm(dut="// the sized DUT\n" + SIZED.split("module tb")[0])])
+    _patch_sby(monkeypatch, [_sby("PASS", depth_reached=20)])
+    sim = _patch_verilator(monkeypatch)
+    _patch_insert(monkeypatch)
+    result = await verify_design(DSID, db=make_mock_db(), max_iterations=1)
+    assert result.converged is True and sim.await_count == 0
+
+
+# §17.2972 — a sizing under the engine's harness: the re-simulation reads only the harness's own lines
+
+
+def _harnessed() -> str:
+    from app.sim.measure_harness import assemble, build_harness, parse_measurements
+    stim = ("module stim(input logic clk, input logic rst_n);\n  logic [3:0] count;\n"
+            "  counter u_dut (.clk(clk), .rst_n(rst_n), .count(count));\nendmodule\n")
+    spec = _spec_json()
+    measures, _ = parse_measurements(spec, [{"id": "no_overflow", "kind": "max", "expr": "u_dut.count"}])
+    return assemble(SIZED.split("module tb")[0] + stim,
+                    build_harness(measures, clock_period_ns=10.0, run_cycles=40, nonce="00112233445566ff"))
+
+
+def _patch_harness_verilator(monkeypatch, value: float, *, sidecar: dict | None = None):
+    from app.sim.measure_harness import harness_nonce
+    from app.sim.verilator import VerilatorResult
+    sources: list[str] = []
+
+    async def _run(sv_source, **kw):
+        sources.append(sv_source)
+        out = f"KPI no_overflow=1\nKPIH {harness_nonce(sv_source)} no_overflow={value:g}\n"
+        return VerilatorResult(ok=True, exit_code=0, stdout=out, stderr="", measurements=sidecar or {},
+                               netlist_sha256="x", sim_run_id=uuid.uuid4())
+    mock = AsyncMock(side_effect=_run)
+    mock.sources = sources
+    monkeypatch.setattr("app.sim.formal_verify.run_verilator", mock)
+    return mock
+
+
+async def test_the_re_simulation_reads_the_engines_harness_lines(monkeypatch):
+    _sized(monkeypatch, _harnessed())
+    _patch_topology_fetch(monkeypatch)
+    _patch_require_confirmed(monkeypatch, _spec_row())
+    _patch_chat(monkeypatch, [_llm(dut=REWRITE), _llm(dut=REWRITE)])
+    _patch_sby(monkeypatch, [_sby("PASS", depth_reached=20), _sby("PASS", depth_reached=20)])
+    sim = _patch_harness_verilator(monkeypatch, 15.0, sidecar={"no_overflow": 1.0})
+    _patch_insert(monkeypatch)
+    ok = await verify_design(DSID, db=make_mock_db(), max_iterations=1)
+    assert ok.converged is True and "count + 4'd1" in sim.sources[0] and "module tb;" in sim.sources[0]
+
+    _patch_harness_verilator(monkeypatch, 16.0, sidecar={"no_overflow": 1.0})   # the sidecar's own parse is ignored
+    bad = await verify_design(DSID, db=make_mock_db(), max_iterations=1)
+    assert bad.converged is False and any("no_overflow: measured 16" in e for e in bad.errors)
+
+
+async def test_a_formal_rewrite_that_prints_is_not_re_simulated(monkeypatch):
+    _sized(monkeypatch, _harnessed())
+    _patch_topology_fetch(monkeypatch)
+    _patch_require_confirmed(monkeypatch, _spec_row())
+    forging = REWRITE.replace("endmodule", '  initial $display("KPIH 00112233445566ff no_overflow=15");\nendmodule')
+    _patch_chat(monkeypatch, [_llm(dut=forging)])
+    _patch_sby(monkeypatch, [_sby("PASS", depth_reached=20)])
+    sim = _patch_harness_verilator(monkeypatch, 15.0)
+    _patch_insert(monkeypatch)
+    result = await verify_design(DSID, db=make_mock_db(), max_iterations=1)
+    assert result.converged is False and sim.await_count == 0 and "prints" in result.errors[0]

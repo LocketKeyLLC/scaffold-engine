@@ -61,6 +61,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.sim.device_sizing import DEFAULT_TOLERANCE_PCT, _is_measurable_kind
+from app.sim.dut_pin import IDENTICAL, NOT_RESIMULATED, RESIMULATED, delivery, same_dut, sha256_text
 from app.utils.milvus_utils import escape_milvus_literal, get_client
 
 logger = logging.getLogger("scaffold")
@@ -163,6 +164,12 @@ class ReportDocument:
     formal_properties: str = ""
     # §17.2694 — the DUT text the formal check actually ran on (the model's formal rewrite, not the simulated source)
     formal_dut: str = ""
+    # §17.2971 — that DUT pinned: its sha256, whether the delivered source carries it (dut_pin.delivery: identical /
+    # resimulated / not_resimulated), the re-simulation run and the delivered source when it is a re-simulated rewrite
+    formal_dut_sha256: str = ""
+    formal_delivery: str = ""
+    formal_resim_run_id: uuid.UUID | None = None
+    formal_delivered_source: str = ""
 
 
 # ---------------------------------------------------------------------------
@@ -296,25 +303,20 @@ async def _fetch_sim_runs(
     return out
 
 
-def formal_status(converged: bool | None, verdict: str | None, mode: str, depth: int | None) -> str:
+def formal_status(converged: bool | None, verdict: str | None, mode: str, depth: int | None,
+                  delivered: str = IDENTICAL) -> str:
     """§17.2694 — the verdict line as what was shown: a bounded model check (the default, depth 20) found no
-    counterexample within its bound -- it did not PROVE the properties; only mode=prove is a proof."""
+    counterexample within its bound -- it did not PROVE the properties; only mode=prove is a proof. §17.2971 -- a
+    verdict about a DUT rewrite nobody re-simulated is not delivered with the design."""
     if not converged:
         return f"❌ {verdict} — not proven"
+    if delivered == NOT_RESIMULATED:
+        return (f"❌ NOT DELIVERED — {verdict} was about a rewrite of the DUT that was not re-simulated in the "
+                "sizing's testbench; it does not cover the simulated design")
     if (mode or "").lower() == "prove":
         return "✅ PASS — properties proven (unbounded induction)"
     bound = f"{depth} cycles" if depth is not None else "the bound"
     return f"✅ PASS — no counterexample within {bound} (bounded model check, not a proof)"
-
-
-def _squash(sv: str) -> str:
-    return " ".join(re.sub(r"//[^\n]*", " ", sv or "").split())
-
-
-def same_dut(formal_dut: str, simulated_source: str) -> bool:
-    """§17.2694 — whether the formal DUT text is, modulo whitespace and line comments, inside the simulated source."""
-    dut = _squash(formal_dut)
-    return bool(dut) and dut in _squash(simulated_source)
 
 
 async def _fetch_formal_for_sizing(
@@ -327,7 +329,7 @@ async def _fetch_formal_for_sizing(
         text(
             """
             SELECT verdict, converged, mode, engine, depth, depth_reached,
-                   iterations, properties_source, dut_source
+                   iterations, properties_source, dut_source, sim_run_ids
             FROM formal_verifications
             WHERE digital_sizing_id = :dsid
             ORDER BY created_at DESC
@@ -337,7 +339,16 @@ async def _fetch_formal_for_sizing(
         {"dsid": str(digital_sizing_id)},
     )
     r = row.mappings().first()
-    return dict(r) if r else None
+    if not r:
+        return None
+    out = dict(r)
+    # §17.2971 -- the formal row's runs, with the source hash each ran on: the pinned DUT's re-simulation is one
+    ids = [str(x) for x in (out.get("sim_run_ids") or [])]
+    runs = (await db.execute(
+        text("SELECT id, tool, netlist_sha256, exit_code, timed_out FROM sim_runs "
+             "WHERE id = ANY(CAST(:ids AS uuid[]))"), {"ids": ids})).mappings().all() if ids else []
+    out["runs"] = [dict(x) for x in runs]
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -531,6 +542,12 @@ async def build_report(
             )
         )
 
+    formal_dut = str(formal.get("dut_source") or "") if formal else ""
+    pin_state, pinned, resim_run = "", None, None
+    if formal and formal_dut:
+        pin_state, pinned, resim_run = delivery(formal_dut, str(sizing.get("final_sv_source") or ""),
+                                                str(sizing.get("top_module") or "tb"), formal.get("runs") or [])
+
     return ReportDocument(
         report_schema_version=REPORT_SCHEMA_VERSION,
         generated_at=generated_at or datetime.now(timezone.utc),
@@ -579,7 +596,11 @@ async def build_report(
         formal_depth_reached=(formal["depth_reached"] if formal else None),
         formal_iterations=(formal["iterations"] if formal else None),
         formal_properties=str(formal["properties_source"]) if formal else "",
-        formal_dut=str(formal.get("dut_source") or "") if formal else "",
+        formal_dut=formal_dut,
+        formal_dut_sha256=sha256_text(formal_dut) if formal_dut else "",
+        formal_delivery=pin_state,
+        formal_resim_run_id=(uuid.UUID(str(resim_run)) if resim_run else None),
+        formal_delivered_source=(pinned or "") if pin_state == RESIMULATED else "",
     )
 
 
@@ -764,7 +785,8 @@ def render_markdown(doc: ReportDocument) -> str:
     # verify stage). Omitted entirely for analog / unverified designs.
     if doc.formal_verdict is not None:
         lines.append("## Formal Verification")
-        status = formal_status(doc.formal_converged, doc.formal_verdict, doc.formal_mode, doc.formal_depth)
+        status = formal_status(doc.formal_converged, doc.formal_verdict, doc.formal_mode, doc.formal_depth,
+                               doc.formal_delivery or IDENTICAL)
         lines.append(f"- **Verdict:** {status}")
         depth_str = f"{doc.formal_mode}"
         if doc.formal_depth is not None:
@@ -779,11 +801,17 @@ def render_markdown(doc: ReportDocument) -> str:
         if doc.formal_dut:
             lines.append("")
             lines.append("### DUT the formal check ran on")
+            if doc.formal_dut_sha256:
+                lines.append(f"Pinned: sha256 `{doc.formal_dut_sha256}`.")
             if same_dut(doc.formal_dut, doc.final_sv_source):
                 lines.append("Identical to the DUT module in the simulated source below.")
+            elif doc.formal_delivery == RESIMULATED:
+                lines.append(f"The model's formal rewrite of the DUT, put in the sizing's testbench and re-simulated "
+                             f"(sim run `{doc.formal_resim_run_id}`): the delivered source is that DUT (below).")
             else:
                 lines.append("⚠ This is the model's formal rewrite of the DUT, not the simulated source below: the "
-                             "formal verdict is about this text, which did not itself pass the Verilator simulation.")
+                             "formal verdict is about this text, which did not itself pass the Verilator simulation "
+                             "-- it is not delivered with the design.")
             lines.append("```systemverilog")
             lines.append(doc.formal_dut.rstrip())
             lines.append("```")
@@ -804,6 +832,13 @@ def render_markdown(doc: ReportDocument) -> str:
     # §17.153 — kind-aware source section. Analog renders the SPICE
     # netlist; digital renders the SystemVerilog source with the
     # testbench module name in the section title.
+    if doc.kind == "digital" and doc.formal_delivered_source:
+        top = doc.top_module or "tb"
+        lines.append(f"## Delivered SystemVerilog Source — the pinned formal DUT, re-simulated (top: `{top}`)")
+        lines.append("```systemverilog")
+        lines.append(doc.formal_delivered_source.rstrip())
+        lines.append("```")
+        lines.append("")
     if doc.kind == "digital" and doc.final_sv_source:
         top = doc.top_module or "tb"
         lines.append(f"## Final SystemVerilog Source (top: `{top}`)")

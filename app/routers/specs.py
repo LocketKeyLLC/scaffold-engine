@@ -529,6 +529,8 @@ def _doc_to_report_read(doc) -> ReportRead:
         formal_depth_reached=doc.formal_depth_reached,
         formal_iterations=doc.formal_iterations,
         formal_properties=doc.formal_properties,
+        formal_dut_sha256=doc.formal_dut_sha256,
+        formal_delivery=doc.formal_delivery,
     )
 
 
