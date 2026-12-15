@@ -53,6 +53,7 @@ from app.modules.execution_agent import (
 from app.modules.execution_handler import execution_status, node_outputs
 from app.modules import run_broker
 from app.modules.idea_refinement import create_ideation_job, refine_idea
+from app.modules.idempotency import IdempotencyContext, idempotency_context, run_idempotent
 from app.modules.ideation_workflow import (
     analyze_and_confirm,
     get_ideation_slot_sem,
@@ -120,8 +121,15 @@ async def ideate_endpoint(
     body: IdeaInput,
     db=Depends(get_db),
     principal: Principal = Depends(get_principal),
+    idem: IdempotencyContext | None = Depends(idempotency_context),
 ):
-    """Phase 1: Analyze idea, assess feasibility, halt for confirmation."""
+    """Phase 1: Analyze idea, assess feasibility, halt for confirmation.
+
+    §17.2910 — an ``Idempotency-Key`` makes a retry return the first answer instead of a second job."""
+    return await run_idempotent(idem, lambda: _ideate(body, db, principal))
+
+
+async def _ideate(body: IdeaInput, db, principal: Principal):
     # §17.809 — --quick: run Phase 1 on the fast "quick" model map and flag the
     # job so the later phases (confirm/dag/execute) stay fast without the client
     # having to re-send the map on every turn.
@@ -170,6 +178,7 @@ async def ideate_start_endpoint(
     body: IdeaInput,
     db=Depends(get_db),
     principal: Principal = Depends(get_principal),
+    idem: IdempotencyContext | None = Depends(idempotency_context),
 ):
     """§17.454 — Async kickoff for Phase 1. Creates the job row and returns its
     ``job_id`` immediately, then runs the 100-547s refinement in a background task.
@@ -178,7 +187,13 @@ async def ideate_start_endpoint(
     instead of the old hunt-for-your-job-in-a-filtered-list flow. The chat pipeline
     keeps using the synchronous ``POST /ideate``, which returns the full refined
     brief + feasibility in one shot. The model-validation gate runs here so a bad
-    override 422s before any row is created."""
+    override 422s before any row is created.
+
+    §17.2910 — an ``Idempotency-Key`` makes a retry return the first job id instead of creating a second job."""
+    return await run_idempotent(idem, lambda: _ideate_start(body, db, principal))
+
+
+async def _ideate_start(body: IdeaInput, db, principal: Principal):
     # §17.809 — --quick: fast model map + flag the job before the background
     # Phase 1 spawns, so every phase (including this async refine) runs fast.
     overrides = (

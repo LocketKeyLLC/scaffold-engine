@@ -8060,6 +8060,7 @@
     },
     "/assist/{session_id}/submit": {
       "post": {
+        "description": "Record the operator's evidence (or a skip) for a step. §17.2910 — an ``Idempotency-Key`` makes a retry\nreturn the first answer instead of verifying and committing the step again.",
         "operationId": "assist_submit_assist__session_id__submit_post",
         "parameters": [
           {
@@ -8073,6 +8074,24 @@
               "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
               "title": "Session Id",
               "type": "string"
+            }
+          },
+          {
+            "description": "Optional. A client-generated unique value (a UUID) per logical action, reused on retry. A repeat with the same key and body returns the stored response without running again (Idempotent-Replayed: true); the same key with a different body is 422; a repeat while the first is still running is 409 with Retry-After. Scoped to the API key; kept 24 h. Only a 2xx result is stored.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Optional. A client-generated unique value (a UUID) per logical action, reused on retry. A repeat with the same key and body returns the stored response without running again (Idempotent-Replayed: true); the same key with a different body is 422; a repeat while the first is still running is 409 with Retry-After. Scoped to the API key; kept 24 h. Only a 2xx result is stored.",
+              "title": "Idempotency-Key"
             }
           }
         ],
@@ -9697,8 +9716,28 @@
     },
     "/ideate": {
       "post": {
-        "description": "Phase 1: Analyze idea, assess feasibility, halt for confirmation.",
+        "description": "Phase 1: Analyze idea, assess feasibility, halt for confirmation.\n\n§17.2910 — an ``Idempotency-Key`` makes a retry return the first answer instead of a second job.",
         "operationId": "ideate_endpoint_ideate_post",
+        "parameters": [
+          {
+            "description": "Optional. A client-generated unique value (a UUID) per logical action, reused on retry. A repeat with the same key and body returns the stored response without running again (Idempotent-Replayed: true); the same key with a different body is 422; a repeat while the first is still running is 409 with Retry-After. Scoped to the API key; kept 24 h. Only a 2xx result is stored.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Optional. A client-generated unique value (a UUID) per logical action, reused on retry. A repeat with the same key and body returns the stored response without running again (Idempotent-Replayed: true); the same key with a different body is 422; a repeat while the first is still running is 409 with Retry-After. Scoped to the API key; kept 24 h. Only a 2xx result is stored.",
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -9823,8 +9862,28 @@
     },
     "/ideate/start": {
       "post": {
-        "description": "§17.454 — Async kickoff for Phase 1. Creates the job row and returns its\n``job_id`` immediately, then runs the 100-547s refinement in a background task.\n\nLets the native web UI redirect straight to the live job-detail page on submit\ninstead of the old hunt-for-your-job-in-a-filtered-list flow. The chat pipeline\nkeeps using the synchronous ``POST /ideate``, which returns the full refined\nbrief + feasibility in one shot. The model-validation gate runs here so a bad\noverride 422s before any row is created.",
+        "description": "§17.454 — Async kickoff for Phase 1. Creates the job row and returns its\n``job_id`` immediately, then runs the 100-547s refinement in a background task.\n\nLets the native web UI redirect straight to the live job-detail page on submit\ninstead of the old hunt-for-your-job-in-a-filtered-list flow. The chat pipeline\nkeeps using the synchronous ``POST /ideate``, which returns the full refined\nbrief + feasibility in one shot. The model-validation gate runs here so a bad\noverride 422s before any row is created.\n\n§17.2910 — an ``Idempotency-Key`` makes a retry return the first job id instead of creating a second job.",
         "operationId": "ideate_start_endpoint_ideate_start_post",
+        "parameters": [
+          {
+            "description": "Optional. A client-generated unique value (a UUID) per logical action, reused on retry. A repeat with the same key and body returns the stored response without running again (Idempotent-Replayed: true); the same key with a different body is 422; a repeat while the first is still running is 409 with Retry-After. Scoped to the API key; kept 24 h. Only a 2xx result is stored.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Optional. A client-generated unique value (a UUID) per logical action, reused on retry. A repeat with the same key and body returns the stored response without running again (Idempotent-Replayed: true); the same key with a different body is 422; a repeat while the first is still running is 409 with Retry-After. Scoped to the API key; kept 24 h. Only a 2xx result is stored.",
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {

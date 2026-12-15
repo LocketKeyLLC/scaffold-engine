@@ -402,6 +402,14 @@ async def _run_once() -> dict:
     except Exception:
         logger.warning("llm_traces_sweep_failed", exc_info=True)
         out["traces"] = {"error": True}
+    # §17.2910 — stored Idempotency-Key responses expire after 24 h.
+    try:
+        from app.modules.idempotency import sweep_idempotency_keys
+        async with async_session() as db:
+            out["idempotency_keys"] = await sweep_idempotency_keys(db)
+    except Exception:
+        logger.warning("idempotency_keys_sweep_failed", exc_info=True)
+        out["idempotency_keys"] = {"error": True}
     try:
         result = await sweep_expired()
         out["swept"] = result

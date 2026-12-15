@@ -58,8 +58,11 @@ class Client:
     def get(self, path: str, *, params: dict | None = None) -> Any:
         return self._dispatch("GET", path, params=params)
 
-    def post(self, path: str, *, json: dict | None = None) -> Any:
-        return self._dispatch("POST", path, json=json)
+    def post(self, path: str, *, json: dict | None = None,
+             idempotency_key: str | None = None) -> Any:
+        """§17.2911 — ``idempotency_key`` (one per logical action, ``new_idempotency_key()``) makes the SDK send
+        ``Idempotency-Key`` and retry a dropped connection / an in-flight 409 with the same key."""
+        return self._dispatch("POST", path, json=json, idempotency_key=idempotency_key)
 
     def patch(self, path: str, *, json: dict | None = None) -> Any:
         return self._dispatch("PATCH", path, json=json)
@@ -88,8 +91,12 @@ class Client:
         *,
         params: dict | None = None,
         json: dict | None = None,
+        idempotency_key: str | None = None,
     ) -> Any:
         try:
+            if idempotency_key is not None:
+                return self._inner.request(method, path, params=params, json=json,
+                                           idempotency_key=idempotency_key)
             return self._inner.request(method, path, params=params, json=json)
         except _SDKConnectionError:
             raise CLIError(
