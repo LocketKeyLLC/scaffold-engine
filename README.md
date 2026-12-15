@@ -218,6 +218,7 @@ Once the stack is running, these are the commands you'll use most often:
 | Reap stale jobs | `make clean` | Triggers the cleanup endpoint; safe to run anytime. |
 | Apply DB migrations | `make migrate` | SQL runner then Alembic, the same order the lifespan uses on startup; this is for force-runs. |
 | Re-run health audit | `make doctor` | Full pre-flight, with explanations. |
+| Deploy an update | `make deploy` | Whole running stack onto this checkout, then the smoke test (`make deploy-smoke` runs the smoke alone). |
 | Show all targets | `make help` | Self-documenting Makefile; every target has a one-line description. |
 
 Bash completion for `make` targets: `source scripts/make-completion.bash` to enable `make st<TAB>` → `status` / `status-raw` for the current shell, or append the `source` line to `~/.bashrc` for it to stick across sessions.
@@ -300,12 +301,14 @@ The pipelines send each OWUI user's id in `X-Scaffold-On-Behalf-Of`. The engine 
 
 ## Updating
 
-Pull the latest code and rebuild:
+Pull the latest code and deploy:
 
 ```bash
 git pull
-docker compose up -d --build
+make deploy
 ```
+
+`make deploy` refuses while assist turns are in flight, dumps the database, pulls the pinned images of every compose profile you run (read from `COMPOSE_PROFILES` and your existing containers), backs up the Open WebUI volume when its image changes, rebuilds only the sidecars whose `docker/` folder changed, recreates whatever changed, and ends with a smoke test that prints `PASS`/`FAIL` per check and fails the deploy on any `FAIL`. See [USER_GUIDE.md](./USER_GUIDE.md#deploying-an-update--make-deploy). (`docker compose up -d --build` rebuilds every image every time, Verilator included.)
 
 Migrations run automatically at startup. If a migration fails (rare), the orchestrator container will report it in its logs and refuse to start; review the error and check OVERVIEW.md §15 for migration policy.
 

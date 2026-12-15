@@ -814,6 +814,10 @@ services:
     build:
       context: ./docker/ngspice
       dockerfile: Dockerfile
+      labels:
+        # §17.3000 — content hash of this build context, stamped by `make deploy` (scripts/deploy.sh), which
+        # rebuilds this image only when docker/ngspice/ changed since the image was built.
+        scaffold.build-context-hash: ${SCAFFOLD_CTXHASH_SCAFFOLD_NGSPICE:-}
     container_name: scaffold-ngspice
     logging: *default-logging
     mem_limit: 512m
@@ -842,6 +846,8 @@ services:
     build:
       context: ./docker/verilator
       dockerfile: Dockerfile
+      labels:  # §17.3000 — see scaffold-ngspice
+        scaffold.build-context-hash: ${SCAFFOLD_CTXHASH_SCAFFOLD_VERILATOR:-}
       args:
         # §17.1497 — parallel g++ jobs for the Verilator compile; empty = nproc.
         # VERILATOR_MAKE_JOBS=1 when the -O3 compile segfaults g++ on this host.
@@ -880,6 +886,8 @@ services:
     build:
       context: ./docker/symbiyosys
       dockerfile: Dockerfile
+      labels:  # §17.3000 — see scaffold-ngspice
+        scaffold.build-context-hash: ${SCAFFOLD_CTXHASH_SCAFFOLD_SYMBIYOSYS:-}
     container_name: scaffold-symbiyosys
     logging: *default-logging
     mem_limit: 1g
@@ -927,6 +935,8 @@ services:
     build:
       context: ./docker/coderunner
       dockerfile: Dockerfile
+      labels:  # §17.3000 — see scaffold-ngspice
+        scaffold.build-context-hash: ${SCAFFOLD_CTXHASH_SCAFFOLD_CODERUNNER:-}
     container_name: scaffold-coderunner
     profiles: ["sandbox"]
     init: true
@@ -970,6 +980,8 @@ services:
     build:
       context: ./docker/rehearsal
       dockerfile: Dockerfile
+      labels:  # §17.3000 — see scaffold-ngspice
+        scaffold.build-context-hash: ${SCAFFOLD_CTXHASH_SCAFFOLD_REHEARSAL:-}
     container_name: scaffold-rehearsal
     init: true
     logging: *default-logging
