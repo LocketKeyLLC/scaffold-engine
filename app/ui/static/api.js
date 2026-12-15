@@ -67,7 +67,7 @@ async function parseError(resp) {
 }
 
 /** JSON request. Returns parsed body (or null for 204). Throws ApiError. */
-export async function req(path, { method = "GET", body, signal, query } = {}) {
+export async function req(path, { method = "GET", body, signal, query, headers: extra } = {}) {
   let url = path;
   if (query) {
     const q = new URLSearchParams();
@@ -77,9 +77,10 @@ export async function req(path, { method = "GET", body, signal, query } = {}) {
     const s = q.toString();
     if (s) url += (url.includes("?") ? "&" : "?") + s;
   }
-  const headers = authHeaders(
-    body != null ? { "Content-Type": "application/json" } : {}
-  );
+  const headers = authHeaders({
+    ...(body != null ? { "Content-Type": "application/json" } : {}),
+    ...(extra || {}),
+  });
   const resp = await fetch(url, {
     method,
     headers,
@@ -88,7 +89,11 @@ export async function req(path, { method = "GET", body, signal, query } = {}) {
   });
   if (!resp.ok) {
     _maybeSignalUnauthorized(resp.status);
-    throw await parseError(resp);
+    const err = await parseError(resp);
+    const raw = resp.headers?.get?.("retry-after");
+    const ra = raw == null || String(raw).trim() === "" ? NaN : Number(raw);   // Number(null) is 0: absent ≠ "now"
+    err.retryAfter = Number.isFinite(ra) && ra >= 0 ? ra : null;   // §17.2880 — a 409 in-flight says when to retry
+    throw err;
   }
   // §17.1115 — every successful mutation announces itself, so the job store
   // (store.js) can forget cached rows. This is the single funnel all API
@@ -106,6 +111,30 @@ export async function req(path, { method = "GET", body, signal, query } = {}) {
 
 export const get = (p, opts) => req(p, { ...opts, method: "GET" });
 export const post = (p, body, opts) => req(p, { ...opts, method: "POST", body });
+// §17.2880 — Idempotency-Key (§17.2910): one key per logical action, reused on every retry, so a submit whose
+// answer was lost (a dropped connection, a double click, a second try after an error) replays the first result
+// instead of creating a second job. crypto.getRandomValues, not randomUUID: the SPA is served over plain http on
+// the LAN, which is not a secure context, and randomUUID is undefined there.
+export function newIdempotencyKey() {
+  const b = new Uint8Array(16);
+  globalThis.crypto.getRandomValues(b);
+  return "spa-" + Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
+}
+
+// The engine answers a repeat that arrives while the first is still running with 409 + Retry-After; the same key
+// is sent again after that wait (capped) and the replay comes back. Any other error is the caller's.
+export const IDEMPOTENT_409_TRIES = 6;
+export async function idempotentPost(p, body, key, opts = {}, sleep = (ms) => new Promise((r) => setTimeout(r, ms))) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await req(p, { ...opts, method: "POST", body, headers: { ...(opts.headers || {}), "Idempotency-Key": key } });
+    } catch (e) {
+      if (!(e instanceof ApiError) || e.status !== 409 || e.retryAfter == null || attempt >= IDEMPOTENT_409_TRIES) throw e;
+      await sleep(Math.min(Math.max(e.retryAfter, 1), 5) * 1000);
+    }
+  }
+}
+
 export const patch = (p, body, opts) => req(p, { ...opts, method: "PATCH", body });
 export const put = (p, body, opts) => req(p, { ...opts, method: "PUT", body });   // §17.1193
 export const del = (p, opts) => req(p, { ...opts, method: "DELETE" });

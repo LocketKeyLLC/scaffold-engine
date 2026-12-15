@@ -6,7 +6,7 @@ import { storage } from "./storage.js";
 // Visible build stamp. Bump per UI change round — it exists so "is my tab
 // running the latest UI?" is answerable at a glance instead of by diffing
 // pixels (the §17.840/§17.842 stale-module debugging sink).
-export const UI_BUILD = "r49";   // §17.2856 — review-1212 UI fixes (#1350–#1363): decide frame_id, stream resume, reach states, a11y
+export const UI_BUILD = "r50";   // §17.2880 — follow-ups: machines TLS pin (#1381), /health key (#1388), /ideate/start Idempotency-Key
 
 export const THEME_KEY = "scaffold_theme";
 export const DENSITY_KEY = "scaffold_density";
