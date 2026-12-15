@@ -18,7 +18,7 @@ API_URL   ?= http://localhost:8000
 # §17.854 (audit H7) — completed the phony list: coverage/backup/restore/rebaseline/ci-smoke/
 # test-ui/lint-migrations/check-env-example/check-version/clean-pyc/bench-check-rag-* were real
 # targets missing here, so a same-named file at repo root would make them silently no-op.
-.PHONY: audit-gate _ensure_dev _ensure_dev_image test-db test-db-reset test-integration test-integration-lane test-runner-loop test test-pipelines test-all test-cli test-sdk agent eval bench bench-rag bench-embed bench-check bench-check-rag bench-check-rag-embed bench-check-rag-search bench-check-rag-rerank bench-check-embed bench-check-pipeline coverage backup restore rebaseline ci-smoke test-ui lint-migrations check-env-example check-pipe-exit check-version build build-dev logs logs-follow logs-errors logs-jobs logs-research logs-since restart dev-up migrate clean clean-pyc status status-raw health ci help bootstrap bootstrap-host bootstrap-host-check doctor doctor-explain apply-preset model-portability init sync-valves sync-api-key signin-link costs reindex openapi-snapshot openapi-check sync-schemas check-schemas sync-sse-events check-sse-events sync-next-actions check-next-actions sync-run-outcome check-run-outcome check-rerank-drift check-tuned-picks ci-tier-0 lock ci-tier-2 retrieval-golden nightly-evals hooks-install idea resume explain whatnow confirm retry skip node-logs config audit key-add key-list key-revoke key-delegates key-delegate-map
+.PHONY: audit-gate _ensure_dev _ensure_dev_image test-db test-db-reset test-integration test-integration-lane test-runner-loop test test-pipelines test-all test-cli test-sdk agent eval bench bench-rag bench-embed bench-check bench-check-rag bench-check-rag-embed bench-check-rag-search bench-check-rag-rerank bench-check-embed bench-check-pipeline coverage backup restore rebaseline ci-smoke test-ui lint-migrations check-env-example check-pipe-exit check-version build build-dev deploy deploy-smoke logs logs-follow logs-errors logs-jobs logs-research logs-since restart dev-up migrate clean clean-pyc status status-raw health ci help bootstrap bootstrap-host bootstrap-host-check doctor doctor-explain apply-preset model-portability init sync-valves sync-api-key signin-link costs reindex openapi-snapshot openapi-check sync-schemas check-schemas sync-sse-events check-sse-events sync-next-actions check-next-actions sync-run-outcome check-run-outcome check-rerank-drift check-tuned-picks ci-tier-0 lock ci-tier-2 retrieval-golden nightly-evals hooks-install idea resume explain whatnow confirm retry skip node-logs config audit key-add key-list key-revoke key-delegates key-delegate-map
 
 ## ──────────────────────────────────────────────
 ## Testing
@@ -693,12 +693,8 @@ check-version: ## §17.854/§17.2794 — Verify the version agrees across pyproj
 ## ──────────────────────────────────────────────
 
 build: ## Rebuild scaffold-engine:${SCAFFOLD_IMAGE_TAG:-local} (prod) and restart orchestrator. §17.2198: dumps Postgres to .backups/predeploy/ first. Explicit rebuild gate — `compose up` no longer auto-rebuilds. §17.875: refuses while assist turns are IN FLIGHT (a restart kills their background drivers mid-conversation); override with FORCE_BUILD=1.
-	@RUNNING=$$(docker exec scaffold-postgres psql -U scaffold -d scaffold_engine -t -A -c "SELECT count(*) FROM assist_turn_runs WHERE status='running'" 2>/dev/null || echo 0); \
-	if [ "$$RUNNING" != "0" ] && [ "$$RUNNING" != "" ] && [ -z "$$FORCE_BUILD" ]; then \
-		printf '\033[1;31m✗ %s assist turn(s) IN FLIGHT — deploying now would kill them mid-conversation (§17.875).\033[0m\n' "$$RUNNING"; \
-		printf '  Wait for them to finish, or FORCE_BUILD=1 make build.\n'; \
-		exit 1; \
-	fi
+	@# §17.3000 — the in-flight refusal lives in one script, shared with `make deploy`
+	@bash scripts/assist_inflight_check.sh
 	@# §17.2198 — a copy of the database before the new orchestrator migrates it in place
 	@bash scripts/predeploy_dump.sh
 	@# §17.1409 — the rehearsal sandbox the engine runs settings drafts in; up FIRST, so a
@@ -708,6 +704,17 @@ build: ## Rebuild scaffold-engine:${SCAFFOLD_IMAGE_TAG:-local} (prod) and restar
 	$(COMPOSE) up -d --build scaffold-enginetest
 	$(COMPOSE) up -d --build $(CONTAINER)
 	@$(MAKE) --no-print-directory prune-images
+
+# §17.3000 — ONE command for a deploy. `make build` above names three services; `make deploy` brings every service of
+# every compose profile the stack runs onto this checkout (pulls pinned images, backs up the open-webui volume when
+# its image changes, rebuilds a sidecar only when docker/<sidecar>/ changed, recreates whatever changed) and then
+# runs the post-deploy smoke test, failing when any line FAILs. Details: scripts/deploy.sh, scripts/deploy_smoke.sh.
+deploy: ## One-command deploy of the whole running stack + automatic post-deploy smoke test (§17.3000). FORCE_DEPLOY=1 overrides the in-flight refusal; DEPLOY_PROFILES=a,b pins the profiles.
+	@bash scripts/deploy.sh
+	@$(MAKE) --no-print-directory prune-images
+
+deploy-smoke: ## Post-deploy smoke test only: PASS/FAIL per check, nonzero on any FAIL (§17.3000). SINCE=<time> limits the log checks.
+	@bash scripts/deploy_smoke.sh $(if $(SINCE),--since "$(SINCE)")
 
 #: §17.1180e — every `make build` and every dev-image rebuild leaves the
 #: PREVIOUS image untagged. Nothing removed them, so they accumulated: 96

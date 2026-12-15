@@ -1,0 +1,478 @@
+"""§17.3000 — `make deploy` brings every service of every running compose profile onto the checkout, then a smoke
+test proves it.
+
+The real scripts (scripts/deploy.sh, deploy_smoke.sh, deploy_lib.sh, deploy_helper.py, engine_key.sh,
+assist_inflight_check.sh, predeploy_dump.sh) run under bash in a scratch copy of the repo layout, with `docker` and
+`curl` stand-ins first on PATH. The stand-ins answer from a state file and record every call. The compose model they
+hand back is built from the repo's real docker-compose.yml, so a service or profile added there is in the fixture."""
+from __future__ import annotations
+
+import json
+import os
+import pathlib
+import re
+import shutil
+import subprocess
+import sys
+
+import pytest
+import yaml
+
+REPO = pathlib.Path(__file__).resolve().parents[1]
+SCRIPTS = ("deploy.sh", "deploy_smoke.sh", "deploy_lib.sh", "deploy_helper.py", "engine_key.sh",
+           "assist_inflight_check.sh", "predeploy_dump.sh")
+KEY = "made-up-deploy-smoke-key-7f3a"
+
+BASH = shutil.which("bash") or "/bin/bash"
+pytestmark = pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+
+sys.path.insert(0, str(REPO / "scripts"))
+import deploy_helper as dh  # noqa: E402
+
+# ── stand-ins ────────────────────────────────────────────────────────────────
+
+_FAKE_DOCKER = r'''#!/usr/bin/env python3
+import json, os, sys
+state = json.load(open(os.environ["FAKE_STATE"]))
+args = sys.argv[1:]
+rec = {"argv": args, "env": {k: v for k, v in os.environ.items()
+       if k.startswith("SCAFFOLD_CTXHASH_") or k in ("VERILATOR_MAKE_JOBS", "SCAFFOLD_API_KEY")}}
+with open(os.environ["FAKE_LOG"], "a") as f:
+    f.write(json.dumps({"docker": rec}) + "\n")
+cs = state["containers"]
+if args[0] == "compose":
+    if "config" in args:
+        print(json.dumps(state["model"]))
+    if "build" in args and state.get("build_fail"):
+        sys.exit(1)
+    sys.exit(0)
+if args[0] == "ps":
+    fmt = args[args.index("--format") + 1]
+    for name, c in cs.items():
+        print(name if ".Names" in fmt else c["service"])
+    sys.exit(0)
+if args[0] == "inspect":
+    c = cs.get(args[-1])
+    if c is None:
+        print("[]"); sys.exit(1)
+    st = {"Status": c["status"], "StartedAt": "2026-12-15T10:00:00Z"}
+    if c.get("health"):
+        st["Health"] = {"Status": c["health"]}
+    print(json.dumps([{"State": st, "Config": {"Image": c["image"]}}]))
+    sys.exit(0)
+if args[:2] == ["image", "inspect"]:
+    img = args[-1]
+    if img not in state["image_labels"]:
+        sys.exit(1)
+    print(state["image_labels"][img]); sys.exit(0)
+if args[:2] == ["volume", "inspect"]:
+    sys.exit(0 if args[-1] in state["volumes"] else 1)
+if args[0] == "exec":
+    cmd = " ".join(args[2:])
+    if "assist_turn_runs" in cmd:
+        print(state.get("inflight", 0)); sys.exit(0)
+    if "alembic_version" in cmd:
+        print(state["db_head"]); sys.exit(0)
+    if "pg_dump" in cmd:
+        sys.stdout.write("PGDMP-made-up"); sys.exit(0)
+    sys.exit(0 if state["probe_ok"].get(args[1], True) else 1)
+if args[0] == "logs":
+    sys.stdout.write(state["orch_log"]); sys.exit(0)
+if args[0] in ("stop", "start"):
+    sys.exit(0)
+if args[0] == "run":
+    if state.get("run_fail"):
+        sys.exit(1)
+    sys.stdout.write("made-up-tar-bytes"); sys.exit(0)
+sys.exit(0)
+'''
+
+_FAKE_CURL = r'''#!/usr/bin/env python3
+import json, os, sys
+from urllib.parse import urlsplit
+state = json.load(open(os.environ["FAKE_STATE"]))
+args = sys.argv[1:]
+headers, out, wfmt, url, data = [], None, None, None, None
+i = 0
+while i < len(args):
+    a = args[i]
+    if a == "-H":
+        h = args[i + 1]; i += 1
+        headers += sys.stdin.read().splitlines() if h == "@-" else [h]
+    elif a == "-o":
+        out = args[i + 1]; i += 1
+    elif a == "-w":
+        wfmt = args[i + 1]; i += 1
+    elif a == "--max-time":
+        i += 1
+    elif a == "--data-binary":
+        data = args[i + 1]; i += 1
+    elif a.startswith("http"):
+        url = a
+    i += 1
+keyed = any(h.lower().startswith("x-api-key:") for h in headers)
+with open(os.environ["FAKE_LOG"], "a") as f:
+    f.write(json.dumps({"curl": {"argv": args, "keyed": keyed, "url": url}}) + "\n")
+u = urlsplit(url)
+k = u.netloc + u.path + ("#key" if keyed and (u.netloc + u.path + "#key") in state["http"] else "")
+code, body = state["http"].get(k, [404, ""])
+if out != "/dev/null":
+    sys.stdout.write(body)
+if wfmt:
+    sys.stdout.write(str(code))
+'''
+
+
+def _interp(text: str) -> str:
+    def sub(m: re.Match) -> str:
+        inner = m.group(1)
+        for sep in (":-", ":?", "-", "?"):
+            if sep in inner:
+                name, rest = inner.split(sep, 1)
+                return rest if sep in (":-", "-") else "made-up"
+        return ""
+    return re.sub(r"\$\{([^}]+)\}", sub, text)
+
+
+def _model(root: pathlib.Path) -> dict:
+    """What `docker compose --profile '*' config --format json` gives, from the repo's own docker-compose.yml."""
+    raw = yaml.safe_load(_interp((REPO / "docker-compose.yml").read_text()))
+    services = {}
+    for name, svc in raw["services"].items():
+        out = {k: svc[k] for k in ("image", "container_name", "profiles", "healthcheck") if k in svc}
+        if "build" in svc:
+            b = dict(svc["build"])
+            b["context"] = str((root / b.get("context", ".")).resolve())
+            out["build"] = b
+        services[name] = out
+    return {"name": "scaffold-engine", "services": services}
+
+
+def _healthy_state(root: pathlib.Path, model: dict) -> dict:
+    present = {"open-webui": "owui", "pipelines": "owui", "scaffold-ntfy": "alerts",
+               "scaffold-phoenix": "observability", "scaffold-coderunner": "sandbox"}
+    containers, labels = {}, {}
+    for name, svc in model["services"].items():
+        if svc.get("profiles") and name not in present:
+            continue
+        containers[svc.get("container_name", name)] = {
+            "service": name, "status": "running", "image": svc["image"],
+            "health": "healthy" if svc.get("healthcheck") else None}
+        if "build" in svc:
+            ctx = pathlib.Path(svc["build"]["context"])
+            labels[svc["image"]] = dh.context_hash(ctx) if ctx != root.resolve() else ""
+    owui_tag = dh.image_tag(model["services"]["open-webui"]["image"])
+    ui = dh.ui_build((REPO / "app/ui/static/prefs.js").read_text())
+    return {
+        "model": model, "containers": containers, "image_labels": labels, "volumes": ["open-webui"],
+        "db_head": dh.alembic_heads(REPO / "alembic/versions")[0], "probe_ok": {}, "inflight": 0,
+        "orch_log": '{"event": "startup complete", "level": "info"}\n',
+        "http": {
+            "orch:8000/health#key": [200, json.dumps({"status": "healthy", "detail": "full", "auth_enabled": True})],
+            "orch:8000/health": [200, json.dumps({"status": "healthy", "detail": "liveness", "auth_enabled": True})],
+            "orch:8000/ui/static/prefs.js": [200, f'export const UI_BUILD = "{ui}";\n'],
+            "owui:3000/api/version": [200, json.dumps({"version": owui_tag})],
+            "phoenix:6006/v1/traces": [200, ""],
+            "ntfy:8095/v1/health": [200, json.dumps({"healthy": True})],
+        },
+    }
+
+
+@pytest.fixture
+def rig(tmp_path):
+    root = tmp_path / "repo"
+    (root / "scripts").mkdir(parents=True)
+    for s in SCRIPTS:
+        shutil.copy2(REPO / "scripts" / s, root / "scripts" / s)
+    shutil.copytree(REPO / "alembic" / "versions", root / "alembic" / "versions",
+                    ignore=shutil.ignore_patterns("__pycache__"))
+    (root / "app/ui/static").mkdir(parents=True)
+    shutil.copy2(REPO / "app/ui/static/prefs.js", root / "app/ui/static/prefs.js")
+    # each docker/<sidecar>/ build context named in docker-compose.yml, with made-up content (docker/ itself is not
+    # mounted into the test container; only its hash is compared)
+    for ctx in re.findall(r"context: \./(docker/[a-z0-9_-]+)", (REPO / "docker-compose.yml").read_text()):
+        (root / ctx).mkdir(parents=True, exist_ok=True)
+        (root / ctx / "Dockerfile").write_text(f"FROM scratch\n# made-up {ctx}\n")
+    (root / ".env").write_text(f'SCAFFOLD_API_KEY="{KEY}"\nCOMPOSE_PROFILES=owui,alerts\nPOSTGRES_USER=scaffold\n')
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    for name, body in (("docker", _FAKE_DOCKER), ("curl", _FAKE_CURL)):
+        (bindir / name).write_text(body.replace("#!/usr/bin/env python3", f"#!{sys.executable}", 1))
+        (bindir / name).chmod(0o755)
+    model = _model(root)
+    state = _healthy_state(root, model)
+
+    class Rig:
+        def __init__(self):
+            self.root, self.state, self.log = root, state, tmp_path / "calls.jsonl"
+
+        def run(self, script: str, *args: str, **env: str) -> subprocess.CompletedProcess:
+            sf = tmp_path / "state.json"
+            sf.write_text(json.dumps(self.state))
+            self.log.write_text("")
+            e = {"PATH": f"{bindir}:{os.environ['PATH']}", "HOME": str(tmp_path), "FAKE_STATE": str(sf),
+                 "FAKE_LOG": str(self.log), "API_URL": "http://orch:8000", "OWUI_URL": "http://owui:3000",
+                 "PHOENIX_URL": "http://phoenix:6006", "NTFY_URL": "http://ntfy:8095", "SMOKE_WAIT_S": "0",
+                 "SMOKE_POLL_S": "0", **env}
+            # fixed argv: bash on a script this fixture copied from the repo
+            return subprocess.run([BASH, str(root / "scripts" / script), *args],  # noqa: S603
+                                  env=e, capture_output=True, text=True, timeout=120)
+
+        def calls(self, tool: str) -> list[dict]:
+            return [json.loads(x)[tool] for x in self.log.read_text().splitlines() if tool in json.loads(x)]
+
+        def compose(self, verb: str) -> list[dict]:
+            return [c for c in self.calls("docker") if c["argv"][0] == "compose" and verb in c["argv"]]
+
+    return Rig()
+
+
+def _lines(out: str, word: str) -> list[str]:
+    return [ln for ln in out.splitlines() if ln.startswith(word)]
+
+
+# ── syntax ───────────────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("script", [s for s in SCRIPTS if s.endswith(".sh")])
+def test_every_deploy_script_parses_under_bash_n(script):
+    r = subprocess.run([BASH, "-n", str(REPO / "scripts" / script)],  # noqa: S603 — fixed argv, repo script
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+
+
+# ── the smoke test ───────────────────────────────────────────────────────────
+
+def test_a_healthy_stack_passes_every_line_and_the_key_never_reaches_argv(rig):
+    r = rig.run("deploy_smoke.sh", "--since", "2026-12-15T10:00:00Z")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert not _lines(r.stdout, "FAIL")
+    passes = "\n".join(_lines(r.stdout, "PASS"))
+    for want in ("container open-webui", "container scaffold-phoenix", "container scaffold-ntfy",
+                 "container scaffold-coderunner", "container scaffold-verilator", "with key: healthy",
+                 "without key: liveness", "alembic_version", "UI_BUILD", "open-webui /api/version",
+                 "phoenix: no 401", "phoenix: test span", "ntfy /v1/health", "sidecar scaffold-ngspice",
+                 "sidecar scaffold-symbiyosys", "sidecar scaffold-rehearsal", "no ERROR lines"):
+        assert want in passes, want
+    curls = rig.calls("curl")
+    assert curls and all(KEY not in " ".join(c["argv"]) for c in curls)
+    assert any(c["keyed"] and c["url"].endswith("/health") for c in curls)
+    assert any(not c["keyed"] and c["url"].endswith("/health") for c in curls)
+    # observability is not in COMPOSE_PROFILES: it was found from the phoenix container
+    assert "observability" in r.stdout.splitlines()[0]
+
+
+def test_a_planted_span_401_fails_the_smoke(rig):
+    rig.state["orch_log"] += ('{"event": "Failed to export spans batch code: 401, reason: Unauthorized", '
+                              '"logger": "opentelemetry.exporter.otlp.proto.http.trace_exporter", "level": "error"}\n')
+    rig.state["http"]["phoenix:6006/v1/traces"] = [401, "Unauthorized"]
+    r = rig.run("deploy_smoke.sh")
+    assert r.returncode == 1
+    fails = "\n".join(_lines(r.stdout, "FAIL"))
+    assert "phoenix: 1 'Failed to export spans" in fails
+    assert "test span POST /v1/traces → 401" in fails
+    assert "ERROR line(s)" in fails
+
+
+def test_a_stopped_container_fails_the_smoke(rig):
+    rig.state["containers"]["open-webui"]["status"] = "exited"
+    rig.state["containers"]["open-webui"]["health"] = "unhealthy"
+    r = rig.run("deploy_smoke.sh")
+    assert r.returncode == 1
+    assert "FAIL  container open-webui: exited / unhealthy" in r.stdout
+
+
+def test_a_removed_container_fails_the_smoke(rig):
+    del rig.state["containers"]["scaffold-ntfy"]
+    # ntfy's profile stays active through COMPOSE_PROFILES=alerts in .env
+    r = rig.run("deploy_smoke.sh")
+    assert r.returncode == 1
+    assert "FAIL  container scaffold-ntfy: missing / missing" in r.stdout
+
+
+@pytest.mark.parametrize("plant,expect", [
+    (lambda s: s.update(db_head="0019_g6_undo_model_change_sets"), "alembic_version: database 0019"),
+    (lambda s: s["http"].update({"orch:8000/ui/static/prefs.js": [200, 'export const UI_BUILD = "r1";']}),
+     "UI_BUILD served r1"),
+    (lambda s: s["http"].update({"owui:3000/api/version": [200, '{"version": "0.13.5"}']}),
+     "open-webui /api/version 0.13.5"),
+    (lambda s: s["http"].update({"orch:8000/health#key": [200, '{"status": "degraded", "detail": "full"}']}),
+     "with key: status=degraded"),
+    (lambda s: s["http"].update({"orch:8000/health": [200, '{"status": "healthy", "detail": "full", '
+                                                           '"auth_enabled": true}']}),
+     "without key: status=healthy detail=full"),
+    (lambda s: s["http"].update({"ntfy:8095/v1/health": [200, '{"healthy": false}']}), "ntfy /v1/health: false"),
+    (lambda s: s["probe_ok"].update({"scaffold-verilator": False}), "sidecar scaffold-verilator"),
+    (lambda s: s.update(orch_log='{"event": "boom", "level": "critical"}\n'), "1 ERROR line(s)"),
+    (lambda s: s["containers"]["scaffold-orchestrator"].update(health="unhealthy"),
+     "container scaffold-orchestrator: running / unhealthy"),
+])
+def test_each_check_bites(rig, plant, expect):
+    plant(rig.state)
+    r = rig.run("deploy_smoke.sh")
+    assert r.returncode == 1, r.stdout
+    assert any(expect in ln for ln in _lines(r.stdout, "FAIL")), r.stdout
+
+
+def test_a_smoke_without_a_key_fails_rather_than_passing_on_liveness(rig):
+    (rig.root / ".env").write_text("COMPOSE_PROFILES=owui,alerts\n")
+    r = rig.run("deploy_smoke.sh")
+    assert r.returncode == 1
+    assert "FAIL  orchestrator /health with key: no API key" in r.stdout
+
+
+def test_profiles_with_no_container_and_not_in_compose_profiles_are_skipped(rig):
+    for cn in ("scaffold-phoenix", "scaffold-coderunner"):
+        del rig.state["containers"][cn]
+    r = rig.run("deploy_smoke.sh")
+    assert r.returncode == 0, r.stdout
+    assert "----  phoenix: observability profile not running" in r.stdout
+    assert "scaffold-coderunner" not in r.stdout
+
+
+# ── make deploy ──────────────────────────────────────────────────────────────
+
+def test_deploy_recreates_every_running_profile_and_builds_only_changed_sidecars(rig):
+    # verilator's tree changed since its image was built; the other docker/* sidecars did not
+    rig.state["image_labels"]["scaffold-verilator:local"] = "0" * 64
+    r = rig.run("deploy.sh", SKIP_SMOKE="1")
+    assert r.returncode == 0, r.stdout + r.stderr
+
+    ups = rig.compose("up")
+    assert ups, r.stdout
+    final = ups[-1]["argv"]
+    profiles = sorted(final[i + 1] for i, a in enumerate(final) if a == "--profile")
+    assert profiles == ["alerts", "observability", "owui", "sandbox"]
+    assert final[-3:] == ["up", "-d", "--no-build"]          # every service of those profiles
+    assert ups[0]["argv"][-2:] == ["scaffold-enginetest", "scaffold-rehearsal"] or \
+        ups[0]["argv"][-2:] == ["scaffold-rehearsal", "scaffold-enginetest"]
+
+    pulls = rig.compose("pull")
+    pulled = set(pulls[0]["argv"][pulls[0]["argv"].index("--quiet") + 1:])
+    assert {"open-webui", "scaffold-phoenix", "scaffold-ntfy", "scaffold-postgres", "pipelines"} <= pulled
+    assert not pulled & {"scaffold-orchestrator", "scaffold-verilator", "reranker", "queue"}
+
+    builds = rig.compose("build")
+    assert len(builds) == 1
+    built = set(builds[0]["argv"][builds[0]["argv"].index("build") + 1:])
+    assert built == {"scaffold-orchestrator", "scaffold-enginetest", "scaffold-verilator"}
+    env = builds[0]["env"]
+    assert env["VERILATOR_MAKE_JOBS"] == "1"
+    assert env["SCAFFOLD_CTXHASH_SCAFFOLD_VERILATOR"] == dh.context_hash(rig.root / "docker" / "verilator")
+    assert all("SCAFFOLD_API_KEY" not in c["env"] for c in rig.compose(""))
+    # the pre-deploy dump ran first
+    assert list((rig.root / ".backups" / "predeploy").glob("*.dump"))
+
+
+def test_a_new_open_webui_image_backs_up_the_volume_first(rig):
+    rig.state["containers"]["open-webui"]["image"] = "ghcr.io/open-webui/open-webui:v0.13.5@sha256:" + "a" * 64
+    r = rig.run("deploy.sh", SKIP_SMOKE="1")
+    assert r.returncode == 0, r.stdout + r.stderr
+    docker = [c["argv"] for c in rig.calls("docker")]
+    stop = docker.index(["stop", "open-webui"])
+    run = next(i for i, a in enumerate(docker) if a[0] == "run")
+    up = next(i for i, a in enumerate(docker) if a[0] == "compose" and "up" in a)
+    assert stop < run < up
+    assert "open-webui:/data:ro" in docker[run] and docker[run][docker[run].index("--entrypoint") + 1] == "tar"
+    backups = list((rig.root / ".backups" / "owui").glob("*_open-webui.tar.gz"))
+    assert len(backups) == 1 and backups[0].read_text() == "made-up-tar-bytes"
+    assert oct(backups[0].stat().st_mode & 0o777) == "0o600"
+
+
+def test_an_unchanged_open_webui_image_is_not_backed_up(rig):
+    r = rig.run("deploy.sh", SKIP_SMOKE="1")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert not [c for c in rig.calls("docker") if c["argv"][0] in ("run", "stop")]
+
+
+def test_a_failed_open_webui_backup_stops_the_deploy_before_anything_is_recreated(rig):
+    rig.state["containers"]["open-webui"]["image"] = "ghcr.io/open-webui/open-webui:v0.13.5"
+    rig.state["run_fail"] = True
+    r = rig.run("deploy.sh", SKIP_SMOKE="1")
+    assert r.returncode == 1
+    assert "volume backup FAILED" in r.stderr
+    assert not rig.compose("up")
+    assert ["start", "open-webui"] in [c["argv"] for c in rig.calls("docker")]
+
+
+def test_in_flight_assist_turns_refuse_the_deploy(rig):
+    rig.state["inflight"] = 2
+    r = rig.run("deploy.sh", SKIP_SMOKE="1")
+    assert r.returncode == 1 and "IN FLIGHT" in r.stdout
+    assert not rig.compose("config") and not rig.compose("up")
+    r = rig.run("deploy.sh", SKIP_SMOKE="1", FORCE_DEPLOY="1")
+    assert r.returncode == 0, r.stdout + r.stderr
+
+
+def test_deploy_ends_with_the_smoke_and_returns_its_status(rig):
+    rig.state["containers"]["scaffold-phoenix"]["status"] = "exited"
+    r = rig.run("deploy.sh")
+    assert r.returncode == 1
+    assert "FAIL  container scaffold-phoenix: exited" in r.stdout
+
+
+# ── wiring ───────────────────────────────────────────────────────────────────
+
+def test_make_deploy_runs_the_deploy_script_and_make_build_shares_the_in_flight_check():
+    mk = (REPO / "Makefile").read_text()
+    deploy = mk.split("\ndeploy:", 1)[1].split("\n\n", 1)[0]
+    assert "scripts/deploy.sh" in deploy
+    build = mk.split("\nbuild:", 1)[1].split("\n\n", 1)[0]
+    assert "scripts/assist_inflight_check.sh" in build and "assist_turn_runs" not in build
+    assert "deploy-smoke:" in mk and "scripts/deploy_smoke.sh" in mk
+
+
+def test_every_docker_context_service_stamps_its_context_hash():
+    """deploy.sh rebuilds a docker/<x>/ service only when the hash on its image differs; a service whose build
+    carried no label would be rebuilt on every deploy, and one whose label read the wrong variable never."""
+    raw = yaml.safe_load((REPO / "docker-compose.yml").read_text())
+    ctx_services = {n: s for n, s in raw["services"].items()
+                    if "build" in s and s["build"].get("context", ".").startswith("./docker/")}
+    assert len(ctx_services) >= 5
+    for name, svc in ctx_services.items():
+        var = "SCAFFOLD_CTXHASH_" + name.upper().replace("-", "_")
+        assert svc["build"].get("labels", {}).get("scaffold.build-context-hash") == "${" + var + ":-}", name
+
+
+# ── helper units ─────────────────────────────────────────────────────────────
+
+def test_context_hash_tracks_content_and_names_but_not_bytecode(tmp_path):
+    d = tmp_path / "ctx"
+    (d / "sub").mkdir(parents=True)
+    (d / "a.py").write_text("x = 1\n")
+    (d / "sub" / "b.txt").write_text("b")
+    h0 = dh.context_hash(d)
+    (d / "__pycache__").mkdir()
+    (d / "__pycache__" / "a.cpython-312.pyc").write_bytes(b"junk")
+    assert dh.context_hash(d) == h0
+    (d / "a.py").write_text("x = 2\n")
+    h1 = dh.context_hash(d)
+    assert h1 != h0
+    (d / "sub" / "b.txt").rename(d / "sub" / "c.txt")
+    assert dh.context_hash(d) != h1
+
+
+def test_profiles_come_from_compose_profiles_and_every_present_container():
+    model = {"services": {"a": {}, "w": {"profiles": ["owui"]}, "p": {"profiles": ["observability"]},
+                          "c": {"profiles": ["sandbox"]}, "q": {"profiles": ["queue"]}}}
+    assert dh.active_profiles(model, ["a", "p", "c"], "owui,alerts") == ["alerts", "observability", "owui",
+                                                                         "sandbox"]
+    assert dh.active_profiles(model, [], "") == []
+
+
+def test_image_tag_and_alembic_head():
+    assert dh.image_tag("ghcr.io/open-webui/open-webui:v0.14.0@sha256:" + "b" * 64) == "0.14.0"
+    assert dh.image_tag("arizephoenix/phoenix@sha256:" + "c" * 64) == ""
+    assert dh.image_tag("registry.local:5000/x/y:main") == "main"
+    assert dh.alembic_heads(REPO / "alembic" / "versions") == [
+        re.search(r'heads == \["([^"]+)"\]', (REPO / "tests/test_alembic.py").read_text()).group(1)]
+
+
+def test_the_test_span_is_a_valid_otlp_request():
+    pb = pytest.importorskip("opentelemetry.proto.collector.trace.v1.trace_service_pb2")
+    req = pb.ExportTraceServiceRequest()
+    req.ParseFromString(dh.otlp_span())
+    span = req.resource_spans[0].scope_spans[0].spans[0]
+    assert span.name == "deploy_smoke" and len(span.trace_id) == 16 and len(span.span_id) == 8
+    assert span.end_time_unix_nano > span.start_time_unix_nano
+    attrs = {kv.key: kv.value.string_value for kv in req.resource_spans[0].resource.attributes}
+    assert attrs["openinference.project.name"] == "deploy-smoke"

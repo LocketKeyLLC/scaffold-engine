@@ -75,8 +75,9 @@ The chat starts in **guided mode**: a small set of core commands is active, and 
 5. [Configuration — `.env`, model overrides, pipeline valves](#configuration--env-model-overrides-pipeline-valves)
 6. [Manage saved work — jobs, research sessions, schedules](#manage-saved-work)
 7. [Embedder portability — when (and how) to reindex](#embedder-portability--when-and-how-to-reindex)
-8. [Troubleshooting](#troubleshooting)
-9. [Where everything lives](#where-everything-lives)
+8. [Deploying an update — `make deploy`](#deploying-an-update--make-deploy)
+9. [Troubleshooting](#troubleshooting)
+10. [Where everything lives](#where-everything-lives)
 
 ---
 
@@ -733,6 +734,47 @@ make doctor
 The script preserves every entry field except `dense_vector`, `model_id`, and `updated_at`. Concurrent ingests during reindex are safe — each entry is upserted by primary key.
 
 **The reranker is also locked.** `MODEL_RERANKER` is a CrossEncoder singleton outside the provider system. Changing it requires a process restart but does **not** require reindexing — reranking happens at query time, not ingest time.
+
+---
+
+## Deploying an update — `make deploy`
+
+After `git pull`, one command brings the whole stack onto the new code and proves it:
+
+```bash
+make deploy
+```
+
+It runs, in order (`scripts/deploy.sh`):
+
+1. **Refuses while assist turns are in flight** — a restart would kill them mid-conversation. `FORCE_DEPLOY=1 make deploy` overrides.
+2. **Dumps Postgres** to `.backups/predeploy/` (the newest 5 are kept).
+3. **Reads which compose profiles you run**: everything in `COMPOSE_PROFILES`, plus the profile of every container the project has, running or stopped. If you started Phoenix by hand (`--profile observability`) it is included without being in `.env`. `DEPLOY_PROFILES=owui,alerts` pins an exact list instead.
+4. **Pulls the pinned images** of those services.
+5. **Backs up the Open WebUI volume** to `.backups/owui/` when its image is about to change — its database migrations are one-way. The container is stopped for the copy. `SKIP_OWUI_BACKUP=1` skips it.
+6. **Builds** the engine images (orchestrator, enginetest) and each sidecar under `docker/` (ngspice, verilator, symbiyosys, coderunner, rehearsal) **only when its build folder changed** — the folder's content hash is stamped on the image as a label and compared on the next deploy. Verilator builds with `VERILATOR_MAKE_JOBS=1` unless you set it.
+7. **Recreates every service whose image or settings changed** across those profiles (`docker compose up -d`).
+8. **Runs the smoke test** and fails the deploy when any line fails.
+
+`make build` still works and still rebuilds only the orchestrator and its two sandboxes.
+
+### The smoke test — `make deploy-smoke`
+
+`scripts/deploy_smoke.sh` prints one `PASS` or `FAIL` line per check and exits nonzero on any `FAIL`. Run it on its own any time (`make deploy-smoke`, or `make deploy-smoke SINCE=30m` to limit the log checks):
+
+| Check | Passes when |
+|---|---|
+| Containers | every container of the running profiles is running, and healthy where it has a healthcheck (it waits up to `SMOKE_WAIT_S`, default 240 s, for health checks to settle) |
+| Orchestrator `/health` | `healthy` with full detail **with** your key, and liveness-only **without** it. The key is read from the environment or `.env` and never put on a command line |
+| Database | `alembic_version` equals the repo's alembic head |
+| Web app | the `UI_BUILD` the orchestrator serves equals `app/ui/static/prefs.js` |
+| Open WebUI | `/api/version` equals the tag in `docker-compose.yml` |
+| Phoenix | no `Failed to export spans … 401` in the orchestrator log since the deploy, and a test span sent to `/v1/traces` is accepted |
+| ntfy | `/v1/health` is healthy |
+| Sidecars | each one answers its `/health` from inside its container |
+| Orchestrator log | no `error`/`critical` line since the deploy |
+
+URLs default to the loopback ports in `docker-compose.yml`; override with `API_URL`, `OWUI_URL`, `PHOENIX_URL`, `NTFY_URL`.
 
 ---
 
