@@ -76,9 +76,10 @@ def test_a_hostname_login_target_must_be_a_known_machine():
     assert sr.a_secret_sent_to_an_unconfirmed_machine([base.format(h="laptop3")], POLICY, ENV)
     assert sr.a_secret_sent_to_an_unconfirmed_machine([base.format(h="media")], POLICY, ENV) == []
     assert sr.a_secret_sent_to_an_unconfirmed_machine([base.format(h="10.20.30.41")], POLICY, ENV) == []
-    # a run-time address (the engine's own templates resolve it from a pinned guest's MAC) is not judged here
-    assert sr.a_secret_sent_to_an_unconfirmed_machine(
-        ['ssh -o BatchMode=yes "$USER_NAME@$IP" "sudo -S true" <<< "$MASS_PASSWORD"'], POLICY, ENV) == []
+    # §17.2893 — a target in a variable nothing resolves is no longer waved through as "run-time": it is refused
+    out = sr.a_secret_sent_to_an_unconfirmed_machine(
+        ['ssh -o BatchMode=yes "$USER_NAME@$IP" "sudo -S true" <<< "$MASS_PASSWORD"'], POLICY, ENV)
+    assert len(out) == 1 and sr.UNRESOLVED_LOGIN_TARGET in out[0]["why"]
 
 
 def test_a_placeholder_secret_to_an_unknown_address_is_refused_at_frame_time():
