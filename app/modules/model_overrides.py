@@ -258,11 +258,6 @@ async def clear_all_overrides(db, *, actor: str) -> dict | None:
                                      actor=actor, scope="roles-reset")
 
 
-async def get_change_set(db, change_set_id: str) -> dict | None:
-    row = (await db.execute(_SELECT_CHANGE_SET, {"id": change_set_id})).mappings().first()
-    return _change_set_dict(row) if row is not None else None
-
-
 async def list_change_sets(db, limit: int = 20) -> list[dict]:
     """§17.2922 — the most recent change-sets, newest first."""
     rows = (await db.execute(_SELECT_HISTORY, {"limit": max(1, min(int(limit), 200))})).mappings().all()
