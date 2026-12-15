@@ -31,7 +31,7 @@ from sqlalchemy import text
 
 from app.config import settings
 from app.database import async_session
-from app.sim.formal_verify import verify_design
+from app.sim.formal_verify import VERDICT_RESIM_FAIL as RESIM_FAIL, verify_design
 from app.sim.symbiyosys import VALID_VERDICTS
 
 _DIGITAL_SPEC: dict = {
@@ -208,7 +208,9 @@ async def test_formal_verify_live_end_to_end(converged_digital_setup):
     assert result.top_module == "formal_top"
     # verdict is one of the valid sby verdicts (or None only if no attempt ran,
     # which shouldn't happen with a reachable sidecar).
-    assert result.verdict is None or result.verdict in VALID_VERDICTS
+    # §17.2695 VACUOUS(..) and §17.2971 RESIM_FAIL are the engine's own refusals of a PASS
+    assert (result.verdict is None or result.verdict in VALID_VERDICTS
+            or result.verdict == RESIM_FAIL or str(result.verdict).startswith("VACUOUS("))
 
     async with async_session() as db:
         row = await db.execute(
@@ -240,7 +242,8 @@ async def test_formal_verify_live_end_to_end(converged_digital_setup):
                 ),
                 {"id": str(result.formal_verification_id)},
             )
-            assert {t[0] for t in tools.all()} == {"symbiyosys"}
+            # §17.2971 -- plus the Verilator re-simulation of a rewritten DUT in the sizing's testbench
+            assert {t[0] for t in tools.all()} <= {"symbiyosys", "verilator"}
 
     if not result.converged:
         print(
