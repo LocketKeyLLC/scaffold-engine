@@ -9,6 +9,9 @@ subcommand with ``docker exec``:
     make key-add LABEL="alice laptop" [OWNER=alice] [ROLE=user|admin]
     make key-list [ALL=1]
     make key-revoke ID=3        # or:  make key-revoke LABEL="alice laptop"
+    make key-add LABEL="owui pipelines" OWNER=owui SERVICE=1      # §17.2960 service key
+    make key-delegates                                             # front-door users seen
+    make key-delegate-map SERVICE=owui USER_ID=<owui user id> ROLE=admin [IDENTITY=admin]
 
 §17.810 — OWNER is the user identity: several keys with the same OWNER are the
 same user (they share job visibility). ROLE is the RBAC tier — 'user' (default,
@@ -17,6 +20,11 @@ key). Ownership + RBAC only take effect when MULTI_USER_ENABLED=true.
 
 A freshly minted raw key is printed ONCE and never recoverable — only its
 SHA-256 digest is stored. Distribute it as the X-API-Key value for that user.
+
+§17.2960 — SERVICE=1 mints a service key: a front door (the OWUI pipelines) that sends
+``X-Scaffold-On-Behalf-Of: <its user id>`` acts as that user, not as the key. Each user
+is a ``user``-role principal ``<OWNER>/<user id>`` until ``key-delegate-map`` says
+otherwise (another identity, or the admin role). Front-door roles are never trusted.
 """
 from __future__ import annotations
 
@@ -26,20 +34,47 @@ import sys
 
 from app.database import async_session
 from app.modules import api_keys as ak
+from app.modules import on_behalf_of as obo
 
 
-async def _add(label: str, owner: str | None, role: str) -> int:
+async def _add(label: str, owner: str | None, role: str, service: bool = False) -> int:
     async with async_session() as session:
-        key_id, raw = await ak.add_key(session, label=label, owner=owner, role=role)
+        key_id, raw = await ak.add_key(session, label=label, owner=owner, role=role, acts_for_users=service)
     print(
         f"✓ minted key #{key_id}  label={label!r}  role={role}"
         + (f"  owner={owner!r}" if owner else "")
+        + ("  SERVICE (acts for its front door's users)" if service else "")
     )
     print()
     print("  Raw key (shown once — store it now, it is not recoverable):")
     print(f"    {raw}")
     print()
-    print("  Use it as the X-API-Key header value for this user.")
+    if service:
+        print("  Put it in the front door's key (OWUI: Admin → Pipelines → api_key, every pipeline).")
+        print(f"  Its users act as '{(owner or f'key:{key_id}')}/<user id>' (role user) until key-delegate-map.")
+    else:
+        print("  Use it as the X-API-Key header value for this user.")
+    return 0
+
+
+async def _delegates() -> int:
+    async with async_session() as session:
+        rows = await obo.list_principals(session)
+    if not rows:
+        print("(no front-door users yet — they appear on their first call through a service key)")
+        return 0
+    print(f"{'SERVICE':<16} {'USER ID':<38} {'ACTS AS':<30} {'ROLE':<6} FIRST SEEN")
+    for r in rows:
+        acts_as = r["identity"] or obo.derived_identity(r["service"], r["external_id"])
+        print(f"{r['service']:<16} {r['external_id']:<38} {acts_as:<30} {r['role']:<6} {str(r['created_at'])[:19]}")
+    return 0
+
+
+async def _delegate_map(service: str, user: str, role: str, identity: str | None) -> int:
+    async with async_session() as session:
+        await obo.map_principal(session, service=service, external_id=user, identity=identity, role=role)
+    acts_as = identity or obo.derived_identity(service, user)
+    print(f"✓ {service} user {user!r} now acts as {acts_as!r} with role {role}")
     return 0
 
 
@@ -83,6 +118,10 @@ def main(argv: list[str] | None = None) -> int:
         "--role", default="user", choices=("user", "admin"),
         help="RBAC role (§17.810): 'user' (own jobs only, default) or 'admin' (all jobs)",
     )
+    p_add.add_argument(
+        "--service", action="store_true",
+        help="§17.2960 service key: honour X-Scaffold-On-Behalf-Of (a front door acting for its users)",
+    )
 
     p_list = sub.add_parser("list", help="list keys")
     p_list.add_argument("--all", action="store_true", help="include revoked keys")
@@ -92,10 +131,21 @@ def main(argv: list[str] | None = None) -> int:
     g.add_argument("--id", type=int, help="key id from `list`")
     g.add_argument("--label", help="key label (revokes all live keys with this label)")
 
+    sub.add_parser("delegates", help="list the front-door users service keys have acted for (§17.2960)")
+    p_map = sub.add_parser("delegate-map", help="give a front-door user an identity / role (§17.2960)")
+    p_map.add_argument("--service", required=True, help="the service key's owner tag (see `delegates`)")
+    p_map.add_argument("--user", required=True, help="the front door's user id (see `delegates`)")
+    p_map.add_argument("--role", default="user", choices=("user", "admin"))
+    p_map.add_argument("--identity", default=None, help="act as this identity (default: <service>/<user id>)")
+
     args = parser.parse_args(argv)
 
     if args.cmd == "add":
-        return asyncio.run(_add(args.label, args.owner, args.role))
+        return asyncio.run(_add(args.label, args.owner, args.role, args.service))
+    if args.cmd == "delegates":
+        return asyncio.run(_delegates())
+    if args.cmd == "delegate-map":
+        return asyncio.run(_delegate_map(args.service, args.user, args.role, args.identity))
     if args.cmd == "list":
         return asyncio.run(_list(args.all))
     if args.cmd == "revoke":

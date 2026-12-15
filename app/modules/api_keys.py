@@ -45,6 +45,7 @@ async def add_key(
     label: str,
     owner: str | None = None,
     role: str = "user",
+    acts_for_users: bool = False,
 ) -> tuple[int, str]:
     """Mint and persist a new key. Returns ``(id, raw_key)``.
 
@@ -55,6 +56,9 @@ async def add_key(
     An admin scoped key sees/manages every job, same as the master key; a user
     key is scoped to its own owner. Validated here so a typo fails fast at mint
     time rather than at the DB CHECK constraint.
+
+    ``acts_for_users`` (§17.2960) mints a SERVICE key: its ``X-Scaffold-On-Behalf-Of`` header is honoured, so a
+    front door (the OWUI pipelines) acts as each of its users (app/modules/on_behalf_of.py).
     """
     if role not in ("admin", "user"):
         raise ValueError(f"role must be 'admin' or 'user', got {role!r}")
@@ -63,12 +67,13 @@ async def add_key(
         await session.execute(
             text(
                 """
-                INSERT INTO api_keys (key_hash, label, owner, role)
-                VALUES (:key_hash, :label, :owner, :role)
+                INSERT INTO api_keys (key_hash, label, owner, role, acts_for_users)
+                VALUES (:key_hash, :label, :owner, :role, :acts_for_users)
                 RETURNING id
                 """
             ),
-            {"key_hash": hash_key(raw), "label": label, "owner": owner, "role": role},
+            {"key_hash": hash_key(raw), "label": label, "owner": owner, "role": role,
+             "acts_for_users": bool(acts_for_users)},
         )
     ).one()
     await session.commit()
@@ -82,7 +87,7 @@ async def list_keys(session: AsyncSession, *, include_revoked: bool = False) -> 
         await session.execute(
             text(
                 f"""
-                SELECT id, label, owner, role, created_at, revoked_at
+                SELECT id, label, owner, role, acts_for_users, created_at, revoked_at
                   FROM api_keys
                   {where}
               ORDER BY id
@@ -122,7 +127,7 @@ async def revoke_key(
 
 
 async def resolve_key(session: AsyncSession, raw: str) -> dict[str, Any] | None:
-    """Return ``{id, owner, role}`` for a live (non-revoked) key, else None.
+    """Return ``{id, owner, role, acts_for_users}`` for a live (non-revoked) key, else None.
 
     Auth hot path — a single indexed lookup against the partial
     ``idx_api_keys_live_hash`` index (mig 066). §17.810 promoted the old
@@ -135,7 +140,7 @@ async def resolve_key(session: AsyncSession, raw: str) -> dict[str, Any] | None:
         await session.execute(
             text(
                 """
-                SELECT id, owner, role
+                SELECT id, owner, role, acts_for_users
                   FROM api_keys
                  WHERE key_hash = :key_hash AND revoked_at IS NULL
                  LIMIT 1

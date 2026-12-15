@@ -64,6 +64,9 @@ _run_outcome = _load_vendor("scaffold_router_run_outcome", "_run_outcome.py")
 # fine because vendor functions resolve the session lazily via
 # `sys.modules["scaffold_router"]._HTTP_SESSION`.
 _assist = _load_vendor("scaffold_router_assist", "_assist_handlers.py")
+# §17.2960 — the engine-call header set (key + the OWUI user the call is for), the per-turn user binding and the
+# thread starter that carries it: one copy shared with the four small pipelines.
+_valves = _load_vendor("scaffold_router_valves", "_valves.py")
 # §17.297 — STATUS_ICONS hoisted into pipelines/_vendor/_status_icons.py
 # so the dict has a single source of truth across all 5 pipeline files
 # (pre-§17.297 each pipeline carried its own copy with a "keep in sync"
@@ -1195,13 +1198,20 @@ class Pipeline:
             self._api_key_drift_detected = False
 
     def _auth_headers(self) -> dict:
-        """One engine key for every OWUI user. §17.2812 — this pipeline forwards
-        no OWUI user identity, so the OWUI front door is SINGLE-OPERATOR: every
-        OWUI account acts with this key (normally the admin key), outside the
-        §17.810 ownership/RBAC layer. `make doctor` warns when OWUI has more than
-        one account or open sign-up; per-user access belongs on the /ui SPA."""
+        """The headers for every engine call. §17.2960 — besides the key, the
+        OWUI user this turn is for (``X-Scaffold-On-Behalf-Of``, bound by
+        ``pipe``). The engine acts as that user only when the key is a SERVICE
+        key (``make key-add ... SERVICE=1``); with the master key or an ordinary
+        key the header is ignored and the OWUI front door stays single-operator
+        (§17.2812 — `make doctor` warns on more than one OWUI account)."""
         key = self.valves.api_key or os.getenv("SCAFFOLD_API_KEY", "")
-        return {"X-API-Key": key}
+        return _valves.engine_headers(key)
+
+    @staticmethod
+    def _context_thread(target, *, args=(), kwargs=None):
+        """§17.2960 — a daemon thread that keeps this turn's OWUI user (a bare Thread would call the engine as the
+        service key itself)."""
+        return _valves.context_thread(target, args=args, kwargs=kwargs)
 
     def _drift_hint(self) -> str:
         """Markdown block to append on 401 responses when valves/env disagree.
@@ -1818,11 +1828,14 @@ class Pipeline:
         model_id: str,
         messages: List[dict],
         body: dict,
+        __user__: dict | None = None,
     ) -> Generator[str, None, None]:
         """§17.2809 — every chunk of the reply passes the action-marker guard: a
         hidden `[nlc]:`/`[apick]:` marker reaches the chat only when the
-        pipeline issued it for this reply (a model answer cannot plant one)."""
-        for chunk in self._pipe_turn(user_message, model_id, messages, body):
+        pipeline issued it for this reply (a model answer cannot plant one).
+        §17.2960 — every engine call the turn makes carries its OWUI user."""
+        turn = self._pipe_turn(user_message, model_id, messages, body)
+        for chunk in _valves.stream_for(body, __user__, turn):
             yield self._guard_action_markers(chunk) if isinstance(chunk, str) else chunk
 
     def _pipe_turn(
@@ -3593,7 +3606,7 @@ class Pipeline:
                 # whatever exception was set when .result() is called.
                 future.set_exception(e)
 
-        t = threading.Thread(target=_call, daemon=True)
+        t = self._context_thread(_call)
         t.start()
 
         # \u00a717.173 \u2014 track elapsed time so visible markers stay synchronized
@@ -4066,11 +4079,10 @@ class Pipeline:
         if method != "POST" or last_id is not None:
             # §17.2222 — tailing a detached run (GET + Last-Event-ID).
             reader_kwargs.update(method=method, last_id=last_id)
-        reader = threading.Thread(
-            target=self._stream_sse_to_queue,
+        reader = self._context_thread(
+            self._stream_sse_to_queue,
             args=(url, body or {}, q),
             kwargs=reader_kwargs,
-            daemon=True,
         )
         reader.start()
 
@@ -4230,11 +4242,10 @@ class Pipeline:
         # 5s window instead of leaving it alive until the 24h SSE timeout.
         stop_event = threading.Event()
         r_holder: list = []
-        reader = threading.Thread(
-            target=self._stream_sse_to_queue,
+        reader = self._context_thread(
+            self._stream_sse_to_queue,
             args=(url, body, q),
             kwargs={"stop_event": stop_event, "r_holder": r_holder},
-            daemon=True,
         )
         reader.start()
 
