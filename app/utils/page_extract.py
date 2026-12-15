@@ -25,6 +25,7 @@ import json
 import struct
 import sys
 from pathlib import Path
+from typing import Literal, overload
 
 _CHILDREN_MAX = 3
 _HEADER = struct.Struct(">Q")
@@ -130,7 +131,13 @@ async def _ask(proc: asyncio.subprocess.Process, op: str, html: str):
     return json.loads(await proc.stdout.readexactly(n))
 
 
-async def run_extract(op: str, html: str, timeout: float | None = None):
+@overload
+async def run_extract(op: Literal["page"], html: str, timeout: float | None = None) -> tuple[str, str]: ...
+@overload
+async def run_extract(op: Literal["title", "text"], html: str, timeout: float | None = None) -> str: ...
+
+
+async def run_extract(op: str, html: str, timeout: float | None = None) -> tuple[str, str] | str:
     """`op` on `html` in an extraction child, killed at `timeout` seconds
     (default `settings.research_page_extract_timeout`).
 
