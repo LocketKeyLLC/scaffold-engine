@@ -12,24 +12,33 @@ Writes are additionally admin-gated (global model config is not per-owner).
                                   list serves stale 200s for retired cloud
                                   models — the §17.632 liveness gotcha)
   DELETE /models/roles/{role}   — clear the override, revert to env default
+  DELETE /models/roles          — §17.2920: clear EVERY override in one change-set (/model reset)
+  GET    /models/changes        — §17.2922: recent model change-sets (who, when, each role before → after)
+  POST   /models/undo           — §17.2921: restore a change-set's before-image (the caller's latest, or a
+                                  given id) while its after-image still holds; 409 names the drifted roles
   POST   /models/probe          — explicit generate-based liveness probe (the
                                   wizard's "test" button)
 
 This is the JSON surface the §17.812-plan Phase 5 wizard + OWUI ``/model set``
 route through — before it, the only write path was the /web HTML form (M13).
+
+§17.2920 — every write here (and the profile and proposal writes) goes through
+``model_overrides.apply_model_changes``, which records a change-set naming the
+caller's principal; that record is what ``POST /models/undo`` restores.
 """
 from __future__ import annotations
 
 import logging
 import os
 import time
+import uuid
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.authz import require_admin
+from app.authz import Principal, get_principal, require_admin
 from app.config import (
     ROLE_FIELDS,
     SWITCHABLE_ROLE_FIELDS,
@@ -41,6 +50,7 @@ from app.config import (
 from app.database import get_db
 from app.utils.exc_text import describe_exc  # §17.2084
 from app.modules import provider_connections as pconn
+from app.modules import model_overrides as _mo
 from app.modules.model_overrides import clear_override, list_overrides, set_override
 
 logger = logging.getLogger("scaffold")
@@ -96,6 +106,15 @@ class DefaultProviderInput(BaseModel):
 
 class ProbeInput(BaseModel):
     model: str = Field(description="The model tag to probe (generate-based).")
+
+
+class UndoInput(BaseModel):
+    """§17.2921 — which model change-set to undo."""
+    change_set_id: uuid.UUID | None = Field(
+        default=None,
+        description=("The change-set to undo (from GET /models/changes). Omit to undo YOUR most recent model "
+                     "change (an undo is a change too, so undoing twice re-applies it)."),
+    )
 
 
 def _is_cloud_tag(model: str) -> bool:
@@ -290,6 +309,7 @@ async def put_default_provider(
 @router.put("/models/roles/{role}", dependencies=[Depends(require_admin)])
 async def put_model_role(
     role: str, body: RoleModelInput, db: AsyncSession = Depends(get_db),
+    principal: Principal = Depends(get_principal),
 ) -> dict:
     """Point a switchable role at a model (persisted; survives restart)."""
     model = (body.model or "").strip()
@@ -363,22 +383,77 @@ async def put_model_role(
                         f"{'…' if len(available) > 12 else ''}"),
             )
     try:
-        await set_override(role, model, db, provider=provider)
+        cs = await set_override(role, model, db, provider=provider, actor=principal.identity)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
     overrides = await list_overrides(db)
-    return _role_row(role, overrides)
+    return {**_role_row(role, overrides), "change_set_id": cs["id"] if cs else None}
 
 
 @router.delete("/models/roles/{role}", dependencies=[Depends(require_admin)])
-async def delete_model_role(role: str, db: AsyncSession = Depends(get_db)) -> dict:
+async def delete_model_role(
+    role: str, db: AsyncSession = Depends(get_db), principal: Principal = Depends(get_principal),
+) -> dict:
     """Clear a role's persisted override; revert to the env/config default."""
     try:
-        await clear_override(role, db)
+        cs = await clear_override(role, db, actor=principal.identity)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
     overrides = await list_overrides(db)
-    return _role_row(role, overrides)
+    return {**_role_row(role, overrides), "change_set_id": cs["id"] if cs else None}
+
+
+@router.delete("/models/roles", dependencies=[Depends(require_admin)])
+async def delete_all_model_roles(
+    db: AsyncSession = Depends(get_db), principal: Principal = Depends(get_principal),
+) -> dict:
+    """§17.2920 — clear every persisted override (``/model reset``) as ONE change-set, so one undo restores them all.
+
+    ``cleared`` lists each role that had an override with the value it had (the pre-image); empty when nothing was
+    overridden."""
+    try:
+        cs = await _mo.clear_all_overrides(db, actor=principal.identity)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+    cleared = {role: ch["before"] for role, ch in (cs or {}).get("changes", {}).items()}
+    overrides = await list_overrides(db)
+    return {"cleared": cleared, "change_set_id": cs["id"] if cs else None,
+            "roles": [_role_row(r, overrides) for r in sorted(ROLE_FIELDS)]}
+
+
+@router.get("/models/changes", dependencies=[Depends(require_admin)])
+async def get_model_changes(
+    limit: int = Query(default=20, ge=1, le=200, description="How many change-sets, newest first."),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    """§17.2922 — recent model change-sets, newest first: who, when, the scope (role / roles-reset / proposal /
+    profile / profile-off / undo) and, per role, the override row before and after (``null`` = no override, the
+    env default). ``undoable`` says whether ``POST /models/undo`` can restore it."""
+    return {"changes": await _mo.list_change_sets(db, limit)}
+
+
+@router.post("/models/undo", dependencies=[Depends(require_admin)])
+async def undo_model_change(
+    body: UndoInput | None = None, db: AsyncSession = Depends(get_db),
+    principal: Principal = Depends(get_principal),
+) -> dict:
+    """§17.2921 — undo a model change: the given change-set, or the caller's most recent one.
+
+    Restores each role's value from before that change only while every role still holds the value the change set;
+    otherwise 409 with ``detail.drifted`` naming each role with its expected and current value (a later change is
+    never overwritten). 404 when there is nothing to undo; 409 for a profile's change-set (turn the profile off
+    instead). The undo is recorded as a change-set of its own, so undoing it again re-applies the change."""
+    cs_id = str(body.change_set_id) if body is not None and body.change_set_id is not None else None
+    try:
+        out = await _mo.undo_change_set(db, actor=principal.identity, change_set_id=cs_id)
+    except _mo.UndoError as exc:
+        raise HTTPException(status_code=exc.status, detail={
+            "message": exc.message, "drifted": exc.drifted,
+            "change_set": exc.change_set})
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+    overrides = await list_overrides(db)
+    return {**out, "roles": [_role_row(r, overrides) for r in sorted(ROLE_FIELDS)]}
 
 
 @router.post("/models/probe", dependencies=[Depends(require_admin)])

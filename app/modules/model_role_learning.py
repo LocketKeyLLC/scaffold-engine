@@ -365,7 +365,7 @@ async def get_proposal(pid: int, db) -> dict | None:
     return _proposal_dict(row) if row is not None else None
 
 
-async def accept_proposal(pid: int, db) -> dict | None:
+async def accept_proposal(pid: int, db, *, actor: str) -> dict | None:
     """Apply an open proposal's swap and mark it accepted.
 
     Applies FIRST via ``set_override`` (the durable, restart-surviving path that
@@ -379,7 +379,7 @@ async def accept_proposal(pid: int, db) -> dict | None:
     role, model = prop["role"], prop["candidate_model"]
     # §17.2158 — the A/B harness scores Ollama tags: the winner is served by Ollama,
     # never by a cloud provider a role happened to be pinned to.
-    await set_override(role, model, db, provider="ollama")
+    await set_override(role, model, db, provider="ollama", actor=actor, scope="proposal")   # §17.2920 recorded
     await db.execute(_MARK, {"id": pid, "status": "accepted"})
     await db.commit()
     logger.info(
