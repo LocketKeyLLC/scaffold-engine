@@ -118,15 +118,22 @@ async def _tcp(host: str, port: int) -> str:
         return f"error: {exc.strerror or exc}"[:80]
 
 
-async def _http_status(endpoint: str, headers: dict) -> Optional[int]:
+async def _http_status(spec) -> Optional[int]:
     """One bounded GET with the registered headers; the status code, or None
     when nothing HTTP answered. (A GET is not a valid MCP request — any status
-    but 401 means "reachable"; 401 means the token is wrong.)"""
+    but 401 means "reachable"; 401 means the token is wrong.)
+
+    §17.2900 — it carries the runner token, so it goes through the same TLS pin as
+    the MCP client (`runner_tls.client_verify`): a refused or mismatched https
+    runner gets no request at all (None)."""
     import asyncio
     try:
         import httpx
-        async with httpx.AsyncClient(timeout=TCP_TIMEOUT_S) as c:
-            r = await asyncio.wait_for(c.get(endpoint, headers={**headers, "Accept": "application/json, text/event-stream"}),
+        from app.modules import runner_tls
+        verify = await runner_tls.client_verify(spec)
+        headers = spec.headers or {}
+        async with httpx.AsyncClient(timeout=TCP_TIMEOUT_S, verify=verify) as c:
+            r = await asyncio.wait_for(c.get(spec.endpoint, headers={**headers, "Accept": "application/json, text/event-stream"}),
                                        timeout=TCP_TIMEOUT_S + 1)
             return r.status_code
     except Exception:
@@ -167,7 +174,18 @@ async def diagnose_runner_path(spec) -> dict:
     # lost (the first run of the end-to-end test caught it). One plain HTTP
     # request with the registered header settles it: the helper's guard answers
     # 401 to a wrong token before any MCP framing.
-    status = await _http_status(spec.endpoint, spec.headers or {})
+    # §17.2900 — an https:// runner: the certificate check comes before anything carries the token, and a refusal
+    # names itself (a mismatched pin, or an https runner registered with no pin) instead of reading as "no answer".
+    from app.modules import runner_tls
+    checks["tls"] = "pinned" if getattr(spec, "tls_fingerprint", None) else (
+        "off (plain http)" if runner_tls.is_unencrypted(spec) else "ca")
+    try:
+        await runner_tls.client_verify(spec)
+    except (runner_tls.PinMismatch, ValueError) as exc:
+        return {"class": "tls_pin", "checks": checks, "detail": str(exc)}
+    except Exception:                                  # a handshake that failed outright: the probes below say why
+        pass
+    status = await _http_status(spec)
     checks["http_status"] = status
     if status == 401:
         return {"class": "token", "checks": checks,
@@ -183,7 +201,7 @@ async def diagnose_runner_path(spec) -> dict:
         if "401" in raw or "unauthorized" in raw.lower():
             return {"class": "token", "checks": checks,
                     "detail": f"{host}:{port} answered but rejected the token — the helper that is running was started with a different --token."}
-        return {"class": "unknown", "checks": checks, "detail": _probe_failure_words(f"http://{host}:{port}/mcp/", exc)}
+        return {"class": "unknown", "checks": checks, "detail": _probe_failure_words(spec.endpoint or f"http://{host}:{port}/mcp/", exc)}
     names = [t.get("name") for t in tools]
     checks["tools"] = names
     if "run_readonly" in names:
@@ -273,6 +291,13 @@ def runner_repair_block(diag: dict, *, engine_ip: Optional[str] = None) -> str:
                 f"If `pve-firewall status` says **disabled**, the drop is elsewhere — paste the output of "
                 f"`iptables -S INPUT | head -20; nft list ruleset 2>/dev/null | grep -n {port}` instead.\n\n"
                 f"Paste what it printed here and I re-check the connection right away.")
+    if cls == "tls_pin":
+        cmd = "openssl x509 -in /etc/scaffold-runner/tls.crt -noout -fingerprint -sha256"
+        return (f"**What I checked from the engine host:** {diag['detail']}\n\n"
+                f"On the target, this prints the certificate the runner serves:\n\n```bash\n{cmd}\n```\n\n"
+                f"If it is the runner's own certificate, register that fingerprint (Settings → Machines, "
+                f"\"TLS fingerprint\"); if it differs from what the runner's install printed, something else is "
+                f"answering on {host}:{port}.")
     if cls == "port_closed":
         cmd = f"systemctl status local-runner-mcp --no-pager; journalctl -u local-runner-mcp -n 20 --no-pager; ss -tlnp | grep {port}"
         return (f"**What I checked from the engine host:** {diag['detail']}\n\n"
@@ -1541,12 +1566,16 @@ async def register_local_runner(db, ctx: dict) -> bool:
     only ever touches the target machine. Idempotent; needs the target IP."""
     if not known(ctx, "target_ip"):
         return False
-    from app.modules.mcp_registry import McpServerSpec, upsert_server
+    from app.modules import runner_tls
+    from app.modules.mcp_registry import McpServerSpec, get_server, upsert_server
+    # §17.2900 — a runner already pinned at this address stays on https with its pin.
+    pin = runner_tls.kept_pin(await get_server(db, ctx["runner_name"]), ctx["target_ip"], int(ctx["runner_port"]))
     spec = McpServerSpec(
         name=ctx["runner_name"], transport="streamable_http",
-        endpoint=f"http://{ctx['target_ip']}:{ctx['runner_port']}/mcp/",
+        endpoint=runner_tls.runner_endpoint(ctx["target_ip"], ctx["runner_port"], pin),
         headers={"X-Runner-Token": ctx["token"]}, enabled=True,
         description=f"{LOCAL_RUNNER_MARK} registered by the assist for {ctx['target_host']}",
+        tls_fingerprint=pin,
     )
     spec.validate()
     await upsert_server(db, spec)
