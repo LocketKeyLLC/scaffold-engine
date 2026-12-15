@@ -360,6 +360,8 @@ class ModelsResource:
     `set / reset / probe` are OWUI-only by U.7 design (they mutate per-pipeline
     valves which are session-scoped — to persist, edit MODEL_<role> in .env
     and restart). The read paths derive from `/config` and `/health`.
+    §17.2923 — `changes` / `undo` read and reverse the engine's recorded model
+    change-sets (`GET /models/changes`, `POST /models/undo`; admin keys).
     """
 
     def __init__(self, client: "Client"):
@@ -388,6 +390,26 @@ class ModelsResource:
         ollama = (health or {}).get("checks", {}).get("ollama", {}) if isinstance(health, dict) else {}
         loaded = ollama.get("models_loaded") if isinstance(ollama, dict) else None
         return list(loaded) if isinstance(loaded, list) else []
+
+    def changes(self, *, limit: int = 20) -> dict[str, Any]:
+        """§17.2922 — recent engine model change-sets, newest first (``GET /models/changes``, admin).
+
+        Each has ``id``, ``created_at``, ``actor``, ``scope``, ``undoable`` and ``changes``:
+        ``{role: {"before": row | None, "after": row | None}}`` (``None`` = no override, the env default).
+        """
+        return self._client.request("GET", "/models/changes", params={"limit": limit})
+
+    def undo(self, *, change_set_id: str | None = None, dry_run: bool = False) -> dict[str, Any]:
+        """§17.2921 — undo an engine model change (``POST /models/undo``, admin).
+
+        Without ``change_set_id`` it undoes YOUR most recent model change. The engine restores each role's
+        value from before that change only while every role still holds the value the change set; otherwise it
+        answers 409 (raised as ``ConflictError``) naming the roles that drifted. ``dry_run=True`` returns what
+        would be restored (``restore``, ``undone``) without changing anything; confirm by passing
+        ``change_set_id=result["undone"]["id"]``.
+        """
+        body = _drop_none({"change_set_id": change_set_id, "dry_run": True if dry_run else None})
+        return self._client.request("POST", "/models/undo", json=body)
 
 
 class AssistResource:

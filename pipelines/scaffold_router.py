@@ -213,6 +213,13 @@ _FAST_COMMAND_PHRASES: dict = {
     "model_probe": {
         "probe models", "are the models up", "ping the models", "check models",
     },
+    # §17.2924 — a write, but the intent only READS the engine's dry run and
+    # renders a confirm card; nothing changes until the operator says go.
+    "model_undo": {
+        "undo that model change", "undo the model change", "undo the last model change",
+        "undo my model change", "revert that model change", "revert the model change",
+        "undo the model reset", "revert the model reset",
+    },
     "help": {
         "help", "what can you do", "what can i do", "how do i use this",
         "commands", "show commands", "what commands", "how does this work",
@@ -5005,6 +5012,9 @@ class Pipeline:
         if intent == "model_set":
             yield self._confirm_model_set(data)
             return
+        if intent == "model_undo":                       # §17.2924 — a card showing what comes back
+            yield self._model_undo_card(["/model", "undo"])
+            return
 
         if intent == "results":
             yield from self._nl_results(data, chat_id=chat_id)
@@ -5420,6 +5430,7 @@ class Pipeline:
     _NL_ID_RE = re.compile(r"^[0-9A-Za-z][0-9A-Za-z-]{0,63}$")
     _NL_NODE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
     _NL_MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:/@+-]{0,127}$")
+    _NL_UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 
     def _nl_depth(self, value) -> str:
         v = str(value or "").strip().lower()
@@ -5602,7 +5613,8 @@ class Pipeline:
         if pins:
             lines.append("\nChat pins that would be removed:")
             lines += [f"- `{r.replace('model_', '')}`: `{v}`" for r, v in pins.items()]
-        lines.append("\n_Note the values above if you may want them back — `/model set <role> <model>` restores one._")
+        lines.append("\n_The engine records the values above: `/model undo` puts the overrides back "
+                     "(chat pins are this pipeline's own and are not restored)._")
         return self._render_nl_confirm("model_reset", {}, "\n".join(lines))
 
     def _confirm_model_set(self, data: dict) -> str:
@@ -5873,7 +5885,7 @@ class Pipeline:
             return "👍 Cancelled — no ground truths were extracted."
         if intent == "model_proposal_apply":
             return "👍 Cancelled — no model was swapped."
-        if intent in ("model_set", "model_reset"):
+        if intent in ("model_set", "model_reset", "model_undo"):
             return "👍 Cancelled — the engine's model roles were left as they are."
         return "👍 Okay, cancelled — nothing was changed."
 
@@ -5949,6 +5961,13 @@ class Pipeline:
         # §17.2811 — engine-wide model writes, gated by their cards.
         if intent == "model_reset":
             yield self._model_reset()
+            return
+        if intent == "model_undo":                       # §17.2924 — the change-set the card showed
+            cs_id = self._nl_token(slots.get("change_set_id"), self._NL_UUID_RE)
+            if not cs_id:
+                yield "⚠️ That card did not name a valid model change — please ask again."
+                return
+            yield self._model_undo_apply(cs_id)
             return
         if intent == "model_set":
             role = self._nl_token(slots.get("role"), self._NL_NODE_RE)
@@ -7630,8 +7649,10 @@ class Pipeline:
         if sub == "proposals": return self._model_proposals()      # §17.803
         if sub == "apply":     return self._model_apply_card(parts)  # §17.803
         if sub == "profile":   return self._model_profile(parts)     # §17.809
+        if sub == "undo":      return self._model_undo_card(parts)   # §17.2924
+        if sub in ("changes", "history"): return self._model_changes(parts)   # §17.2924
         if sub == "help":      return self._model_help()
-        close = difflib.get_close_matches(sub, ("list", "available", "set", "reset", "probe", "proposals", "apply", "profile", "help"), n=2, cutoff=0.6)
+        close = difflib.get_close_matches(sub, ("list", "available", "set", "reset", "probe", "proposals", "apply", "profile", "undo", "changes", "help"), n=2, cutoff=0.6)
         hint = ""
         if close:
             hint = "\n\nClosest matches:\n" + "\n".join(f"  - `/model {c}`" for c in close)
@@ -7787,6 +7808,37 @@ class Pipeline:
         # §17.2181 — and removes every per-job valve pin, so chat-launched
         # jobs run the engine's roles too (the pre-fix reset restored local
         # code-default valves that overrode the engine's .env picks).
+        # §17.2924 — one DELETE /models/roles: the engine records the whole
+        # reset as ONE change-set, so `/model undo` brings every role back. An
+        # engine without that route (404/405) gets the per-role loop.
+        bulk = self._model_reset_bulk()
+        if bulk is not None:
+            cleared, errors = bulk
+        else:
+            cleared, errors = self._model_reset_per_role()
+        return self._model_reset_finish(cleared, errors)
+
+    def _model_reset_bulk(self):
+        """§17.2924 — ``(cleared, errors)`` from DELETE /models/roles, or None when the engine lacks the route."""
+        try:
+            r = _HTTP_SESSION.delete(
+                f"{self.valves.orchestrator_url}/models/roles",
+                headers=self._auth_headers(), timeout=self.valves.request_timeout,
+            )
+        except requests.exceptions.RequestException as e:
+            return [], [f"engine unreachable (`/models/roles`): {str(e)[:120]}"]
+        if r.status_code in (404, 405):
+            return None
+        if r.status_code >= 400:
+            return [], [f"engine refused the reset: HTTP {r.status_code}"]
+        try:
+            body = r.json() or {}
+        except ValueError:
+            body = {}
+        cleared = sorted(str(k).replace("model_", "") for k in (body.get("cleared") or {}))
+        return cleared, []
+
+    def _model_reset_per_role(self):
         cleared, errors = [], []
         try:
             r = _HTTP_SESSION.get(
@@ -7811,6 +7863,9 @@ class Pipeline:
                     errors.append(f"{role}: HTTP {dr.status_code}")
             except requests.exceptions.RequestException as e:
                 errors.append(f"{role}: {e}")
+        return cleared, errors
+
+    def _model_reset_finish(self, cleared: list, errors: list) -> str:
         unpinned = {}
         for role in self._MODEL_ROLES:
             if role in self._SINGLETON_ROLES:
@@ -7825,7 +7880,8 @@ class Pipeline:
         out = []
         if cleared:
             out.append("**Engine overrides cleared** (back to env defaults): "
-                       + ", ".join(f"`{c}`" for c in cleared))
+                       + ", ".join(f"`{c}`" for c in cleared)
+                       + "\n\n_`/model undo` puts them back (the engine recorded each one's value)._")
         if unpinned:
             out.append("**Per-job pins removed** (chat-launched jobs now follow the engine):\n\n"
                        + "\n".join(f"- `{r.replace('model_', '')}`: was `{v}`"
@@ -7844,6 +7900,123 @@ class Pipeline:
             out += f"\n\n_At pipelines start: {'OK' if boot[0] else 'FAIL'} — {boot[1]}_"
         return out
 
+    # ------------------------------------------------------------------
+    # §17.2924 — /model undo + /model changes (the engine's change-sets)
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _model_value(v) -> str:
+        """One engine override row as a person reads it (None = no override: the env default)."""
+        if not isinstance(v, dict):
+            return "(env default)"
+        return f"{v.get('model') or '?'}" + (f" [{v['provider']}]" if v.get("provider") else "")
+
+    def _model_undo_refusal(self, r) -> str:
+        """The engine's reason for a refused undo (404 nothing / 409 drifted or not undoable)."""
+        try:
+            detail = r.json().get("detail")
+        except (ValueError, AttributeError):
+            detail = None
+        if r.status_code == 404 and not isinstance(detail, dict):
+            if isinstance(detail, str) and detail and detail != "Not Found":
+                return f"Nothing to undo: {detail}"
+            return ("Engine lacks `/models/undo` — update + restart the orchestrator.")
+        if not isinstance(detail, dict):
+            return f"⚠️ The engine refused the undo (HTTP {r.status_code}): {detail or r.text[:200]}"
+        msg = detail.get("message") or "undo refused"
+        if r.status_code == 404:
+            return f"Nothing to undo: {msg}"
+        drifted = detail.get("drifted") or {}
+        if not drifted:
+            return f"⚠️ {msg}"
+        lines = ["⚠️ **Undo refused** — these roles changed after that change, and the engine never "
+                 "overwrites a later change:\n"]
+        lines += [f"- `{str(role).replace('model_', '')}`: now `{self._model_value(d.get('current'))}` "
+                  f"(that change left `{self._model_value(d.get('expected'))}`)" for role, d in drifted.items()]
+        lines.append("\n_`/model changes` shows who changed what; `/model set` sets a role directly._")
+        return "\n".join(lines)
+
+    def _model_undo_card(self, parts: list) -> str:
+        """`/model undo [change-set id]` → the engine's dry run as a confirm card: each role's value now →
+        the value it gets back. Nothing changes until *go*; *go* undoes THAT change-set by id."""
+        body: dict = {"dry_run": True}
+        if len(parts) > 2:
+            cs_id = self._nl_token(parts[2], self._NL_UUID_RE)
+            if not cs_id:
+                return "Usage: `/model undo [change-set id]` — ids are listed by `/model changes`."
+            body["change_set_id"] = cs_id
+        try:
+            r = _HTTP_SESSION.post(f"{self.valves.orchestrator_url}/models/undo", json=body,
+                                   headers=self._auth_headers(), timeout=self.valves.request_timeout)
+        except requests.exceptions.RequestException as e:
+            return f"Cannot reach the engine to look up the last model change: {e}"
+        if r.status_code >= 400:
+            return self._model_undo_refusal(r)
+        try:
+            target = (r.json() or {}).get("undone") or {}
+        except ValueError:
+            target = {}
+        changes = target.get("changes") or {}
+        cs_id = self._nl_token(target.get("id"), self._NL_UUID_RE)
+        if not cs_id or not changes:
+            return "⚠️ The engine's answer named no change to undo — try `/model changes`."
+        lines = ["↩️ **Undo this engine model change?** This applies to EVERY job, not just this chat.\n",
+                 f"_{target.get('scope', '?')} by `{target.get('actor', '?')}` at {target.get('created_at', '?')}_\n"]
+        lines += [f"- `{str(role).replace('model_', '')}`: `{self._model_value(ch.get('after'))}` → "
+                  f"`{self._model_value(ch.get('before'))}`" for role, ch in sorted(changes.items())]
+        lines.append("\n_The engine refuses if a role changed after this; undoing again re-applies it._")
+        return self._render_nl_confirm("model_undo", {"change_set_id": cs_id}, "\n".join(lines))
+
+    def _model_undo_apply(self, cs_id: str) -> str:
+        """POST /models/undo for the confirmed change-set."""
+        try:
+            r = _HTTP_SESSION.post(f"{self.valves.orchestrator_url}/models/undo",
+                                   json={"change_set_id": cs_id}, headers=self._auth_headers(),
+                                   timeout=self.valves.request_timeout)
+        except requests.exceptions.RequestException as e:
+            return f"⚠️ Couldn't reach the engine to undo: {e}"
+        if r.status_code >= 400:
+            return self._model_undo_refusal(r)
+        try:
+            d = r.json() or {}
+        except ValueError:
+            d = {}
+        restored = (d.get("restore") or {})
+        lines = ["✅ **Restored** (engine-wide):"]
+        lines += [f"- `{str(role).replace('model_', '')}`: `{self._model_value(v)}`" for role, v in sorted(restored.items())]
+        lines.append("\n_Recorded as a change of its own — `/model undo` again re-applies what you just undid._")
+        return "\n".join(lines)
+
+    def _model_changes(self, parts: list) -> str:
+        """`/model changes [n]` → the engine's recent model change-sets."""
+        n = parts[2] if len(parts) > 2 and parts[2].isdigit() else "10"
+        try:
+            r = _HTTP_SESSION.get(f"{self.valves.orchestrator_url}/models/changes",
+                                  params={"limit": max(1, min(int(n), 50))},
+                                  headers=self._auth_headers(), timeout=self.valves.request_timeout)
+        except requests.exceptions.RequestException as e:
+            return f"Cannot reach the engine for the model change history: {e}"
+        if r.status_code == 404:
+            return "Engine lacks `/models/changes` — update + restart the orchestrator."
+        if r.status_code >= 400:
+            return f"⚠️ The engine refused the history (HTTP {r.status_code})."
+        try:
+            rows = (r.json() or {}).get("changes") or []
+        except ValueError:
+            rows = []
+        if not rows:
+            return "No engine model changes recorded yet."
+        out = ["**Recent engine model changes** (newest first)\n"]
+        for cs in rows:
+            mark = "" if cs.get("undoable") else " — _not undoable here_"
+            out.append(f"- {cs.get('created_at', '?')} · **{cs.get('scope', '?')}** by `{cs.get('actor', '?')}` "
+                       f"· id `{cs.get('id', '?')}`{mark}")
+            for role, ch in sorted((cs.get("changes") or {}).items()):
+                out.append(f"    - `{str(role).replace('model_', '')}`: `{self._model_value(ch.get('before'))}` → "
+                           f"`{self._model_value(ch.get('after'))}`")
+        out.append("\n_`/model undo` undoes your latest; `/model undo <id>` a specific one._")
+        return "\n".join(out)
+
     def _model_help(self) -> str:
         return """**Model Commands**
 | Command | Description |
@@ -7857,6 +8030,8 @@ class Pipeline:
 | `/model apply <role>` | Review a staged swap as a confirm card |
 | `/model profile [name]` | Show / activate a runtime profile (e.g. `quick`) |
 | `/model profile off` | Turn the active profile off (revert everything) |
+| `/model undo [id]` | Undo your last engine model change (shows what comes back; asks first) |
+| `/model changes` | Recent engine model changes: who, when, each role before → after |
 | `/model help` | Show this message |
 
 **Roles:** general, verifier, coder, embedder, reranker, router, fallback, cloud_alt, cloud_heavy, triage, research_extract

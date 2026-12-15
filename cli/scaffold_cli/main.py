@@ -2275,6 +2275,9 @@ Examples:
   scaffold model unset coder                     remove MODEL_CODER override; orchestrator + pipeline
                                                  fall back to their Settings/template defaults
   scaffold model set general --dry-run ...       print the edits without writing
+  scaffold model changes                         recent engine model changes (who, before -> after)
+  scaffold model undo                            undo YOUR last engine model change (shows it, asks)
+  scaffold model undo <change-set-id> --yes      undo that change-set without the prompt
 
 §17.347. Writes .env (the orchestrator's role config). §17.2181: a
 model_<role> key in pipelines/scaffold_router/valves.json is a per-job PIN
@@ -2716,6 +2719,83 @@ def model_unset(role: str, repo_root: str | None,
     for e in edits:
         click.echo(f"  ✓ {e}")
     _print_restart_hint(touched_pipeline)
+
+
+def _model_value(v) -> str:
+    """§17.2923 — one ``model_overrides`` row as a person reads it (``None`` = no override: the env default)."""
+    if not isinstance(v, dict):
+        return "(env default)"
+    return str(v.get("model") or "?") + (f" [{v['provider']}]" if v.get("provider") else "")
+
+
+def _role_token(role: str) -> str:
+    return role[len("model_"):] if role.startswith("model_") else role
+
+
+@model.command("changes", help="Recent engine model changes: who, when, each role before -> after (§17.2922).")
+@click.option("--limit", default=10, show_default=True, type=click.IntRange(1, 200))
+@click.option("--json", "as_json", is_flag=True)
+@click.pass_context
+def model_changes(ctx: click.Context, limit: int, as_json: bool) -> None:
+    cfg = ctx.obj["cfg"]
+    try:
+        with Client(cfg.api_url, cfg.api_key) as c:
+            data = c.get("/models/changes", params={"limit": limit})
+    except CLIError as exc:
+        click.secho(str(exc), fg="red", err=True)
+        sys.exit(1)
+    rows = (data or {}).get("changes", []) if isinstance(data, dict) else []
+    if as_json:
+        click.echo(_json.dumps(rows, indent=2))
+        return
+    if not rows:
+        click.echo("(no recorded model changes)")
+        return
+    for cs in rows:
+        mark = "" if cs.get("undoable") else "  (not undoable here)"
+        click.echo(f"{cs.get('created_at', '?')}  {cs.get('scope', '?'):<12} by {cs.get('actor', '?')}  "
+                   f"id={cs.get('id', '?')}{mark}")
+        for role, ch in sorted((cs.get("changes") or {}).items()):
+            click.echo(f"    {_role_token(role)}: {_model_value(ch.get('before'))} -> {_model_value(ch.get('after'))}")
+
+
+@model.command("undo", help="Undo your most recent engine model change, or the change-set ID given (§17.2921).")
+@click.argument("change_set_id", required=False)
+@click.option("--yes", "-y", is_flag=True, help="Skip the confirmation prompt.")
+@click.option("--json", "as_json", is_flag=True)
+@click.pass_context
+def model_undo(ctx: click.Context, change_set_id: str | None, yes: bool, as_json: bool) -> None:
+    """Shows what the undo will restore (the engine's dry run, every check included), asks, then undoes THAT
+    change-set by id. The engine refuses (exit 1) if any role changed after it — it never overwrites a later
+    change. An undo is itself a change: undoing again re-applies it."""
+    cfg = ctx.obj["cfg"]
+    preview_body: dict = {"dry_run": True}
+    if change_set_id:
+        preview_body["change_set_id"] = change_set_id
+    try:
+        with Client(cfg.api_url, cfg.api_key) as c:
+            preview = c.post("/models/undo", json=preview_body)
+            target = (preview or {}).get("undone") or {}
+            if not as_json or not yes:
+                click.echo(f"Undo the {target.get('scope', '?')} change by {target.get('actor', '?')} "
+                           f"at {target.get('created_at', '?')} (id {target.get('id', '?')}):")
+                for role, ch in sorted((target.get("changes") or {}).items()):
+                    click.echo(f"    {_role_token(role)}: {_model_value(ch.get('after'))} -> "
+                               f"{_model_value(ch.get('before'))}")
+                click.echo("This applies to EVERY job, not just yours.")
+            if not yes and not click.confirm("Restore these values?", default=False):
+                click.echo("Nothing changed.")
+                return
+            done = c.post("/models/undo", json={"change_set_id": target.get("id")})
+    except CLIError as exc:
+        click.secho(str(exc), fg="red", err=True)
+        sys.exit(1)
+    if as_json:
+        click.echo(_json.dumps(done, indent=2))
+        return
+    cs = (done or {}).get("change_set") or {}
+    click.secho(f"Restored. Recorded as change-set {cs.get('id', '?')} — `scaffold model undo` again re-applies it.",
+                fg="green")
 
 
 # ---------------------------------------------------------------------------

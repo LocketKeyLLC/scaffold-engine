@@ -289,6 +289,15 @@ class AsyncModelsResource:
         loaded = ollama.get("models_loaded") if isinstance(ollama, dict) else None
         return list(loaded) if isinstance(loaded, list) else []
 
+    async def changes(self, *, limit: int = 20) -> dict[str, Any]:
+        """§17.2922 — see ``ModelsResource.changes``."""
+        return await self._client.request("GET", "/models/changes", params={"limit": limit})
+
+    async def undo(self, *, change_set_id: str | None = None, dry_run: bool = False) -> dict[str, Any]:
+        """§17.2921 — see ``ModelsResource.undo``."""
+        body = _drop_none({"change_set_id": change_set_id, "dry_run": True if dry_run else None})
+        return await self._client.request("POST", "/models/undo", json=body)
+
 
 class AsyncAssistResource:
     """Async mirror of ``AssistResource``. SSE ``/handoff`` lives on

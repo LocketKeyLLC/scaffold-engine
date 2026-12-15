@@ -123,6 +123,8 @@ def test_model_set_defers_validation_to_the_engine(mock_get, mock_put, pipe):
 def test_model_reset_leaves_no_valve_pins(mock_get, mock_delete, pipe):
     mock_get.return_value = MagicMock(status_code=200, raise_for_status=lambda: None,
                                       json=lambda: {"roles": []})
+    # §17.2924 — the reset is one DELETE /models/roles; nothing was overridden on the engine
+    mock_delete.return_value = MagicMock(status_code=200, json=lambda: {"cleared": {}, "change_set_id": None})
     pipe.valves.model_general = "custom:13b"
     pipe.valves.model_router = "custom:1b"
     out = pipe._handle_model("/model reset")

@@ -98,7 +98,7 @@ jobs:
         # §17.534 — pin to the same digest the compose stack runs
         # (docker-compose.yml scaffold-postgres) so CI exercises the exact
         # Postgres build prod uses, not a floating postgres:16 tag.
-        image: postgres:16@sha256:2586e2a95d1c9b31cb2967feb562948f7d364854453d703039b6efa45fe48417
+        image: postgres:16@sha256:ce81150802644ddfac1db4da9e63be6f2a3818aa6ee98a7a28838aeea65dc37a
         env:
           POSTGRES_DB: scaffold_engine_test
           POSTGRES_USER: scaffold
