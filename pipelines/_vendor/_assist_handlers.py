@@ -65,6 +65,11 @@ def _ss(pipe):
     return _sr_ns(pipe)["_HTTP_SESSION"]
 
 
+def _thread(pipe, target, *, args=(), kwargs=None):
+    """§17.2960 — a daemon thread that keeps the turn's OWUI user (scaffold_router's ``_valves.context_thread``)."""
+    return _sr_ns(pipe)["_valves"].context_thread(target, args=args, kwargs=kwargs)
+
+
 def _sse_events_const(pipe):
     """The ``_SSE`` vendor module reference (event-name constants)."""
     return _sr_ns(pipe)["_SSE"]
@@ -1317,11 +1322,10 @@ def stream_sse_with_keepalive(
     # 5s window instead of leaving it alive until the 24h SSE timeout.
     stop_event = _th.Event()
     r_holder: list = []
-    reader = _th.Thread(
-        target=pipe._stream_sse_to_queue,
+    reader = _thread(
+        pipe, pipe._stream_sse_to_queue,
         args=(url, body, q),
         kwargs={"stop_event": stop_event, "r_holder": r_holder},
-        daemon=True,
     )
     reader.start()
     sse_const = _sse_events_const(pipe)
@@ -1439,11 +1443,10 @@ def assist_guide_stream_cmd(
     q: _q.Queue = _q.Queue()
     stop_event = _th.Event()
     r_holder: list = []
-    reader = _th.Thread(
-        target=pipe._stream_sse_to_queue,
+    reader = _thread(
+        pipe, pipe._stream_sse_to_queue,
         args=(url, body, q),
         kwargs={"stop_event": stop_event, "r_holder": r_holder},
-        daemon=True,
     )
     reader.start()
     sse_const = _sse_events_const(pipe)
@@ -1594,7 +1597,7 @@ def record_turn_bg(pipe, session_id: str, content: str, *,
         except Exception:
             pass
 
-    _th.Thread(target=_post, daemon=True).start()
+    _thread(pipe, _post).start()
 
 
 # ---------------------------------------------------------------------------
@@ -1626,9 +1629,9 @@ def assist_server_turn(
     q: _q.Queue = _q.Queue()
     stop_event = _th.Event()
     r_holder: list = []
-    reader = _th.Thread(
-        target=pipe._stream_sse_to_queue, args=(url, body, q),
-        kwargs={"stop_event": stop_event, "r_holder": r_holder}, daemon=True,
+    reader = _thread(
+        pipe, pipe._stream_sse_to_queue, args=(url, body, q),
+        kwargs={"stop_event": stop_event, "r_holder": r_holder},
     )
     reader.start()
     sse = _sse_events_const(pipe)

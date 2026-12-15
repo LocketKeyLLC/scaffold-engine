@@ -7,6 +7,7 @@ from fastapi.security import APIKeyHeader
 from app.config import settings
 from app.database import async_session
 from app.authz import ADMIN_PRINCIPAL, principal_for_key_row
+from app.modules import on_behalf_of as _obo
 from app.modules.api_keys import resolve_key
 from app.utils.exc_text import describe_exc
 
@@ -89,9 +90,14 @@ async def _authenticate(request: Request, key: str) -> bool:
         is_admin = bool(_RAW_KEY) and key is not None and secrets.compare_digest(key, _RAW_KEY)
     except TypeError:
         is_admin = False
+    # §17.2960 — a front door's user (X-Scaffold-On-Behalf-Of) is honoured only for a flagged service key;
+    # any other key sending it stays itself (on_behalf_of.ignored logs it once per key).
+    obo = _obo.presented(getattr(request, "headers", None))
     if is_admin:
         # §17.810 — the master key authenticates as the admin principal. Attach
         # it so downstream handlers (get_principal) see full-visibility identity.
+        if obo is not None:
+            _obo.ignored(None, request.url.path)
         request.state.principal = ADMIN_PRINCIPAL
         return True
 
@@ -108,7 +114,15 @@ async def _authenticate(request: Request, key: str) -> bool:
             async with async_session() as session:
                 row = await resolve_key(session, key)
                 if row is not None:
-                    request.state.principal = principal_for_key_row(row)
+                    if obo is None:
+                        principal = principal_for_key_row(row)
+                    elif row.get("acts_for_users"):
+                        principal = await _obo.delegate(session, row, obo, method=request.method,
+                                                        path=request.url.path)
+                    else:
+                        _obo.ignored(row.get("id"), request.url.path)
+                        principal = principal_for_key_row(row)
+                    request.state.principal = principal
                     return True
         except TypeError:
             # Non-ASCII header byte reaches hashlib as-is (utf-8 encodable), so

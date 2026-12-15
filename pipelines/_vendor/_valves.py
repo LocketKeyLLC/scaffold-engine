@@ -1,5 +1,7 @@
 """§17.2808 — valve bootstrap for the four small pipelines (execution_handler,
 gt_browser, dag_viewer, prompt_inspector), one copy instead of four.
+§17.2960 — also THE engine-call header set (key + the OWUI user the call is for)
+for all five pipelines, scaffold_router included; see the On-Behalf-Of section.
 
 Each pipeline carried its own ``_apply_env_fallbacks``, which at ``__init__``
 (when ``self.valves`` still held the class defaults, so ``api_key`` was always
@@ -22,8 +24,11 @@ loader treats every top-level ``pipelines/*.py`` as a pipeline (§17.212).
 """
 from __future__ import annotations
 
+import contextlib as _contextlib
+import contextvars as _contextvars
 import json
 import os
+import threading as _threading
 
 ENV_MAP = {
     "api_key": "SCAFFOLD_API_KEY",
@@ -116,8 +121,86 @@ def resolved(valves, name: str) -> str:
     return current or env_val
 
 
+# ---------------------------------------------------------------------------
+# §17.2960 — On-Behalf-Of: every engine call names the OWUI user it is for.
+#
+# OWUI hands each pipe() call its user (``body["user"]`` = {id, email, name, role} for a pipelines-server pipe;
+# ``__user__`` for an OWUI function). Every ``pipe()`` binds that user's id for the duration of the call —
+# ``acting_for`` around a returned reply, ``stream_for`` around every step of a streamed one (the server resumes a
+# generator on whatever worker thread is free) — and ``engine_headers`` adds it to the key as
+# ``X-Scaffold-On-Behalf-Of``. The engine honours it only for a service key (app/modules/on_behalf_of.py).
+# Threads a pipe starts get the binding through ``context_thread`` (a plain ``threading.Thread`` would run without
+# it, i.e. as the service key itself); a gate test refuses any other thread start under pipelines/.
+# ---------------------------------------------------------------------------
+ON_BEHALF_OF_HEADER = "X-Scaffold-On-Behalf-Of"
+
+_ACTING_FOR: _contextvars.ContextVar = _contextvars.ContextVar("scaffold_on_behalf_of", default=None)
+
+
+def owui_user_id(body=None, user=None):
+    """The OWUI user's id from ``__user__`` or ``body["user"]`` (stripped), else None. The role claim is not read:
+    the engine decides the role (a user is never made admin by what OWUI says)."""
+    candidates = [user]
+    if isinstance(body, dict):
+        candidates.append(body.get("user"))
+    for src in candidates:
+        if isinstance(src, dict):
+            uid = src.get("id")
+            if isinstance(uid, str) and uid.strip():
+                return uid.strip()
+    return None
+
+
+def engine_headers(api_key: str) -> dict:
+    """THE header set for an engine call: the key, plus the OWUI user the call is for (when one is bound)."""
+    headers = {"X-API-Key": api_key}
+    uid = _ACTING_FOR.get()
+    if uid:
+        headers[ON_BEHALF_OF_HEADER] = uid
+    return headers
+
+
+@_contextlib.contextmanager
+def acting_for(body=None, user=None):
+    """For a pipe that returns its reply: every engine call inside the block carries the OWUI user. Binds even when
+    there is no user (None), so no earlier binding leaks into this call."""
+    token = _ACTING_FOR.set(owui_user_id(body, user))
+    try:
+        yield
+    finally:
+        _ACTING_FOR.reset(token)
+
+
+def stream_for(body, user, gen):
+    """For a pipe that streams its reply: re-bind the OWUI user around every resume of ``gen`` — the pipelines
+    server may resume it on another worker thread, where a binding made at call time is not visible."""
+    uid = owui_user_id(body, user)
+    try:
+        while True:
+            token = _ACTING_FOR.set(uid)
+            try:
+                item = next(gen)
+            except StopIteration:
+                return
+            finally:
+                _ACTING_FOR.reset(token)
+            yield item
+    finally:
+        token = _ACTING_FOR.set(uid)
+        try:
+            gen.close()   # a client disconnect reaches the pipe's own cleanup, still as this user
+        finally:
+            _ACTING_FOR.reset(token)
+
+
+def context_thread(target, *, args=(), kwargs=None, daemon=True):
+    """A thread that runs ``target`` with the caller's bindings (the OWUI user among them)."""
+    ctx = _contextvars.copy_context()
+    return _threading.Thread(target=ctx.run, args=(target, *args), kwargs=kwargs or {}, daemon=daemon)
+
+
 def auth_headers(valves) -> dict:
-    return {"X-API-Key": resolved(valves, "api_key")}
+    return engine_headers(resolved(valves, "api_key"))
 
 
 def base_url(valves) -> str:

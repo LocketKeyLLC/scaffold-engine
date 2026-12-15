@@ -355,7 +355,13 @@ class Pipeline:
             reason = d.get("message") or d.get("error") or "Unknown error"
             return f"❌ {reason}"
 
-    def pipe(
+    def pipe(self, user_message: str, model_id: str = "", messages: list = None, body: dict = None,
+             __user__: dict = None) -> Optional[str]:
+        """§17.2960 — every engine call this turn makes carries the OWUI user (X-Scaffold-On-Behalf-Of)."""
+        with _valves.acting_for(body, __user__):
+            return self._pipe(user_message, model_id, messages, body)
+
+    def _pipe(
         self,
         user_message: str,
         model_id: str = "",

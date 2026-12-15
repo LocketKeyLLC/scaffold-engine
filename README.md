@@ -276,6 +276,19 @@ make key-revoke ID=3                   # revoke by id (or LABEL="alice laptop")
 
 Revocation is immediate — the next request with that key gets a 401.
 
+### Open WebUI users (service key)
+
+The Open WebUI pipelines reach the engine with one key. With the master key every OWUI account acts as the admin (`make doctor` warns when there is more than one). To make each OWUI account its own engine user, give the pipelines a **service key**:
+
+```bash
+make key-add LABEL="owui pipelines" OWNER=owui ROLE=user SERVICE=1
+# set the printed key as api_key on every pipeline (OWUI Admin → Pipelines → Valves)
+make key-delegates                                  # OWUI users seen so far: id → engine identity, role
+make key-delegate-map SERVICE=owui USER_ID=<your OWUI user id> ROLE=admin IDENTITY=admin   # keep your own admin view
+```
+
+The pipelines send each OWUI user's id in `X-Scaffold-On-Behalf-Of`. The engine honours that header only for a service key. Each OWUI user becomes the `user`-role identity `owui/<id>` and sees only their own jobs. Only `key-delegate-map` can give a user another identity or the admin role, because OWUI's own role is never trusted. Any other key that sends the header keeps acting as itself, and the engine logs a warning. `ROLE` on the service key applies only to calls that carry no user. Every chat turn carries one, so `ROLE=user` is the least-privileged choice.
+
 > **Admin-only surfaces.** The OpenAI-compatible `/v1` API and the MCP server at `/mcp` accept only the **master admin key** and are not per-user. They reach the pipeline through an internal loopback that authenticates as the master key, so they operate with admin visibility by design. Per-user access is the JSON API and the `/ui` SPA (both send `X-API-Key` and are fully scoped).
 
 > **What can go wrong:**

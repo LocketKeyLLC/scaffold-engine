@@ -46,6 +46,9 @@ class Principal:
     identity: str
     role: str = ROLE_USER
     key_id: int | None = None
+    #: §17.2960 — set when a SERVICE key acts on behalf of one of its front door's users: the service key's own
+    #: identity (``key_id`` is then that key's id; ``identity``/``role`` are the user's). None for a direct caller.
+    via_service: str | None = None
 
     @property
     def is_admin(self) -> bool:
