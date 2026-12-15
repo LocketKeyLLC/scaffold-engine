@@ -2581,6 +2581,15 @@
             "title": "Checks",
             "type": "object"
           },
+          "detail": {
+            "default": "full",
+            "enum": [
+              "full",
+              "liveness"
+            ],
+            "title": "Detail",
+            "type": "string"
+          },
           "status": {
             "title": "Status",
             "type": "string"
@@ -9677,6 +9686,7 @@
     },
     "/health": {
       "get": {
+        "description": "Key-less liveness for healthchecks; the per-dependency detail only for a caller with a valid X-API-Key.\n\nWithout a key: ``status`` (healthy/degraded/unhealthy), ``auth_enabled``, ``timestamp``, empty ``checks`` and\n``warnings``, ``detail: \"liveness\"``. With a key: every probe, ``detail: \"full\"``. Always 200.",
         "operationId": "health_health_get",
         "responses": {
           "200": {

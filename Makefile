@@ -797,8 +797,8 @@ status-raw: ## Query /status and dump raw JSON (machine-readable form of `make s
 	fi
 	@curl -s $(API_URL)/status -H "X-API-Key: $(API_KEY)" | python3 -m json.tool
 
-health: ## Query /health endpoint (no auth required)
-	curl -s $(API_URL)/health | python3 -m json.tool
+health: ## Query /health (key-less = liveness only; the per-dependency detail needs the key, sent via scripts/engine_key.sh — §17.2940)
+	@. scripts/engine_key.sh && scaffold_curl -s $(API_URL)/health | python3 -m json.tool
 
 ## ──────────────────────────────────────────────
 ## Help

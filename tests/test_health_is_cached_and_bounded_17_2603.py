@@ -15,6 +15,16 @@ pytestmark = pytest.mark.asyncio
 _real_wait_for = asyncio.wait_for
 
 
+def _keyed_request():
+    """§17.2940 — /health gives its detail only to a keyed caller; these tests read the detail, so they call the
+    route the way the SPA, doctor and the pipelines do: with the engine's own key."""
+    from starlette.requests import Request
+    from app.config import settings as _s
+    key = _s.scaffold_api_key.get_secret_value()
+    return Request({"type": "http", "method": "GET", "path": "/health", "query_string": b"",
+                    "headers": [(b"x-api-key", key.encode())]})
+
+
 async def _short_wait_for(aw, timeout):
     return await _real_wait_for(aw, min(timeout, 0.2))
 
@@ -55,13 +65,13 @@ async def test_the_engines_own_blocks_are_never_served_from_the_cache():
     from app import main as m
     seen = []
 
-    async def fake_build(app, state):
+    async def fake_build(app, state, *, detail):
         seen.append(1)
         return {"n": len(seen)}
 
     with patch.object(m, "build_health_response", fake_build), \
          patch.object(health.settings, "health_cache_ttl_s", 60.0):
-        assert (await m.health())["n"] == 1 and (await m.health())["n"] == 2
+        assert (await m.health(_keyed_request()))["n"] == 1 and (await m.health(_keyed_request()))["n"] == 2
 
 
 async def test_a_hung_milvus_parks_at_most_one_thread():
@@ -79,7 +89,7 @@ async def test_a_hung_milvus_parks_at_most_one_thread():
     with patch.object(m, "get_milvus_client", lambda: _Hung()), \
          patch.object(health.asyncio, "wait_for", _short_wait_for):
         try:
-            outs = [await health.build_health_response(m.app, None) for _ in range(3)]
+            outs = [await health.build_health_response(m.app, None, detail=True) for _ in range(3)]
         finally:
             release.set()
     assert all(o["checks"]["milvus"]["status"] == "down" for o in outs)

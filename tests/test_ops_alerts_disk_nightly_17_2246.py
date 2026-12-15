@@ -28,6 +28,7 @@ from app.observability import alerts, thresholds
 
 REPO = pathlib.Path(__file__).resolve().parents[1]
 _WEBHOOK = "https://ntfy.lan.invalid/topic-s3cr3t-path"
+_KEY = {"X-API-Key": settings.scaffold_api_key.get_secret_value()}  # §17.2940 — /health detail is for keyed callers
 
 
 # ── §17.2246 — where alerts go ──────────────────────────────────────────────
@@ -72,7 +73,7 @@ def client():
 @pytest.mark.parametrize("webhook", ["", _WEBHOOK])
 def test_health_carries_the_destination_and_warns_when_there_is_none(client, monkeypatch, webhook):
     monkeypatch.setattr(settings, "alert_webhook_url", webhook)
-    resp = client.get("/health")
+    resp = client.get("/health", headers=_KEY)
     body = resp.json()
     assert body["checks"]["alerts"]["reaches_someone"] is bool(webhook)
     assert (alerts.NO_DESTINATION_WARNING in body["warnings"]) is (not webhook)
