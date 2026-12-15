@@ -39,11 +39,11 @@ async def test_clearing_a_profile_restores_the_operators_override_and_knobs():
         async with async_session() as db:
             await db.execute(text("DELETE FROM runtime_profile"))
             await db.commit()
-            await set_override(role, "claude-opus-test", db, provider="anthropic")
-            await pf.apply_profile("quick", db)
-            await pf.apply_profile("quick", db)                   # re-applied: the pre-image is not overwritten
+            await set_override(role, "claude-opus-test", db, provider="anthropic", actor="test-2566")
+            await pf.apply_profile("quick", db, actor="test-2566")
+            await pf.apply_profile("quick", db, actor="test-2566")                   # re-applied: the pre-image is not overwritten
             assert (await list_overrides(db))[role] == quick.models[role]
-            await pf.clear_profile(db)
+            await pf.clear_profile(db, actor="test-2566")
             assert (await list_overrides(db))[role] == "claude-opus-test"
             assert (await list_provider_overrides(db))[role] == "anthropic"
             assert getattr(settings, role) == "claude-opus-test"
@@ -54,7 +54,9 @@ async def test_clearing_a_profile_restores_the_operators_override_and_knobs():
             await db.commit()
             for r in quick.models:
                 try:
-                    await clear_override(r, db)
+                    await clear_override(r, db, actor="test-2566")
                 except ValueError:
                     pass
+            await db.execute(text("DELETE FROM model_change_sets WHERE actor = 'test-2566'"))   # §17.2920 records
+            await db.commit()
         setattr(settings, knob, knob_before)

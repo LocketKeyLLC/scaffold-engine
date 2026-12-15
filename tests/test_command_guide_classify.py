@@ -55,7 +55,7 @@ def test_intent_surface_is_complete():
         # Phase 7 (§17.658) — ground-truth KB reads + prompt view
         "gt_list", "gt_search", "gt_stats", "prompts_view",
         # Phase 2 — mutating/expensive
-        "research_topic", "schedule_add", "model_set", "model_reset",
+        "research_topic", "schedule_add", "model_set", "model_reset", "model_undo",
         "optimize", "jobs_rename",
         # Phase 5 (§17.656) — research ingest variants + session rename
         "research_url", "research_github", "research_openapi", "research_rename",

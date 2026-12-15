@@ -192,9 +192,10 @@ async def test_accept_applies_override_and_marks(monkeypatch):
     db.commit = AsyncMock()
 
     with patch.object(mrl, "set_override", AsyncMock()) as mock_set:
-        result = await mrl.accept_proposal(1, db)
+        result = await mrl.accept_proposal(1, db, actor="admin")
 
-    mock_set.assert_awaited_once_with("model_coder", "cand:cloud", db, provider="ollama")   # §17.2158
+    mock_set.assert_awaited_once_with("model_coder", "cand:cloud", db, provider="ollama",   # §17.2158
+                                      actor="admin", scope="proposal")                 # §17.2920
     assert result == {"id": 1, "role": "model_coder", "model": "cand:cloud", "applied": True}
     mark_sql = db.execute.await_args_list[1].args[0].text
     assert "status = :status" in mark_sql
@@ -210,7 +211,7 @@ async def test_accept_rejects_non_open_no_override(monkeypatch):
     db.execute = AsyncMock(return_value=get_res)
 
     with patch.object(mrl, "set_override", AsyncMock()) as mock_set:
-        result = await mrl.accept_proposal(1, db)
+        result = await mrl.accept_proposal(1, db, actor="admin")
 
     assert result is None
     mock_set.assert_not_awaited()          # never swap a non-open proposal
@@ -223,7 +224,7 @@ async def test_accept_missing_returns_none(monkeypatch):
     db = AsyncMock()
     db.execute = AsyncMock(return_value=get_res)
     with patch.object(mrl, "set_override", AsyncMock()) as mock_set:
-        assert await mrl.accept_proposal(999, db) is None
+        assert await mrl.accept_proposal(999, db, actor="admin") is None
     mock_set.assert_not_awaited()
 
 

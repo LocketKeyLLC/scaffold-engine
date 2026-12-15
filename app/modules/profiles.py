@@ -40,7 +40,7 @@ from sqlalchemy import text
 
 from app.config import settings, SWITCHABLE_ROLE_FIELDS
 from app.database import async_session
-from app.modules.model_overrides import set_override, clear_override
+from app.modules.model_overrides import apply_model_changes
 
 logger = logging.getLogger("scaffold.profiles")
 
@@ -232,7 +232,7 @@ def pinned_models(models: dict[str, str]) -> dict[str, str]:
     return out
 
 
-async def apply_profile(name: str, db) -> dict:
+async def apply_profile(name: str, db, *, actor: str) -> dict:
     """Activate ``name`` globally: swap models (persisted) + knobs (persisted).
 
     Raises ``ValueError`` on an unknown profile (before any mutation).
@@ -277,9 +277,11 @@ async def apply_profile(name: str, db) -> dict:
     await db.commit()
 
     # Models → per-role override table (persist + startup replay for free).
-    for role, tag in prof.models.items():
-        # §17.2158 — profile tags are Ollama(-Cloud) tags; pin the backend that serves them.
-        await set_override(role, tag, db, provider=PROFILE_PROVIDER)   # validates + commits per role
+    # §17.2158 — profile tags are Ollama(-Cloud) tags; pin the backend that serves them.
+    # §17.2920 — every role in ONE recorded change-set (scope "profile"), through the shared write path.
+    await apply_model_changes(
+        db, {role: {"model": tag, "provider": PROFILE_PROVIDER} for role, tag in prof.models.items()},
+        actor=actor, scope="profile")
 
     # Knobs → live settings.
     for knob, value in prof.settings.items():
@@ -292,7 +294,7 @@ async def apply_profile(name: str, db) -> dict:
     return {"active": name, "models": dict(prof.models), "knobs": applied_knobs}
 
 
-async def clear_profile(db) -> dict:
+async def clear_profile(db, *, actor: str) -> dict:
     """Turn off the active profile: revert every model + knob it set.
 
     Reverts from the STORED snapshot (self-describing), so a profile deleted
@@ -309,16 +311,23 @@ async def clear_profile(db) -> dict:
     prior = snapshot.get("prior") if isinstance(snapshot.get("prior"), dict) else {}
     prior_models = prior.get("models") or {}
     prior_knobs = prior.get("knobs") or {}
-    reverted_models: list[str] = []
+    # §17.2567 — each role goes back to the operator's own override (model + provider pin) or, without one, to the
+    # env default. §17.2920 — all of them in ONE recorded change-set (scope "profile-off"), written exactly (a prior
+    # override with no pin comes back with no pin). A role no longer switchable is skipped + logged.
+    restore: dict[str, dict | None] = {}
     for role in snapshot.get("models", {}):
-        try:
-            await clear_override(role, db)   # revert to env default + drop row
-            was = prior_models.get(role)
-            if isinstance(was, dict) and was.get("model"):          # §17.2567 — the operator's own override back
-                await set_override(role, was["model"], db, provider=was.get("provider"))
-            reverted_models.append(role)
-        except ValueError as exc:
-            logger.warning("profile_clear_skip_model role=%s err=%s", role, exc)
+        if role not in SWITCHABLE_ROLE_FIELDS:
+            logger.warning("profile_clear_skip_model role=%s err=no longer switchable", role)
+            continue
+        was = prior_models.get(role)
+        restore[role] = ({"model": was["model"], "provider": was.get("provider")}
+                         if isinstance(was, dict) and was.get("model") else None)
+    reverted_models: list[str] = []
+    try:
+        await apply_model_changes(db, restore, actor=actor, scope="profile-off", exact=True)
+        reverted_models = list(restore)
+    except ValueError as exc:
+        logger.warning("profile_clear_skip_models roles=%s err=%s", ",".join(restore), exc)
 
     reverted_knobs: list[str] = []
     for knob in snapshot.get("knobs", {}):

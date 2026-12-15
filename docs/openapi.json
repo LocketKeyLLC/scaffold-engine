@@ -5686,6 +5686,32 @@
         "title": "TryAgainResult",
         "type": "object"
       },
+      "UndoInput": {
+        "description": "§17.2921 — which model change-set to undo.",
+        "properties": {
+          "change_set_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The change-set to undo (from GET /models/changes). Omit to undo YOUR most recent model change (an undo is a change too, so undoing twice re-applies it).",
+            "title": "Change Set Id"
+          },
+          "dry_run": {
+            "default": false,
+            "description": "Run every check and return what would be restored without changing anything (the preview a confirm card shows). Confirm by sending the returned change-set id.",
+            "title": "Dry Run",
+            "type": "boolean"
+          }
+        },
+        "title": "UndoInput",
+        "type": "object"
+      },
       "ValidationError": {
         "properties": {
           "ctx": {
@@ -12101,6 +12127,61 @@
         ]
       }
     },
+    "/models/changes": {
+      "get": {
+        "description": "§17.2922 — recent model change-sets, newest first: who, when, the scope (role / roles-reset / proposal /\nprofile / profile-off / undo) and, per role, the override row before and after (``null`` = no override, the\nenv default). ``undoable`` says whether ``POST /models/undo`` can restore it.",
+        "operationId": "get_model_changes_models_changes_get",
+        "parameters": [
+          {
+            "description": "How many change-sets, newest first.",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "description": "How many change-sets, newest first.",
+              "maximum": 200,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Get Model Changes Models Changes Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Get Model Changes",
+        "tags": [
+          "Models"
+        ]
+      }
+    },
     "/models/connections": {
       "get": {
         "description": "Every provider with its effective connection state.\n\nAPI keys are ALWAYS masked to \"(set)\"/\"(unset)\" — there is deliberately no\nendpoint that returns a stored key, so a compromised session cannot\nexfiltrate credentials the operator pasted in.",
@@ -12524,6 +12605,33 @@
       }
     },
     "/models/roles": {
+      "delete": {
+        "description": "§17.2920 — clear every persisted override (``/model reset``) as ONE change-set, so one undo restores them all.\n\n``cleared`` lists each role that had an override with the value it had (the pre-image); empty when nothing was\noverridden.",
+        "operationId": "delete_all_model_roles_models_roles_delete",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Delete All Model Roles Models Roles Delete",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Delete All Model Roles",
+        "tags": [
+          "Models"
+        ]
+      },
       "get": {
         "description": "Live effective model config for every role, with provenance.",
         "operationId": "get_model_roles_models_roles_get",
@@ -12655,6 +12763,62 @@
           }
         ],
         "summary": "Put Model Role",
+        "tags": [
+          "Models"
+        ]
+      }
+    },
+    "/models/undo": {
+      "post": {
+        "description": "§17.2921 — undo a model change: the given change-set, or the caller's most recent one.\n\nRestores each role's value from before that change only while every role still holds the value the change set;\notherwise 409 with ``detail.drifted`` naming each role with its expected and current value (a later change is\nnever overwritten). 404 when there is nothing to undo; 409 for a profile's change-set (turn the profile off\ninstead). The undo is recorded as a change-set of its own, so undoing it again re-applies the change.",
+        "operationId": "undo_model_change_models_undo_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/UndoInput"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Undo Model Change Models Undo Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Undo Model Change",
         "tags": [
           "Models"
         ]
