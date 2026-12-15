@@ -41,6 +41,10 @@ def _app() -> FastAPI:
     return app
 
 
+async def _models_ok(overrides=None):
+    return None
+
+
 @pytest_asyncio.fixture
 async def client(monkeypatch):
     """The real routers; Phase 1's background LLM work is not started (it is not what this tests), and the job
@@ -53,6 +57,9 @@ async def client(monkeypatch):
 
     monkeypatch.setattr(workflow, "create_ideation_job", slow_create)
     monkeypatch.setattr(workflow, "spawn_phase1_background", lambda *a, **kw: None)
+    # the model gate asks Ollama for its tags (503 when unreachable — the CI lane has no Ollama); a test that wants
+    # the gate's refusal replaces this stub
+    monkeypatch.setattr(workflow, "_require_valid_models", _models_ok)
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=_app()), base_url="http://idem-under-test") as c:
         yield c
 
@@ -162,6 +169,31 @@ async def test_an_error_is_not_stored_so_a_retry_runs_again(client, marker):
         n = (await db.execute(text("SELECT count(*) FROM idempotency_keys WHERE idem_key = :k"), {"k": key})).scalar()
     assert n == 0
     assert await _jobs(marker) == 0
+
+
+async def test_a_503_from_the_handler_releases_the_claim_so_the_retry_runs(client, marker, monkeypatch):
+    """The model gate's 503 (Ollama unreachable) is not stored and leaves no claim: the retry with the same key
+    runs (200, not 409 / not a replayed 503) and creates the one job."""
+    from fastapi import HTTPException
+
+    calls = {"n": 0}
+
+    async def unreachable_once(overrides=None):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise HTTPException(status_code=503, detail={"error": "ollama_unreachable"})
+
+    monkeypatch.setattr(workflow, "_require_valid_models", unreachable_once)
+    key = str(uuid.uuid4())
+    first = await _start(client, marker, key)
+    assert first.status_code == 503
+    async with async_session() as db:
+        n = (await db.execute(text("SELECT count(*) FROM idempotency_keys WHERE idem_key = :k"),
+                              {"k": key})).scalar()
+    assert n == 0                                                # released, not left in flight
+    again = await _start(client, marker, key)
+    assert again.status_code == 200 and idempotency.REPLAYED_HEADER.lower() not in again.headers
+    assert await _jobs(marker) == 1
 
 
 async def test_a_bad_key_is_400(client, marker):
