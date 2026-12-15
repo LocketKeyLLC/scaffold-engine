@@ -57,4 +57,6 @@ async def test_clearing_a_profile_restores_the_operators_override_and_knobs():
                     await clear_override(r, db, actor="test-2566")
                 except ValueError:
                     pass
+            await db.execute(text("DELETE FROM model_change_sets WHERE actor = 'test-2566'"))   # §17.2920 records
+            await db.commit()
         setattr(settings, knob, knob_before)
