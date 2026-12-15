@@ -723,13 +723,15 @@ class TestModelCommand:
             ]},
             raise_for_status=lambda: None,
         )
-        mock_delete.return_value = MagicMock(status_code=200)
+        # §17.2924 — ONE DELETE /models/roles (one engine change-set, so one undo restores all)
+        mock_delete.return_value = MagicMock(status_code=200, json=lambda: {
+            "cleared": {"model_coder": {"model": "x:cloud", "provider": "ollama"}}, "change_set_id": "cs"})
         pipe.valves.model_general = "custom:13b"
         pipe.valves.model_verifier = "custom:1b"
         result = pipe._handle_model("/model reset")
         assert "Engine overrides cleared" in result and "coder" in result
-        url = mock_delete.call_args.args[0]
-        assert url.endswith("/models/roles/model_coder")
+        assert [c.args[0].rsplit("/", 2)[-2:] for c in mock_delete.call_args_list] == [["models", "roles"]]
+        assert "/model undo" in result
         assert "Per-job pins removed" in result
         assert "general" in result and "custom:13b" in result
         # §17.2181 — reset leaves NO valve pin: chat-launched jobs run the
@@ -737,6 +739,20 @@ class TestModelCommand:
         assert pipe.valves.model_general == ""
         assert pipe.valves.model_verifier == ""
         assert pipe._model_overrides() == {}
+
+    @patch("scaffold_router._HTTP_SESSION.delete")
+    @patch("scaffold_router._HTTP_SESSION.get")
+    def test_model_reset_on_an_older_engine_clears_role_by_role(self, mock_get, mock_delete, pipe):
+        """§17.2924 — an engine without DELETE /models/roles (405) gets the per-role loop."""
+        mock_get.return_value = MagicMock(status_code=200, raise_for_status=lambda: None, json=lambda: {"roles": [
+            {"role": "model_coder", "model": "x:cloud", "source": "override", "switchable": True},
+            {"role": "model_router", "model": "y:cloud", "source": "override", "switchable": True},
+            {"role": "model_general", "model": "z:cloud", "source": "env", "switchable": True}]})
+        mock_delete.side_effect = [MagicMock(status_code=405), MagicMock(status_code=200), MagicMock(status_code=200)]
+        result = pipe._handle_model("/model reset")
+        urls = [c.args[0].rsplit("/", 1)[-1] for c in mock_delete.call_args_list]
+        assert urls == ["roles", "model_coder", "model_router"]
+        assert "Engine overrides cleared" in result and "coder" in result and "router" in result
 
     @patch("scaffold_router._HTTP_SESSION.get")
     def test_model_available(self, mock_get, pipe):

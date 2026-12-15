@@ -12,6 +12,7 @@ import pytest
 from fastapi import HTTPException
 
 from app.routers import model_proposals as rt
+from app.authz import ADMIN_PRINCIPAL
 
 
 @pytest.mark.smoke
@@ -28,7 +29,7 @@ async def test_accept_endpoint_passthrough():
     db = AsyncMock()
     payload = {"id": 5, "role": "model_coder", "model": "cand:cloud", "applied": True}
     with patch.object(rt._mrl, "accept_proposal", AsyncMock(return_value=payload)):
-        out = await rt.accept_proposal_endpoint(5, db)
+        out = await rt.accept_proposal_endpoint(5, db, principal=ADMIN_PRINCIPAL)
     assert out == payload
 
 
@@ -37,7 +38,7 @@ async def test_accept_endpoint_404_when_not_open():
     db = AsyncMock()
     with patch.object(rt._mrl, "accept_proposal", AsyncMock(return_value=None)):
         with pytest.raises(HTTPException) as ei:
-            await rt.accept_proposal_endpoint(5, db)
+            await rt.accept_proposal_endpoint(5, db, principal=ADMIN_PRINCIPAL)
     assert ei.value.status_code == 404
 
 

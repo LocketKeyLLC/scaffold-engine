@@ -18,7 +18,7 @@ import logging
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.authz import require_admin
+from app.authz import Principal, get_principal, require_admin
 from app.database import get_db
 from app.schemas import ProfileApplyInput
 from app.modules import profiles as _profiles
@@ -40,16 +40,19 @@ async def get_profile_endpoint(db: AsyncSession = Depends(get_db)) -> dict:
 @router.post("/config/profile", dependencies=[Depends(require_admin)])
 async def apply_profile_endpoint(
     body: ProfileApplyInput, db: AsyncSession = Depends(get_db),
+    principal: Principal = Depends(get_principal),     # §17.2920 — the change-set's actor
 ) -> dict:
     """Activate a named profile globally. 404 on an unknown profile name."""
     try:
-        result = await _profiles.apply_profile(body.name, db)
+        result = await _profiles.apply_profile(body.name, db, actor=principal.identity)
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
     return result
 
 
 @router.delete("/config/profile", dependencies=[Depends(require_admin)])
-async def clear_profile_endpoint(db: AsyncSession = Depends(get_db)) -> dict:
+async def clear_profile_endpoint(
+    db: AsyncSession = Depends(get_db), principal: Principal = Depends(get_principal),
+) -> dict:
     """Turn the active profile off, reverting every model + knob it set."""
-    return await _profiles.clear_profile(db)
+    return await _profiles.clear_profile(db, actor=principal.identity)

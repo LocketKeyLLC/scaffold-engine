@@ -16,7 +16,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.authz import require_admin
+from app.authz import Principal, get_principal, require_admin
 from app.database import get_db
 from app.modules import model_role_learning as _mrl
 from app.utils.ids import Int64Path
@@ -37,13 +37,14 @@ async def list_proposals_endpoint(db: AsyncSession = Depends(get_db)) -> dict:
 @router.post("/models/proposals/{proposal_id}/accept", dependencies=[Depends(require_admin)])
 async def accept_proposal_endpoint(
     proposal_id: Int64Path, db: AsyncSession = Depends(get_db),  # model_role_proposals.id is int8 (§17.1131)
+    principal: Principal = Depends(get_principal),               # §17.2920 — the change-set's actor
 ) -> dict:
     """Apply a staged swap (set_override) and mark the proposal accepted.
 
     404 if the proposal is missing or no longer open (already accepted/
     dismissed/superseded) — a stale confirm card must not silently re-apply.
     """
-    result = await _mrl.accept_proposal(proposal_id, db)
+    result = await _mrl.accept_proposal(proposal_id, db, actor=principal.identity)
     if result is None:
         raise HTTPException(status_code=404, detail="proposal not found or not open")
     return result

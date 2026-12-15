@@ -172,9 +172,11 @@ async def test_a_model_only_override_keeps_the_stored_provider(monkeypatch):
     monkeypatch.setattr(settings, "model_coder", settings.model_coder)
     monkeypatch.setattr(settings, "model_coder_provider", "anthropic")
     db = _mock_db()
-    await mo.set_override("model_coder", "claude-opus-5", db)
-    sql = str(db.execute.await_args.args[0])
-    params = db.execute.await_args.args[1]
+    await mo.set_override("model_coder", "claude-opus-5", db, actor="test")
+    upsert = next(c for c in db.execute.await_args_list
+                  if len(c.args) > 1 and "INSERT INTO model_overrides" in str(c.args[0]))
+    sql = str(upsert.args[0])
+    params = upsert.args[1]
     assert params["provider"] is None
     assert "COALESCE(EXCLUDED.provider, model_overrides.provider)" in sql   # row keeps its pin
     assert settings.model_coder_provider == "anthropic"                    # and so does settings
@@ -189,11 +191,11 @@ async def test_ollama_tag_writers_pin_ollama(monkeypatch):
     monkeypatch.setattr(mrl, "get_proposal", AsyncMock(return_value={
         "status": "open", "role": "model_coder", "candidate_model": "qwen3:8b"}))
     db = _mock_db()
-    await mrl.accept_proposal(1, db)
-    assert seen == [{"provider": "ollama"}]
+    await mrl.accept_proposal(1, db, actor="admin")
+    assert seen == [{"provider": "ollama", "actor": "admin", "scope": "proposal"}]
     import inspect
     from app.modules import profiles
-    assert 'set_override(role, tag, db, provider=PROFILE_PROVIDER)' in inspect.getsource(profiles.apply_profile)
+    assert '{"model": tag, "provider": PROFILE_PROVIDER}' in inspect.getsource(profiles.apply_profile)
     assert profiles.PROFILE_PROVIDER == "ollama"
 
 
