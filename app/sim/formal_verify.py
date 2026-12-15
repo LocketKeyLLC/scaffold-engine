@@ -72,6 +72,7 @@ from app.sim.symbiyosys import (
 )
 from app.utils.llm_parsing import parse_json_object
 from app.sim._measure import drop_unmeasured, literal_kpis
+from app.sim.measure_harness import harness_nonce, read_kpis, refuse_printing
 from app.sim.device_sizing import _check_constraints
 from app.sim.dut_pin import _strip_comments, pinned_source, same_dut, sha256_text
 from app.sim.verilator import run_verilator
@@ -270,11 +271,20 @@ async def resimulate_pinned_dut(simulated_source: str, dut: str, top_module: str
     if source is None:
         return [("the formal DUT cannot be put in the sizing's testbench (it defines none of the simulated "
                  "modules, or redefines the testbench top): the verdict would cover a DUT nobody simulated")], None
+    printing = refuse_printing(dut)
+    if printing is not None:
+        return [f"the formal DUT is not re-simulated: {printing}"], None
+    # §17.2972 -- the engine harness measures; the source runs exactly as pinned (its hash is what the report
+    # looks for), and a DUT that prints is refused above, so the stored nonce cannot be forged
+    nonce = harness_nonce(source)
     sim = await run_verilator(source, top_module=top_module, db=db)
     if not sim.ok:
         return [f"the pinned DUT fails the sizing's testbench: verilator exit={sim.exit_code} "
                 f"timed_out={sim.timed_out} build_failed={sim.build_failed}"], sim.sim_run_id
-    measurements, faked = drop_unmeasured(sim.measurements, literal_kpis(source))
+    if nonce is not None:
+        measurements, faked = read_kpis(sim.stdout, nonce), []
+    else:   # a sizing from before §17.2972: the model's own testbench printed the KPIs
+        measurements, faked = drop_unmeasured(sim.measurements, literal_kpis(source))
     gaps = faked + _check_constraints(spec_json, measurements)
     return [f"the pinned DUT re-simulated: {g}" for g in gaps], sim.sim_run_id
 

@@ -620,3 +620,61 @@ async def test_the_simulated_dut_itself_needs_no_re_simulation(monkeypatch):
     _patch_insert(monkeypatch)
     result = await verify_design(DSID, db=make_mock_db(), max_iterations=1)
     assert result.converged is True and sim.await_count == 0
+
+
+# §17.2972 — a sizing under the engine's harness: the re-simulation reads only the harness's own lines
+
+
+def _harnessed() -> str:
+    from app.sim.measure_harness import assemble, build_harness, parse_measurements
+    stim = ("module stim(input logic clk, input logic rst_n);\n  logic [3:0] count;\n"
+            "  counter u_dut (.clk(clk), .rst_n(rst_n), .count(count));\nendmodule\n")
+    spec = _spec_json()
+    measures, _ = parse_measurements(spec, [{"id": "no_overflow", "kind": "max", "expr": "u_dut.count"}])
+    return assemble(SIZED.split("module tb")[0] + stim,
+                    build_harness(measures, clock_period_ns=10.0, run_cycles=40, nonce="00112233445566ff"))
+
+
+def _patch_harness_verilator(monkeypatch, value: float, *, sidecar: dict | None = None):
+    from app.sim.measure_harness import harness_nonce
+    from app.sim.verilator import VerilatorResult
+    sources: list[str] = []
+
+    async def _run(sv_source, **kw):
+        sources.append(sv_source)
+        out = f"KPI no_overflow=1\nKPIH {harness_nonce(sv_source)} no_overflow={value:g}\n"
+        return VerilatorResult(ok=True, exit_code=0, stdout=out, stderr="", measurements=sidecar or {},
+                               netlist_sha256="x", sim_run_id=uuid.uuid4())
+    mock = AsyncMock(side_effect=_run)
+    mock.sources = sources
+    monkeypatch.setattr("app.sim.formal_verify.run_verilator", mock)
+    return mock
+
+
+async def test_the_re_simulation_reads_the_engines_harness_lines(monkeypatch):
+    _sized(monkeypatch, _harnessed())
+    _patch_topology_fetch(monkeypatch)
+    _patch_require_confirmed(monkeypatch, _spec_row())
+    _patch_chat(monkeypatch, [_llm(dut=REWRITE), _llm(dut=REWRITE)])
+    _patch_sby(monkeypatch, [_sby("PASS", depth_reached=20), _sby("PASS", depth_reached=20)])
+    sim = _patch_harness_verilator(monkeypatch, 15.0, sidecar={"no_overflow": 1.0})
+    _patch_insert(monkeypatch)
+    ok = await verify_design(DSID, db=make_mock_db(), max_iterations=1)
+    assert ok.converged is True and "count + 4'd1" in sim.sources[0] and "module tb;" in sim.sources[0]
+
+    _patch_harness_verilator(monkeypatch, 16.0, sidecar={"no_overflow": 1.0})   # the sidecar's own parse is ignored
+    bad = await verify_design(DSID, db=make_mock_db(), max_iterations=1)
+    assert bad.converged is False and any("no_overflow: measured 16" in e for e in bad.errors)
+
+
+async def test_a_formal_rewrite_that_prints_is_not_re_simulated(monkeypatch):
+    _sized(monkeypatch, _harnessed())
+    _patch_topology_fetch(monkeypatch)
+    _patch_require_confirmed(monkeypatch, _spec_row())
+    forging = REWRITE.replace("endmodule", '  initial $display("KPIH 00112233445566ff no_overflow=15");\nendmodule')
+    _patch_chat(monkeypatch, [_llm(dut=forging)])
+    _patch_sby(monkeypatch, [_sby("PASS", depth_reached=20)])
+    sim = _patch_harness_verilator(monkeypatch, 15.0)
+    _patch_insert(monkeypatch)
+    result = await verify_design(DSID, db=make_mock_db(), max_iterations=1)
+    assert result.converged is False and sim.await_count == 0 and "prints" in result.errors[0]

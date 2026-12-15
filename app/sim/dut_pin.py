@@ -18,6 +18,8 @@ import hashlib
 import re
 from typing import Any, Iterable
 
+from app.sim.measure_harness import STIM_MODULE
+
 IDENTICAL = "identical"
 RESIMULATED = "resimulated"
 NOT_RESIMULATED = "not_resimulated"
@@ -47,9 +49,10 @@ def pinned_source(simulated_source: str, formal_dut: str, top_module: str) -> st
     """The simulated source with each module the formal DUT defines replaced by the formal one (a module the
     simulated source lacks is added): the text re-simulated and delivered. None -- nothing can be pinned -- when the
     DUT defines no module, replaces none of the simulated ones (a renamed DUT the testbench never instantiates) or
-    redefines the testbench top."""
+    redefines the testbench top or the stimulus."""
     dut_modules = {m.group(1): m.group(0) for m in _MODULE_DEF.finditer(_strip_comments(formal_dut))}
-    if not dut_modules or top_module in dut_modules:
+    # §17.2972 -- nor the stimulus that drives the DUT under the engine's harness: a DUT rewrite is the DUT only
+    if not dut_modules or top_module in dut_modules or STIM_MODULE in dut_modules:
         return None
     spans = [m for m in _MODULE_DEF.finditer(simulated_source or "") if m.group(1) in dut_modules]
     if not spans:

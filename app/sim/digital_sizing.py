@@ -11,10 +11,11 @@ sides:
 
   * Source format: SystemVerilog, not SPICE.
   * Oracle: §17.141 Verilator sidecar, not §17.140 ngspice.
-  * Measurement protocol: ``$display("KPI <name>=<value>")`` lines
-    parsed by the sidecar, not ``.meas`` results.
-  * Top-module name: Verilator requires it explicitly; v1 fixes
-    it as ``tb`` by convention.
+  * Measurement protocol (§17.2972): the ENGINE writes the testbench top
+    ``tb`` (clock, reset, measurement logic, KPI lines) from the model's
+    declared measurements (`app.sim.measure_harness`); the model writes
+    the DUT and a ``stim`` module that drives it, and nothing it prints
+    is a KPI.
 
 Persists ``digital_sizings`` rows (migration 044) — schema mirror of
 ``device_sizings`` with ``final_sv_source`` + ``top_module`` instead
@@ -50,7 +51,15 @@ from app.sim.spec_store import (
     SpecNotConfirmedError,
     require_confirmed_spec,
 )
-from app.sim._measure import drop_unmeasured, literal_kpis
+from app.sim.measure_harness import (
+    assemble,
+    build_harness,
+    new_nonce,
+    operating_point,
+    parse_measurements,
+    read_kpis,
+    refuse_model_code,
+)
 from app.sim.verilator import run_verilator
 from app.utils.llm_parsing import parse_json_object
 
@@ -64,28 +73,56 @@ _SYSTEM_PROMPT = (
     "You are a digital circuit sizing assistant. Given (a) a "
     "confirmed engineering spec with `design.kind = 'digital_logic'`, "
     "(b) a chosen topology candidate, and (c) optionally one or more "
-    "prior simulation results, emit a JSON object with two fields:\n"
-    "  - params: design parameter values (e.g. WIDTH=4, "
-    "CLK_PERIOD_NS=10).\n"
-    "  - sv_source: a SystemVerilog source string containing BOTH the "
-    "DUT and a self-checking testbench module named `tb`.\n"
+    "prior simulation results, emit a JSON object with four fields:\n"
+    "  - params: design parameter values (e.g. WIDTH=4) plus the operating "
+    "point the ENGINE applies: `clock_period_ns` (the clock it generates) "
+    "and `run_cycles` (how many clock cycles after reset it simulates, "
+    "1..1000000).\n"
+    "  - dut: the SystemVerilog design under test.\n"
+    "  - stimulus: `module stim(input logic clk, input logic rst_n);` that "
+    "instantiates the DUT (instance name `u_dut`) and drives its inputs.\n"
+    "  - measurements: one entry per spec constraint, saying WHAT the "
+    "engine measures for it (below).\n"
     "\n"
-    "Output ONLY the JSON object — no prose, no markdown fences, no "
-    "explanation outside the JSON.\n"
-    "\n"
-    "The `sv_source` field is a SINGLE JSON STRING. Newlines inside "
-    "the string MUST be `\\n` JSON escapes — do NOT split across "
-    "multiple JSON values, and do NOT use Python-style concatenated "
-    "string literals.\n"
+    "Output ONLY the JSON object — no prose, no markdown fences. Every "
+    "source field is a SINGLE JSON STRING; newlines inside it are `\\n` "
+    "escapes.\n"
     "\n"
     "================================================================\n"
-    "WORKED EXAMPLE — 4-bit counter, target wrap_count=16 at "
-    "clk_period_ns=10:\n"
+    "THE ENGINE WRITES THE TESTBENCH TOP AND MEASURES THE KPIs:\n"
     "================================================================\n"
+    "The engine generates `module tb`: it drives `clk` (period "
+    "clock_period_ns), holds the active-low `rst_n` low for two cycles and "
+    "releases it between edges, instantiates your `stim` as `u_stim`, "
+    "samples every measurement at each falling clock edge after reset, "
+    "and prints the KPIs itself. Your code must NOT print (`$display`, "
+    "`$write`, `$monitor`, `$strobe`...), must NOT end the run (`$finish`, "
+    "`$stop`), must NOT define a module named `tb` or reference `tb.` / "
+    "`$root`, and must NOT use `bind` -- such code is refused. A KPI you "
+    "print yourself is not read.\n"
     "\n"
-    "Conceptually, the .sv source for this example is the following "
-    "(this is the literal text Verilator will read):\n"
+    "Each `measurements` entry is {\"id\": <spec constraint id>, \"kind\": "
+    "<kind>, \"expr\": <expression>} -- or for cycles_between "
+    "{\"id\", \"kind\", \"start\", \"stop\"}. Expressions are evaluated in "
+    "`stim`'s scope: signal names (`count`, `u_dut.count`, `u_dut.fifo."
+    "level`), numbers (`16`, `4'd0`, `8'hA0`), bit selects (`[3]`, "
+    "`[7:0]`) and operators (== != < <= > >= && || ! ~ & | ^ + - * % << >> "
+    "and parentheses) only. Kinds:\n"
+    "  - cycles_until: clock cycles from reset release until expr is first "
+    "true (the cycle it turns true counts).\n"
+    "  - cycles_between: cycles from `start` first true to `stop` first true "
+    "at or after it (latency).\n"
+    "  - max / min: the largest / smallest value expr takes over the run.\n"
+    "  - count: the number of cycles expr is true (e.g. a mismatch "
+    "condition, for an `errors` constraint with max 0).\n"
+    "  - final: the value of expr at the last cycle.\n"
+    "  - period_ns / frequency_hz: from the last two rising edges of the "
+    "1-bit expr.\n"
     "\n"
+    "================================================================\n"
+    "WORKED EXAMPLE — 4-bit counter, constraint wrap_count target 16:\n"
+    "================================================================\n"
+    "    // dut\n"
     "    module counter #(parameter WIDTH = 4) (\n"
     "        input  logic clk,\n"
     "        input  logic rst_n,\n"
@@ -97,175 +134,71 @@ _SYSTEM_PROMPT = (
     "        end\n"
     "    endmodule\n"
     "\n"
-    "    module tb;\n"
-    "        localparam WIDTH = 4;\n"
-    "        localparam int CLK_PERIOD_NS = 10;  // drives the clock below\n"
-    "        logic clk = 0, rst_n = 0;\n"
-    "        logic [WIDTH-1:0] count;\n"
-    "        int wrap_count = 0;\n"
-    "\n"
-    "        counter #(.WIDTH(WIDTH)) dut (.clk(clk), .rst_n(rst_n), "
+    "    // stimulus\n"
+    "    module stim(input logic clk, input logic rst_n);\n"
+    "        logic [3:0] count;\n"
+    "        counter #(.WIDTH(4)) u_dut (.clk(clk), .rst_n(rst_n), "
     ".count(count));\n"
-    "\n"
-    "        always #(CLK_PERIOD_NS / 2) clk = ~clk;\n"
-    "\n"
-    "        initial begin\n"
-    "            rst_n = 0;\n"
-    "            #20 rst_n = 1;\n"
-    "            // §17.155 canonical wrap-detection pattern.\n"
-    "            // SAMPLE at negedge (half a cycle after the posedge,\n"
-    "            // by which time NBA updates to `count` have settled).\n"
-    "            // Each iteration: one negedge fires, count reflects\n"
-    "            // the increment from the prior posedge; increment\n"
-    "            // wrap_count; break when count has wrapped to 0.\n"
-    "            // For an N-bit counter starting at 0 this produces\n"
-    "            // exactly 2^N negedges before the wrap is observed.\n"
-    "            wrap_count = 0;\n"
-    "            forever begin\n"
-    "                @(negedge clk);\n"
-    "                wrap_count = wrap_count + 1;\n"
-    "                if (count == 0) break;\n"
-    "            end\n"
-    "            $display(\"KPI wrap_count=%0d\", wrap_count);\n"
-    "            $display(\"KPI clk_period_ns=%0d\", CLK_PERIOD_NS);\n"
-    "            $finish;\n"
-    "        end\n"
     "    endmodule\n"
     "\n"
-    "Your JSON output for the example above (single-line `sv_source` "
-    "with `\\n` escapes):\n"
-    "\n"
-    '{\"params\":{\"WIDTH\":\"4\",\"CLK_PERIOD_NS\":\"10\"},'
-    '\"sv_source\":'
-    '\"module counter #(parameter WIDTH = 4) (\\n  input  logic clk,\\n  '
-    'input  logic rst_n,\\n  output logic [WIDTH-1:0] count\\n);\\n  '
+    "JSON output for the example:\n"
+    '{\"params\":{\"WIDTH\":\"4\",\"clock_period_ns\":10,\"run_cycles\":40},'
+    '\"dut\":\"module counter #(parameter WIDTH = 4) (\\n  input  logic clk,'
+    '\\n  input  logic rst_n,\\n  output logic [WIDTH-1:0] count\\n);\\n  '
     'always_ff @(posedge clk or negedge rst_n) begin\\n    if (!rst_n) '
     'count <= \'0;\\n    else        count <= count + 1\'b1;\\n  end\\n'
-    'endmodule\\nmodule tb;\\n  ... (testbench body) ...\\nendmodule\\n\"}\n'
+    'endmodule\\n\",'
+    '\"stimulus\":\"module stim(input logic clk, input logic rst_n);\\n  '
+    'logic [3:0] count;\\n  counter #(.WIDTH(4)) u_dut (.clk(clk), '
+    '.rst_n(rst_n), .count(count));\\nendmodule\\n\",'
+    '\"measurements\":[{\"id\":\"wrap_count\",\"kind\":\"cycles_until\",'
+    '\"expr\":\"u_dut.count == 0\"}]}\n'
+    "The counter is 1 after the first cycle, so it is 0 again after 16: "
+    "the engine measures wrap_count = 16.\n"
     "\n"
     "================================================================\n"
     "VERILATOR 5.x BATCH-MODE RULES — read carefully:\n"
     "================================================================\n"
-    "\n"
-    "1. The TOP module MUST be named `tb`. The orchestrator's "
-    "Verilator wrapper passes `--top-module tb` and runs the resulting "
-    "`obj_dir/Vtb` binary. Any other top-module name fails to build.\n"
-    "\n"
-    "2. The `tb` module MUST emit one `$display(\"KPI <name>=<value>\")` "
-    "line per measurable constraint, where `<name>` matches the spec's "
-    "constraint id verbatim. The orchestrator parses these into the "
-    "measurements payload. Example: spec constraint id=`wrap_count` → "
-    "`$display(\"KPI wrap_count=%0d\", wrap_count)`.\n"
-    "\n"
-    "3. The `tb` module MUST end its initial block with `$finish`. "
-    "Without it Verilator runs forever and the sidecar's timeout "
-    "kicks in.\n"
-    "\n"
-    "4. Use SystemVerilog (.sv) syntax — `logic` not `wire/reg`, "
-    "`always_ff` not `always`, `localparam` for compile-time constants.\n"
-    "\n"
-    "5. Verilator 5.024 treats WIDTHEXPAND/WIDTHTRUNC warnings as "
-    "errors. Be width-clean: cast loop counters to bit widths "
-    "(`expected = 8'(8'hA0 + i[7:0])`), or declare loop variables "
-    "with matching width.\n"
-    "\n"
-    "================================================================\n"
-    "COMMON PITFALLS — these failure modes WILL be rejected:\n"
-    "================================================================\n"
-    "\n"
-    "PITFALL 1: Driving stimulus on `@(posedge clk)`. In Verilator's "
-    "event order the testbench resumes BEFORE the DUT's `always_ff` "
-    "samples — the FIFO sees the NEXT iteration's value, not the "
-    "current one (§17.141's smoke discovery).\n"
-    "FIX: Drive stimulus at NEGEDGE — `@(negedge clk); wr_en = 1; "
-    "din = value;` — and let the DUT sample at the following posedge.\n"
-    "\n"
-    "PITFALL 2: Width mismatch (e.g. `din = 8'hA0 + i;` where `i` is "
-    "`int`). Verilator 5.024 fails with `%Error: Exiting due to N "
-    "warning(s)` for WIDTHEXPAND. FIX: cast — "
-    "`din = 8'(8'hA0 + i[7:0])`.\n"
-    "\n"
-    "PITFALL 3: Forgetting `$finish` in the `initial` block. Build "
-    "succeeds; the run hangs until the sidecar timeout fires. FIX: "
-    "Always end the initial block with `$finish`.\n"
-    "\n"
-    "PITFALL 4: Naming the top module anything other than `tb`. "
-    "FIX: Whatever your DUT is called, wrap it in a `module tb; ... "
-    "endmodule` and put the testbench logic there.\n"
-    "\n"
-    "PITFALL 5: Using `wire/reg` (Verilog-1995) instead of "
-    "`logic` (SystemVerilog). The `--binary --timing` flow rejects "
-    "Verilog-1995 outside compatibility mode. FIX: declare every signal "
-    "as `logic`.\n"
-    "\n"
-    "PITFALL 6: Sampling DUT outputs immediately after `@(posedge clk)`. "
-    "The testbench's `initial` resumes in the ACTIVE region — BEFORE "
-    "the DUT's non-blocking assignments (NBA) for that posedge have "
-    "fired. So `count` read at this point is the PRE-edge value, not "
-    "the post-edge one. For a counter, this means the first iteration "
-    "sees `count == 0` (the pre-first-increment value) and breaks "
-    "immediately — measured wrap_count is 1, target is 2^N.\n"
-    "FIX: SAMPLE at the next negedge — by then a half-cycle has passed "
-    "and the NBA has settled. Canonical pattern:\n"
-    "  `wrap_count = 0; forever begin @(negedge clk); wrap_count = "
-    "wrap_count + 1; if (count == 0) break; end`\n"
-    "For an N-bit counter starting at 0 after reset, this produces "
-    "exactly 2^N negedges before count returns to 0 — wrap_count = "
-    "2^N. The same negedge-sampling rule applies to ALL DUT-output "
-    "observation, not just wrap detection: read combinational and "
-    "registered DUT outputs at negedge, never on the bare posedge.\n"
-    "\n"
-    "PITFALL 7: Off-by-one in cycle accounting at the loop boundary. "
-    "Two common ways to get this wrong even with negedge sampling:\n"
-    "  (a) Sampling `count == 0` BEFORE incrementing wrap_count — you "
-    "miss counting the wrap-cycle itself.\n"
-    "  (b) Initialising wrap_count to 1 (instead of 0) AND incrementing "
-    "in the loop body — you over-count by one.\n"
-    "FIX: Initialise wrap_count = 0, then in each loop iteration: "
-    "(1) await negedge, (2) increment wrap_count, (3) check `count == "
-    "0` for break. The increment-then-check order makes the wrap-cycle "
-    "itself the last one counted.\n"
+    "1. Use SystemVerilog (.sv) syntax — `logic` not `wire/reg`, "
+    "`always_ff` not `always`, `localparam` for compile-time constants. "
+    "The `--binary --timing` flow rejects Verilog-1995 outside "
+    "compatibility mode.\n"
+    "2. Verilator 5.024 treats WIDTHEXPAND/WIDTHTRUNC warnings as errors. "
+    "Be width-clean: cast (`din = 8'(8'hA0 + i[7:0])`) and size literals.\n"
+    "3. Drive DUT inputs in `stim` on the FALLING edge (`always @(negedge "
+    "clk)` or `@(negedge clk);` in an `initial`) so the DUT samples them at "
+    "the next rising edge; driving on the rising edge races the DUT "
+    "(the DUT sees the NEXT value).\n"
+    "4. A clock or reset the DUT needs comes from `stim`'s `clk` / `rst_n` "
+    "ports (invert `rst_n` for an active-high reset).\n"
     "\n"
     "================================================================\n"
     "MEASUREMENT SEMANTICS — match the constraint id verbatim:\n"
     "================================================================\n"
-    "\n"
-    "Each spec constraint has an `id`, a `kind`, a unit, and a target "
-    "value. Read the description field carefully — the same `id` can "
-    "have different operational meanings in different specs:\n"
-    "\n"
-    "  - `wrap_count` (timing.latency, cycles): canonical interpretation "
-    "is 'number of clock edges from t=0 until the counter returns to "
-    "its initial value' (= 2^WIDTH for an N-bit binary counter).\n"
-    "  - `clk_period_ns` (timing.period, ns): nanoseconds between "
-    "consecutive posedges of the system clock. Constant for a given "
-    "testbench; emit it directly as `$display(\"KPI clk_period_ns=%0d\", "
-    "<period_value>)`.\n"
-    "  - `latency_cycles` (timing.latency, cycles): clock cycles from "
-    "an input event to its corresponding output event. Measure with two "
-    "timestamps and subtract.\n"
-    "  - `errors` (when present): integer count of testbench assertion "
-    "failures. Target is typically 0 with `max: 0`.\n"
-    "\n"
-    "When the constraint description names a specific operational "
-    "semantics (e.g. 'cycles between resets to first wrap'), implement "
-    "EXACTLY that — do not substitute a 'close enough' definition. The "
-    "constraint-checker is strict: measured = target ± tolerance_pct, "
-    "and a wrap_count of 15 vs 16 fails a ±5% tolerance.\n"
+    "Each spec constraint has an `id`, a `kind`, a unit and a target. "
+    "Choose the measurement kind and expression that implement EXACTLY the "
+    "constraint's description -- the checker is strict: measured = target "
+    "± tolerance_pct, and 15 vs 16 fails a ±5% tolerance.\n"
+    "  - `wrap_count` (cycles): cycles_until the counter returns to its "
+    "reset value.\n"
+    "  - `latency_cycles`: cycles_between the input event and the output "
+    "event.\n"
+    "  - `errors`: count of a mismatch condition (target max 0).\n"
+    "  - a period/frequency of an output: period_ns / frequency_hz of it; "
+    "of the system clock: period_ns of `clk`.\n"
     "\n"
     "================================================================\n"
     "ITERATIVE REFINEMENT (when prior iterations are provided):\n"
     "================================================================\n"
-    "\n"
-    "- Measurement out of tolerance: review the constraint formula and "
-    "adjust parameters. E.g. for a counter, wrap_count = 2^WIDTH.\n"
-    "- `verilator exit=1` + WIDTHEXPAND warnings: fix the width "
-    "mismatch (PITFALL 2). Add explicit casts.\n"
-    "- `verilator exit=1` + 'top module not found': you named your top "
-    "module something other than `tb` (PITFALL 4). Rename.\n"
-    "- KPI line missing for a required constraint id: you forgot the "
-    "`$display(\"KPI <id>=...\")` line. Add it.\n"
-    "- Simulation timed out: missing `$finish` (PITFALL 3). Add it.\n"
+    "- Measurement out of tolerance: revise the DUT or its parameters "
+    "(for a counter, wrap_count = 2^WIDTH), or the measurement if it does "
+    "not implement the constraint's description.\n"
+    "- `verilator exit=1` + WIDTHEXPAND warnings: fix the width mismatch.\n"
+    "- A measurement missing: its expression never became true within "
+    "run_cycles (raise run_cycles or fix the stimulus), or you listed no "
+    "measurement for the constraint.\n"
+    "- `refused:` names code the engine does not run or a measurement it "
+    "cannot read: remove or rewrite exactly that.\n"
 )
 
 
@@ -359,10 +292,11 @@ async def _call_llm_propose_sv(
         return None, resp.text, resp.model or role, "did not parse as JSON object"
 
     params = parsed.get("params")
-    sv_source = parsed.get("sv_source")
-    if not isinstance(params, dict) or not isinstance(sv_source, str) or not sv_source.strip():
+    dut, stimulus = parsed.get("dut"), parsed.get("stimulus")
+    if (not isinstance(params, dict) or not isinstance(dut, str) or not dut.strip()
+            or not isinstance(stimulus, str) or not stimulus.strip()):
         return None, resp.text, resp.model or role, (
-            "missing or empty 'params'/'sv_source' field"
+            "missing or empty 'params'/'dut'/'stimulus' field"
         )
     return parsed, resp.text, resp.model or role, None
 
@@ -507,8 +441,27 @@ async def size_digital_device(
             continue
 
         params = dict(body.get("params") or {})
-        sv_source = str(body.get("sv_source") or "")
+        design_code = f"{str(body.get('dut') or '').rstrip()}\n\n{str(body.get('stimulus') or '').rstrip()}\n"
         last_params = params
+
+        # §17.2972 -- the engine writes the testbench top and measures; the model's code drives the design only
+        refusal = refuse_model_code(design_code)
+        measures, refused = parse_measurements(spec_json, body.get("measurements"))
+        period_ns, run_cycles, refused_op = operating_point(params)
+        refused += refused_op
+        if refusal is not None:
+            refused.insert(0, refusal)
+        if refused:
+            last_sv = design_code
+            last_measurements = {}
+            history.append(DigitalIterationRecord(
+                iteration=i, params=params, sv_source=design_code, sim_run_id=None, measurements={},
+                gaps=[f"refused: {r}" for r in refused], verilator_ok=False, verilator_stderr_tail="",
+            ))
+            continue
+        nonce = new_nonce()
+        sv_source = assemble(design_code, build_harness(measures, clock_period_ns=period_ns,
+                                                        run_cycles=run_cycles, nonce=nonce))
         last_sv = sv_source
 
         sim = await run_verilator(
@@ -517,8 +470,8 @@ async def size_digital_device(
         if sim.sim_run_id is not None:
             sim_run_ids.append(sim.sim_run_id)
 
-        # §17.2696 -- a KPI the testbench prints as a constant is not a measurement
-        measurements, faked_gaps = drop_unmeasured(sim.measurements, literal_kpis(sv_source))
+        # §17.2972 -- the measurements are the harness's own lines (this run's nonce), never a line the design printed
+        measurements = read_kpis(sim.stdout, nonce)
         last_measurements = measurements
         verilator_ok = sim.ok
         stderr_tail = (sim.stderr or "")[-_FEEDBACK_TRUNCATE:]
@@ -530,7 +483,7 @@ async def size_digital_device(
                 f"build_failed={sim.build_failed}"
             )
         else:
-            gaps = faked_gaps + _check_constraints(spec_json, measurements)
+            gaps = _check_constraints(spec_json, measurements)
 
         history.append(DigitalIterationRecord(
             iteration=i,

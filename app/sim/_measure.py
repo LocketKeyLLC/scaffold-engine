@@ -58,8 +58,10 @@ def literal_lets(netlist: str) -> set[str]:
 
 def drop_unmeasured(measurements: dict[str, float], constants: set[str]) -> tuple[dict[str, float], list[str]]:
     """§17.2696 — the measurements without the ones the model's own code printed as constants, and a gap for each:
-    a sizing loop graded by measurement code the model writes converged on `KPI wrap_count=16`. Interim guard until
-    the engine generates the measurement harness itself."""
+    a sizing loop graded by measurement code the model writes converged on `KPI wrap_count=16`. Still the guard for
+    analog netlists (the model writes the `.meas`/`let` lines) and for digital sources from before §17.2972; a digital
+    sizing now runs under the engine's own measurement harness (`measure_harness`), where nothing the model's code
+    prints is read."""
     faked = sorted(k for k in measurements if k in constants or k.lower() in constants)
     kept = {k: v for k, v in measurements.items() if k not in faked}
     return kept, [f"measurement {k!r} is printed as a constant, not measured by the simulation -- compute it from "

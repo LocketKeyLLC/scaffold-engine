@@ -29,6 +29,7 @@ from app.sim.digital_sizing import (
     size_digital_device,
 )
 from app.sim.spec_store import SpecRow
+from app.sim.measure_harness import harness_nonce
 from app.sim.verilator import VerilatorResult
 from tests.conftest import make_mock_db
 
@@ -118,8 +119,21 @@ def _patch_chat(monkeypatch, responses: list[ModelResponse]):
     return mock
 
 
-def _patch_verilator(monkeypatch, results: list[VerilatorResult]):
-    mock = AsyncMock(side_effect=results)
+def _patch_verilator(monkeypatch, results: list):
+    """Each item is a VerilatorResult, or {kpi: value} -- what the ENGINE's harness in the source it is given prints
+    (§17.2972: lines carrying that harness's nonce; the sidecar's own KPI parse does not read them)."""
+    queue = list(results)
+    sources: list[str] = []
+
+    async def _run(sv_source, **kw):
+        sources.append(sv_source)
+        item = queue.pop(0)
+        if isinstance(item, dict):
+            nonce = harness_nonce(sv_source)
+            item = _result(stdout="\n".join(f"KPIH {nonce} {k}={v:g}" for k, v in item.items()))
+        return item
+    mock = AsyncMock(side_effect=_run)
+    mock.sources = sources
     monkeypatch.setattr(
         "app.sim.digital_sizing.run_verilator", mock
     )
@@ -136,21 +150,30 @@ def _patch_insert(monkeypatch):
     return mock
 
 
-def _llm_proposal(params: dict, sv: str = "module tb; endmodule\n") -> ModelResponse:
+DUT = ("module counter #(parameter WIDTH = 4) (input logic clk, input logic rst_n, output logic [WIDTH-1:0] count);\n"
+       "  always_ff @(posedge clk or negedge rst_n) if (!rst_n) count <= '0; else count <= count + 1'b1;\n"
+       "endmodule\n")
+STIM = ("module stim(input logic clk, input logic rst_n);\n  logic [3:0] count;\n"
+        "  counter #(.WIDTH(4)) u_dut (.clk(clk), .rst_n(rst_n), .count(count));\nendmodule\n")
+MEASURE = [{"id": "wrap_count", "kind": "cycles_until", "expr": "u_dut.count == 0"}]
+
+
+def _llm_proposal(params: dict, dut: str = DUT, stimulus: str = STIM, measurements=None) -> ModelResponse:
     return ModelResponse(
-        text=json.dumps({"params": params, "sv_source": sv}),
+        text=json.dumps({"params": params, "dut": dut, "stimulus": stimulus,
+                         "measurements": MEASURE if measurements is None else measurements}),
         model="qwen3-vl:235b-instruct-cloud",
         success=True,
     )
 
 
-def _verilator_ok(measurements: dict) -> VerilatorResult:
+def _result(*, stdout: str = "", measurements: dict | None = None) -> VerilatorResult:
     return VerilatorResult(
         ok=True,
         exit_code=0,
-        stdout="KPI wrap_count=16",
+        stdout=stdout,
         stderr="",
-        measurements=measurements,
+        measurements=measurements or {},
         duration_ms=200,
         tool_version="verilator-5.024",
         timed_out=False,
@@ -159,6 +182,11 @@ def _verilator_ok(measurements: dict) -> VerilatorResult:
         netlist_sha256="x",
         sim_run_id=uuid.uuid4(),
     )
+
+
+def _verilator_ok(measurements: dict) -> dict:
+    """The KPIs the engine's harness prints for this run."""
+    return dict(measurements)
 
 
 def _verilator_failed(stderr: str = "build failed") -> VerilatorResult:
@@ -265,8 +293,8 @@ async def test_verilator_failure_feeds_back_to_llm(monkeypatch):
     _patch_topology_fetch(monkeypatch)
     _patch_require_confirmed(monkeypatch, _spec_row())
     _patch_chat(monkeypatch, [
-        _llm_proposal({"WIDTH": "4"}, sv="broken sv source"),
-        _llm_proposal({"WIDTH": "4"}, sv="fixed sv source"),
+        _llm_proposal({"WIDTH": "4"}, dut="broken sv source"),
+        _llm_proposal({"WIDTH": "4"}),
     ])
     _patch_verilator(monkeypatch, [
         _verilator_failed(stderr="syntax error at line 1"),
@@ -357,24 +385,18 @@ async def test_candidate_idx_oob_raises(monkeypatch):
 
 
 @pytest.mark.smoke
-def test_system_prompt_includes_canonical_wrap_pattern():
-    """§17.155 — the prompt MUST carry the canonical wrap-detection
-    pattern (negedge sampling, increment-then-check order, count-from-
-    zero init). The live integration test convergence rate depends on
-    these; a future edit that drops them could silently regress."""
+def test_system_prompt_teaches_the_engine_harness_contract():
+    """§17.2972 — the model writes the DUT and a `stim` module and CHOOSES measurements; the engine writes `tb` and
+    prints the KPIs. The prompt must teach exactly that (and never the old self-printing testbench)."""
+    from app.sim.measure_harness import KINDS
     prompt = ds_mod._SYSTEM_PROMPT
-    # Canonical pattern markers from the worked example.
-    assert "@(negedge clk)" in prompt
-    assert "wrap_count = wrap_count + 1" in prompt
-    assert "if (count == 0) break" in prompt
-    # PITFALL 6 — sampling-after-posedge race (NBA region).
-    assert "PITFALL 6" in prompt
-    assert "NBA" in prompt or "non-blocking assignment" in prompt
-    # PITFALL 7 — off-by-one at loop boundary.
-    assert "PITFALL 7" in prompt
-    # MEASUREMENT SEMANTICS block — disambiguates same-id-different-meaning.
-    assert "MEASUREMENT SEMANTICS" in prompt
-    assert "wrap_count" in prompt
+    assert "THE ENGINE WRITES THE TESTBENCH TOP" in prompt
+    assert "module stim(input logic clk, input logic rst_n);" in prompt
+    assert all(kind in prompt for kind in KINDS)
+    assert "must NOT print" in prompt and "$finish" in prompt
+    assert "MEASUREMENT SEMANTICS" in prompt and "wrap_count" in prompt
+    assert "negedge clk" in prompt                      # drive on the falling edge
+    assert 'KPI wrap_count=%0d' not in prompt and "module tb;" not in prompt
 
 
 # ---------------------------------------------------------------------------
@@ -401,21 +423,52 @@ async def test_size_digital_redraws_past_empty_llm_draw(monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# §17.2696 — a KPI printed as a constant is not a measurement
+# §17.2972 — the engine's harness measures; what the design prints is no measurement
 # ---------------------------------------------------------------------------
 
-async def test_a_constant_kpi_never_converges_and_a_measured_one_does(monkeypatch):
-    faked = 'module tb; initial begin $display("KPI wrap_count=16"); $finish; end endmodule\n'
-    measured = ('module tb; int wrap_count; initial begin $display("KPI wrap_count=%0d", wrap_count); $finish; '
-                'end endmodule\n')
+async def test_the_run_is_the_engines_harness_around_the_models_design(monkeypatch):
     _patch_topology_fetch(monkeypatch)
     _patch_require_confirmed(monkeypatch, _spec_row())
-    _patch_chat(monkeypatch, [_llm_proposal({"WIDTH": "4"}, sv=faked), _llm_proposal({"WIDTH": "4"}, sv=measured)])
-    _patch_verilator(monkeypatch, [_verilator_ok({"wrap_count": 16.0}), _verilator_ok({"wrap_count": 16.0})])
+    _patch_chat(monkeypatch, [_llm_proposal({"WIDTH": "4", "clock_period_ns": 8, "run_cycles": 64})])
+    ver = _patch_verilator(monkeypatch, [_verilator_ok({"wrap_count": 16.0})])
+    _patch_insert(monkeypatch)
+    result = await size_digital_device(SEL_ID, db=make_mock_db())
+    assert result.converged is True
+    ran = ver.sources[0]
+    assert ran.startswith("`timescale 1ns/1ps") and DUT.strip() in ran and STIM.strip() in ran
+    assert "module tb;" in ran and "always #(4.000000) clk = ~clk;" in ran and "repeat (64)" in ran
+    assert "if (h_m0 < 0 && (u_stim.u_dut.count == 0)) h_m0 = h_cycle;" in ran
+    assert result.final_sv_source == ran
+
+
+async def test_a_kpi_the_design_prints_is_never_a_measurement(monkeypatch):
+    printing = STIM.replace("endmodule", '  initial $display("KPI wrap_count=16");\nendmodule')
+    _patch_topology_fetch(monkeypatch)
+    _patch_require_confirmed(monkeypatch, _spec_row())
+    _patch_chat(monkeypatch, [_llm_proposal({"WIDTH": "4"}, stimulus=printing), _llm_proposal({"WIDTH": "4"})])
+    # iteration 2 runs; its stdout carries a model-shaped KPI line (and the sidecar parsed it) but no harness line
+    ver = _patch_verilator(monkeypatch, [_result(stdout="KPI wrap_count=16", measurements={"wrap_count": 16.0})])
     _patch_insert(monkeypatch)
     result = await size_digital_device(SEL_ID, db=make_mock_db(), max_iterations=2)
-    assert result.converged is True and result.iterations == 2
-    assert any("printed as a constant" in g for g in result.iteration_history[0].gaps)
+    assert result.converged is False and ver.await_count == 1        # iteration 1 was refused before any run
+    assert "prints" in result.iteration_history[0].gaps[0]
+    assert result.iteration_history[1].measurements == {}
+    assert any("wrap_count" in g and "not measured" in g for g in result.iteration_history[1].gaps)
+
+
+async def test_a_measurement_outside_the_vocabulary_or_the_spec_is_refused(monkeypatch):
+    bad = [{"id": "wrap_count", "kind": "cycles_until", "expr": "count == 0 || $root.tb.h_m0"},
+           {"id": "made_up", "kind": "max", "expr": "count"},
+           {"id": "wrap_count", "kind": "average", "expr": "count"}]
+    _patch_topology_fetch(monkeypatch)
+    _patch_require_confirmed(monkeypatch, _spec_row())
+    _patch_chat(monkeypatch, [_llm_proposal({"WIDTH": "4"}, measurements=bad)])
+    ver = _patch_verilator(monkeypatch, [])
+    _patch_insert(monkeypatch)
+    result = await size_digital_device(SEL_ID, db=make_mock_db(), max_iterations=1)
+    gaps = result.iteration_history[0].gaps
+    assert result.converged is False and ver.await_count == 0 and len(gaps) == 3
+    assert "not allowed" in gaps[0] and "names no spec constraint" in gaps[1] and "is not one of" in gaps[2]
 
 
 def test_literal_measurements_are_found_in_hdl_and_netlists():
