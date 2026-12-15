@@ -1082,6 +1082,11 @@ services:
       # Phoenix reads this only when it CREATES its default policy (a fresh volume): an existing volume is set with
       # `python scripts/phoenix_retention.py --apply`.
       - PHOENIX_DEFAULT_RETENTION_POLICY_DAYS=14
+      # §17.2881 — Phoenix 23 turned authentication ON by default; the digest roll (#1384) then 401'd every span the
+      # orchestrator exported (it sends no Phoenix key). Phoenix is published on loopback only and reached over
+      # ai-network, as before, so the old behaviour is set explicitly. Turning auth on needs PHOENIX_SECRET, a
+      # minted system key and OTEL export headers on the orchestrator (and scripts/phoenix_retention.py) together.
+      - PHOENIX_ENABLE_AUTH=false
     volumes:
       - phoenix-data:/mnt/data
     ports:
