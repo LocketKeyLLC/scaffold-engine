@@ -23,6 +23,7 @@ SCRIPTS = ("deploy.sh", "deploy_smoke.sh", "deploy_lib.sh", "deploy_helper.py", 
            "assist_inflight_check.sh", "predeploy_dump.sh")
 KEY = "made-up-deploy-smoke-key-7f3a"
 
+BASH = shutil.which("bash") or "/bin/bash"
 pytestmark = pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
 
 sys.path.insert(0, str(REPO / "scripts"))
@@ -213,8 +214,9 @@ def rig(tmp_path):
                  "FAKE_LOG": str(self.log), "API_URL": "http://orch:8000", "OWUI_URL": "http://owui:3000",
                  "PHOENIX_URL": "http://phoenix:6006", "NTFY_URL": "http://ntfy:8095", "SMOKE_WAIT_S": "0",
                  "SMOKE_POLL_S": "0", **env}
-            return subprocess.run(["bash", str(root / "scripts" / script), *args], env=e, capture_output=True,
-                                  text=True, timeout=120)
+            # fixed argv: bash on a script this fixture copied from the repo
+            return subprocess.run([BASH, str(root / "scripts" / script), *args],  # noqa: S603
+                                  env=e, capture_output=True, text=True, timeout=120)
 
         def calls(self, tool: str) -> list[dict]:
             return [json.loads(x)[tool] for x in self.log.read_text().splitlines() if tool in json.loads(x)]
@@ -233,7 +235,8 @@ def _lines(out: str, word: str) -> list[str]:
 
 @pytest.mark.parametrize("script", [s for s in SCRIPTS if s.endswith(".sh")])
 def test_every_deploy_script_parses_under_bash_n(script):
-    r = subprocess.run(["bash", "-n", str(REPO / "scripts" / script)], capture_output=True, text=True)
+    r = subprocess.run([BASH, "-n", str(REPO / "scripts" / script)],  # noqa: S603 — fixed argv, repo script
+                       capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
 
 

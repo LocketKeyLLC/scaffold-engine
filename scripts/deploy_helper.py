@@ -9,7 +9,8 @@ Subcommands (all read files / stdin and print; none touch docker or the network)
       operator's front end and must come back on the new image). One per line, sorted.
   services MODEL --profiles P...
       The services those profiles enable, one TSV row each:
-      name  container_name  image  build(0|1)  context(rel to the repo, "" when no build)  healthcheck(0|1)  health_url
+      name  container_name  image  build(0|1)  context  healthcheck(0|1)  health_url
+      (context: relative to the repo, "-" without a build — bash `read` with IFS=tab collapses an empty field)
       (health_url: the in-container http://127.0.0.1:PORT/…health URL its healthcheck probes, "-" when none)
   cstate
       Read `docker inspect NAME` JSON from stdin; print "status health image started" (health "none" without a
@@ -80,7 +81,7 @@ def active_services(model: dict, profiles: list[str], repo: Path) -> list[tuple[
         if svc_profiles and not want.intersection(svc_profiles):
             continue
         build = svc.get("build")
-        ctx = ""
+        ctx = "-"
         if build:
             raw = Path(build.get("context") or ".")
             raw = raw if raw.is_absolute() else (repo / raw)
