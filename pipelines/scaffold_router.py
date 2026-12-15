@@ -82,6 +82,37 @@ del _importlib_util, _pathlib, _load_vendor
 # ``.post`` / ``.delete`` directly (see tests/_scaffold_router_setup.py).
 _HTTP_SESSION = requests.Session()
 
+#: §17.2912 — the orchestrator honours this header on POST /ideate, /ideate/start and /assist/{sid}/submit
+_IDEMPOTENCY_HEADER = "Idempotency-Key"
+
+
+def _post_idempotent(url: str, *, json: dict, headers: dict, timeout, attempts: int = 2, session=None):
+    """§17.2912 — POST one logical user action with ONE fresh ``Idempotency-Key``, retried with the same key on a
+    dropped connection or a 409 + Retry-After (the first attempt still running). The orchestrator runs the action
+    once and answers a repeat from its stored response, so the retry cannot create a second job or commit a step
+    twice. Returns the last ``requests.Response``; raises the last transport error."""
+    import uuid as _uuid
+
+    sess = session if session is not None else _HTTP_SESSION
+    hdrs = {**(headers or {}), _IDEMPOTENCY_HEADER: str(_uuid.uuid4())}
+    for attempt in range(attempts):
+        last = attempt == attempts - 1
+        try:
+            r = sess.post(url, json=json, headers=hdrs, timeout=timeout)
+        except requests.exceptions.ConnectionError:
+            if last:
+                raise
+            time.sleep(1.0)
+            continue
+        retry_after = r.headers.get("Retry-After") if r.status_code == 409 else None
+        if not isinstance(retry_after, str) or last:
+            return r
+        try:
+            time.sleep(min(max(float(retry_after), 0.0), 10.0))
+        except ValueError:
+            time.sleep(1.0)
+    raise AssertionError("unreachable")  # pragma: no cover — the loop returns or raises on its last attempt
+
 logger = logging.getLogger("scaffold_router")
 if not logger.handlers:
     logging.basicConfig(level=logging.INFO)
@@ -3512,7 +3543,7 @@ class Pipeline:
 
     def _post_with_keepalive(
         self, url: str, payload: dict, timeout: int,
-        *, progress_label: str | None = None,
+        *, progress_label: str | None = None, idempotent: bool = False,
     ):
         """Generator: yields '\\u200b' every keepalive_interval until POST returns.
 
@@ -3541,6 +3572,11 @@ class Pipeline:
 
         def _call():
             try:
+                if idempotent:  # §17.2912 — one Idempotency-Key for this action, reused on its retry
+                    future.set_result(_post_idempotent(
+                        url, json=payload, headers=self._auth_headers(), timeout=timeout,
+                    ))
+                    return
                 future.set_result(_HTTP_SESSION.post(
                     url, json=payload, headers=self._auth_headers(), timeout=timeout,
                 ))
@@ -3661,6 +3697,7 @@ class Pipeline:
             {"idea": message, "model_overrides": self._model_overrides(), "quick": quick},
             self.valves.stream_timeout,
             progress_label="Phase 1 — refining idea",
+            idempotent=True,
         )
         if not ok:
             err = res
@@ -4654,7 +4691,7 @@ class Pipeline:
                     text = " ".join(t for t in text.split() if t.lower() not in _qtok).strip()
                 if _is_placeholder(text):
                     return "It looks like the description is missing or a placeholder. Try `/idea Build a CLI that converts screenshots to a searchable PDF`."
-                r = _HTTP_SESSION.post(
+                r = _post_idempotent(  # §17.2912
                     f"{self.valves.orchestrator_url}/ideate",
                     json={"idea": text, "model_overrides": self._model_overrides(), "quick": quick},
                     headers=self._auth_headers(),

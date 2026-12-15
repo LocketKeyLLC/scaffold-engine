@@ -53,7 +53,7 @@ from app.modules.execution_agent import (
 from app.modules.execution_handler import execution_status, node_outputs
 from app.modules import run_broker
 from app.modules.idea_refinement import create_ideation_job, refine_idea
-from app.modules.idempotency import IdempotencyKey, run_idempotent
+from app.modules.idempotency import IdempotencyContext, idempotency_context, run_idempotent
 from app.modules.ideation_workflow import (
     analyze_and_confirm,
     get_ideation_slot_sem,
@@ -119,16 +119,14 @@ async def submit_idea(
 @router.post("/ideate")
 async def ideate_endpoint(
     body: IdeaInput,
-    request: Request,
-    idempotency_key: IdempotencyKey = None,
     db=Depends(get_db),
     principal: Principal = Depends(get_principal),
+    idem: IdempotencyContext | None = Depends(idempotency_context),
 ):
     """Phase 1: Analyze idea, assess feasibility, halt for confirmation.
 
     §17.2910 — an ``Idempotency-Key`` makes a retry return the first answer instead of a second job."""
-    return await run_idempotent(request, principal, idempotency_key,
-                                lambda: _ideate(body, db, principal))
+    return await run_idempotent(idem, lambda: _ideate(body, db, principal))
 
 
 async def _ideate(body: IdeaInput, db, principal: Principal):
@@ -178,10 +176,9 @@ async def _finished_jobs_or_422(db, ids, principal: Principal) -> list[str]:
 @router.post("/ideate/start")
 async def ideate_start_endpoint(
     body: IdeaInput,
-    request: Request,
-    idempotency_key: IdempotencyKey = None,
     db=Depends(get_db),
     principal: Principal = Depends(get_principal),
+    idem: IdempotencyContext | None = Depends(idempotency_context),
 ):
     """§17.454 — Async kickoff for Phase 1. Creates the job row and returns its
     ``job_id`` immediately, then runs the 100-547s refinement in a background task.
@@ -193,8 +190,7 @@ async def ideate_start_endpoint(
     override 422s before any row is created.
 
     §17.2910 — an ``Idempotency-Key`` makes a retry return the first job id instead of creating a second job."""
-    return await run_idempotent(request, principal, idempotency_key,
-                                lambda: _ideate_start(body, db, principal))
+    return await run_idempotent(idem, lambda: _ideate_start(body, db, principal))
 
 
 async def _ideate_start(body: IdeaInput, db, principal: Principal):

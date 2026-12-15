@@ -30,15 +30,16 @@ import hashlib
 import json
 import logging
 import uuid
+from dataclasses import dataclass
 from typing import Annotated, Any, Awaitable, Callable
 
-from fastapi import Header, HTTPException, Request
+from fastapi import Depends, Header, HTTPException, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse, Response
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.authz import Principal
+from app.authz import Principal, get_principal
 from app.database import async_session
 
 logger = logging.getLogger("scaffold")
@@ -146,11 +147,34 @@ async def _release(scope: str, route: str, key: str, claim_id: str) -> None:
         await db.commit()
 
 
-async def run_idempotent(request: Request, principal: Principal, key: str | None,
-                         handler: Callable[[], Awaitable[Any]]) -> Any:
-    """Run ``handler`` under ``key``'s semantics (module docstring). No key → ``handler()`` unchanged."""
-    if key is None:
+@dataclass(frozen=True)
+class IdempotencyContext:
+    """What a keyed request brings: the request (method, path, body), the caller, the key."""
+
+    request: Request
+    principal: Principal
+    key: str
+
+
+async def idempotency_context(
+    request: Request,
+    idempotency_key: IdempotencyKey = None,
+    principal: Principal = Depends(get_principal),
+) -> IdempotencyContext | None:
+    """The route dependency: None without the header. A route declares
+    ``idem: IdempotencyContext | None = Depends(idempotency_context)`` — an in-process caller that calls the route
+    function directly (assist_turn → assist_submit) passes nothing and gets the unkeyed behaviour."""
+    if idempotency_key is None:
+        return None
+    return IdempotencyContext(request=request, principal=principal, key=idempotency_key)
+
+
+async def run_idempotent(ctx: Any, handler: Callable[[], Awaitable[Any]]) -> Any:
+    """Run ``handler`` under the key's semantics (module docstring). No key (``ctx`` not an
+    ``IdempotencyContext`` — None, or the unresolved ``Depends`` default of an in-process call) → ``handler()``."""
+    if not isinstance(ctx, IdempotencyContext):
         return await handler()
+    request, principal, key = ctx.request, ctx.principal, ctx.key
     if not _valid_key(key):
         raise HTTPException(status_code=400, detail=BAD_KEY_DETAIL)
     scope = principal_scope(principal)

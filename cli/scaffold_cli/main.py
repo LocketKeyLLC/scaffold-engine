@@ -18,6 +18,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 import click
+from scaffold_client import new_idempotency_key
 
 from scaffold_cli import __version__
 from scaffold_cli.client import CLIError, Client
@@ -114,7 +115,8 @@ def _ideate_and_wait(cfg, payload: dict, *, announce: bool = True) -> dict:
 
     try:
         with Client(cfg.api_url, cfg.api_key) as c:
-            started = c.post("/ideate/start", json=payload)
+            # §17.2911 — one key for this idea: a retry after a dropped connection gets the same job back
+            started = c.post("/ideate/start", json=payload, idempotency_key=new_idempotency_key())
     except CLIError as exc:
         click.secho(str(exc), fg="red", err=True)
         sys.exit(1)
@@ -3022,7 +3024,8 @@ def assist_submit(
         body["friction_note"] = friction_note
     try:
         with Client(cfg.api_url, cfg.api_key, timeout=_ASSIST_TURN_TIMEOUT) as c:
-            data = c.post(f"/assist/{session_id}/submit", json=body)
+            data = c.post(f"/assist/{session_id}/submit", json=body,
+                          idempotency_key=new_idempotency_key())  # §17.2911 — the step commits once
     except CLIError as exc:
         click.secho(str(exc), fg="red", err=True)
         sys.exit(1)
@@ -3092,7 +3095,8 @@ def assist_skip(ctx: click.Context, session_id: str, node_key: str) -> None:
     }
     try:
         with Client(cfg.api_url, cfg.api_key) as c:
-            c.post(f"/assist/{session_id}/submit", json=body)
+            c.post(f"/assist/{session_id}/submit", json=body,
+                   idempotency_key=new_idempotency_key())  # §17.2911
     except CLIError as exc:
         click.secho(str(exc), fg="red", err=True)
         sys.exit(1)

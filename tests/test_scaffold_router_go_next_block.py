@@ -56,7 +56,7 @@ def _drive_auto_chain(pipe, ideate_response) -> str:
     """Run _auto_chain with a stubbed /ideate POST; collect output."""
     # _post_with_keepalive returns (ok, response). Stub it directly so
     # we don't go through the keepalive threading.
-    def _stub_post(url, payload, timeout, *, progress_label=None):
+    def _stub_post(url, payload, timeout, *, progress_label=None, idempotent=False):
         return (True, ideate_response)
         yield  # make it a generator (matches _post_with_keepalive's shape)
 

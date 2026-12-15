@@ -1001,7 +1001,7 @@ def assist_submit(
         yield (f"❌ Evidence is {len(evidence)} chars; cap is "
                f"{pipe.valves.assist_max_evidence_chars}. Trim and resend."); return
     try:
-        r = _ss(pipe).post(
+        r = _sr_ns(pipe)["_post_idempotent"](  # §17.2912 — one Idempotency-Key per submit
             f"{pipe.valves.orchestrator_url}/assist/{session_id}/submit",
             json={
                 "node_key": node_key,
@@ -1012,6 +1012,7 @@ def assist_submit(
             },
             headers=pipe._auth_headers(),
             timeout=pipe.valves.request_timeout,
+            session=_ss(pipe),
         )
     except requests.exceptions.RequestException as e:
         yield f"❌ Connection error: {e}"; return
@@ -1245,11 +1246,12 @@ def assist_skip(
     pipe, session_id: str, node_key: str, *, chat_id: str | None = None,
 ) -> Generator[str, None, None]:
     try:
-        r = _ss(pipe).post(
+        r = _sr_ns(pipe)["_post_idempotent"](  # §17.2912 — one Idempotency-Key per submit
             f"{pipe.valves.orchestrator_url}/assist/{session_id}/submit",
             json={"node_key": node_key, "output": "", "action": "skip"},
             headers=pipe._auth_headers(),
             timeout=pipe.valves.request_timeout,
+            session=_ss(pipe),
         )
     except requests.exceptions.RequestException as e:
         yield f"❌ Connection error: {e}"; return

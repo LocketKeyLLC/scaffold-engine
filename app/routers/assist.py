@@ -31,7 +31,7 @@ from app.config import settings
 from app.database import async_session, get_db
 from app.utils.savepoint import savepoint
 from app.modules import assist_agent, assist_policy, assist_session_map
-from app.modules.idempotency import IdempotencyKey, run_idempotent
+from app.modules.idempotency import IdempotencyContext, idempotency_context, run_idempotent
 from app.utils.ids import UuidPath, is_uuid
 
 logger = logging.getLogger("scaffold")
@@ -1040,13 +1040,11 @@ async def assist_list_turns(session_id: UuidPath, limit: int = Query(200, ge=1, 
 
 
 @router.post("/assist/{session_id}/submit")
-async def assist_submit(session_id: UuidPath, body: AssistSubmitInput, request: Request,
-                        idempotency_key: IdempotencyKey = None, db=Depends(get_db),
-                        principal: Principal = Depends(get_principal)):
+async def assist_submit(session_id: UuidPath, body: AssistSubmitInput, db=Depends(get_db),
+                        idem: IdempotencyContext | None = Depends(idempotency_context)):
     """Record the operator's evidence (or a skip) for a step. §17.2910 — an ``Idempotency-Key`` makes a retry
     return the first answer instead of verifying and committing the step again."""
-    return await run_idempotent(request, principal, idempotency_key,
-                                lambda: submit_impl(session_id, body, db=db))
+    return await run_idempotent(idem, lambda: submit_impl(session_id, body, db=db))
 
 
 async def submit_impl(session_id: str, body: AssistSubmitInput, db, *, auto_handoff: bool = True):
