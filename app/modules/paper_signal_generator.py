@@ -10,7 +10,7 @@ ingestion module produced the underlying ``ingested_item`` row.
 The payloads written by ``paper_edgar_form_4_ingestion`` (keys: form,
 accessionNumber, filingDate, ticker, transaction, ...),
 ``paper_13f_holdings_ingestion`` (source ``sec_edgar``, form ``13F-HR``),
-``paper_congressional_trade_ingestion`` (raw ``dict(raw)``) and
+``paper_congressional_trade_ingestion`` (one PTR transaction, §17.2970) and
 ``paper_reddit_ingestion`` (a ``tickers`` list) do not share one shape.
 This module normalizes those payloads into the shared contract before
 returning them; an item that is not a signal (a Form 4 that is not an
@@ -196,7 +196,8 @@ def _rationale_for(source: str, payload: dict[str, Any], ticker: str) -> str:
     if source == "congress":
         member = payload.get("member_name") or payload.get("filer_name") or ""
         asset = ticker or payload.get("asset_name") or "unknown asset"
-        return f"Congressional disclosure: {member} {asset}".strip()
+        said = " ".join(str(payload.get(k) or "") for k in ("transaction_type", "transaction_date", "amount")).strip()
+        return f"Congressional disclosure: {member} {asset} {said}".strip()
     return f"{source} signal for {ticker or 'unknown ticker'}".strip()
 
 
@@ -258,14 +259,18 @@ def normalize_13f_payload(payload: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def normalize_congressional_raw_dict(raw: dict[str, Any]) -> dict[str, Any]:
-    """Normalize a raw congressional disclosure dict into the contract.
+def normalize_congressional_raw_dict(raw: dict[str, Any]) -> Optional[dict[str, Any]]:
+    """Normalize a congressional PTR transaction into the contract, or None when it is not a trade signal.
 
-    ``paper_congressional_trade_ingestion`` writes the raw record dict
-    as payload.  The normalized signal carries the ticker from
-    ``asset_ticker``/``ticker``, the signal_type ``congress_trade``,
-    and a direction derived from the transaction type.
+    ``paper_congressional_trade_ingestion`` writes one payload per transaction (§17.2970): the ticker it resolved
+    through the allow-list, ``transaction_type`` P / S / S (partial) / E, the member and the amount range. The
+    signal is ``congress_trade``: a purchase is long, a sale flat. An exchange (E) is neither a buy nor a sale and a
+    report's own row (``kind: report``) is no transaction: neither is a signal.
     """
+    if raw.get("kind") == "report":
+        return None
+    if str(raw.get("transaction_type") or raw.get("tx_type") or "").strip().upper() == "E":
+        return None
     ticker = _extract_ticker(raw, "congress")
     return {
         "source": "congress",
@@ -307,7 +312,8 @@ def _normalize_item(item: dict[str, Any]) -> list[dict[str, Any]]:
     if source == "13f":
         return [normalize_13f_payload(payload)]
     if source == "congress":
-        return [normalize_congressional_raw_dict(payload)]
+        congress = normalize_congressional_raw_dict(payload)
+        return [congress] if congress is not None else []
 
     out = []
     for ticker in _tickers_of(payload, source):
