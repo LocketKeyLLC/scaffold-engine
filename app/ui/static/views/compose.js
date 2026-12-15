@@ -74,15 +74,23 @@ export default function compose(container) {
   const buildBtn = el("button", { class: "btn btn-primary", text: "Build it →", title: "The engine refines this into a brief, asks what it needs to know, then plans it for your approval." });
   const askBtn = isAdmin ? el("button", { class: "btn btn-ghost", text: "Ask the engine", title: "A question, a status check, or /go — answered here, no job created." }) : null;
 
+  // §17.2880 — one Idempotency-Key per idea: a retry of the SAME idea and domain (after an error or a lost
+  // answer) reuses it, so the engine replays the first job instead of starting a second; an edit gets a new one.
+  let submitKey = null, submitFor = null;
+
   async function build() {
     if (busy) return;
     const text = idea.value.trim();
     if (!text) { status.textContent = "Describe your idea first."; idea.focus(); return; }
+    const payload = { idea: text, domain: domain.value || null };
+    const fingerprint = JSON.stringify(payload);
+    if (submitFor !== fingerprint) { submitKey = api.newIdempotencyKey(); submitFor = fingerprint; }
     busy = true; buildBtn.disabled = true; status.textContent = "";
     const label = buildBtn.textContent;
     buildBtn.textContent = "Starting…";
     try {
-      const res = await api.post("/ideate/start", { idea: text, domain: domain.value || null });
+      const res = await api.idempotentPost("/ideate/start", payload, submitKey);
+      submitKey = submitFor = null;
       const jobId = res && res.job_id;
       toast("Idea submitted — the engine is refining it. Approve it when it's ready.", "ok");
       // §17.895 — land on the job page: it opens on the approval gate while
