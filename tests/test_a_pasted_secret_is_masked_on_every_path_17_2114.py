@@ -37,7 +37,8 @@ async def test_submit_masks_the_paste_before_every_consumer():
     with contextlib.ExitStack() as es:
         for name, val in (("assist_decision_deliberation_enabled", False), ("assist_capture_facts_enabled", False),
                           ("assist_block_on_failed_verify", False), ("assist_block_on_incomplete_verify", False),
-                          ("assist_verify_on_submit", True), ("assist_redact_secrets_enabled", True)):
+                          ("assist_verify_on_submit", True), ("assist_redact_secrets_enabled", True),
+                          ("assist_commit_reconcile_enabled", False)):   # §17.2950 — a background model call
             es.enter_context(patch.object(r.settings, name, val, create=True))
         es.enter_context(patch.object(r.assist_agent, "ingest_turn", rec("ingest_turn", True)))
         es.enter_context(patch.object(r.assist_agent, "capture_execution_context", rec("capture_execution_context")))

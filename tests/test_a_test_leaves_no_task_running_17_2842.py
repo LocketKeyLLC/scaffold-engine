@@ -32,3 +32,53 @@ async def test_a_coroutine_test_runs_under_the_guard(request):
 
 def test_a_sync_test_does_not(request):
     assert "_no_leaked_tasks" not in request.fixturenames
+
+
+# §17.2950 — strict by default; the body settles what it started; the telemetry writer stops between tests.
+
+def test_strict_is_the_default_and_only_an_explicit_off_turns_it_off():
+    assert _leaked_tasks.strict({}) is True
+    assert _leaked_tasks.strict({"SCAFFOLD_STRICT_TASKS": ""}) is True
+    assert _leaked_tasks.strict({"SCAFFOLD_STRICT_TASKS": "1"}) is True
+    assert [_leaked_tasks.strict({"SCAFFOLD_STRICT_TASKS": v}) for v in ("0", "false", "OFF", "no")] == [False] * 4
+
+
+async def test_settle_waits_for_finishing_tasks_and_their_children_and_leaves_the_endless_one():
+    before = _leaked_tasks.pending_tasks()
+
+    async def parent():
+        await asyncio.sleep(0.02)
+        asyncio.create_task(asyncio.sleep(0.05), name="child")
+
+    quick = asyncio.create_task(asyncio.sleep(0.03), name="quick")
+    spawner = asyncio.create_task(parent(), name="spawner")
+    endless = asyncio.create_task(_forever(), name="endless")
+    await _leaked_tasks.settle(before, timeout=0.5)
+    assert quick.done() and spawner.done()
+    assert [t.get_name() for t in _leaked_tasks.leaked_since(before)] == ["endless"]
+    await _leaked_tasks.reap([endless])
+
+
+async def test_settle_writes_the_queued_telemetry_and_stops_the_writer(monkeypatch):
+    from app import model_router as mr
+
+    written = []
+
+    async def fake_write(resp):
+        await asyncio.sleep(0.01)
+        written.append(resp)
+
+    monkeypatch.setattr(mr, "_write_telemetry", fake_write)
+    before = _leaked_tasks.pending_tasks()
+    assert mr._enqueue_telemetry("row-1") and mr._enqueue_telemetry("row-2")
+    writer = mr._telemetry_task
+    assert writer is not None and not writer.done()
+    await _leaked_tasks.settle(before, timeout=2.0)
+    assert written == ["row-1", "row-2"]
+    assert writer.done() and mr._telemetry_task is None
+    assert _leaked_tasks.leaked_since(before) == []
+
+
+async def test_a_fire_and_forget_task_the_body_never_awaits_is_settled_not_leaked():
+    """Without the §17.2950 body wrapper the strict guard fails this test (the task is still sleeping at teardown)."""
+    asyncio.create_task(asyncio.sleep(0.2), name="fire-and-forget")

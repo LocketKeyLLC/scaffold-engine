@@ -441,6 +441,27 @@ async def drain_telemetry(timeout: float = 10.0) -> None:
         logger.warning("llm_telemetry_drain_timeout pending=%d", q.qsize())
 
 
+async def stop_telemetry_writer(timeout: float = 10.0) -> None:
+    """§17.2950 — drain the queued rows, then stop the writer (the next call starts a new one). Shutdown calls it so
+    the process ends with no writer task pending; the test suite calls it after each coroutine test so a writer
+    started by one test never runs into the next one's mocks on the shared session loop."""
+    global _telemetry_q, _telemetry_task
+    task = _telemetry_task
+    if task is None:
+        return
+    try:
+        here = asyncio.get_running_loop()
+    except RuntimeError:
+        return
+    if task.get_loop() is here:
+        await drain_telemetry(timeout=timeout)
+        if not task.done():
+            task.cancel()
+            await asyncio.wait([task], timeout=timeout)
+    if _telemetry_task is task:                    # a call during the drain may have started a newer writer
+        _telemetry_q, _telemetry_task = None, None
+
+
 async def _record_call(resp: ModelResponse) -> ModelResponse:
     """Sprint J.3.a — cost/latency telemetry hook, now really fire-and-forget (§17.2564).
 

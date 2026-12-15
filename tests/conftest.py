@@ -319,6 +319,34 @@ def _no_leaked_tasks_guard(request):
     yield
 
 
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_call(item):
+    """§17.2950 — the coroutine test body ends by settling what it started (tests/_leaked_tasks.settle), while its
+    own mocks are still in place; the guard below then fails on whatever is still running."""
+    import functools
+    import inspect
+
+    body = getattr(item, "obj", None)
+    if not inspect.iscoroutinefunction(body):
+        yield
+        return
+    from tests import _leaked_tasks
+
+    @functools.wraps(body)
+    async def _settled(*args, **kwargs):
+        before = _leaked_tasks.pending_tasks()
+        try:
+            return await body(*args, **kwargs)
+        finally:
+            await _leaked_tasks.settle(before)
+
+    item.obj = _settled
+    try:
+        yield
+    finally:
+        item.obj = body
+
+
 @pytest.fixture
 async def _no_leaked_tasks(request):
     import warnings
