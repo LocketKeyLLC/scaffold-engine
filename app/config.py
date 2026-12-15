@@ -1171,6 +1171,10 @@ class Settings(BaseSettings):
     # keeps running until the lib returns — Python can't kill threads — but the
     # session fails cleanly instead of blocking forever).
     research_pdf_extract_timeout: int = Field(default=120, ge=1, le=600)
+    # §17.2930 — wall-clock limit on one fetched page's text extraction (trafilatura + the JSON/XML/OpenAPI outline),
+    # which runs in a child process killed at this deadline (app/utils/page_extract.py). Measured: a 5 MB page of
+    # plain paragraphs took 182 s in trafilatura; ordinary pages take well under a second.
+    research_page_extract_timeout: int = Field(default=30, ge=1, le=600)
     research_heartbeat_interval: int = Field(default=8, ge=1, le=120)
     research_max_entry_chars: int = Field(default=8000, ge=100, le=100000)
     # §17.97 — global request body size cap (applies to all routes except
