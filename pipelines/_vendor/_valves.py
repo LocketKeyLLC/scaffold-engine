@@ -1,5 +1,7 @@
 """§17.2808 — valve bootstrap for the four small pipelines (execution_handler,
 gt_browser, dag_viewer, prompt_inspector), one copy instead of four.
+§17.2960 — also THE engine-call header set (key + the OWUI user the call is for)
+for all five pipelines, scaffold_router included; see the On-Behalf-Of section.
 
 Each pipeline carried its own ``_apply_env_fallbacks``, which at ``__init__``
 (when ``self.valves`` still held the class defaults, so ``api_key`` was always
