@@ -355,6 +355,7 @@ jobs:
             -v "$PWD/Dockerfile:/code/Dockerfile:ro" \
             -v "$PWD/pyrightconfig.json:/code/pyrightconfig.json:ro" \
             -v "$PWD/requirements.txt:/code/requirements.txt:ro" \
+            -v "$PWD/.pre-commit-config.yaml:/code/.pre-commit-config.yaml:ro" \
             -v "$PWD/requirements-dev.txt:/code/requirements-dev.txt:ro" \
             -v "$PWD/requirements-ci.txt:/code/requirements-ci.txt:ro" \
             -v "$PWD/requirements-torch.txt:/code/requirements-torch.txt:ro" \

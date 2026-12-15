@@ -7,6 +7,7 @@ carried from the earlier job."""
 from __future__ import annotations
 
 import inspect
+import re
 import shutil
 import tomllib
 from pathlib import Path
@@ -24,8 +25,13 @@ def test_the_gate_holds_the_repos_rules():
     assert tuple(lint["select"]) == es.LINT_SELECT and tuple(lint["ignore"]) == es.LINT_IGNORE
     assert tuple(lint["per-file-ignores"]["tests/**"]) == es.LINT_TESTS_IGNORE
     req, hook = ROOT / "requirements.txt", ROOT / ".pre-commit-config.yaml"    # not mounted in every test image
-    if req.exists() and hook.exists():
-        assert "ruff==0.16.3" in req.read_text() and "rev: v0.16.3" in hook.read_text()   # the hook's version
+    if req.exists():
+        # §17.2879 — the engine's ruff and the commit hook's are one version. A literal here went stale when
+        # Dependabot moved requirements.txt to 0.17.7 and left the hook on 0.16.3; compare the two files instead.
+        assert hook.exists(), ".pre-commit-config.yaml must be mounted wherever requirements.txt is"
+        pinned = re.search(r"^ruff==(\S+)", req.read_text(), re.M)
+        rev = re.search(r"astral-sh/ruff-pre-commit\s*\n\s*rev:\s*v(\S+)", hook.read_text())
+        assert pinned and rev and pinned.group(1) == rev.group(1), (pinned and pinned.group(1), rev and rev.group(1))
 
 
 @pytest.mark.skipif(shutil.which("ruff") is None, reason="ruff is not installed in this image")
