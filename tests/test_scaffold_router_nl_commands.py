@@ -192,11 +192,13 @@ class TestModelWritesConfirm:
             card = "".join(pipe._dispatch_nl_command("model_reset", {}, "reset the models"))
         pend = pipe._extract_pending_nl_confirm([{"role": "assistant", "content": card}])
         assert pend["intent"] == "model_reset"
+        cleared = {"cleared": {"model_coder": {"model": "kimi-k2:cloud", "provider": None},
+                               "model_general": {"model": "gpt-oss:120b-cloud", "provider": None}}}
         with patch.object(_mod._HTTP_SESSION, "get", return_value=_make_response(200, _ROLES)), \
-             patch.object(_mod._HTTP_SESSION, "delete", return_value=_make_response(200, {})) as d:
+             patch.object(_mod._HTTP_SESSION, "delete", return_value=_make_response(200, cleared)) as d:
             out = "".join(pipe._execute_nl_action(pend))
-        assert sorted(c[0][0].rsplit("/", 1)[-1] for c in d.call_args_list) == ["model_coder", "model_general"]
-        assert "Engine overrides cleared" in out
+        assert [c[0][0].rsplit("/", 1)[-1] for c in d.call_args_list] == ["roles"]   # §17.2924 — one reset
+        assert "Engine overrides cleared" in out and "`coder`" in out and "`general`" in out
 
     def test_reset_with_nothing_to_clear_and_unreadable_engine(self, pipe):
         with patch.object(_mod._HTTP_SESSION, "get", return_value=_make_response(200, {"roles": []})):

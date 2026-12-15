@@ -13,6 +13,7 @@ import pytest
 from fastapi import HTTPException
 
 from app.config import SWITCHABLE_ROLE_FIELDS, settings
+from app.authz import ADMIN_PRINCIPAL
 from app.routers import models as m
 
 
@@ -50,7 +51,7 @@ async def test_get_roles_reports_every_role_with_provenance():
 async def test_put_rejects_non_switchable_role():
     with pytest.raises(HTTPException) as e:
         await m.put_model_role(
-            "model_reranker", m.RoleModelInput(model="x"), db=AsyncMock())
+            "model_reranker", m.RoleModelInput(model="x"), db=AsyncMock(), principal=ADMIN_PRINCIPAL)
     assert e.value.status_code == 422 and "not switchable" in e.value.detail
 
 
@@ -61,7 +62,7 @@ async def test_put_rejects_unpulled_tag():
          patch.object(m, "set_override", new=AsyncMock()) as so:
         with pytest.raises(HTTPException) as e:
             await m.put_model_role(
-                "model_coder", m.RoleModelInput(model="nope:latest"), db=AsyncMock())
+                "model_coder", m.RoleModelInput(model="nope:latest"), db=AsyncMock(), principal=ADMIN_PRINCIPAL)
     assert e.value.status_code == 422 and "not a pulled" in e.value.detail
     so.assert_not_awaited()
 
@@ -75,7 +76,7 @@ async def test_put_allows_when_taglist_unreachable():
                       new=AsyncMock(return_value={"model_coder": "local-model:latest"})):
         out = await m.put_model_role(
             "model_coder", m.RoleModelInput(model="local-model:latest", probe=False),
-            db=AsyncMock())
+            db=AsyncMock(), principal=ADMIN_PRINCIPAL)
     so.assert_awaited_once()
     assert out["role"] == "model_coder"
 
@@ -93,7 +94,7 @@ async def test_put_cloud_tag_probe_fail_blocks_set():
         with pytest.raises(HTTPException) as e:
             await m.put_model_role(
                 "model_coder", m.RoleModelInput(model="dead-model:cloud"),
-                db=AsyncMock())
+                db=AsyncMock(), principal=ADMIN_PRINCIPAL)
     assert e.value.status_code == 422 and "generate probe" in e.value.detail
     so.assert_not_awaited()
 
@@ -109,7 +110,7 @@ async def test_put_cloud_tag_probe_ok_sets():
                       new=AsyncMock(return_value={"model_verifier": "kimi-k2.6:cloud"})):
         out = await m.put_model_role(
             "model_verifier", m.RoleModelInput(model="kimi-k2.6:cloud"),
-            db=AsyncMock())
+            db=AsyncMock(), principal=ADMIN_PRINCIPAL)
     probe.assert_awaited_once_with("kimi-k2.6:cloud")
     so.assert_awaited_once()
     assert out["source"] == "override"
@@ -127,7 +128,7 @@ async def test_put_local_tag_skips_probe():
          patch.object(m, "list_overrides",
                       new=AsyncMock(return_value={"model_general": "llama3.2:3b"})):
         await m.put_model_role(
-            "model_general", m.RoleModelInput(model="llama3.2:3b"), db=AsyncMock())
+            "model_general", m.RoleModelInput(model="llama3.2:3b"), db=AsyncMock(), principal=ADMIN_PRINCIPAL)
     probe.assert_not_awaited()
 
 
@@ -138,7 +139,7 @@ async def test_put_local_tag_skips_probe():
 async def test_delete_clears_override_and_reports_reverted_row():
     with patch.object(m, "clear_override", new=AsyncMock()) as co, \
          patch.object(m, "list_overrides", new=AsyncMock(return_value={})):
-        out = await m.delete_model_role("model_coder", db=AsyncMock())
+        out = await m.delete_model_role("model_coder", db=AsyncMock(), principal=ADMIN_PRINCIPAL)
     co.assert_awaited_once()
     assert out["role"] == "model_coder" and out["source"] in ("env", "default")
 
@@ -146,7 +147,7 @@ async def test_delete_clears_override_and_reports_reverted_row():
 @pytest.mark.asyncio
 async def test_delete_unknown_role_422():
     with pytest.raises(HTTPException) as e:
-        await m.delete_model_role("model_reranker", db=AsyncMock())
+        await m.delete_model_role("model_reranker", db=AsyncMock(), principal=ADMIN_PRINCIPAL)
     assert e.value.status_code == 422
 
 

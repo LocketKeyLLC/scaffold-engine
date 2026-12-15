@@ -18,6 +18,7 @@ from app import config
 from app.modules import profiles as pf
 from app.routers import profiles as rt
 from app.schemas import ProfileApplyInput
+from app.authz import ADMIN_PRINCIPAL as _ADMIN
 
 
 # ── helpers ─────────────────────────────────────────────────────────────────
@@ -26,7 +27,11 @@ def _mock_db(profile_row=None, quick_row=None):
     ``.mappings().first()`` (profile SELECT) and ``.first()`` (quick SELECT)."""
     def _execute(_stmt, _params=None):
         res = MagicMock()
-        res.mappings.return_value.first.return_value = profile_row
+        if "model_change_sets" in str(_stmt):          # §17.2920 — the change-set INSERT … RETURNING
+            res.mappings.return_value.first.return_value = {"id": "cs-test", "created_at": "2026-12-14T00:00:00Z"}
+        else:
+            res.mappings.return_value.first.return_value = profile_row
+        res.mappings.return_value.all.return_value = []   # model_overrides rows (none stored)
         res.first.return_value = quick_row
         return res
     db = AsyncMock()
@@ -135,7 +140,7 @@ async def test_apply_profile_mutates_and_persists():
     snap = _snapshot_settings(quick)
     db = _mock_db()
     try:
-        result = await pf.apply_profile("quick", db)
+        result = await pf.apply_profile("quick", db, actor="test")
         # Models applied to the live settings singleton.
         assert config.settings.model_verifier == "kimi-k2.6:cloud"
         # Knobs applied.
@@ -154,7 +159,7 @@ async def test_apply_profile_unknown_raises_before_mutation():
     before = config.settings.max_retries
     db = _mock_db()
     with pytest.raises(ValueError):
-        await pf.apply_profile("bogus", db)
+        await pf.apply_profile("bogus", db, actor="test")
     assert config.settings.max_retries == before
     assert db.execute.await_count == 0        # nothing written
 
@@ -175,7 +180,7 @@ async def test_clear_profile_reverts_from_snapshot():
     }
     db = _mock_db(profile_row=row)
     try:
-        out = await pf.clear_profile(db)
+        out = await pf.clear_profile(db, actor="test")
         assert out["active"] is None
         # Reverted to env defaults captured at import.
         assert config.settings.max_retries == pf._KNOB_ENV_DEFAULTS["max_retries"]
@@ -187,7 +192,7 @@ async def test_clear_profile_reverts_from_snapshot():
 @pytest.mark.smoke
 async def test_clear_profile_noop_when_none_active():
     db = _mock_db(profile_row=None)
-    out = await pf.clear_profile(db)
+    out = await pf.clear_profile(db, actor="test")
     assert out["active"] is None
     assert out["reverted"] == {"models": [], "knobs": []}
 
@@ -238,7 +243,7 @@ async def test_get_endpoint_envelope():
 async def test_post_endpoint_unknown_is_404():
     db = _mock_db()
     with pytest.raises(HTTPException) as exc:
-        await rt.apply_profile_endpoint(ProfileApplyInput(name="bogus"), db)
+        await rt.apply_profile_endpoint(ProfileApplyInput(name="bogus"), db, principal=_ADMIN)
     assert exc.value.status_code == 404
 
 
@@ -248,7 +253,7 @@ async def test_post_endpoint_applies_quick():
     snap = _snapshot_settings(quick)
     db = _mock_db()
     try:
-        out = await rt.apply_profile_endpoint(ProfileApplyInput(name="quick"), db)
+        out = await rt.apply_profile_endpoint(ProfileApplyInput(name="quick"), db, principal=_ADMIN)
         assert out["active"] == "quick"
     finally:
         _restore_settings(snap)
@@ -264,10 +269,10 @@ async def test_apply_profile_persists_snapshot_before_overrides(monkeypatch):
     snap = _snapshot_settings(quick)
     db = _mock_db()
     boom = AsyncMock(side_effect=RuntimeError("override write failed"))
-    monkeypatch.setattr(pf, "set_override", boom)
+    monkeypatch.setattr(pf, "apply_model_changes", boom)   # §17.2920 — the one model write path
     try:
         with pytest.raises(RuntimeError):
-            await pf.apply_profile("quick", db)
+            await pf.apply_profile("quick", db, actor="test")
         # The snapshot upsert ran + committed before the override blew up.
         assert db.commit.await_count >= 1
         first = next(c for c in db.execute.await_args_list

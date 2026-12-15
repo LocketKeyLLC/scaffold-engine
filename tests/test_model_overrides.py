@@ -20,15 +20,21 @@ def _mock_db(rows=None):
     return db
 
 
+def _writes(db, table="model_overrides"):
+    """The INSERT/DELETE statements issued against ``table`` (the chokepoint also locks and reads)."""
+    return [c for c in db.execute.await_args_list
+            if any(f"{verb} {table}" in str(c.args[0]) for verb in ("INSERT INTO", "DELETE FROM"))]
+
+
 @pytest.mark.smoke
 async def test_set_override_persists_and_mutates():
     db = _mock_db()
     original = config.settings.model_general
     try:
-        await mo.set_override("model_general", "persist:7b", db)
+        await mo.set_override("model_general", "persist:7b", db, actor="test")
         assert config.settings.model_general == "persist:7b"   # in-process applied
-        assert db.execute.await_count == 1                     # row upserted
-        assert db.commit.await_count == 1
+        assert len(_writes(db)) == 1                           # row upserted
+        assert db.commit.await_count == 1                      # one commit for the whole change
     finally:
         config.settings.model_general = original
 
@@ -38,7 +44,7 @@ async def test_set_override_rejects_locked_role_no_write():
     db = _mock_db()
     original = config.settings.model_reranker
     with pytest.raises(ValueError):
-        await mo.set_override("model_reranker", "x:1b", db)
+        await mo.set_override("model_reranker", "x:1b", db, actor="test")
     assert config.settings.model_reranker == original
     assert db.execute.await_count == 0                         # never wrote a row
 
@@ -49,9 +55,9 @@ async def test_clear_override_reverts_and_deletes():
     env_def = config.env_default_model("model_coder")
     config.settings.model_coder = "temp:1b"                    # pretend overridden
     try:
-        await mo.clear_override("model_coder", db)
+        await mo.clear_override("model_coder", db, actor="test")
         assert config.settings.model_coder == env_def
-        assert db.execute.await_count == 1                     # DELETE issued
+        assert len(_writes(db)) == 1                           # DELETE issued
         assert db.commit.await_count == 1
     finally:
         config.settings.model_coder = env_def

@@ -78,6 +78,7 @@ _WRITE_INTENTS = (
     "schedule_add",    # recurring research schedule        → /schedule add ...
     "model_set",       # assign a model to a role           → /model set <r> <m>
     "model_reset",     # reset ALL model roles to defaults  → /model reset
+    "model_undo",      # undo my last engine model change   → /model undo (§17.2924)
     "optimize",        # optimize a prompt                  → /optimize <prompt>
     "jobs_rename",     # rename a job                       → /jobs rename <id> <n>
     # §17.656 (Phase 5) — research INGEST variants + session rename. The three
@@ -205,6 +206,8 @@ _ROUTE_TOOL = model_router.Tool(
                     "qwen3:8b for general'); put the role in model_role and the model name in model_name. "
                     "model_reset = reset ALL model roles back to defaults ('reset the models', 'put the "
                     "models back to defaults'). "
+                    "model_undo = UNDO / revert the last engine MODEL change ('undo that model change', "
+                    "'put the models back how they were', 'revert the model reset'). "
                     "optimize = improve/refine a PROMPT the user gives ('optimize this prompt: ...', 'make "
                     "this prompt better: ...'); put the prompt text in prompt. "
                     "jobs_rename = rename an existing job ('rename job abc to Home Lab Setup'); put the job "
