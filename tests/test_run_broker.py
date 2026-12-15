@@ -332,6 +332,7 @@ async def test_publish_never_waits_on_redis():
 
     original = run_broker._redis
     run_broker._redis = lambda: SlowRedis()
+    writers_before = set(run_broker._persist_tasks)
     try:
         run = run_broker.start("job-redis", make_source(frames=3, delay=0.01))
         # The run completes on its own schedule regardless of the slow mirror.
@@ -339,6 +340,12 @@ async def test_publish_never_waits_on_redis():
         assert len(run.frames) == 3
     finally:
         run_broker._redis = original
+        # §17.2950 — the mirror's writer is still in its 5 s write: stop it here, not in the next test.
+        stuck = [t for t in run_broker._persist_tasks if t not in writers_before]
+        for t in stuck:
+            t.cancel()
+        if stuck:
+            await asyncio.wait(stuck, timeout=2)
 
 
 @pytest.mark.asyncio

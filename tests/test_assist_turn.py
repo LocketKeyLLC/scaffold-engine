@@ -457,8 +457,10 @@ async def test_retire_step_mirrored_advances_pointer():
     # §17.2148/§17.2149 — session lock, then the locked step+node read, then the writes
     db.execute = AsyncMock(side_effect=[_res(), _res(mapping={"step_status": "presented", "node_status": "pending"}),
                                         _res(), _res(), _res("T14")] + [_res()] * 6)
+    from app.config import settings
     with patch("app.routers.assist.assist_agent._next_pending_node_key",
-               new=AsyncMock(return_value="T15")):
+               new=AsyncMock(return_value="T15")), \
+            patch.object(settings, "assist_commit_reconcile_enabled", False):   # §17.2950 — a background model call
         await _retire_step_mirrored(
             db=db, job_id="j", session_id=_SID, node_key="T14", evidence="done")
     updates = [str(c.args[0]) for c in db.execute.await_args_list]

@@ -4,24 +4,32 @@ pyproject.toml runs the whole suite on one session-scoped event loop (module-lev
 first loop). A task a test starts and never finishes keeps running into the NEXT tests, against their mocks —
 §17.2190 had to switch the guide prefetch off because a background generation raced another test's mocks, and
 nothing would have caught the next one. tests/conftest.py snapshots the loop's tasks around every coroutine test;
-tasks created during it and still pending afterwards are cancelled and awaited, and named in a warning; under
-SCAFFOLD_STRICT_TASKS=1 they fail the test.
+tasks created during it and still pending afterwards are cancelled and awaited, named, and FAIL the test.
 
-Not a CI failure yet: the first full run (2026-12-13) named 98 tests in 34 files, mostly the model router's
-telemetry writer (`llm-telemetry-writer` / `_write_telemetry`), `_cleanup_stuck_running_job`, `_reconcile_bg`,
-`_derive_turn_memory_bg` and the run broker's `_writer`/`_pump`. Each is now cancelled at its test's end instead
-of running into the next test; making it a failure needs those starters stubbed or awaited first (follow-up).
+§17.2950 — strict is the default (SCAFFOLD_STRICT_TASKS=0 turns it back into a warning for a local bisect). The
+first strict run (2026-12-13, re-measured 2026-12-14: 98 tests in 34 files) was the engine's fire-and-forget
+starters doing what they are for: the model router's telemetry writer (`_telemetry_writer` / `_write_telemetry`),
+`_cleanup_stuck_running_job`, `_reconcile_bg`, `_derive_turn_memory_bg`, the run broker's `_writer`/`_pump`.
+One chokepoint settles them all: conftest wraps every coroutine test body so that, when the body returns and
+while its mocks are still in place, ``settle`` stops the per-loop telemetry writer (after writing what it holds)
+and awaits — bounded — every task the body started. A fire-and-forget task finishes inside its own test; only a
+task that is still running after ``SETTLE_S`` is a leak.
 """
 from __future__ import annotations
 
 import asyncio
 import contextlib
 import os
+import sys
 
 
 def strict(environ=None) -> bool:
     env = os.environ if environ is None else environ
-    return env.get("SCAFFOLD_STRICT_TASKS", "").strip().lower() in ("1", "true", "yes", "on")
+    return env.get("SCAFFOLD_STRICT_TASKS", "1").strip().lower() not in ("0", "false", "no", "off")
+
+
+#: §17.2950 — how long a test's own background tasks get to finish after its body returns.
+SETTLE_S = 5.0                   # headroom for a slow CI runner; costs time only on a test that leaks
 
 
 def pending_tasks() -> set[asyncio.Task]:
@@ -47,3 +55,28 @@ async def reap(tasks: list[asyncio.Task], timeout: float = 2.0) -> None:
     if tasks:
         with contextlib.suppress(Exception, asyncio.CancelledError):
             await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), timeout)
+
+
+async def settle(before: set[asyncio.Task], timeout: float = SETTLE_S) -> None:
+    """§17.2950 — let the background work a test body started finish while its mocks are still in place: stop the
+    model router's per-loop telemetry writer (it writes what it holds first), then wait (bounded, as a whole) for
+    every task started since ``before``, including the ones those tasks start; a task that makes a model call
+    restarts the writer, so it is stopped again after every wait. What is left is a leak."""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    while True:
+        await _stop_telemetry_writer(max(deadline - loop.time(), 0.1))
+        pending, left = leaked_since(before), deadline - loop.time()
+        if not pending or left <= 0:
+            return
+        done, _ = await asyncio.wait(pending, timeout=left)
+        if not done:
+            await _stop_telemetry_writer(0.1)
+            return
+
+
+async def _stop_telemetry_writer(timeout: float) -> None:
+    router = sys.modules.get("app.model_router")
+    if router is not None and hasattr(router, "stop_telemetry_writer"):
+        with contextlib.suppress(Exception):
+            await router.stop_telemetry_writer(timeout=timeout)
