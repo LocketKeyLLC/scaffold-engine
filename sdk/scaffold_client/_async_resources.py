@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from . import _transport
 from ._resources import _drop_none
 
 if TYPE_CHECKING:
@@ -327,6 +328,7 @@ class AsyncAssistResource:
         evidence_meta: dict[str, Any] | None = None,
         action: str = "submit",
         friction_note: str | None = None,
+        idempotency_key: str | None = None,
     ) -> dict[str, Any]:
         body = _drop_none({
             "node_key": node_key,
@@ -338,6 +340,7 @@ class AsyncAssistResource:
         })
         return await self._client.request(
             "POST", f"/assist/{session_id}/submit", json=body,
+            idempotency_key=idempotency_key or _transport.new_idempotency_key(),
         )
 
     async def skip(self, session_id: str, node_key: str) -> dict[str, Any]:

@@ -28,6 +28,7 @@ from .errors import (
     ScaffoldError,
     TimeoutError,
 )
+from ._transport import new_idempotency_key
 from .next_actions import (
     action_clickable,
     filter_renderable,
@@ -52,4 +53,6 @@ __all__ = [
     "action_clickable",
     "filter_renderable",
     "format_block",
+    # §17.2911 — one Idempotency-Key per logical action
+    "new_idempotency_key",
 ]

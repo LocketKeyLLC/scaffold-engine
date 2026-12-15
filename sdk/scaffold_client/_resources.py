@@ -12,6 +12,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from . import _transport
+
 if TYPE_CHECKING:
     from .client import Client
 
@@ -432,6 +434,7 @@ class AssistResource:
         evidence_meta: dict[str, Any] | None = None,
         action: str = "submit",
         friction_note: str | None = None,
+        idempotency_key: str | None = None,
     ) -> dict[str, Any]:
         """``POST /assist/{session_id}/submit`` — record evidence for a step."""
         body = _drop_none({
@@ -442,7 +445,9 @@ class AssistResource:
             "action": action,
             "friction_note": friction_note,
         })
-        return self._client.request("POST", f"/assist/{session_id}/submit", json=body)
+        # §17.2911 — one key per submit, reused on the client's retries: the step commits once
+        return self._client.request("POST", f"/assist/{session_id}/submit", json=body,
+                                    idempotency_key=idempotency_key or _transport.new_idempotency_key())
 
     def skip(self, session_id: str, node_key: str) -> dict[str, Any]:
         """Submit with ``action='skip'`` — shorthand for the OWUI ``/assist/skip`` verb."""

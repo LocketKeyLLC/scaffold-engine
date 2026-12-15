@@ -31,6 +31,7 @@ does depends on the endpoint:
 """
 from __future__ import annotations
 
+import asyncio
 import os
 from pathlib import Path
 from typing import Any, AsyncIterator, Literal
@@ -102,14 +103,33 @@ class AsyncClient:
         *,
         params: dict[str, Any] | None = None,
         json: dict[str, Any] | None = None,
+        idempotency_key: str | None = None,
     ) -> Any:
-        """Generic dispatch. Raises ``ScaffoldError`` subclass on failure."""
-        try:
-            resp = await self._http.request(method, path, params=params, json=json)
-        except Exception as exc:
-            raise _transport.translate_request_error(exc, url=self.base_url) from None
-        _transport.raise_for_status(resp)
-        return _transport.parse_body(resp)
+        """Generic dispatch. Raises ``ScaffoldError`` subclass on failure. ``idempotency_key``: see
+        ``Client.request`` (§17.2911)."""
+        if idempotency_key is None:
+            try:
+                resp = await self._http.request(method, path, params=params, json=json)
+            except Exception as exc:
+                raise _transport.translate_request_error(exc, url=self.base_url) from None
+            _transport.raise_for_status(resp)
+            return _transport.parse_body(resp)
+        headers = {_transport.IDEMPOTENCY_HEADER: idempotency_key}
+        attempt = 0
+        while True:
+            try:
+                resp = await self._http.request(method, path, params=params, json=json, headers=headers)
+            except Exception as exc:
+                delay = _transport.idempotent_retry_delay(attempt, None)
+                if delay is None:
+                    raise _transport.translate_request_error(exc, url=self.base_url) from None
+            else:
+                delay = _transport.idempotent_retry_delay(attempt, resp)
+                if delay is None:
+                    _transport.raise_for_status(resp)
+                    return _transport.parse_body(resp)
+            await asyncio.sleep(delay)
+            attempt += 1
 
     # ------------------------------------------------------------------
     # Top-level workflow methods (mirror Client)
@@ -136,9 +156,11 @@ class AsyncClient:
         *,
         domain: str | None = None,
         model: str | None = None,
+        idempotency_key: str | None = None,
     ) -> dict[str, Any]:
         body = _drop_none({"idea": idea, "domain": domain, "model": model})
-        return await self.request("POST", "/ideate", json=body)
+        return await self.request("POST", "/ideate", json=body,
+                                  idempotency_key=idempotency_key or _transport.new_idempotency_key())
 
     async def ideate_start(
         self,
@@ -146,12 +168,14 @@ class AsyncClient:
         *,
         domain: str | None = None,
         model: str | None = None,
+        idempotency_key: str | None = None,
     ) -> dict[str, Any]:
         """``POST /ideate/start`` — async kickoff: returns ``{job_id, status}``
         immediately, runs Phase 1 in the background. See the sync client for
         the rationale vs :meth:`ideate`."""
         body = _drop_none({"idea": idea, "domain": domain, "model": model})
-        return await self.request("POST", "/ideate/start", json=body)
+        return await self.request("POST", "/ideate/start", json=body,
+                                  idempotency_key=idempotency_key or _transport.new_idempotency_key())
 
     async def confirm(
         self,
