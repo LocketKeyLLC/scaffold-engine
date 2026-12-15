@@ -34,6 +34,9 @@ Transport = Literal["streamable_http", "stdio"]
 _SELECT_COLS = (
     "name, transport, endpoint, command, args, env, headers, enabled, description"
 )
+#: §17.2900 — the runner's pinned certificate fingerprint (alembic 0017). Read in a savepoint with a fallback, so a
+#: database the migration has not reached yet still lists its servers (unpinned -- an https runner is then refused).
+_SELECT_COLS_TLS = _SELECT_COLS + ", tls_fingerprint"
 
 
 @dataclass
@@ -50,6 +53,8 @@ class McpServerSpec:
     enabled: bool = True
     description: str | None = None
     source: Literal["config", "db"] = "db"
+    #: §17.2900 — SHA-256 of the server's TLS certificate (64 lower-case hex), pinned for an https:// runner.
+    tls_fingerprint: str | None = None
 
     def validate(self) -> None:
         if self.transport not in ("streamable_http", "stdio"):
@@ -72,6 +77,13 @@ class McpServerSpec:
             raise ValueError(
                 f"mcp server {self.name!r}: streamable_http requires 'endpoint'"
             )
+        # §17.2900 — the pin in its one stored form, and the scheme/pin rules (an https runner needs a pin; a pin
+        # needs https). Checked here, so registration AND every connection (`_open_session` validates) enforce it.
+        from app.modules import runner_tls
+        if self.tls_fingerprint is not None:
+            fp = str(self.tls_fingerprint).strip()
+            self.tls_fingerprint = runner_tls.normalize_fingerprint(fp) if fp else None
+        runner_tls.check_endpoint(self)
 
     def public_dict(self) -> dict[str, Any]:
         """Serialize for API responses. Redacts header/env *values* — they may
@@ -87,7 +99,20 @@ class McpServerSpec:
             "enabled": self.enabled,
             "description": self.description,
             "source": self.source,
+            # §17.2900 — not a secret: the operator compares it with what the runner's install printed.
+            "tls_fingerprint": self.tls_fingerprint and _tls_display(self.tls_fingerprint),
+            "unencrypted": _tls_unencrypted(self),
         }
+
+
+def _tls_display(fp: str) -> str:
+    from app.modules.runner_tls import display
+    return display(fp)
+
+
+def _tls_unencrypted(spec: "McpServerSpec") -> bool:
+    from app.modules.runner_tls import is_unencrypted
+    return is_unencrypted(spec)
 
 
 # §17.1177 — header values are CREDENTIALS. `mcp_servers.headers` was written
@@ -169,6 +194,7 @@ def _spec_from_dict(entry: dict[str, Any], *, source: Literal["config", "db"]) -
         enabled=bool(entry.get("enabled", True)),
         description=entry.get("description"),
         source=source,
+        tls_fingerprint=entry.get("tls_fingerprint"),
     )
 
 
@@ -198,8 +224,29 @@ def parse_config_seed() -> dict[str, McpServerSpec]:
     return out
 
 
+async def _db_rows(db: AsyncSession) -> list:
+    """The registry rows, with ``tls_fingerprint`` when the column exists (§17.2900)."""
+    from sqlalchemy.exc import DBAPIError
+    try:
+        async with db.begin_nested():
+            return list((await db.execute(text(f"SELECT {_SELECT_COLS_TLS} FROM mcp_servers"))).mappings().all())
+    except DBAPIError as exc:
+        if "tls_fingerprint" not in str(exc):
+            raise
+        logger.warning("mcp_servers.tls_fingerprint missing (alembic 0017 not applied): reading without pins")
+    return list((await db.execute(text(f"SELECT {_SELECT_COLS} FROM mcp_servers"))).mappings().all())
+
+
+def _row_fingerprint(r: Any) -> str | None:
+    try:
+        v = r["tls_fingerprint"]
+    except (KeyError, IndexError):
+        return None
+    return str(v) if v else None
+
+
 async def _db_servers(db: AsyncSession) -> dict[str, McpServerSpec]:
-    rows = (await db.execute(text(f"SELECT {_SELECT_COLS} FROM mcp_servers"))).mappings().all()
+    rows = await _db_rows(db)
     out: dict[str, McpServerSpec] = {}
     for r in rows:
         out[r["name"]] = McpServerSpec(
@@ -213,6 +260,7 @@ async def _db_servers(db: AsyncSession) -> dict[str, McpServerSpec]:
             enabled=bool(r["enabled"]),
             description=r["description"],
             source="db",
+            tls_fingerprint=_row_fingerprint(r),
         )
     return out
 
@@ -245,11 +293,12 @@ async def upsert_server(db: AsyncSession, spec: McpServerSpec) -> McpServerSpec:
         text(
             """
             INSERT INTO mcp_servers
-                (name, transport, endpoint, command, args, env, headers, enabled, description)
+                (name, transport, endpoint, command, args, env, headers, enabled, description,
+                 tls_fingerprint)
             VALUES
                 (:name, :transport, :endpoint, :command,
                  CAST(:args AS jsonb), CAST(:env AS jsonb), CAST(:headers AS jsonb),
-                 :enabled, :description)
+                 :enabled, :description, :tls_fingerprint)
             ON CONFLICT (name) DO UPDATE SET
                 transport   = EXCLUDED.transport,
                 endpoint    = EXCLUDED.endpoint,
@@ -258,7 +307,8 @@ async def upsert_server(db: AsyncSession, spec: McpServerSpec) -> McpServerSpec:
                 env         = EXCLUDED.env,
                 headers     = EXCLUDED.headers,
                 enabled     = EXCLUDED.enabled,
-                description = EXCLUDED.description
+                description = EXCLUDED.description,
+                tls_fingerprint = EXCLUDED.tls_fingerprint
             """
         ),
         {
@@ -275,6 +325,7 @@ async def upsert_server(db: AsyncSession, spec: McpServerSpec) -> McpServerSpec:
                         if spec.headers is not None else None),
             "enabled": spec.enabled,
             "description": spec.description,
+            "tls_fingerprint": spec.tls_fingerprint,
         },
     )
     return spec

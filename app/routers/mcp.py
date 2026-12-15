@@ -50,6 +50,9 @@ class McpServerInput(BaseModel):
     headers: dict[str, str] | None = None
     enabled: bool = True
     description: str | None = None
+    #: §17.2900 — SHA-256 of an https:// server's certificate (`sha256:<hex>` or `AB:CD:…`), pinned; required for an
+    #: https:// runner (a row carrying X-Runner-Token).
+    tls_fingerprint: str | None = Field(default=None, max_length=200)
 
 
 class McpToolCallInput(BaseModel):

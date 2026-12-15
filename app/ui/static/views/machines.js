@@ -110,6 +110,13 @@ export default function machines(container, params, opts = {}) {
     const r = d.runner || {};
     const host = el("input", { class: "input", type: "text", placeholder: "192.168.1.156 or a hostname", "aria-label": "Address", value: r.host || "" });
     const port = el("input", { class: "input input-sm", type: "number", "aria-label": "Port", value: String(r.port || 8790) });
+    // §17.2900 — the certificate pin. The helper prints it at `--install --tls`; set, the engine talks https and only
+    // to that certificate; empty, plain http (the token travels unencrypted, and the line below says so).
+    const fingerprint = el("input", { class: "input", type: "text", autocomplete: "off", "aria-label": "TLS fingerprint",
+      placeholder: "optional: the SHA-256 the --tls install printed (AB:CD:…)", maxlength: "200", value: r.tls_fingerprint || "" });
+    const tlsNote = el("p", { class: `sub cap-line${d.runner && r.unencrypted ? "" : " hidden"}`,
+      text: "Unencrypted: the engine reaches this machine over plain http, so its token crosses the network in the clear. "
+        + "Re-install the helper with --tls and paste the fingerprint it prints to switch to pinned https." });
     // §17.2313 — the line says what the machine ANSWERED (d.reach), not that a row is saved.
     const rs = reachLine(d);
     const status = el("p", { class: `sub cap-line${rs.warn ? " reach-warn" : ""}`, text: rs.text });
@@ -135,7 +142,7 @@ export default function machines(container, params, opts = {}) {
       if (!h) { toast("Enter the machine's address first.", "err"); return; }
       save.disabled = true; const was = save.textContent; save.textContent = "Testing…";
       try {
-        const body = { host: h, port: Number(port.value) || 8790 };
+        const body = { host: h, port: Number(port.value) || 8790, tls_fingerprint: fingerprint.value.trim() };
         const t = token.value.trim().replace(/^SCAFFOLD_RUNNER_TOKEN=/, "");
         if (t) body.token = t;
         const res = await api.post("/setup/machines/connect", body);
@@ -167,6 +174,9 @@ export default function machines(container, params, opts = {}) {
       el("div", { class: "row row-wrap cap-actions" },
         el("label", { class: "sub", text: "Address" }), host,
         el("label", { class: "sub", text: "Port" }), port),
+      el("div", { class: "row row-wrap cap-actions" },
+        el("label", { class: "sub", text: "TLS fingerprint" }), fingerprint),
+      tlsNote,
       tokenRow, tokenHelp,
       status, result,
       el("div", { class: "row row-wrap cap-actions" }, save, known ? test : null, changeToken));
