@@ -17,11 +17,13 @@ _DOC = json.dumps({"cik": "0000000001", "name": "Widget Holdings", "filings": {"
     "addresses": {"business": {"street1": "1 Widget Way", "city": "Gizmoville"}}})
 
 
-def test_url_mode_text_is_topic_modes_extraction():
-    text = ra._url_mode_text(_DOC)
+@pytest.mark.asyncio
+async def test_url_mode_text_is_topic_modes_extraction():
+    text = await ra._url_mode_text(_DOC)                              # §17.2930 in the extraction child
     assert text.startswith("JSON document; its fields")
     assert "accessionNumber" in text and "filingDate" in text
-    assert ra._url_mode_text("Date|Symbol|ShortVolume\n20261201|WDGT|100\n" * 5).startswith("Plain-text file")
+    data_file = await ra._url_mode_text("Date|Symbol|ShortVolume\n20261201|WDGT|100\n" * 5)
+    assert data_file.startswith("Plain-text file")
 
 
 @pytest.mark.asyncio
