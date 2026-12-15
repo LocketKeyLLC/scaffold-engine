@@ -28,7 +28,9 @@ def _block() -> str:
     return m.group(0)
 
 
-def _run(users: str, signup: str, multi: str) -> str:
+def _run(users: str, signup: str, multi: str, service: str = "") -> str:
+    """``service``: what the api_keys lookup of the pipelines' key answers (t / f / "" = no row or no read)."""
+    key_hash = "ab" * 32 if service else ""
     fake = f'''
 pass(){{ echo "PASS $*"; }}; warn(){{ echo "WARN $*"; }}; info(){{ echo "INFO $*"; }}
 docker() {{
@@ -38,6 +40,8 @@ docker() {{
       if [[ "$3" == printenv ]]; then [[ -n "{signup}" ]] && echo "{signup}" || return 1
       else [[ "{users}" == ERR ]] && echo "" || echo "{users}"; fi ;;
     "exec scaffold-orchestrator") echo "{multi}" ;;
+    "exec open-webui-pipelines") echo "{key_hash}" ;;
+    "exec scaffold-postgres") echo "{service}" ;;
   esac
 }}
 '''
@@ -67,3 +71,23 @@ def test_unreadable_user_table_is_info_not_pass():
     out = _run("ERR", "false", "false")
     assert "INFO could not count Open WebUI accounts" in out
     assert "PASS" not in out
+
+
+# §17.2960 — with a SERVICE key the pipelines forward each OWUI user, so more accounts are fine
+
+
+def test_a_service_key_makes_each_owui_account_its_own_user():
+    out = _run("3", "", "true", service="t")
+    assert "PASS Open WebUI pipelines use a service key" in out, out
+    assert "WARN" not in out, out
+    assert "INFO Open WebUI sign-up is open" in out, out
+
+
+@pytest.mark.parametrize("users,multi,service", [
+    ("3", "true", "f"),     # an ordinary scoped key: the header is ignored, still one identity
+    ("3", "false", "t"),    # multi-user off: scoped keys are never consulted
+    ("3", "true", ""),      # the master key (no api_keys row) or an unreadable lookup
+])
+def test_without_a_working_service_key_more_accounts_still_warn(users, multi, service):
+    out = _run(users, "false", multi, service=service)
+    assert "WARN Open WebUI has 3 accounts" in out and "service key —" not in out, out

@@ -24,5 +24,7 @@ async def whoami(principal: Principal = Depends(get_principal)) -> dict:
         "role": principal.role,
         "is_admin": principal.is_admin,
         "key_id": principal.key_id,
+        # §17.2960 — the service key's identity when it acts for this front-door user, else None
+        "via_service": principal.via_service,
         "multi_user": bool(settings.multi_user_enabled),
     }

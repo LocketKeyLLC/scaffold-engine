@@ -18,7 +18,7 @@ API_URL   ?= http://localhost:8000
 # §17.854 (audit H7) — completed the phony list: coverage/backup/restore/rebaseline/ci-smoke/
 # test-ui/lint-migrations/check-env-example/check-version/clean-pyc/bench-check-rag-* were real
 # targets missing here, so a same-named file at repo root would make them silently no-op.
-.PHONY: audit-gate _ensure_dev _ensure_dev_image test-db test-db-reset test-integration test-integration-lane test-runner-loop test test-pipelines test-all test-cli test-sdk agent eval bench bench-rag bench-embed bench-check bench-check-rag bench-check-rag-embed bench-check-rag-search bench-check-rag-rerank bench-check-embed bench-check-pipeline coverage backup restore rebaseline ci-smoke test-ui lint-migrations check-env-example check-pipe-exit check-version build build-dev logs logs-follow logs-errors logs-jobs logs-research logs-since restart dev-up migrate clean clean-pyc status status-raw health ci help bootstrap bootstrap-host bootstrap-host-check doctor doctor-explain apply-preset model-portability init sync-valves sync-api-key signin-link costs reindex openapi-snapshot openapi-check sync-schemas check-schemas sync-sse-events check-sse-events sync-next-actions check-next-actions sync-run-outcome check-run-outcome check-rerank-drift check-tuned-picks ci-tier-0 lock ci-tier-2 retrieval-golden nightly-evals hooks-install idea resume explain whatnow confirm retry skip node-logs config audit key-add key-list key-revoke
+.PHONY: audit-gate _ensure_dev _ensure_dev_image test-db test-db-reset test-integration test-integration-lane test-runner-loop test test-pipelines test-all test-cli test-sdk agent eval bench bench-rag bench-embed bench-check bench-check-rag bench-check-rag-embed bench-check-rag-search bench-check-rag-rerank bench-check-embed bench-check-pipeline coverage backup restore rebaseline ci-smoke test-ui lint-migrations check-env-example check-pipe-exit check-version build build-dev logs logs-follow logs-errors logs-jobs logs-research logs-since restart dev-up migrate clean clean-pyc status status-raw health ci help bootstrap bootstrap-host bootstrap-host-check doctor doctor-explain apply-preset model-portability init sync-valves sync-api-key signin-link costs reindex openapi-snapshot openapi-check sync-schemas check-schemas sync-sse-events check-sse-events sync-next-actions check-next-actions sync-run-outcome check-run-outcome check-rerank-drift check-tuned-picks ci-tier-0 lock ci-tier-2 retrieval-golden nightly-evals hooks-install idea resume explain whatnow confirm retry skip node-logs config audit key-add key-list key-revoke key-delegates key-delegate-map
 
 ## ──────────────────────────────────────────────
 ## Testing
@@ -403,9 +403,16 @@ model-portability: ## §17.1000 — how many models could serve each role? Fails
 init: ## Provider/model wizard: user-mode + compute profile + per-role provider + keys, update .env
 	@bash scripts/init.sh
 
-key-add: ## §17.807/810 Mint a scoped API key (multi-user). Usage: make key-add LABEL="alice laptop" [OWNER=alice] [ROLE=user|admin]
-	@if [ -z "$(LABEL)" ]; then echo 'usage: make key-add LABEL="..." [OWNER=...] [ROLE=user|admin]'; exit 2; fi
-	@docker exec $(CONTAINER) python scripts/keyctl.py add --label "$(LABEL)" $(if $(OWNER),--owner "$(OWNER)") $(if $(ROLE),--role "$(ROLE)")
+key-add: ## §17.807/810/2960 Mint a scoped API key (multi-user). Usage: make key-add LABEL="alice laptop" [OWNER=alice] [ROLE=user|admin] [SERVICE=1]
+	@if [ -z "$(LABEL)" ]; then echo 'usage: make key-add LABEL="..." [OWNER=...] [ROLE=user|admin] [SERVICE=1]'; exit 2; fi
+	@docker exec $(CONTAINER) python scripts/keyctl.py add --label "$(LABEL)" $(if $(OWNER),--owner "$(OWNER)") $(if $(ROLE),--role "$(ROLE)") $(if $(SERVICE),--service)
+
+key-delegates: ## §17.2960 List the front-door (OWUI) users a service key has acted for
+	@docker exec $(CONTAINER) python scripts/keyctl.py delegates
+
+key-delegate-map: ## §17.2960 Give a front-door user an identity/role. Usage: make key-delegate-map SERVICE=owui USER_ID=<id> [ROLE=user|admin] [IDENTITY=...]
+	@if [ -z "$(SERVICE)" ] || [ -z "$(USER_ID)" ]; then echo 'usage: make key-delegate-map SERVICE=<owner tag> USER_ID=<user id> [ROLE=user|admin] [IDENTITY=...]'; exit 2; fi
+	@docker exec $(CONTAINER) python scripts/keyctl.py delegate-map --service "$(SERVICE)" --user "$(USER_ID)" $(if $(ROLE),--role "$(ROLE)") $(if $(IDENTITY),--identity "$(IDENTITY)")
 
 key-list: ## §17.807 List scoped API keys. Usage: make key-list [ALL=1]
 	@docker exec $(CONTAINER) python scripts/keyctl.py list $(if $(ALL),--all)

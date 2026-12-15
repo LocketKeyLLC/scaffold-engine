@@ -310,11 +310,12 @@ except Exception: print("")' 2>/dev/null || true)"
     esac
 fi
 
-# §17.2812 — the OWUI chat front door is SINGLE-OPERATOR: the pipelines send one
-# engine key (the admin key) for every OWUI user and forward no user identity,
-# so a second OWUI account (or open sign-up) can do anything the admin can —
-# bypassing the §17.810 ownership/RBAC layer. Read-only: one SELECT on OWUI's
-# own user table and one printenv.
+# §17.2812 — the OWUI chat front door is SINGLE-OPERATOR unless its key is a
+# service key: the pipelines send one engine key for every OWUI user, so with the
+# admin key a second OWUI account (or open sign-up) can do anything the admin can —
+# bypassing the §17.810 ownership/RBAC layer. §17.2960: with a service key each
+# OWUI user is its own engine principal. Read-only: one SELECT on OWUI's own user
+# table, printenvs, the pipelines key's hash and one SELECT on api_keys.
 if docker ps --format '{{.Names}}' | grep -qx open-webui; then
     OWUI_USERS="$(docker exec open-webui python3 -c 'import sqlite3
 try:
@@ -323,16 +324,41 @@ except Exception:
     print("")' 2>/dev/null || true)"
     OWUI_SIGNUP="$(docker exec open-webui printenv ENABLE_SIGNUP 2>/dev/null || true)"
     MULTI_USER="$(docker exec scaffold-orchestrator printenv MULTI_USER_ENABLED 2>/dev/null || true)"
-    OWUI_WHY="every OWUI user acts on the engine with the ONE admin key the pipelines send (no per-user identity)"
-    [[ "${MULTI_USER,,}" =~ ^(1|true|yes|on)$ ]] && OWUI_WHY="$OWUI_WHY, so multi_user_enabled ownership does not apply to them"
-    if [[ "$OWUI_USERS" =~ ^[0-9]+$ ]] && (( OWUI_USERS > 1 )); then
+    # §17.2960 — the pipelines send each OWUI user's id (X-Scaffold-On-Behalf-Of); the engine acts as that user
+    # only when the pipelines' key is a live SERVICE key (api_keys.acts_for_users). Read-only: the key's SHA-256
+    # (as the router resolves it: valve, else env; env first under SCAFFOLD_VALVES_ENV_OVERRIDE), then one SELECT.
+    OWUI_KEY_HASH="$(docker exec open-webui-pipelines python3 -c 'import hashlib, json, os
+try:
+    k = json.load(open("/app/pipelines/scaffold_router/valves.json")).get("api_key") or ""
+except Exception:
+    k = ""
+env = os.getenv("SCAFFOLD_API_KEY", "")
+if env and os.getenv("SCAFFOLD_VALVES_ENV_OVERRIDE", "").strip().lower() in ("1", "true", "yes", "on"):
+    k = env
+k = k or env
+print(hashlib.sha256(k.encode()).hexdigest() if k else "")' 2>/dev/null || true)"
+    OWUI_SERVICE_KEY=""
+    if [[ "$OWUI_KEY_HASH" =~ ^[0-9a-f]{64}$ ]]; then
+        OWUI_SERVICE_KEY="$(docker exec scaffold-postgres psql -U "${POSTGRES_USER:-scaffold}" -d scaffold_engine -tAc \
+            "SELECT acts_for_users FROM api_keys WHERE key_hash = '$OWUI_KEY_HASH' AND revoked_at IS NULL" 2>/dev/null \
+            | tr -d '[:space:]' || true)"
+    fi
+    OWUI_WHY="every OWUI user acts on the engine with the ONE key the pipelines send (the admin key unless it is a service key)"
+    [[ "${MULTI_USER,,}" =~ ^(1|true|yes|on)$ ]] && OWUI_WHY="$OWUI_WHY, so multi_user_enabled ownership does not apply to them; mint a service key (make key-add LABEL=owui OWNER=owui SERVICE=1) and set it as the pipelines' api_key"
+    if [[ "$OWUI_SERVICE_KEY" == t && "${MULTI_USER,,}" =~ ^(1|true|yes|on)$ ]]; then
+        pass "Open WebUI pipelines use a service key — each OWUI account acts as its own engine user (§17.2960; make key-delegates lists them)"
+    elif [[ "$OWUI_USERS" =~ ^[0-9]+$ ]] && (( OWUI_USERS > 1 )); then
         warn "Open WebUI has $OWUI_USERS accounts — $OWUI_WHY. Keep one OWUI account (the operator), or use the /ui SPA with per-user keys."
     elif [[ -z "$OWUI_USERS" ]]; then
         info "could not count Open WebUI accounts (webui.db unreadable) — OWUI is single-operator: $OWUI_WHY"
     else
         pass "Open WebUI has ${OWUI_USERS} account — single-operator, as the pipelines assume"
     fi
-    if [[ "${OWUI_SIGNUP,,}" != "false" ]]; then
+    if [[ "$OWUI_SERVICE_KEY" == t && "${MULTI_USER,,}" =~ ^(1|true|yes|on)$ ]]; then
+        if [[ "${OWUI_SIGNUP,,}" != "false" ]]; then
+            info "Open WebUI sign-up is open — an approved account becomes a user-role engine principal of its own (never admin unless mapped)"
+        fi
+    elif [[ "${OWUI_SIGNUP,,}" != "false" ]]; then
         warn "Open WebUI sign-up is not disabled (ENABLE_SIGNUP=${OWUI_SIGNUP:-<unset, OWUI default on>}) — new accounts start pending, but one an admin approves acts with the engine's admin key. Set ENABLE_SIGNUP=false on the open-webui service."
     fi
 fi
