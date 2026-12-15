@@ -5701,6 +5701,12 @@
             ],
             "description": "The change-set to undo (from GET /models/changes). Omit to undo YOUR most recent model change (an undo is a change too, so undoing twice re-applies it).",
             "title": "Change Set Id"
+          },
+          "dry_run": {
+            "default": false,
+            "description": "Run every check and return what would be restored without changing anything (the preview a confirm card shows). Confirm by sending the returned change-set id.",
+            "title": "Dry Run",
+            "type": "boolean"
           }
         },
         "title": "UndoInput",

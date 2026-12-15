@@ -269,7 +269,7 @@ async def list_change_sets(db, limit: int = 20) -> list[dict]:
     return [_change_set_dict(r) for r in rows]
 
 
-async def undo_change_set(db, *, actor: str, change_set_id: str | None = None) -> dict:
+async def undo_change_set(db, *, actor: str, change_set_id: str | None = None, dry_run: bool = False) -> dict:
     """§17.2921 — restore a change-set's "before" values: ``change_set_id``, or ``actor``'s latest change-set.
 
     Refused with ``UndoError`` when there is none (404), when its scope is not
@@ -277,7 +277,9 @@ async def undo_change_set(db, *, actor: str, change_set_id: str | None = None) -
     (409, naming each drifted role with the expected and current value): a later
     change is never silently overwritten. The undo is itself a change-set (scope
     ``undo``, ``undo_of`` set), so undoing it re-applies the original change.
-    Returns ``{"undone": <the change-set restored>, "change_set": <the undo>}``.
+    Returns ``{"undone": <the change-set restored>, "restore": {role: value}, "change_set": <the undo>}``;
+    ``dry_run`` runs every check and returns the same shape with ``change_set: None``, writing nothing (the
+    preview a confirm card shows; confirming then names that change-set by id).
     """
     try:
         await db.execute(_LOCK)                    # held until apply_model_changes commits (re-entrant)
@@ -304,8 +306,11 @@ async def undo_change_set(db, *, actor: str, change_set_id: str | None = None) -
         await db.rollback()                        # release the lock
         raise
     restore = {role: ch.get("before") for role, ch in target["changes"].items()}
+    if dry_run:
+        await db.rollback()                        # release the lock; nothing was written
+        return {"undone": target, "restore": restore, "change_set": None, "dry_run": True}
     done = await apply_model_changes(db, restore, actor=actor, scope="undo", exact=True, undo_of=target["id"])
-    return {"undone": target, "change_set": done}
+    return {"undone": target, "restore": restore, "change_set": done, "dry_run": False}
 
 
 async def list_overrides(db) -> dict[str, str]:

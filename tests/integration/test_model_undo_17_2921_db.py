@@ -261,3 +261,19 @@ async def test_every_model_mutation_route_records_a_change_set_naming_the_caller
     assert [cs["actor"] for cs in ours][::-1] == [who[a].identity for _, a, *_ in calls]
     assert all(set(ch) == {"before", "after"} for cs in ours for ch in cs["changes"].values())
     assert [cs["undoable"] for cs in ours][::-1] == [True, True, True, True, True, False, False]
+
+
+async def test_a_dry_run_previews_the_undo_and_writes_nothing(client, who):
+    await _put(client, A, "first:7b")
+    await _put(client, A, "second:7b")
+    n = len(await _change_sets(who["alice"].identity))
+    r = await client.post("/models/undo", json={"dry_run": True}, headers={"x-test-who": "alice"})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["dry_run"] is True and body["change_set"] is None
+    assert body["restore"] == {A: {"model": "first:7b", "provider": "ollama"}}
+    assert body["undone"]["changes"][A]["after"]["model"] == "second:7b"
+    assert (await _rows())[A]["model"] == "second:7b"                  # nothing written
+    assert len(await _change_sets(who["alice"].identity)) == n          # nothing recorded
+    ok = await _undo(client, change_set_id=body["undone"]["id"])        # the confirm names what was previewed
+    assert ok.status_code == 200 and (await _rows())[A]["model"] == "first:7b"

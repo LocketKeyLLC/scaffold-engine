@@ -115,6 +115,11 @@ class UndoInput(BaseModel):
         description=("The change-set to undo (from GET /models/changes). Omit to undo YOUR most recent model "
                      "change (an undo is a change too, so undoing twice re-applies it)."),
     )
+    dry_run: bool = Field(
+        default=False,
+        description=("Run every check and return what would be restored without changing anything (the preview a "
+                     "confirm card shows). Confirm by sending the returned change-set id."),
+    )
 
 
 def _is_cloud_tag(model: str) -> bool:
@@ -445,7 +450,8 @@ async def undo_model_change(
     instead). The undo is recorded as a change-set of its own, so undoing it again re-applies the change."""
     cs_id = str(body.change_set_id) if body is not None and body.change_set_id is not None else None
     try:
-        out = await _mo.undo_change_set(db, actor=principal.identity, change_set_id=cs_id)
+        out = await _mo.undo_change_set(db, actor=principal.identity, change_set_id=cs_id,
+                                        dry_run=bool(body is not None and body.dry_run))
     except _mo.UndoError as exc:
         raise HTTPException(status_code=exc.status, detail={
             "message": exc.message, "drifted": exc.drifted,
