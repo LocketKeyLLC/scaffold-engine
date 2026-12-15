@@ -279,8 +279,9 @@ def test_health_probe_runs_concurrently_with_the_other_checks():
     from app import health
 
     src = inspect.getsource(health.build_health_response)
-    gather = src[src.index("await asyncio.gather("):]
-    gather = gather[:gather.index("return_exceptions=True")]
+    # §17.2940 — the key-less liveness branch has its own 3-probe gather first; this is about the full one
+    gathers = [g[:g.index("return_exceptions=True")] for g in src.split("await asyncio.gather(")[1:]]
+    gather = next(g for g in gathers if "_check_redis()" in g)
     assert "_check_searxng()" in gather, "probe must be gathered, not awaited after"
     assert "searxng = await _check_searxng()" not in src
 

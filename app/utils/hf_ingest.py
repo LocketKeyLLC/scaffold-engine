@@ -430,7 +430,6 @@ async def fetch_hf_doc(topic: str) -> list[dict[str, Any]]:
         return []
     if not topic or not topic.strip():
         return []
-    import asyncio as _aio
 
     url = f"{settings.huggingface_api_base}/docs/{topic}"
     cache = get_fetch_cache()
@@ -464,11 +463,16 @@ async def fetch_hf_doc(topic: str) -> list[dict[str, Any]]:
             )
             return []
         html = r.text()
-        from app.utils.html_extract import extract_text  # §17.1442
-        extracted = await _aio.to_thread(
-            extract_text, html,
-            output_format="txt", with_metadata=False,
-        )
+        # §17.2930 — trafilatura in a page-extraction child killed at research_page_extract_timeout
+        from app.utils.page_extract import PageExtractFailed, PageExtractTimeout, run_extract
+        try:
+            extracted = await run_extract("text", html)
+        except PageExtractTimeout as exc:
+            logger.warning("hf_doc_extract_timeout: topic=%s %s", topic, exc)
+            return []
+        except PageExtractFailed as exc:
+            logger.warning("hf_doc_extract_failed: topic=%s err=%s", topic, exc)
+            return []
         if not extracted or not extracted.strip():
             logger.warning("hf_doc_extract_empty: topic=%s", topic)
             return []

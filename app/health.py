@@ -382,8 +382,36 @@ async def probe_cached(name: str, probe) -> dict:
     return await asyncio.shield(task)
 
 
-async def build_health_response(app, migration_state) -> dict:
-    """Build the /health response dict. ``app`` supplies ``app.state``
+def overall_status(pg, ollama, milvus) -> str:
+    """§17.2940 — the one top-level verdict, shared by the keyed (full) and the key-less (liveness) body so the
+    two can never disagree: healthy = pg+ollama+milvus up; degraded = only Milvus down; else unhealthy. A probe
+    that came back as an exception (gather's return_exceptions) counts as down."""
+    def _up(r) -> bool:
+        return isinstance(r, dict) and r.get("status") == "up"
+    if _up(pg) and _up(ollama) and _up(milvus):
+        return "healthy"
+    if _up(pg) and _up(ollama):
+        return "degraded"
+    return "unhealthy"
+
+
+def liveness_body(status: str) -> dict:
+    """§17.2940 — what a caller without a valid X-API-Key gets from /health: the verdict and the auth posture, no
+    dependency detail (model names, pool URLs, cache sizes, alert destinations and error text are operator data).
+    Same keys as the full body so every reader of ``status`` / ``checks`` keeps working; ``detail`` says which."""
+    return {
+        "status": status,
+        "warnings": [],
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "checks": {},
+        "auth_enabled": not settings.scaffold_auth_disabled,
+        "detail": "liveness",
+    }
+
+
+async def build_health_response(app, migration_state, *, detail: bool) -> dict:
+    """Build the /health response dict. ``detail`` (§17.2940) is True only for a caller holding a valid key
+    (``auth.caller_holds_a_key``); otherwise only the three gating probes run and ``liveness_body`` is returned. ``app`` supplies ``app.state``
     (reranker prewarm); ``migration_state`` is main.py's startup-migration
     result (None when clean). Extracted from the old inline endpoint.
 
@@ -396,7 +424,7 @@ async def build_health_response(app, migration_state) -> dict:
     engine = _main.engine
     async_session = _main.async_session
     get_milvus_client = _main.get_milvus_client
-    """Concurrent dependency health check — no auth required."""
+    """Concurrent dependency health check — the liveness body needs no key, the detail does (§17.2940)."""
 
     async def _check_pg():
         t0 = time.monotonic()
@@ -430,7 +458,6 @@ async def build_health_response(app, migration_state) -> dict:
     async def _check_milvus():
         t0 = time.monotonic()
         try:
-            loop = asyncio.get_running_loop()
             def _sync():
                 client = get_milvus_client()
                 if client is None:
@@ -444,9 +471,12 @@ async def build_health_response(app, migration_state) -> dict:
             if milvus_probe_busy():
                 # §17.2603 — the last probe's thread is still stuck in Milvus: do not park another one
                 raise TimeoutError("previous milvus probe still running")
-            fut = loop.run_in_executor(_milvus_executor(), _sync)
-            _milvus_probe_inflight["future"] = fut
-            coll_count, entries = await asyncio.wait_for(asyncio.shield(fut), timeout=5.0)
+            # §17.2940 — "busy" is read from the THREAD's own future, not the asyncio wrapper: the wrapper is
+            # completed through its loop, so a loop that closed first left it pending forever and every later
+            # probe reported Milvus down (seen as an order-dependent test flake).
+            cf = _milvus_executor().submit(_sync)
+            _milvus_probe_inflight["future"] = cf
+            coll_count, entries = await asyncio.wait_for(asyncio.shield(asyncio.wrap_future(cf)), timeout=5.0)
             return {
                 "status": "up",
                 "latency_ms": round((time.monotonic() - t0) * 1000),
@@ -728,6 +758,14 @@ async def build_health_response(app, migration_state) -> dict:
         except Exception as exc:
             return {"status": "unknown", "error": str(exc)[:120]}
 
+    if not detail:
+        # §17.2940 — key-less: the three gating probes only (cached + single-flight, §17.2603), nothing else.
+        pg, ollama, milvus = await asyncio.gather(
+            probe_cached("postgresql", _check_pg), probe_cached("ollama", _check_ollama),
+            probe_cached("milvus", _check_milvus), return_exceptions=True,
+        )
+        return liveness_body(overall_status(pg, ollama, milvus))
+
     (pg, ollama, milvus, redis_pair, ngspice, verilator, symbiyosys, calibration,
      oom_alerts, host_oom_alerts, searxng, provider_rejections) = await asyncio.gather(
         probe_cached("postgresql", _check_pg), probe_cached("ollama", _check_ollama),     # §17.2603
@@ -856,16 +894,8 @@ async def build_health_response(app, migration_state) -> dict:
         # §17.2246 — where an alert goes (push vs stored), and whether anyone is told.
         "alerts": _alert_destinations_safe(),
     }
-    pg_up = pg["status"] == "up"
     ollama_up = ollama["status"] == "up"
-    milvus_up = milvus["status"] == "up"
-
-    if pg_up and ollama_up and milvus_up:
-        status = "healthy"
-    elif pg_up and ollama_up:
-        status = "degraded"
-    else:
-        status = "unhealthy"
+    status = overall_status(pg, ollama, milvus)
 
     # §17.446 (Phase B / B5) — advisory warnings. These do NOT change `status`
     # (the gate stays pg+ollama+milvus), but surface conditions an operator
@@ -925,4 +955,5 @@ async def build_health_response(app, migration_state) -> dict:
         # whole point of the surfacing is to catch misconfiguration that
         # an attacker could already detect by trying any non-/health URL.
         "auth_enabled": not settings.scaffold_auth_disabled,
+        "detail": "full",  # §17.2940 — a keyed caller
     }

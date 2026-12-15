@@ -212,7 +212,7 @@ Once the stack is running, these are the commands you'll use most often:
 
 | What you want | Command | What it does |
 |---|---|---|
-| See live system health | `make health` | Hits `/health`, prints subsystem latencies. |
+| See live system health | `make health` | Hits `/health` with your key (from the environment or `.env`), prints subsystem latencies. Without a key `/health` answers only the verdict. |
 | Tail logs in real time | `make logs-follow` | `docker logs -f scaffold-orchestrator`, scroll-back included. |
 | List active jobs | `make status` | Hits `/status`, prints a counts table + recent jobs. |
 | Reap stale jobs | `make clean` | Triggers the cleanup endpoint; safe to run anytime. |

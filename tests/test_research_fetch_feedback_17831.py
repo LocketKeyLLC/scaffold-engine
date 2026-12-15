@@ -140,8 +140,8 @@ class TestFetchProgressCounters:
         progress: dict = {}
         with patch.object(research_agent, "_fetch_url_bounded",
                           side_effect=fake_bounded), \
-             patch.object(research_agent.trafilatura, "extract",
-                          return_value="y" * 200):
+             patch.object(research_agent, "_extract_page",
+                          AsyncMock(return_value=("y" * 200, ""))):
             out = await _fetch_and_extract(
                 [{"url": "http://ok.example.com/a"},
                  {"url": "http://bad.example.com/b"},
@@ -159,8 +159,8 @@ class TestFetchProgressCounters:
     async def test_short_extract_counts_no_content(self):
         with patch.object(research_agent, "_fetch_url_bounded",
                           AsyncMock(return_value="<html>hi</html>")), \
-             patch.object(research_agent.trafilatura, "extract",
-                          return_value="too short"):
+             patch.object(research_agent, "_extract_page",
+                          AsyncMock(return_value=("too short", ""))):
             progress: dict = {}
             out = await _fetch_and_extract(
                 [{"url": "http://ok.example.com/a"}], progress=progress,

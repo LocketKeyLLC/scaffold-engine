@@ -64,6 +64,17 @@ def test_doctor_renders_per_subsystem_status(runner):
         assert name in res.output
 
 
+@pytest.mark.parametrize("status,code", [("healthy", 0), ("degraded", 1), ("unhealthy", 1)])
+def test_doctor_says_a_key_less_answer_has_no_detail(runner, status, code):
+    """§17.2940 — without a valid key /health answers only its verdict; doctor says so and exits on that verdict."""
+    health = {"status": status, "checks": {}, "warnings": [], "detail": "liveness", "auth_enabled": True}
+    with patch("scaffold_cli.main.Client") as ClientCls:
+        ClientCls.return_value.__enter__.return_value.get.return_value = health
+        res = runner.invoke(cli, ["doctor"])
+    assert res.exit_code == code
+    assert status in res.output and "no valid API key" in res.output
+
+
 def test_doctor_exits_nonzero_when_any_subsystem_down(runner):
     health = {
         "checks": {

@@ -23,6 +23,9 @@ from app.utils import pdf_extract_worker
 from app.utils.api_path import UnsafePathError, safe_segments
 from app.utils.http_clients import get_generic_http_client
 from app.utils.pdf_extract_worker import extract_pdfplumber, extract_pypdf
+from app.utils.page_extract import PageExtractFailed, PageExtractTimeout, run_extract
+# §17.2029 / §17.2930 — the PDF-text head lives with the pure page extraction (app/utils/page_text.py)
+from app.utils.page_text import PDF_TEXT_HEAD, is_pdf_text  # noqa: F401 (is_pdf_text: re-exported)
 # §17.829 — re-export for backward compatibility (see the note at the guard's
 # original location, ~:440); the guard itself lives in net_guard now.
 from app.utils.net_guard import _PRIVATE_HOSTNAMES, _is_public_host
@@ -749,15 +752,16 @@ async def _fetch_url_bounded(
 
 
 async def _extract_page_title(html: str, url: str) -> str:
-    """trafilatura metadata → <title> regex → URL. Always returns a string."""
+    """trafilatura metadata → <title> regex → URL. Always returns a string.
+
+    §17.2930 — the metadata parse runs in a page-extraction child killed at `research_page_extract_timeout`."""
     try:
-        from app.utils.html_extract import extract_metadata  # §17.1442
-        meta = await asyncio.to_thread(extract_metadata, html)
-        if meta:
-            title = getattr(meta, "title", None)
-            if title:
-                return str(title).strip()[:200]
-    except Exception as e:
+        title = await run_extract("title", html)
+        if title:
+            return title.strip()[:200]
+    except PageExtractTimeout as e:
+        logger.warning("page_title_extract_timeout: url=%s %s", url, e)
+    except (PageExtractFailed, ValueError) as e:
         logger.debug("trafilatura_metadata_failed: url=%s error=%s", url, e)
 
     match = re.search(r"<title[^>]*>(.*?)</title>", html, re.IGNORECASE | re.DOTALL)
@@ -1194,19 +1198,11 @@ async def _extract_pdf_text(
     )
 
 
-# §17.2029 — the head a fetched PDF's text starts with; `research_agent._non_html_text` reads a body carrying it whole.
-PDF_TEXT_HEAD = "PDF document, "
-_PDF_TEXT_HEAD_RE = re.compile(r"PDF document, \d+ pages?, read with \w+; its text:\n")
 
 
 def _is_pdf(body: bytes, content_type: str) -> bool:
     """§17.2029 — a PDF by its own magic bytes or by the server's declared type."""
     return body[:1024].lstrip().startswith(b"%PDF-") or "application/pdf" in (content_type or "").lower()
-
-
-def is_pdf_text(body: str) -> bool:
-    """§17.2029 — True for the text `_fetch_url_bounded` made of a PDF."""
-    return bool(_PDF_TEXT_HEAD_RE.match(body or ""))
 
 
 async def _pdf_body_text(body: bytes, url: str) -> str | None:

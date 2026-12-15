@@ -105,8 +105,8 @@ class TestExtractLoopInstrumentation:
              patch("app.modules.research_agent._fetch_url_bounded",
                    new_callable=AsyncMock, return_value="<html><body>"
                        + ("Lorem ipsum dolor sit amet. " * 600) + "</body></html>"), \
-             patch("app.modules.research_agent.trafilatura.extract",
-                   return_value=("Lorem ipsum dolor sit amet. " * 600)), \
+             patch("app.modules.research_agent._extract_page", new_callable=AsyncMock,
+                   return_value=("Lorem ipsum dolor sit amet. " * 600, "")), \
              patch("app.modules.research_agent._extract_page_title",
                    new_callable=AsyncMock, return_value="Example"), \
              patch("app.modules.research_agent.model_router.tool_call",

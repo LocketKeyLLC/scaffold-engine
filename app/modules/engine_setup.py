@@ -775,7 +775,8 @@ RECIPES: tuple[Recipe, ...] = (
              "start loads the model; allow a minute). Done when docker ps shows scaffold-reranker up."),
             ("Point the engine at the sidecar",
              "Add RERANKER_BACKEND=http and RERANKER_URL=http://scaffold-reranker:80 to ~/scaffold-engine/.env, then "
-             "docker compose up -d scaffold-orchestrator. Done when curl -s localhost:8000/health | grep -o "
+             "docker compose up -d scaffold-orchestrator. Done when (cd ~/scaffold-engine && . scripts/engine_key.sh && "
+             "scaffold_curl -s localhost:8000/health) | grep -o "
              "'\"reranker\":{[^}]*}' shows \"status\":\"up\" and a knowledge search still returns results. "
              "Rollback: RERANKER_BACKEND=local, restart the engine, docker compose --profile reranker stop scaffold-reranker."),
         ),
@@ -795,7 +796,9 @@ RECIPES: tuple[Recipe, ...] = (
             "same model; the first start loads the model, allow a minute).\n"
             "2. Add RERANKER_BACKEND=http and RERANKER_URL=http://scaffold-reranker:80 to ~/scaffold-engine/.env, "
             "then docker compose up -d scaffold-orchestrator.\n"
-            "3. Verify: curl -s localhost:8000/health | grep -o '\"reranker\":{[^}]*}' shows \"status\":\"up\"; "
+            "3. Verify: (cd ~/scaffold-engine && . scripts/engine_key.sh && scaffold_curl -s localhost:8000/health) "
+            "| grep -o '\"reranker\":{[^}]*}' shows \"status\":\"up\" (the per-service detail needs the key; "
+            "engine_key.sh reads it from .env and keeps it off the command line); "
             "a knowledge search still returns results and the engine stays responsive while one runs.\n"
             "Rollback: RERANKER_BACKEND=local, restart the engine, docker compose --profile reranker stop scaffold-reranker."
         ),

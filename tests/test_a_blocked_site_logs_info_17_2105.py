@@ -106,7 +106,7 @@ async def test_a_batch_where_every_source_failed_is_one_warning(blocked_env, cap
 async def test_a_batch_with_one_good_page_does_not_warn(blocked_env, caplog):
     results = [{"url": "https://blocked-site.test/q/1"}, {"url": "https://fine-site.test/doc"}]
     with caplog.at_level(logging.DEBUG, logger="scaffold"), \
-         patch.object(ra_mod, "_extract_text_and_date", return_value=("x" * 200, "")):
+         patch.object(ra_mod, "_extract_page", AsyncMock(return_value=("x" * 200, ""))):
         pages = await ra_mod._fetch_and_extract(results)
     assert len(pages) == 1
     assert [r.getMessage() for r in _scaffold_records(caplog) if r.levelno >= logging.WARNING] == []
