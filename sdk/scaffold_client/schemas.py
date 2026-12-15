@@ -1603,6 +1603,8 @@ class HealthCheckResponse(BaseModel):
     # but that an operator skimming only `status` would otherwise miss. Empty
     # list = nothing notable. Never affects the healthy/degraded/unhealthy gate.
     warnings: list[str] = Field(default_factory=list)
+    # §17.2940 — "full" for a caller with a valid X-API-Key; "liveness" (empty ``checks`` and ``warnings``) without.
+    detail: Literal["full", "liveness"] = "full"
 
     model_config = ConfigDict(extra="allow")
 

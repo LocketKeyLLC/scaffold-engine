@@ -381,7 +381,7 @@ class ModelsResource:
     def available(self) -> list[str]:
         """Models currently loaded on the configured Ollama instance.
 
-        Reads ``GET /health`` (no auth needed) and returns the
+        Reads ``GET /health`` (the detail needs the API key, §17.2940) and returns the
         ``checks.ollama.models_loaded`` list. Empty list if Ollama is down
         or the field is missing — callers should not rely on length to
         detect failure (use ``client.health()`` for that).

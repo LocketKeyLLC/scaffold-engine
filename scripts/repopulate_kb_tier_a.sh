@@ -125,10 +125,9 @@ run_research_topic() {
 
     # §17.210 — 60-min curl cap; topic-mode iterations regularly take
     # 30-55 min on this CPU host.
-    if ! curl -sS -N \
+    if ! scaffold_curl -sS -N \
         --max-time 3600 \
         -H "Content-Type: application/json" \
-        -H "X-Api-Key: $SCAFFOLD_API_KEY" \
         -X POST "$ORCHESTRATOR_URL/research" \
         -d "$payload" \
         -o "$curl_log"; then
@@ -150,18 +149,16 @@ run_research_topic() {
 
 # ── Pre-flight ────────────────────────────────────────────────────────
 ORCHESTRATOR_URL="${ORCHESTRATOR_URL:-http://localhost:8000}"
-SCAFFOLD_API_KEY="${SCAFFOLD_API_KEY:-}"
-if [[ -z "$SCAFFOLD_API_KEY" ]]; then
-    if [[ -f /mnt/adamssd/scaffold-engine/.env ]]; then
-        SCAFFOLD_API_KEY="$(grep ^SCAFFOLD_API_KEY /mnt/adamssd/scaffold-engine/.env | cut -d= -f2-)"
-    fi
-fi
-if [[ -z "$SCAFFOLD_API_KEY" ]]; then
+# §17.2941 — the key comes from the environment or the repo's .env (read as text, never sourced) and is sent by
+# scaffold_curl through curl's stdin, never on argv; /health's milvus.entry_count is keyed detail (§17.2940).
+# shellcheck source=engine_key.sh
+. "$(dirname "${BASH_SOURCE[0]}")/engine_key.sh"
+if [[ -z "$(scaffold_api_key)" ]]; then
     err "SCAFFOLD_API_KEY not set and not in .env — export it or add to .env first"
     exit 2
 fi
 
-PRE_COUNT="$(curl -sS --max-time 5 "$ORCHESTRATOR_URL/health" \
+PRE_COUNT="$(scaffold_curl -sS --max-time 5 "$ORCHESTRATOR_URL/health" \
     | python3 -c 'import json,sys; print(json.load(sys.stdin)["checks"]["milvus"]["entry_count"])' \
     2>/dev/null || echo "")"
 if [[ -z "$PRE_COUNT" ]]; then
@@ -188,8 +185,7 @@ fi
 
 # ── Pre-flight: any session already running? ──────────────────────────
 if [[ "$FORCE" == 0 ]]; then
-    RUNNING_TOPIC="$(curl -sS --max-time 5 "$ORCHESTRATOR_URL/research/sessions?status=running" \
-        -H "X-Api-Key: $SCAFFOLD_API_KEY" 2>/dev/null \
+    RUNNING_TOPIC="$(scaffold_curl -sS --max-time 5 "$ORCHESTRATOR_URL/research/sessions?status=running" 2>/dev/null \
         | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d[0]["topic"] if d else "")' \
         2>/dev/null || echo "")"
     if [[ -n "$RUNNING_TOPIC" ]]; then
@@ -223,7 +219,7 @@ for row in "${TIER_A_SOURCES[@]}"; do
 done
 
 # ── Post-flight ───────────────────────────────────────────────────────
-POST_COUNT="$(curl -sS --max-time 5 "$ORCHESTRATOR_URL/health" \
+POST_COUNT="$(scaffold_curl -sS --max-time 5 "$ORCHESTRATOR_URL/health" \
     | python3 -c 'import json,sys; print(json.load(sys.stdin)["checks"]["milvus"]["entry_count"])' \
     2>/dev/null || echo "")"
 

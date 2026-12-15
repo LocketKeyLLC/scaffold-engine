@@ -769,7 +769,7 @@ docker logs --tail 200 -f scaffold-orchestrator | jq -r '"\(.timestamp) [\(.leve
 |---|---|
 | Chat UI | <http://localhost:3000> |
 | PDF upload (operator UI, Knowledge → Research) | <http://localhost:8000/ui/#/research> |
-| Health check (no auth) | <http://localhost:8000/health> |
+| Health check (verdict with no key; per-service detail with `X-API-Key`) | <http://localhost:8000/health> |
 | OpenAPI contract | `~/scaffold-engine/docs/openapi.json` |
 | Pipeline code | `~/scaffold-engine/pipelines/scaffold_router.py` |
 | Orchestrator code | `~/scaffold-engine/app/` |

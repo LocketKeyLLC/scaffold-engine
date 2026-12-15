@@ -7,7 +7,7 @@ cgroup memory-kill: a future refactor that drops/loosens the semaphore would
 re-expose the OOM.
 """
 import asyncio
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
@@ -34,10 +34,10 @@ async def test_fetch_and_extract_respects_concurrency_bound(monkeypatch):
             async with lock:
                 live -= 1
 
-    # trafilatura.extract runs in a thread; return enough text to pass the
+    # the page extraction (a child process, §17.2930) is stubbed; return enough text to pass the
     # >=100-char keep filter so the row is retained.
     with patch.object(ra, "_fetch_url_bounded", side_effect=_fake_fetch), \
-         patch.object(ra.trafilatura, "extract", return_value="x" * 200):
+         patch.object(ra, "_extract_page", AsyncMock(return_value=("x" * 200, ""))):
         results = [{"url": f"https://example.com/{i}"} for i in range(12)]
         out = await ra._fetch_and_extract(results)
 
@@ -68,7 +68,7 @@ async def test_fetch_and_extract_bound_of_one_serializes(monkeypatch):
                 live -= 1
 
     with patch.object(ra, "_fetch_url_bounded", side_effect=_fake_fetch), \
-         patch.object(ra.trafilatura, "extract", return_value="y" * 200):
+         patch.object(ra, "_extract_page", AsyncMock(return_value=("y" * 200, ""))):
         out = await ra._fetch_and_extract([{"url": f"https://e.com/{i}"} for i in range(5)])
 
     assert len(out) == 5

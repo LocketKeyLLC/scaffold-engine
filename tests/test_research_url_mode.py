@@ -224,7 +224,7 @@ class TestRunResearchUrlMode:
         with patch.object(ra, "_guard_and_create_session", AsyncMock(return_value=(str(42), None))), \
              patch.object(ra, "_robots_allowed", AsyncMock(return_value=True)), \
              patch.object(ra, "_fetch_url_bounded", AsyncMock(return_value="<html>x</html>")), \
-             patch("asyncio.to_thread", AsyncMock(return_value="Clean article body " * 30)), \
+             patch.object(ra, "_extract_page", AsyncMock(return_value=("Clean article body " * 30, ""))), \
              patch.object(ra.model_router, "generate", AsyncMock(return_value=fake_resp)), \
              patch.object(ra.model_router, "tool_call", AsyncMock(return_value=fake_resp)), \
              patch.object(ra, "ingest_entries", AsyncMock(return_value={"new": 1, "versioned": 0, "rejected": 0, "skipped_hash": 0})), \
@@ -266,7 +266,7 @@ class TestRunResearchUrlMode:
         with patch.object(ra, "_guard_and_create_session", AsyncMock(return_value=(str(101), None))), \
              patch.object(ra, "_robots_allowed", AsyncMock(return_value=True)), \
              patch.object(ra, "_fetch_url_bounded", AsyncMock(return_value="<html>x</html>")), \
-             patch("asyncio.to_thread", AsyncMock(return_value="Stack Overflow answer body " * 30)), \
+             patch.object(ra, "_extract_page", AsyncMock(return_value=("Stack Overflow answer body " * 30, ""))), \
              patch.object(ra.model_router, "tool_call", tool_call_mock), \
              patch.object(ra, "ingest_entries", AsyncMock(side_effect=_capture_ingest)), \
              patch.object(ra, "_generate_summary", AsyncMock(return_value="summary")), \
@@ -319,7 +319,7 @@ class TestRunResearchUrlMode:
         with patch.object(ra, "_guard_and_create_session", AsyncMock(return_value=(str(202), None))), \
              patch.object(ra, "_robots_allowed", AsyncMock(return_value=True)), \
              patch.object(ra, "_fetch_url_bounded", AsyncMock(return_value="<html>x</html>")), \
-             patch("asyncio.to_thread", AsyncMock(return_value="Clean article body " * 30)), \
+             patch.object(ra, "_extract_page", AsyncMock(return_value=("Clean article body " * 30, ""))), \
              patch.object(ra.model_router, "generate", AsyncMock(return_value=fake_resp)), \
              patch.object(ra.model_router, "tool_call", AsyncMock(return_value=fake_resp)), \
              patch.object(ra, "ingest_entries", AsyncMock(side_effect=_capture_ingest)), \
@@ -422,8 +422,8 @@ class TestUrlModeTouchGating:
              patch.object(ra, "_robots_allowed", AsyncMock(return_value=True)), \
              patch.object(ra, "_fetch_url_bounded",
                           AsyncMock(return_value="<html>x</html>")), \
-             patch("asyncio.to_thread",
-                   AsyncMock(return_value="Clean article body " * 30)), \
+             patch.object(ra, "_extract_page",
+                   AsyncMock(return_value=("Clean article body " * 30, ""))), \
              patch.object(ra, "_bounded_tool_call", _capturing_bounded), \
              patch.object(ra, "ingest_entries",
                           AsyncMock(return_value={"new": 1, "versioned": 0,
@@ -472,8 +472,8 @@ class TestUrlModeTouchGating:
              patch.object(ra, "_robots_allowed", AsyncMock(return_value=True)), \
              patch.object(ra, "_fetch_url_bounded",
                           AsyncMock(return_value="<html>x</html>")), \
-             patch("asyncio.to_thread",
-                   AsyncMock(return_value="Clean article body " * 30)), \
+             patch.object(ra, "_extract_page",
+                   AsyncMock(return_value=("Clean article body " * 30, ""))), \
              patch.object(ra, "_bounded_tool_call", _always_synthetic_failure), \
              patch.object(ra, "_touch_last_activity", _fake_touch), \
              patch.object(ra, "ingest_entries",

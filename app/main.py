@@ -34,7 +34,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 from app.model_router import close_client
 
-from app.auth import require_api_key
+from app.auth import caller_holds_a_key, require_api_key
 from app.authz import require_admin
 from app.config import (
     SWITCHABLE_ROLE_FIELDS,
@@ -1101,9 +1101,15 @@ async def web_root_redirect():
 # ── Health check (no auth — exempt from global require_api_key) ──────
 
 @app.get("/health", dependencies=[], response_model=HealthCheckResponse)
-async def health():
+async def health(request: Request):
+    """Key-less liveness for healthchecks; the per-dependency detail only for a caller with a valid X-API-Key.
+
+    Without a key: ``status`` (healthy/degraded/unhealthy), ``auth_enabled``, ``timestamp``, empty ``checks`` and
+    ``warnings``, ``detail: "liveness"``. With a key: every probe, ``detail: "full"``. Always 200."""
     # §17.2603 — the live dependency probes inside are cached + single-flight (health.probe_cached)
-    return await build_health_response(app, _MIGRATION_STATE)
+    # §17.2940 — dependency detail is for keyed callers only (same key check as every other route)
+    full = await caller_holds_a_key(request)
+    return await build_health_response(app, _MIGRATION_STATE, detail=full)
 
 
 # §17.174 — /jobs/cleanup moved to routers/jobs.py.
