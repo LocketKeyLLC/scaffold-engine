@@ -2,8 +2,8 @@
 X-API-Key gets the per-dependency detail (model names, pool URLs, cache sizes, alert destinations, warning text).
 
 Driven through the real route (`app.main.health` via TestClient), the real key check (`app.auth.caller_holds_a_key`
--> `_authenticate`) and the real body builder; only the three gating probes' answers are supplied, in the shape the
-real `_check_pg` / `_check_ollama` / `_check_milvus` return."""
+-> `authenticate_request`) and the real body builder; only the three gating probes' answers are supplied, in the shape
+the real `_check_pg` / `_check_ollama` / `_check_milvus` return."""
 from __future__ import annotations
 
 from unittest.mock import patch

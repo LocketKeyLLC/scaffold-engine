@@ -6,7 +6,7 @@ from fastapi.security import APIKeyHeader
 
 from app.config import settings
 from app.database import async_session
-from app.authz import ADMIN_PRINCIPAL, principal_for_key_row
+from app.authz import ADMIN_PRINCIPAL, Principal, principal_for_key_row
 from app.modules import on_behalf_of as _obo
 from app.modules.api_keys import resolve_key
 from app.utils.exc_text import describe_exc
@@ -68,11 +68,16 @@ _AUTH_EXEMPT_PREFIXES = ("/ui/",)
 _AUTH_EXEMPT_GET_PATHS = frozenset({"/research/pdf"})
 
 
-async def _authenticate(request: Request, key: str) -> bool:
-    """The one key check: the master key (constant-time) or, in multi-user mode, a live scoped key.
+async def principal_for_key(
+    key: str | None, *, on_behalf_of: str | None = None, method: str = "", path: str = "",
+) -> Principal | None:
+    """The one key check: the master key (constant-time) or, in multi-user mode, a live scoped key → its Principal.
 
-    On success the caller's Principal is attached to ``request.state``. Shared by ``require_api_key`` and
-    §17.2940's ``caller_holds_a_key`` so the /health detail gate cannot drift from the API gate."""
+    None when the key authenticates as nobody. §17.3010 — every surface resolves its caller here: the HTTP API
+    (``require_api_key``), the OpenAI surface (``require_openai_key``), the /mcp mount (``mcp_server.ApiKeyASGIGuard``)
+    and the stdio MCP server (``SCAFFOLD_MCP_KEY``), so none of them can drift into a master-key-only special case.
+    ``on_behalf_of`` is the ``X-Scaffold-On-Behalf-Of`` value the caller sent (§17.2960); a malformed one on a
+    service key raises the 400 ``on_behalf_of.delegate`` raises."""
 
     # §17.596 — HTTP headers decode as latin-1, so a non-ASCII byte in the
     # X-API-Key value yields a str that secrets.compare_digest rejects with
@@ -90,16 +95,13 @@ async def _authenticate(request: Request, key: str) -> bool:
         is_admin = bool(_RAW_KEY) and key is not None and secrets.compare_digest(key, _RAW_KEY)
     except TypeError:
         is_admin = False
-    # §17.2960 — a front door's user (X-Scaffold-On-Behalf-Of) is honoured only for a flagged service key;
-    # any other key sending it stays itself (on_behalf_of.ignored logs it once per key).
-    obo = _obo.presented(getattr(request, "headers", None))
     if is_admin:
-        # §17.810 — the master key authenticates as the admin principal. Attach
-        # it so downstream handlers (get_principal) see full-visibility identity.
-        if obo is not None:
-            _obo.ignored(None, request.url.path)
-        request.state.principal = ADMIN_PRINCIPAL
-        return True
+        # §17.810 — the master key authenticates as the admin principal.
+        # §17.2960 — a front door's user is honoured only for a flagged service key; the master key sending the
+        # header stays itself (on_behalf_of.ignored logs it once per key).
+        if on_behalf_of is not None:
+            _obo.ignored(None, path)
+        return ADMIN_PRINCIPAL
 
     # §17.807 — multi-user mode: a presented key that isn't the master may still
     # be a live scoped key (api_keys, mig 066), matched by SHA-256 digest. The
@@ -107,30 +109,41 @@ async def _authenticate(request: Request, key: str) -> bool:
     # installs keep the pure in-memory compare above with no per-request query.
     #
     # §17.810 — resolve to the key's Principal (identity from its owner tag, role
-    # from the row) and attach it to request.state so job endpoints can scope by
-    # owner. A missing/revoked key yields None → falls through to 401.
+    # from the row). A missing/revoked key yields None → 401.
     if settings.multi_user_enabled and key:
         try:
             async with async_session() as session:
                 row = await resolve_key(session, key)
                 if row is not None:
-                    if obo is None:
-                        principal = principal_for_key_row(row)
-                    elif row.get("acts_for_users"):
-                        principal = await _obo.delegate(session, row, obo, method=request.method,
-                                                        path=request.url.path)
-                    else:
-                        _obo.ignored(row.get("id"), request.url.path)
-                        principal = principal_for_key_row(row)
-                    request.state.principal = principal
-                    return True
+                    if on_behalf_of is None:
+                        return principal_for_key_row(row)
+                    if row.get("acts_for_users"):
+                        return await _obo.delegate(session, row, on_behalf_of, method=method, path=path)
+                    _obo.ignored(row.get("id"), path)
+                    return principal_for_key_row(row)
         except TypeError:
             # Non-ASCII header byte reaches hashlib as-is (utf-8 encodable), so
             # this is unreachable in practice; kept symmetric with the master
             # path so a lookup fault still degrades to a clean 401, not a 500.
             pass
 
-    return False
+    return None
+
+
+async def authenticate_request(request: Request, key: str | None) -> bool:
+    """``principal_for_key`` for an HTTP request: on success the caller's Principal is attached to
+    ``request.state`` (read by ``authz.get_principal`` and by the MCP tools). Shared by ``require_api_key``,
+    ``require_openai_key``, the /mcp guard and §17.2940's ``caller_holds_a_key`` so no gate can drift from another."""
+    principal = await principal_for_key(
+        key,
+        on_behalf_of=_obo.presented(getattr(request, "headers", None)),
+        method=request.method,
+        path=request.url.path,
+    )
+    if principal is None:
+        return False
+    request.state.principal = principal
+    return True
 
 
 async def require_api_key(
@@ -153,7 +166,7 @@ async def require_api_key(
     if settings.scaffold_auth_disabled:
         return ""
 
-    if key is not None and await _authenticate(request, key):
+    if key is not None and await authenticate_request(request, key):
         return key
 
     raise HTTPException(
@@ -176,19 +189,21 @@ async def caller_holds_a_key(request: Request) -> bool:
     if not key:
         return False
     try:
-        return await _authenticate(request, key)
+        return await authenticate_request(request, key)
     except Exception as exc:  # the liveness body must still answer
         _logger.warning("health_key_check_failed: %s", describe_exc(exc)[:200])
         return False
 
 
-# §17.788 — auth for the native OpenAI surface (/v1/*). OpenAI clients send the
-# key as ``Authorization: Bearer <key>``, not ``X-API-Key``; the /v1 sub-app is
-# mounted (bypassing the global require_api_key dependency), so it carries this
-# guard instead. Accepts EITHER a Bearer token or X-API-Key against the same
-# SCAFFOLD_API_KEY — the /ui SPA already sends X-API-Key, external OpenAI clients
-# send Bearer. The 401 is raised as an OpenAI-shaped envelope by the /v1 sub-app's
-# exception handler (openai_compat.py), which stock OpenAI SDKs expect.
+# §17.788 — auth for the native OpenAI surface (/v1/*) and the /mcp mount. OpenAI
+# and MCP clients send the key as ``Authorization: Bearer <key>``, not ``X-API-Key``;
+# both are mounted sub-apps (bypassing the global require_api_key dependency), so
+# they carry their own guards. Either header is accepted — the /ui SPA sends
+# X-API-Key, external clients send Bearer — and the key goes through the SAME
+# ``authenticate_request`` as every other route (§17.3010: it used to be compared
+# against the master key only). The 401 is raised as an OpenAI-shaped envelope by
+# the /v1 sub-app's exception handler (openai_compat.py), which stock OpenAI SDKs
+# expect.
 _authorization_header = APIKeyHeader(name="Authorization", auto_error=False)
 
 
@@ -206,47 +221,39 @@ def _bearer_token(raw: str | None) -> str | None:
     return raw.strip() or None
 
 
+def presented_key(authorization: str | None, x_api_key: str | None) -> str | None:
+    """The credential a Bearer-or-X-API-Key surface was handed: the Bearer token when one was sent, else
+    X-API-Key (a valid Bearer wins over a junk X-API-Key, as before). None when neither carries a value."""
+    return _bearer_token(authorization) or (x_api_key or None)
+
+
 async def require_openai_key(
+    request: Request,
     bearer: str | None = Security(_authorization_header),
     x_api_key: str | None = Security(api_key_header),
 ) -> str:
     """Validate the caller for the native OpenAI surface.
 
-    Accepts ``Authorization: Bearer <SCAFFOLD_API_KEY>`` OR ``X-API-Key`` against
-    the same key. Returns the matched key on success; raises 401 on failure (the
-    /v1 sub-app formats it as an OpenAI ``{"error": {...}}`` envelope).
+    Accepts ``Authorization: Bearer <key>`` OR ``X-API-Key``. Returns the matched
+    key on success; raises 401 on failure (the /v1 sub-app formats it as an
+    OpenAI ``{"error": {...}}`` envelope).
 
-    §17.810 — ADMIN-ONLY BY DESIGN under multi-user. This compares only against
-    the master key, so scoped keys get 401 here. That is deliberate: the /v1
-    handlers reach the job pipeline through the native_chat in-process loopback
-    (``app/native_chat/engine_client.py``), which re-authenticates as the master
-    key and cannot forward a per-caller identity. Accepting scoped keys without
-    that forwarding would let a non-admin create admin-owned jobs and list every
-    user's work — a privilege escalation. Per-user multi-user access is via the
-    direct JSON API (which resolves a Principal) and the /ui SPA (which sends
-    X-API-Key). Forwarding identity through the loopback is future work.
+    §17.3010 — any key the rest of the API accepts: the master key, a scoped key
+    (multi-user) and a service key acting On-Behalf-Of a front-door user. The
+    caller's Principal lands on ``request.state`` like everywhere else, and the
+    /v1 handlers forward the caller's OWN credentials through the native_chat
+    in-process loopback (``engine_client.bind_caller``), so every job, session
+    and setting the chat reaches is owner-scoped / admin-gated by the route it
+    calls. (Before, this compared against the master key only, because the
+    loopback re-authenticated as the master key and could not carry a caller.)
     """
     if settings.scaffold_auth_disabled:
         return ""
 
-    candidate = _bearer_token(bearer) or x_api_key
-    try:
-        # §17.812 (audit LOW) — bool(_RAW_KEY) mirrors require_api_key's master
-        # path (:87): under MULTI_USER_ENABLED the master key may be empty, and
-        # without this guard an empty candidate would compare "" == "" and pass.
-        # _bearer_token already returns None for empty input, so this is
-        # defense-in-depth against a future change there — kept symmetric.
-        ok = (
-            candidate is not None
-            and bool(_RAW_KEY)
-            and secrets.compare_digest(candidate, _RAW_KEY)
-        )
-    except TypeError:
-        # §17.596 — non-ASCII header bytes make compare_digest raise; treat as fail.
-        ok = False
-    if not ok or candidate is None:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid or missing API key",
-        )
-    return candidate
+    candidate = presented_key(bearer, x_api_key)
+    if candidate is not None and await authenticate_request(request, candidate):
+        return candidate
+    raise HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail="Invalid or missing API key",
+    )

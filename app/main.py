@@ -1057,19 +1057,14 @@ async def metrics_endpoint(request: Request):
 app.mount("/ui", StaticFiles(directory="app/ui", html=True), name="ui")
 
 # §17.772 — expose the engine as an MCP server over Streamable HTTP at /mcp,
-# guarded by X-API-Key (a mounted sub-app bypasses the global auth dependency,
-# so the guard reinstates it). Gated on mcp_server_enabled; the session manager
+# guarded by the API's own key check (a mounted sub-app bypasses the global auth
+# dependency, so the guard reinstates it — §17.3011: any key the API accepts, its
+# Principal scoping every tool). Gated on mcp_server_enabled; the session manager
 # is run in the lifespan above. The stdio transport (`python -m app.mcp_server`)
 # is independent of this mount.
 if settings.mcp_server_enabled:
     from app.mcp_server import ApiKeyASGIGuard, streamable_http_app
-    app.mount(
-        "/mcp",
-        ApiKeyASGIGuard(
-            streamable_http_app(),
-            settings.scaffold_api_key.get_secret_value(),
-        ),
-    )
+    app.mount("/mcp", ApiKeyASGIGuard(streamable_http_app()))
 
 # §17.788 — native OpenAI-compatible surface at /v1 (POST /v1/chat/completions,
 # GET /v1/models). Mounted as a sub-app so it bypasses the global X-API-Key

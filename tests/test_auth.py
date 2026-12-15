@@ -277,48 +277,48 @@ async def test_singleuser_does_not_consult_db(_api_key_set, monkeypatch):
 
 @pytest.mark.smoke
 async def test_openai_key_accepts_bearer(_api_key_set):
-    result = await _api_key_set.require_openai_key(bearer="Bearer testkey123", x_api_key=None)
+    result = await _api_key_set.require_openai_key(_mk_request("/v1/models"), bearer="Bearer testkey123", x_api_key=None)
     assert result == "testkey123"
 
 
 @pytest.mark.smoke
 async def test_openai_key_accepts_bearer_case_insensitive(_api_key_set):
-    result = await _api_key_set.require_openai_key(bearer="bearer testkey123", x_api_key=None)
+    result = await _api_key_set.require_openai_key(_mk_request("/v1/models"), bearer="bearer testkey123", x_api_key=None)
     assert result == "testkey123"
 
 
 @pytest.mark.smoke
 async def test_openai_key_accepts_bare_token(_api_key_set):
     """Tolerant of a bare token with no ``Bearer `` prefix."""
-    result = await _api_key_set.require_openai_key(bearer="testkey123", x_api_key=None)
+    result = await _api_key_set.require_openai_key(_mk_request("/v1/models"), bearer="testkey123", x_api_key=None)
     assert result == "testkey123"
 
 
 @pytest.mark.smoke
 async def test_openai_key_accepts_x_api_key_fallback(_api_key_set):
     """The /ui SPA sends X-API-Key, not Bearer — it must still authenticate."""
-    result = await _api_key_set.require_openai_key(bearer=None, x_api_key="testkey123")
+    result = await _api_key_set.require_openai_key(_mk_request("/v1/models"), bearer=None, x_api_key="testkey123")
     assert result == "testkey123"
 
 
 @pytest.mark.smoke
 async def test_openai_key_bearer_precedence_over_x_api_key(_api_key_set):
     """When both are present, a valid Bearer authenticates even if X-API-Key is junk."""
-    result = await _api_key_set.require_openai_key(bearer="Bearer testkey123", x_api_key="junk")
+    result = await _api_key_set.require_openai_key(_mk_request("/v1/models"), bearer="Bearer testkey123", x_api_key="junk")
     assert result == "testkey123"
 
 
 @pytest.mark.smoke
 async def test_openai_key_rejects_wrong(_api_key_set):
     with pytest.raises(HTTPException) as exc_info:
-        await _api_key_set.require_openai_key(bearer="Bearer nope", x_api_key=None)
+        await _api_key_set.require_openai_key(_mk_request("/v1/models"), bearer="Bearer nope", x_api_key=None)
     assert exc_info.value.status_code == 401
 
 
 @pytest.mark.smoke
 async def test_openai_key_rejects_missing(_api_key_set):
     with pytest.raises(HTTPException) as exc_info:
-        await _api_key_set.require_openai_key(bearer=None, x_api_key=None)
+        await _api_key_set.require_openai_key(_mk_request("/v1/models"), bearer=None, x_api_key=None)
     assert exc_info.value.status_code == 401
 
 
@@ -326,14 +326,14 @@ async def test_openai_key_rejects_missing(_api_key_set):
 async def test_openai_key_non_ascii_raises_401_not_typeerror(_api_key_set):
     """§17.596 — non-ASCII header bytes must yield a clean 401, not a TypeError."""
     with pytest.raises(HTTPException) as exc_info:
-        await _api_key_set.require_openai_key(bearer="Bearer caf\xe9\xff", x_api_key=None)
+        await _api_key_set.require_openai_key(_mk_request("/v1/models"), bearer="Bearer caf\xe9\xff", x_api_key=None)
     assert exc_info.value.status_code == 401
 
 
 @pytest.mark.smoke
 async def test_openai_key_auth_disabled_bypasses(_api_key_unset):
     """SCAFFOLD_AUTH_DISABLED=1 bypasses the /v1 guard too (dev opt-out parity)."""
-    result = await _api_key_unset.require_openai_key(bearer=None, x_api_key=None)
+    result = await _api_key_unset.require_openai_key(_mk_request("/v1/models"), bearer=None, x_api_key=None)
     assert result == ""
 
 
@@ -427,7 +427,7 @@ async def test_openai_key_empty_master_rejects_empty_x_api_key(_empty_master_mul
     """The regression: empty X-API-Key against an empty master must 401, not
     slip through compare_digest("", "")."""
     with pytest.raises(HTTPException) as exc_info:
-        await _empty_master_multiuser.require_openai_key(bearer=None, x_api_key="")
+        await _empty_master_multiuser.require_openai_key(_mk_request("/v1/models"), bearer=None, x_api_key="")
     assert exc_info.value.status_code == 401
 
 
@@ -435,16 +435,16 @@ async def test_openai_key_empty_master_rejects_empty_x_api_key(_empty_master_mul
 async def test_openai_key_empty_master_rejects_empty_bearer(_empty_master_multiuser):
     """Empty bearer token against an empty master must 401."""
     with pytest.raises(HTTPException) as exc_info:
-        await _empty_master_multiuser.require_openai_key(bearer="Bearer ", x_api_key=None)
+        await _empty_master_multiuser.require_openai_key(_mk_request("/v1/models"), bearer="Bearer ", x_api_key=None)
     assert exc_info.value.status_code == 401
 
 
 @pytest.mark.smoke
 async def test_openai_key_valid_master_accepted(_api_key_set):
     """Sanity: a real master key is still accepted via both header forms."""
-    assert await _api_key_set.require_openai_key(
+    assert await _api_key_set.require_openai_key(_mk_request("/v1/models"),
         bearer="Bearer testkey123", x_api_key=None) == "testkey123"
-    assert await _api_key_set.require_openai_key(
+    assert await _api_key_set.require_openai_key(_mk_request("/v1/models"),
         bearer=None, x_api_key="testkey123") == "testkey123"
 
 
@@ -452,7 +452,7 @@ async def test_openai_key_valid_master_accepted(_api_key_set):
 async def test_openai_key_wrong_key_rejected(_api_key_set):
     """A wrong key still 401s (guard didn't loosen the normal path)."""
     with pytest.raises(HTTPException) as exc_info:
-        await _api_key_set.require_openai_key(bearer="Bearer nope", x_api_key=None)
+        await _api_key_set.require_openai_key(_mk_request("/v1/models"), bearer="Bearer nope", x_api_key=None)
     assert exc_info.value.status_code == 401
 
 
