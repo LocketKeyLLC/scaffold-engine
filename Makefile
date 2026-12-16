@@ -18,7 +18,7 @@ API_URL   ?= http://localhost:8000
 # §17.854 (audit H7) — completed the phony list: coverage/backup/restore/rebaseline/ci-smoke/
 # test-ui/lint-migrations/check-env-example/check-version/clean-pyc/bench-check-rag-* were real
 # targets missing here, so a same-named file at repo root would make them silently no-op.
-.PHONY: audit-gate _ensure_dev _ensure_dev_image test-db test-db-reset test-integration test-integration-lane test-runner-loop test test-pipelines test-all test-cli test-sdk agent eval bench bench-rag bench-embed bench-check bench-check-rag bench-check-rag-embed bench-check-rag-search bench-check-rag-rerank bench-check-embed bench-check-pipeline coverage backup restore rebaseline ci-smoke test-ui lint-migrations check-env-example check-pipe-exit check-version build build-dev deploy deploy-smoke logs logs-follow logs-errors logs-jobs logs-research logs-since restart dev-up migrate clean clean-pyc status status-raw health ci help bootstrap bootstrap-host bootstrap-host-check doctor doctor-explain apply-preset model-portability init sync-valves sync-api-key signin-link costs reindex openapi-snapshot openapi-check sync-schemas check-schemas sync-sse-events check-sse-events sync-next-actions check-next-actions sync-run-outcome check-run-outcome check-rerank-drift check-tuned-picks ci-tier-0 lock ci-tier-2 retrieval-golden nightly-evals scorecard scorecard-check hooks-install idea resume explain whatnow confirm retry skip node-logs config audit key-add key-list key-revoke key-delegates key-delegate-map sso-users sso-map sso-revoke quotas quota-set quota-clear
+.PHONY: audit-gate _ensure_dev _ensure_dev_image test-db test-db-reset test-integration test-integration-lane test-runner-loop test test-pipelines test-all test-cli test-sdk agent eval bench bench-rag bench-embed bench-check bench-check-rag bench-check-rag-embed bench-check-rag-search bench-check-rag-rerank bench-check-embed bench-check-pipeline coverage backup restore rebaseline ci-smoke test-ui lint-migrations check-env-example check-pipe-exit check-version build build-dev deploy deploy-smoke phoenix-key logs logs-follow logs-errors logs-jobs logs-research logs-since restart dev-up migrate clean clean-pyc status status-raw health ci help bootstrap bootstrap-host bootstrap-host-check doctor doctor-explain apply-preset model-portability init sync-valves sync-api-key signin-link costs reindex openapi-snapshot openapi-check sync-schemas check-schemas sync-sse-events check-sse-events sync-next-actions check-next-actions sync-run-outcome check-run-outcome check-rerank-drift check-tuned-picks ci-tier-0 lock ci-tier-2 retrieval-golden nightly-evals scorecard scorecard-check hooks-install idea resume explain whatnow confirm retry skip node-logs config audit key-add key-list key-revoke key-delegates key-delegate-map sso-users sso-map sso-revoke quotas quota-set quota-clear
 
 ## ──────────────────────────────────────────────
 ## Testing
@@ -743,6 +743,9 @@ deploy: ## One-command deploy of the whole running stack + automatic post-deploy
 
 deploy-smoke: ## Post-deploy smoke test only: PASS/FAIL per check, nonzero on any FAIL (§17.3000). SINCE=<time> limits the log checks.
 	@bash scripts/deploy_smoke.sh $(if $(SINCE),--since "$(SINCE)")
+
+phoenix-key: ## Mint the Phoenix SYSTEM API key the span exporter sends (auth on: PHOENIX_SECRET + PHOENIX_ADMIN_PASSWORD in .env) (§17.3071). NAME=<key name>
+	@python3 scripts/phoenix_key.py $(if $(NAME),--name "$(NAME)")
 
 #: §17.1180e — every `make build` and every dev-image rebuild leaves the
 #: PREVIOUS image untagged. Nothing removed them, so they accumulated: 96

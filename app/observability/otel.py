@@ -22,9 +22,10 @@ run uninstrumented rather than refusing to start.
 from __future__ import annotations
 
 import logging
+import os
 import threading
 import time
-from typing import Callable
+from typing import Callable, Mapping
 
 from app.config import settings
 
@@ -47,6 +48,34 @@ def batch_processor_kwargs() -> dict[str, int]:
         "max_export_batch_size": min(settings.otel_bsp_max_export_batch_size, queue),
         "schedule_delay_millis": settings.otel_bsp_schedule_delay_ms,
     }
+
+
+#: the SDK's own header variables, most specific first (OTLP exporter spec)
+_OTLP_HEADER_ENVS = ("OTEL_EXPORTER_OTLP_TRACES_HEADERS", "OTEL_EXPORTER_OTLP_HEADERS")
+
+
+def exporter_headers(environ: Mapping[str, str] | None = None) -> dict[str, str] | None:
+    """§17.3070 — the headers the OTLP span exporter sends, or None to leave them to the SDK.
+
+    With ``settings.phoenix_api_key`` set (Phoenix runs with auth on), the exporter sends ``Authorization: Bearer
+    <key>``. Passing ``headers=`` makes the SDK ignore OTEL_EXPORTER_OTLP_(TRACES_)HEADERS, so those are parsed here
+    and kept; an ``authorization`` header the operator set there wins over the key. Without a key this returns None
+    and the SDK reads those variables itself, exactly as before. The value is never logged.
+    """
+    key = settings.phoenix_api_key.get_secret_value().strip()
+    if not key:
+        return None
+    from opentelemetry.util.re import parse_env_headers
+
+    env = os.environ if environ is None else environ
+    headers: dict[str, str] = {}
+    for name in _OTLP_HEADER_ENVS:
+        raw = (env.get(name) or "").strip()
+        if raw:
+            headers = {k.lower(): v for k, v in parse_env_headers(raw, liberal=True).items()}
+            break
+    headers.setdefault("authorization", f"Bearer {key}")
+    return headers
 
 
 #: §17.2092 — one line per kind of exporter trouble per window, not one per retry.
@@ -243,7 +272,8 @@ def init_tracing(app) -> bool:
         provider = TracerProvider(resource=resource)
         provider.add_span_processor(
             counting_batch_processor(
-                OTLPSpanExporter(endpoint=endpoint, timeout=settings.otel_export_timeout_s),
+                OTLPSpanExporter(endpoint=endpoint, timeout=settings.otel_export_timeout_s,
+                                 headers=exporter_headers()),
                 **batch_processor_kwargs(),
             )
         )
@@ -276,8 +306,8 @@ def init_tracing(app) -> bool:
 
         _initialized = True
         logger.info(
-            'event="otel_initialized" service=%s endpoint=%s',
-            settings.otel_service_name, endpoint,
+            'event="otel_initialized" service=%s endpoint=%s phoenix_key=%s',
+            settings.otel_service_name, endpoint, "set" if settings.phoenix_api_key.get_secret_value() else "unset",
         )
         return True
     except Exception as exc:
