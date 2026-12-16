@@ -271,6 +271,13 @@ def _lane_summary(results: list[QueryResult], lane: str) -> dict:
     return {k: mean(float(x[k]) for x in rows) for k in rows[0]}
 
 
+def _retrieval_models() -> dict:
+    """The embedder and reranker this process retrieves with (settings as loaded, env overrides included)."""
+    from app.config import settings
+
+    return {"embedder": settings.model_embedder_pipeline, "reranker": settings.model_reranker}
+
+
 async def run(
     golden_path: Path,
     output_path: Path,
@@ -311,6 +318,9 @@ async def run(
         # §17.2228 — the no-threshold ranking and what reaches a prompt.
         "ranking_lane": _lane_summary(results, "ranking"),
         "prompt_lane": _lane_summary(results, "prompt"),
+        # §17.3043 — the models this run retrieved with, so the published scorecard names what was measured
+        # instead of today's defaults.
+        "models": _retrieval_models(),
         "per_query": [asdict(r) for r in results],
     }
 

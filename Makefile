@@ -18,7 +18,7 @@ API_URL   ?= http://localhost:8000
 # §17.854 (audit H7) — completed the phony list: coverage/backup/restore/rebaseline/ci-smoke/
 # test-ui/lint-migrations/check-env-example/check-version/clean-pyc/bench-check-rag-* were real
 # targets missing here, so a same-named file at repo root would make them silently no-op.
-.PHONY: audit-gate _ensure_dev _ensure_dev_image test-db test-db-reset test-integration test-integration-lane test-runner-loop test test-pipelines test-all test-cli test-sdk agent eval bench bench-rag bench-embed bench-check bench-check-rag bench-check-rag-embed bench-check-rag-search bench-check-rag-rerank bench-check-embed bench-check-pipeline coverage backup restore rebaseline ci-smoke test-ui lint-migrations check-env-example check-pipe-exit check-version build build-dev deploy deploy-smoke logs logs-follow logs-errors logs-jobs logs-research logs-since restart dev-up migrate clean clean-pyc status status-raw health ci help bootstrap bootstrap-host bootstrap-host-check doctor doctor-explain apply-preset model-portability init sync-valves sync-api-key signin-link costs reindex openapi-snapshot openapi-check sync-schemas check-schemas sync-sse-events check-sse-events sync-next-actions check-next-actions sync-run-outcome check-run-outcome check-rerank-drift check-tuned-picks ci-tier-0 lock ci-tier-2 retrieval-golden nightly-evals hooks-install idea resume explain whatnow confirm retry skip node-logs config audit key-add key-list key-revoke key-delegates key-delegate-map sso-users sso-map sso-revoke quotas quota-set quota-clear
+.PHONY: audit-gate _ensure_dev _ensure_dev_image test-db test-db-reset test-integration test-integration-lane test-runner-loop test test-pipelines test-all test-cli test-sdk agent eval bench bench-rag bench-embed bench-check bench-check-rag bench-check-rag-embed bench-check-rag-search bench-check-rag-rerank bench-check-embed bench-check-pipeline coverage backup restore rebaseline ci-smoke test-ui lint-migrations check-env-example check-pipe-exit check-version build build-dev deploy deploy-smoke logs logs-follow logs-errors logs-jobs logs-research logs-since restart dev-up migrate clean clean-pyc status status-raw health ci help bootstrap bootstrap-host bootstrap-host-check doctor doctor-explain apply-preset model-portability init sync-valves sync-api-key signin-link costs reindex openapi-snapshot openapi-check sync-schemas check-schemas sync-sse-events check-sse-events sync-next-actions check-next-actions sync-run-outcome check-run-outcome check-rerank-drift check-tuned-picks ci-tier-0 lock ci-tier-2 retrieval-golden nightly-evals scorecard scorecard-check hooks-install idea resume explain whatnow confirm retry skip node-logs config audit key-add key-list key-revoke key-delegates key-delegate-map sso-users sso-map sso-revoke quotas quota-set quota-clear
 
 ## ──────────────────────────────────────────────
 ## Testing
@@ -349,7 +349,7 @@ ci-tier-0: check-schemas check-sse-events check-next-actions check-run-outcome c
 			tests/test_dependabot_covers_every_image_17_2836.py tests/test_ci_supply_chain_is_pinned_17_2839.py \
 			tests/test_requirements_lock_is_fresh_17_2840.py tests/test_ci_tool_versions_match_the_image_17_2843.py \
 			tests/test_dockerignore_keeps_secrets_out_17_2844.py tests/test_security_policy_is_current_17_2845.py \
-			tests/test_trivyignore_entries_expire_17_2846.py \
+			tests/test_trivyignore_entries_expire_17_2846.py tests/test_scorecard_17_3040.py \
 			--noconftest -o addopts="" -p no:cacheprovider -q || exit 1; \
 	else \
 		printf '\033[1;33m⚠ host pytest not found — skipped the inventory scans (byte-equal gates above still ran). Full coverage: make test\033[0m\n'; \
@@ -999,6 +999,11 @@ goldens: ## §17.1073 — run the routing + verifier goldens on the pinned model
 	done
 nightly-evals: ## §17.2249 — Tier 2 / goldens, unattended: integration lane (throwaway DB) + goldens + the retrieval golden, each logged, the run recorded in system_flags.last_nightly_evals (alerts on failure/staleness). Live Milvus is only read. Schedule: scripts/install_nightly_evals_timer.sh. DRY=1 prints the plan.
 	@bash scripts/nightly_evals.sh $(if $(DRY),--dry-run,)
+scorecard: ## §17.3041 — write docs/SCORECARD.md + docs/scorecard.json from the newest nightly run (~/.cache/scaffold-nightly; reads files only, runs no eval). ARGS="--nightly-dir DIR" picks a run. Commit both files.
+	@python3 -I scripts/scorecard.py generate $(ARGS)
+	@python3 -I scripts/scorecard.py check
+scorecard-check: ## §17.3044 — docs/scorecard.json validates against docs/scorecard.schema.json, SCORECARD.md is exactly its rendering (no hand edits), and neither carries an address, hostname, path or secret
+	@python3 -I scripts/scorecard.py check
 migration: ## §17.1075 — new Alembic revision: make migration m="add foo column" (hand-written op.* calls; multi-statement OK)
 	@[ -n "$(m)" ] || { echo 'usage: make migration m="message"'; exit 1; }
 	docker run --rm --network ai-network --env-file .env --user $$(id -u):$$(id -g) -e HOME=/tmp -v $(CURDIR):/work -w /work scaffold-engine:dev alembic revision -m "$(m)"

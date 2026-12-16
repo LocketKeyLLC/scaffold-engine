@@ -1,0 +1,138 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "scaffold-engine/scorecard.schema.json",
+  "title": "scaffold-engine eval scorecard",
+  "description": "§17.3040 — written by scripts/scorecard.py; docs/SCORECARD.md is rendered from it. Aggregates and dataset descriptors only.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "run", "method", "suites"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "run": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["nightly_run", "measured_at", "nightly_ok", "failed_steps", "engine_commit",
+                   "engine_commit_source", "hardware", "hardware_source"],
+      "properties": {
+        "nightly_run": {"type": ["string", "null"], "pattern": "^[0-9]{8}T[0-9]{6}Z$"},
+        "measured_at": {"type": ["string", "null"], "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"},
+        "nightly_ok": {"type": ["boolean", "null"]},
+        "failed_steps": {"type": "array", "items": {"$ref": "#/$defs/token"}},
+        "engine_commit": {"type": ["string", "null"], "pattern": "^[0-9a-f]{40}$"},
+        "engine_commit_source": {"type": ["string", "null"]},
+        "hardware": {"type": ["string", "null"]},
+        "hardware_source": {"type": ["string", "null"]}
+      }
+    },
+    "method": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["confidence", "min_n_for_interval", "proportion_interval", "mean_interval"],
+      "properties": {
+        "confidence": {"type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 1},
+        "min_n_for_interval": {"type": "integer", "minimum": 1},
+        "proportion_interval": {"type": "string"},
+        "mean_interval": {"type": "string"}
+      }
+    },
+    "suites": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/suite"}}
+  },
+  "$defs": {
+    "token": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9 ._:/@()+;,-]{0,159}$"},
+    "interval": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["low", "high", "method", "level"],
+      "properties": {
+        "low": {"type": "number"},
+        "high": {"type": "number"},
+        "method": {"enum": ["wilson", "bootstrap"]},
+        "level": {"type": "number"}
+      }
+    },
+    "previous": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["value", "measured_at", "run"],
+      "properties": {
+        "value": {"type": "number"},
+        "measured_at": {"type": ["string", "null"]},
+        "run": {"type": ["string", "null"]}
+      }
+    },
+    "metric": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "label", "status", "value", "n", "ci", "ci_note", "reason", "previous"],
+      "properties": {
+        "id": {"type": "string", "pattern": "^[a-z0-9_]+$"},
+        "label": {"type": "string"},
+        "status": {"enum": ["measured", "not_measured"]},
+        "value": {"type": ["number", "null"]},
+        "n": {"type": ["integer", "null"], "minimum": 0},
+        "ci": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/interval"}]},
+        "ci_note": {"type": ["string", "null"]},
+        "reason": {"type": ["string", "null"]},
+        "previous": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/previous"}]}
+      },
+      "allOf": [
+        {"if": {"properties": {"status": {"const": "measured"}}},
+         "then": {"properties": {"value": {"type": "number"}, "n": {"type": "integer"}, "reason": {"type": "null"}}},
+         "else": {"properties": {"value": {"type": "null"}, "ci": {"type": "null"}, "reason": {"type": "string"}}}}
+      ]
+    },
+    "dataset": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "version", "size", "sha256"],
+      "properties": {
+        "name": {"type": "string", "pattern": "^tests/[A-Za-z0-9_./-]+$"},
+        "version": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/token"}]},
+        "size": {"type": ["integer", "null"], "minimum": 0},
+        "sha256": {"type": ["string", "null"], "pattern": "^[0-9a-f]{64}$"},
+        "hash_of": {"type": "string"}
+      }
+    },
+    "suite": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "title", "measures", "harness", "reproduce", "status", "reason", "dataset", "models",
+                   "step", "counts", "metrics"],
+      "properties": {
+        "id": {"type": "string", "pattern": "^[a-z0-9-]+$"},
+        "title": {"type": "string"},
+        "measures": {"type": "string"},
+        "harness": {"type": "string"},
+        "reproduce": {"type": "string"},
+        "status": {"enum": ["measured", "not_measured"]},
+        "reason": {"type": ["string", "null"]},
+        "dataset": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/dataset"}]},
+        "models": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "source"],
+            "properties": {"id": {"$ref": "#/$defs/token"}, "source": {"type": "string"}}
+          }
+        },
+        "step": {
+          "oneOf": [{"type": "null"}, {"type": "object", "additionalProperties": false, "required": ["rc", "secs"],
+                     "properties": {"rc": {"type": ["integer", "null"]}, "secs": {"type": ["integer", "null"]}}}]
+        },
+        "counts": {
+          "oneOf": [{"type": "null"}, {"type": "object", "additionalProperties": false,
+                     "required": ["passed", "failed", "errors", "skipped"],
+                     "properties": {"passed": {"type": "integer"}, "failed": {"type": "integer"},
+                                    "errors": {"type": "integer"}, "skipped": {"type": "integer"}}}]
+        },
+        "metrics": {"type": "array", "items": {"$ref": "#/$defs/metric"}}
+      },
+      "allOf": [
+        {"if": {"properties": {"status": {"const": "measured"}}},
+         "then": {"properties": {"reason": {"type": "null"}, "metrics": {"minItems": 1}}},
+         "else": {"properties": {"reason": {"type": "string"}, "metrics": {"maxItems": 0}}}}
+      ]
+    }
+  }
+}

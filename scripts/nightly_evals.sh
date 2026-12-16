@@ -11,12 +11,18 @@
 # and records the outcome in system_flags.last_nightly_evals, which the engine's threshold tick turns into
 # evals.nightly_failed / evals.nightly_stale alerts. Live Milvus is only ever READ: every step's Python carries the
 # write guard, and this script refuses to start if the guard is missing from the checkout.
+# §17.3042 — the run also keeps what it measured: meta.json (engine commit, hardware note, dataset hashes) at the
+# start, results/ (the retrieval report and the goldens' per-trial JSONL, copied out of the paths the steps overwrite
+# every night) after the steps, and scorecard/ (SCORECARD.md + scorecard.json, scripts/scorecard.py) at the end.
+# Publishing it to docs/ is the operator's `make scorecard` + commit; the nightly never writes into the checkout.
 #
 # Usage: scripts/nightly_evals.sh [--dry-run] [--no-record]
 #   --dry-run    print the plan (steps, commands, log dir) and exit; runs and writes nothing
 #   --no-record  run, but do not write system_flags.last_nightly_evals
 # Env: NIGHTLY_STEPS (default "integration-lane goldens retrieval-golden"), NIGHTLY_STEP_TIMEOUT (s, default 3600),
-#      NIGHTLY_LOG_ROOT (default ~/.cache/scaffold-nightly), NIGHTLY_KEEP (log dirs kept, default 14).
+#      NIGHTLY_LOG_ROOT (default ~/.cache/scaffold-nightly), NIGHTLY_KEEP (log dirs kept, default 14),
+#      NIGHTLY_RETRIEVAL_REPORT (where make retrieval-golden leaves its report, default
+#      /tmp/ci-tier-2/retrieval_report_ci_tier_2.json).
 # Scheduled by scripts/install_nightly_evals_timer.sh (not installed by default).
 set -uo pipefail
 
@@ -39,6 +45,7 @@ LOG_ROOT="${NIGHTLY_LOG_ROOT:-$HOME/.cache/scaffold-nightly}"
 KEEP="${NIGHTLY_KEEP:-14}"
 STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
 LOG_DIR="$LOG_ROOT/$STAMP"
+RETRIEVAL_REPORT="${NIGHTLY_RETRIEVAL_REPORT:-/tmp/ci-tier-2/retrieval_report_ci_tier_2.json}"
 
 step_cmd() {
     case "$1" in
@@ -66,6 +73,7 @@ if [ "$DRY" = 1 ]; then
     echo "  log dir: $LOG_DIR"
     for s in $STEPS; do printf '  %-17s timeout %ss: %s\n' "$s" "$STEP_TIMEOUT" "$(step_cmd "$s")"; done
     if [ "$RECORD" = 1 ]; then echo "  record:  system_flags.last_nightly_evals"; else echo "  record:  (off)"; fi
+    echo "  keep:    meta.json, results/, scorecard/ (scripts/scorecard.py)"
     exit 0
 fi
 
@@ -79,6 +87,13 @@ if ! curl -sf --max-time 10 http://localhost:8000/health >/dev/null; then
 fi
 
 mkdir -p "$LOG_DIR"
+# §17.3042 — what this run measures with: the commit, the eval host, the dataset files as read now. Never fatal.
+: > "$LOG_DIR/.started"
+COMMIT="$(git rev-parse HEAD 2>/dev/null || true)"
+DIRTY=()
+if [ -n "$(git status --porcelain --untracked-files=no 2>/dev/null)" ]; then DIRTY=(--dirty); fi
+python3 -I scripts/scorecard.py capture-meta --out "$LOG_DIR/meta.json" --commit "$COMMIT" "${DIRTY[@]}" \
+    || echo "nightly: could not capture meta.json — the scorecard will say the commit was not recorded" >&2
 results=()
 failed=()
 for s in $STEPS; do
@@ -108,6 +123,17 @@ print(json.dumps({"at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"
 PY
 )"
 printf '%s\n' "$RECORD_JSON" > "$LOG_DIR/summary.json"
+
+# §17.3042 — keep this run's own result files (the steps overwrite them every night); only ones written during it.
+mkdir -p "$LOG_DIR/results"
+keep_result() {
+    if [ -f "$1" ] && [ "$1" -nt "$LOG_DIR/.started" ]; then cp -- "$1" "$LOG_DIR/results/$2"; fi
+}
+keep_result "$RETRIEVAL_REPORT" retrieval_report.json
+keep_result .profiles/ab_routing.jsonl ab_routing.jsonl
+keep_result .profiles/ab_verifier.jsonl ab_verifier.jsonl
+python3 -I scripts/scorecard.py generate --nightly-dir "$LOG_DIR" --out-dir "$LOG_DIR/scorecard" \
+    || echo "nightly: the scorecard was not written (see above); the evals' outcome is unaffected" >&2
 
 if [ "$RECORD" = 1 ]; then
     PGUSER="$(grep -E '^POSTGRES_USER=' .env 2>/dev/null | cut -d= -f2- || true)"
