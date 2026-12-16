@@ -187,7 +187,9 @@ net_var() { local v="${!1:-}"; [[ -n "$v" ]] || v="$(grep -E "^$1=" "$ENV_FILE" 
 NET_SUBNET="$(net_var SCAFFOLD_NETWORK_SUBNET 172.18.0.0/16)"
 NET_GATEWAY="$(net_var SCAFFOLD_NETWORK_GATEWAY 172.18.0.1)"
 ensure_network "ai-network" "$NET_SUBNET" "$NET_GATEWAY"
-ensure_volume "milvus-data-v2"
+# §17.3100 — Milvus 2.6's volume. milvus-data-v2 (2.5) is only the rollback copy on an upgraded host; a new
+# install never needs it.
+ensure_volume "milvus-data-v3"
 # §17.1177 — external, so `docker compose down -v` cannot delete the database
 # (§17.855 did this for the Milvus corpus and the same exposure on Postgres was
 # left open). An external volume must exist before `compose up`.

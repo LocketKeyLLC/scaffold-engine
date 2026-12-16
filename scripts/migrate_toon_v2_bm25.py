@@ -44,8 +44,7 @@ from pymilvus import MilvusClient
 from app.config import settings, VALID_DOMAINS
 from app.utils.milvus_utils import (
     BM25_SPARSE_FIELD,
-    build_toon_v2_index_params,
-    build_toon_v2_schema,
+    create_toon_v2_collection,
     with_derived_fields,
 )
 
@@ -145,13 +144,7 @@ def main() -> int:
     if client.has_collection(name):
         client.drop_collection(name)
     print("recreating with BM25 schema…")
-    client.create_collection(
-        collection_name=name,
-        schema=build_toon_v2_schema(bm25=True),
-        index_params=build_toon_v2_index_params(client, bm25=True),
-        num_partitions=settings.milvus_num_partitions,
-        properties={"partitionkey.isolation": "true"},
-    )
+    create_toon_v2_collection(client, name=name, bm25=True)
     print(f"re-inserting {len(rows)} rows…")
     n = reinsert(client, name, rows, args.batch_size)
     client.flush(name)

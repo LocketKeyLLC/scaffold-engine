@@ -1,25 +1,12 @@
-# §17.855 (audit H1 / corpus-loss root cause) — Milvus config OVERLAY.
+# Milvus config OVERLAY: Milvus loads /milvus/configs/milvus.yaml (the image default), then this file.
 #
-# Milvus loads /milvus/configs/milvus.yaml (image default) then overlays
-# /milvus/configs/user.yaml. We override exactly ONE key: the embedded-etcd
-# data directory.
+# §17.3100 — it sets nothing today. The embedded-etcd data dir that §17.855 put here moved to ONE place: the
+# milvus-standalone service's ETCD_DATA_DIR in docker-compose.yml (Milvus's documented 2.6 standalone setting; an
+# environment variable outranks this file, so keeping the key in both would be two answers to one question).
+# tests/test_milvus_26_compose_17_3100.py fails if an `etcd:` key comes back here.
 #
-# ROOT CAUSE of corpus-loss-on-`docker compose down`:
-#   The image default is `etcd.data.dir: default.etcd` — a RELATIVE path, so the
-#   embedded etcd (which holds ALL collection metadata + segment references)
-#   writes to /milvus/default.etcd, i.e. the container's EPHEMERAL overlay layer,
-#   NOT the milvus-data-v2 volume. Consequences:
-#     - `docker restart`  → same container, overlay preserved → etcd survives → OK
-#     - `docker compose down`/`up` → container destroyed, overlay gone → etcd
-#       metadata LOST → the segment files on /var/lib/milvus/data are orphaned
-#       → the collection reads back empty ("corpus lost").
-#   (Confirmed by `df /milvus/default.etcd` → overlay, mtime current, while the
-#   on-volume /var/lib/milvus/etcd was a stale Apr-13 leftover.)
+# §17.855 — why the etcd dir must be on the volume: the image default `etcd.data.dir: default.etcd` is RELATIVE, so
+# embedded etcd (ALL collection metadata + segment references) lived on the container's ephemeral overlay layer;
+# `docker compose down`/`up` destroyed it and orphaned the segment files on the volume ("corpus lost").
 #
-# FIX: put the etcd data dir ON the persistent volume so a full down/up survives.
-# MIGRATION (one-time, see the runbook): before the first recreate, copy the
-# CURRENT /milvus/default.etcd onto the volume at /var/lib/milvus/etcd, else the
-# recreate would read the stale/empty on-volume etcd and orphan the live corpus.
-etcd:
-  data:
-    dir: /var/lib/milvus/etcd
+# Put a key here only for a setting Milvus has no environment variable for.

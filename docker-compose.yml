@@ -740,21 +740,42 @@ services:
       scaffold-redis:
         condition: service_healthy
   milvus-standalone:
-    image: milvusdb/milvus:v2.5.27@sha256:ea3b924dfb2129fa2daca569eab657b4fcebc4baaed5706cf30d51e19d99b0c9
+    # §17.3100 — Milvus 2.6. Moved from 2.5.27 by a LOGICAL migration (scripts/milvus_migrate.py, runbook
+    # docs/MILVUS_2_6_MIGRATION.md), never in place: on a copy of the 2.5 volume 2.6 booted once, then after a
+    # write and a container recreate it never started again ("MixCoord starts error: etcdserver: leader changed").
+    image: milvusdb/milvus:v2.6.28@sha256:1c0ca725606660bccb044061eaa8e55ff799e7c89d9283c77ee4b72f17fbc730
     container_name: milvus-standalone
     logging: *default-logging
     mem_limit: 3g
     command: milvus run standalone
+    # §17.3100 — Milvus's documented 2.6 standalone settings. DEPLOY_MODE=STANDALONE is required: without it 2.6
+    # refuses embedded etcd ("embedded etcd can not be used under distributed mode").
+    # §17.855 — ETCD_DATA_DIR keeps embedded etcd (all collection metadata) ON the volume, so `docker compose down`
+    # cannot orphan the segment files. This line is the ONE place the etcd dir is set: user.yaml sets nothing
+    # (tests/test_milvus_26_compose_17_3100.py holds both to it).
+    #
+    # §17.3101 — the WORKING DIRECTORY is on the volume, and MILVUSCONF says where the config is. Milvus 2.6.28 with
+    # local storage writes the scalar indexes (milvus_packed_{inverted,bitmap,stlsort}_index.v3) to a path RELATIVE to
+    # the working directory, `index_files/...`, while the vector indexes go to localStorage.path
+    # (/var/lib/milvus/data/index_files/...). With the image's working directory /milvus they landed on the
+    # container's ephemeral layer: a restart kept them, a recreate (`docker compose up` after a change, `down`/`up`)
+    # deleted them and the collection could never load again ("Failed to open local file 'index_files/…
+    # milvus_packed_inverted_index.v3'"; rehearsal 2026-12-16). Working from /var/lib/milvus/data puts them next to the
+    # vector indexes, on the volume. Milvus also finds its config relative to the working directory unless
+    # MILVUSCONF is set, hence that line.
+    working_dir: /var/lib/milvus/data
     environment:
+      - MILVUSCONF=/milvus/configs/
       - ETCD_USE_EMBED=true
+      - ETCD_DATA_DIR=/var/lib/milvus/etcd
+      - ETCD_CONFIG_PATH=/milvus/configs/embedEtcd.yaml
       - COMMON_STORAGETYPE=local
+      - DEPLOY_MODE=STANDALONE
     volumes:
-      - milvus-data-v2:/var/lib/milvus
-      # §17.855 — pin embedded-etcd's data dir ONTO the volume (see the overlay
-      # file's header). Without this the etcd metadata lives on the ephemeral
-      # overlay layer and is destroyed by `docker compose down`, orphaning the
-      # segment files on the volume = the reproduced corpus-loss-on-down.
-      # ⚠ REQUIRES the one-time etcd migration (runbook) before first recreate.
+      # §17.3100 — a NEW volume for 2.6. milvus-data-v2 (the 2.5 data) stays declared below and untouched: the
+      # rollback is pointing this line back at it with the 2.5.27 image.
+      - milvus-data-v3:/var/lib/milvus
+      - ./milvus-config/embedEtcd.yaml:/milvus/configs/embedEtcd.yaml:ro
       - ./milvus-config/user.yaml:/milvus/configs/user.yaml:ro
     # §17.93 — bind to loopback only. The orchestrator reaches Milvus
     # via the bridge (`http://milvus-standalone:19530`). Port 9091 is
@@ -1205,6 +1226,12 @@ volumes:
   searxng-cache:
   phoenix-data:
   ntfy-cache:
+  # §17.3100 — the Milvus 2.6 volume (created by `make bootstrap`; external so `down -v` cannot delete it).
+  milvus-data-v3:
+    external: true
+    name: milvus-data-v3
+  # §17.3100 — the Milvus 2.5 data, kept for rollback and no longer mounted by any service. Remove this entry (and,
+  # by hand, the volume) only once 2.6 has run long enough to trust; until then it is the way back.
   milvus-data-v2:
     external: true
     name: milvus-data-v2

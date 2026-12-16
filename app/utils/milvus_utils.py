@@ -316,17 +316,36 @@ def with_derived_fields(client: "MilvusClient", rows: list[dict],
     return out
 
 
+#: §17.3100 — the collection properties every toon_v2 carries (partition-key isolation:
+#: a search must name its domain).
+TOON_V2_PROPERTIES = {"partitionkey.isolation": "true"}
+
+
+def create_toon_v2_collection(client: "MilvusClient", *, name: str = COLLECTION_NAME,
+                              bm25: bool | None = None, search_text: bool = True,
+                              num_partitions: int | None = None) -> None:
+    """§17.3100 — the ONE way a toon_v2-shaped collection is created: the canonical
+    schema, its indexes, the partition count and partition-key isolation.
+
+    The engine's auto-create, ``scripts/create_toon_v2.py``, the layout migrations and
+    the 2.5 → 2.6 logical migration (``scripts/milvus_migrate.py``) all call this, so a
+    collection made by a script can never differ from the one the engine would make.
+    ``num_partitions`` defaults to ``settings.milvus_num_partitions``; a migration passes
+    the source's own count."""
+    client.create_collection(
+        collection_name=name,
+        schema=build_toon_v2_schema(bm25=bm25, search_text=search_text),
+        index_params=build_toon_v2_index_params(client, bm25=bm25),
+        num_partitions=num_partitions or settings.milvus_num_partitions,
+        properties=dict(TOON_V2_PROPERTIES),
+    )
+
+
 def _auto_create_collection() -> None:
     """Create toon_v2 with the canonical TOON schema. Always closes MilvusClient."""
     client = MilvusClient(settings.milvus_uri)
     try:
-        client.create_collection(
-            collection_name=COLLECTION_NAME,
-            schema=build_toon_v2_schema(),
-            index_params=build_toon_v2_index_params(client),
-            num_partitions=settings.milvus_num_partitions,
-            properties={"partitionkey.isolation": "true"},
-        )
+        create_toon_v2_collection(client)
         logger.info(
             "Auto-created collection '%s' with HNSW_SQ8 + partition key isolation",
             COLLECTION_NAME,
