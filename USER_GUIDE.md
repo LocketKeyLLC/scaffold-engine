@@ -32,6 +32,66 @@ For setup, install, and your literal first run, see [README.md](./README.md). Fo
 
 First run lands on the **"Connect your models" wizard**: probe your Ollama daemon, pick Local-only / Ollama Cloud (tuned) / per-role custom, test each role, apply, and check the health board — no file edits.
 
+### Single sign-on (OpenID Connect)
+
+The console can also sign people in through your identity provider — any standards-compliant OpenID Connect
+provider (Authentik, Keycloak, Google, Entra ID). It is off by default; API keys keep working exactly as before
+whether it is on or off. With it on, the sign-in card shows **Sign in with <provider>**.
+
+**What a login gets.** A person is identified by the provider's subject (`sub`), never by e-mail. Their first login
+makes them a `user`: they see and change only their own jobs, sessions and research. Admin comes only from you:
+`make sso-map SUB=<sub> ROLE=admin`, or an allow-list you set (`OIDC_ADMIN_CLAIM` + `OIDC_ADMIN_VALUES`, read from the
+provider's signed token). A session ends after 30 idle minutes, 12 hours after login, or at **Sign out**.
+
+**1. Register the engine at the provider** (callback: `<engine URL>/auth/oidc/callback`, e.g.
+`https://<engine-host>/auth/oidc/callback`; use https whenever the engine is reached over the network).
+
+*Authentik* — Applications → Providers → Create → **OAuth2/OpenID Provider**:
+- Client type **Confidential**; Redirect URIs: the callback above (Strict).
+- **Signing Key: pick a certificate** (e.g. the self-signed one). Without one Authentik signs with the client secret
+  (HS256), which the engine refuses.
+- Scopes: `openid`, `profile`, `email` (the defaults). Authentik's `profile` scope carries a `groups` claim.
+- Create an Application with this provider; its slug gives the issuer:
+  `https://<authentik-host>/application/o/<slug>/` (with the trailing slash — copy it from the provider's
+  "OpenID Configuration Issuer" field).
+
+*Keycloak* — your realm → Clients → Create client:
+- Client type **OpenID Connect**, a Client ID; **Client authentication ON** (confidential), **Standard flow** on.
+- Valid redirect URIs: the callback above. (Advanced → PKCE method **S256** may be set; the engine always sends it.)
+- Credentials tab → copy the client secret. Issuer: `https://<keycloak-host>/realms/<realm>`.
+- For an admin group: Client scopes → `<client>-dedicated` → Add mapper → **Group Membership**, token claim name
+  `groups`, Full group path off, **Add to ID token on**.
+
+**2. Tell the engine** (`.env`, then `make restart` — the engine reads settings at start):
+
+```
+OIDC_ENABLED=true
+OIDC_ISSUER=https://<keycloak-host>/realms/<realm>
+OIDC_CLIENT_ID=scaffold-engine
+OIDC_CLIENT_SECRET=<the secret from the provider>
+OIDC_REDIRECT_URI=https://<engine-host>/auth/oidc/callback
+OIDC_PROVIDER_NAME=Keycloak
+# optional: members of this group sign in as admin (read from the signed id_token only)
+# OIDC_ADMIN_CLAIM=groups
+# OIDC_ADMIN_VALUES=engine-admins
+```
+
+All four of issuer, client id, secret and redirect URI are required; if one is missing SSO stays off and the engine
+log says `sso_disabled_incomplete_config` with the missing names. Google: issuer `https://accounts.google.com`.
+Entra ID: issuer `https://login.microsoftonline.com/<tenant id>/v2.0`.
+
+**3. Sign in once, then make yourself admin:**
+
+```
+make sso-users                       # every subject that has signed in, its role and live sessions
+make sso-map SUB=<your sub> ROLE=admin [IDENTITY=admin]   # IDENTITY=admin shares the master key's jobs
+make sso-revoke SUB=<sub>            # end every session of a person now
+```
+
+A mapping applies to sessions already open. If a sign-in fails, the card names the reason and the engine log has a
+`sso_login_refused` line with the detail (`bad_state` = started in another browser or expired; `expired` = check the
+clock; `discovery` = the issuer URL does not match the provider's own).
+
 ---
 
 ## Guided mode & the core commands

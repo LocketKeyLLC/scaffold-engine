@@ -358,7 +358,7 @@ async def _exchange_code(meta: ProviderMeta, code: str, verifier: str) -> str:
     data = {"grant_type": "authorization_code", "code": code, "code_verifier": verifier,
             "redirect_uri": settings.oidc_redirect_uri.strip()}
     headers = {"Accept": "application/json"}
-    if settings.oidc_token_auth_method.strip() == "client_secret_post":
+    if settings.oidc_client_auth_method.strip() == "client_secret_post":
         data.update(client_id=client_id, client_secret=secret)
     else:   # client_secret_basic (RFC 6749 §2.3.1: each part form-encoded, then Basic)
         cred = f"{quote(client_id, safe='')}:{quote(secret, safe='')}".encode()

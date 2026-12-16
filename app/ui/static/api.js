@@ -28,13 +28,16 @@ const CSRF_COOKIE = "scaffold_csrf";
 
 /** The SSO session's CSRF token from document.cookie, or "" (no session, or not a browser). */
 export function csrfToken() {
+  let raw = "";
   try {
-    const raw = typeof document !== "undefined" && typeof document.cookie === "string" ? document.cookie : "";
-    for (const part of raw.split(";")) {
-      const i = part.indexOf("=");
-      if (i > 0 && part.slice(0, i).trim() === CSRF_COOKIE) return decodeURIComponent(part.slice(i + 1).trim());
-    }
-  } catch { /* cookies blocked: no session */ }
+    raw = typeof document !== "undefined" && typeof document.cookie === "string" ? document.cookie : "";
+  } catch {
+    return "";   // cookies blocked: there is no session to protect
+  }
+  for (const part of raw.split(";")) {
+    const i = part.indexOf("=");
+    if (i > 0 && part.slice(0, i).trim() === CSRF_COOKIE) return part.slice(i + 1).trim();
+  }
   return "";
 }
 
@@ -392,8 +395,9 @@ export async function login(password) {
 }
 
 /** §17.3020 — where "Sign in with <provider>" sends the browser (the engine redirects on to the provider). */
+const SSO_LOGIN_PATH = "/auth/oidc/login";   // a server route the browser navigates to, not an SPA route
 export function ssoLoginUrl(returnTo = "/ui/") {
-  return "/auth/oidc/login?return_to=" + encodeURIComponent(returnTo);
+  return `${SSO_LOGIN_PATH}?return_to=${encodeURIComponent(returnTo)}`;
 }
 
 /** Sign out: forget the stored key AND end the SSO session server-side (best-effort; cookies are cleared either
@@ -402,7 +406,10 @@ export async function signOut() {
   setKey("");
   try {
     await fetch("/auth/logout", { method: "POST", headers: authHeaders() });
-  } catch { /* offline: the stored key is gone; the session ends at its idle timeout */ }
+  } catch (e) {
+    // offline: the stored key is gone; an SSO session then ends at its idle timeout
+    console.warn("sign-out could not reach the engine:", e);
+  }
   clearMemo();
 }
 

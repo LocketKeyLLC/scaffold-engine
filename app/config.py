@@ -371,7 +371,7 @@ class Settings(BaseSettings):
     oidc_provider_name: str = "SSO"
     oidc_scopes: str = "openid profile email"
     #: how the engine authenticates at the token endpoint: client_secret_basic (default) or client_secret_post
-    oidc_token_auth_method: str = "client_secret_basic"
+    oidc_client_auth_method: str = "client_secret_basic"
     #: optional admin allow-list: when BOTH are set, a login whose signed id_token carries
     #: ``oidc_admin_claim`` (a string or a list of strings, e.g. ``groups``) with one of the comma-separated
     #: ``oidc_admin_values`` is an admin. An operator mapping (``make sso-map``) always wins over it.

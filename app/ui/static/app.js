@@ -196,17 +196,12 @@ const SSO_ERRORS = {
   busy: "Too many sign-ins at once — try again in a minute.",
 };
 function takeSsoError() {
-  let code = "";
-  try {
-    const q = new URLSearchParams(location.search);
-    code = q.get("sso_error") || "";
-    if (code) {
-      q.delete("sso_error");
-      const rest = q.toString();
-      history.replaceState(null, "", location.pathname + (rest ? "?" + rest : "") + location.hash);
-    }
-  } catch { /* no URL API: nothing to show */ }
+  const q = new URLSearchParams(location.search || "");
+  const code = q.get("sso_error") || "";
   if (!code) return "";
+  q.delete("sso_error");
+  const rest = q.toString();
+  history.replaceState(null, "", location.pathname + (rest ? "?" + rest : "") + location.hash);
   return SSO_ERRORS[code] || `Single sign-on failed (${code}). Ask the operator to check the engine log.`;
 }
 
@@ -712,7 +707,9 @@ async function main() {
     if (acct?.sso?.enabled && !ssoError) {
       try {
         if (await api.validateKey()) { boot(); return; }
-      } catch { /* unreachable: fall through to the gate */ }
+      } catch (e) {
+        console.warn("single sign-on session check failed:", e);   // the gate below says the rest
+      }
     }
     if (acct?.claimed && acct?.login_available) passwordGate(acct.display_name, ssoError);
     else connectGate(ssoError);

@@ -121,7 +121,7 @@ def configure(monkeypatch, settings, sso, idp: FakeIdP, **over: Any) -> None:
     """Point the engine's SSO settings at the fake provider (and its transport)."""
     values = {"oidc_enabled": True, "oidc_issuer": ISSUER, "oidc_client_id": CLIENT_ID,
               "oidc_redirect_uri": REDIRECT_URI, "oidc_provider_name": "FakeIdP", "oidc_admin_claim": "",
-              "oidc_admin_values": "", "oidc_token_auth_method": "client_secret_basic",
+              "oidc_admin_values": "", "oidc_client_auth_method": "client_secret_basic",
               "oidc_scopes": "openid profile email", "oidc_session_idle_minutes": 30, "oidc_session_max_hours": 12}
     values.update(over)
     from pydantic import SecretStr
