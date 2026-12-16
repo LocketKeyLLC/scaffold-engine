@@ -628,6 +628,9 @@ function registerRoutes() {
   router.route("/rag", (p) => go("knowledge", p, { tab: "search" }));
   router.route("/library", (p) => go("knowledge", p, { tab: "library" }));
   router.route("/schedules", (p) => go("knowledge", p, { tab: "schedules" }));
+  router.route("/templates", (p) => go("knowledge", p, { tab: "templates" }));                // §17.3056
+  router.route("/templates/:templateId", (p) => go("knowledge", p, { tab: "templates" }));
+  router.route("/templates/:templateId/:version", (p) => go("knowledge", p, { tab: "templates" }));
   router.route("/settings", (p) => go("settings", p));
   router.route("/settings/:tab", (p) => go("settings", p));
   router.route("/models", (p) => go("settings", p, { tab: "models" }));

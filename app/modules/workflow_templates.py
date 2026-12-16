@@ -338,7 +338,8 @@ def validate_nodes(nodes: Any) -> list[dict]:
     if not errors and _has_cycle([{"id": n["node_key"], "depends_on": n["depends_on"]} for n in out]):
         errors.append("the dependencies form a cycle")
     if errors:
-        raise HTTPException(status_code=422, detail={"error": "invalid_template_dag", "problems": errors[:50]})
+        raise HTTPException(status_code=422, detail={"error": "invalid_template_dag", "message": "; ".join(errors[:10]),
+                                                     "problems": errors[:50]})
     return out
 
 
@@ -594,7 +595,8 @@ def bind(version: dict, values: Optional[dict]) -> tuple[dict, dict, list[str]]:
             continue
         used[name] = ok
     if errors:
-        raise HTTPException(status_code=422, detail={"error": "invalid_parameters", "problems": errors})
+        raise HTTPException(status_code=422, detail={"error": "invalid_parameters", "message": "; ".join(errors),
+                                                     "problems": errors})
 
     def fn(s: str) -> str:
         return _TOKEN_RE.sub(lambda m: used.get(m.group(1), m.group(0)), s)

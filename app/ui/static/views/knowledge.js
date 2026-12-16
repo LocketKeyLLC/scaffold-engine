@@ -10,6 +10,7 @@ export const TABS = [
   ["research", "Research"],
   ["library", "Library"],
   ["schedules", "Schedules"],
+  ["templates", "Templates"],   // §17.3056 — finished runs kept as reusable, versioned plans
 ];
 // Old routes and their synonyms land on the right tab.
 export const TAB_ALIASES = { rag: "search", runs: "research", gt: "library", artifacts: "library", schedule: "schedules" };
@@ -23,6 +24,7 @@ const LOADERS = {
   research: () => import("./research.js"),
   library: () => import("./library.js"),
   schedules: () => import("./schedules.js"),
+  templates: () => import("./templates.js"),
 };
 
 export function hubTabs(tabs, active, hrefFor) {
