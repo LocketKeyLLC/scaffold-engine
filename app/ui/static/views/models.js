@@ -13,9 +13,91 @@
 //   2. Roles — per-role provider dropdown + a model picker scoped to it.
 // Model lists are fetched per provider and cached for the life of the view, so
 // switching a role's provider re-scopes its picker without a page reload.
+//
+// §17.3090–3093 — undo. Every role write records a change-set (§17.2920); this
+// view now lists the recent ones (GET /models/changes) with an Undo per
+// eligible change, and a Set / Reset toast offers Undo for a while. Both run
+// ONE flow (undoChange): a dry run first (POST /models/undo dry_run) whose
+// preview the confirm lists role by role (current → restored), then the real
+// undo naming that change_set_id. A refusal renders in words: a 409 drift
+// names each role with its expected and current value; a profile's change
+// says to turn the profile off (and offers to). Admin only — the endpoints are
+// require_admin, so a user principal never sees the section or the action.
 import * as api from "../api.js";
-import { el, mount } from "../util.js";
+import { el, mount, timeAgo, fmtDate, shortId } from "../util.js";
 import { errorPanel, loading, toast, askConfirm } from "../components.js";
+
+/** How many change-sets the history shows, and how long a write's toast offers Undo. */
+export const HISTORY_LIMIT = 10;
+export const UNDO_WINDOW_MS = 10000;
+
+/** The short name a role reads as (model_planner → planner). */
+export function roleToken(role) {
+  return role === "model_embedder_pipeline" ? "embedder" : String(role || "").replace(/^model_/, "");
+}
+
+/** A change-set's per-role value ({model, provider} | null) in words; null is "no override" (the env default). */
+export function valueText(v) {
+  if (v == null) return "env default";
+  if (typeof v === "string") return v;
+  const model = v.model || "?";
+  return v.provider ? `${v.provider}/${model}` : model;
+}
+
+const SCOPE_LABEL = {
+  role: "Role change", "roles-reset": "Reset all roles", proposal: "Accepted proposal",
+  profile: "Profile applied", "profile-off": "Profile turned off", undo: "Undo",
+};
+export function scopeLabel(scope) {
+  return SCOPE_LABEL[scope] || String(scope || "change");
+}
+
+/** Each role a change-set touched, before → after, sorted by role. */
+export function changeLines(cs) {
+  return Object.keys((cs && cs.changes) || {}).sort().map((role) => {
+    const ch = cs.changes[role] || {};
+    return `${roleToken(role)}: ${valueText(ch.before)} → ${valueText(ch.after)}`;
+  });
+}
+
+/** A dry run's preview: each role's value now → the value the undo restores. The dry run passed the drift
+ *  check, so "now" is exactly what the change set (its after-image). */
+export function undoPreviewLines(dry) {
+  const restore = (dry && dry.restore) || {};
+  const changes = (dry && dry.undone && dry.undone.changes) || {};
+  return Object.keys(restore).sort().map((role) =>
+    `${roleToken(role)}: ${valueText((changes[role] || {}).after)} → ${valueText(restore[role])}`);
+}
+
+/** Classify a POST /models/undo refusal from the server's structured detail ({message, drifted, change_set}). */
+export function undoRefusal(e) {
+  const d = e && e.data && typeof e.data === "object" && !Array.isArray(e.data) ? e.data : {};
+  const message = (typeof d.message === "string" && d.message) || (e && (e.detail || e.message)) || "undo failed";
+  const drifted = d.drifted && typeof d.drifted === "object" ? d.drifted : {};
+  if (e && e.status === 409 && Object.keys(drifted).length) {
+    return { kind: "drift", message, drifted: Object.keys(drifted).sort().map((role) => ({
+      role, expected: drifted[role] && drifted[role].expected, current: drifted[role] && drifted[role].current })) };
+  }
+  const scope = d.change_set && d.change_set.scope;
+  if (e && e.status === 409 && typeof scope === "string" && scope.startsWith("profile")) return { kind: "profile", message };
+  if (e && e.status === 409) return { kind: "refused", message };
+  if (e && e.status === 404) return { kind: "missing", message };
+  return { kind: "error", message };
+}
+
+/** The refusal as plain lines (the toast fallback when the view is gone, and the panel's text). */
+export function refusalLines(ref) {
+  if (ref.kind === "drift") {
+    return ["Undo refused: these roles changed after that change, and an undo never overwrites a later change.",
+      ...ref.drifted.map((d) => `${roleToken(d.role)}: expected ${valueText(d.expected)}, now ${valueText(d.current)}`)];
+  }
+  if (ref.kind === "profile") {
+    return ["That change came from a profile. A profile also sets other settings, so it is undone by turning the " +
+            "profile off, which restores all of them."];
+  }
+  if (ref.kind === "missing") return [`Nothing to undo: ${ref.message}`];
+  return [`Undo refused: ${ref.message}`];
+}
 
 function sourceBadge(source) {
   const cls = { override: "warn", env: "ok", default: "" }[source] || "";
@@ -38,7 +120,12 @@ const PROVIDER_HELP = {
 export default function models(container, params, opts = {}) {
   const embedded = !!(opts && opts.embedded);
   const isAdmin = api.principal()?.is_admin !== false;
+  const undoWindowMs = (opts && opts.undoWindowMs) || UNDO_WINDOW_MS;
   let disposed = false;
+  // §17.3092 — the undo outcome panel lives across re-renders (a refusal stays readable after the list reloads).
+  const undoMsg = el("div", { class: "model-undo-msg", role: "alert" });
+  undoMsg.hidden = true;
+  const undoing = new Set();   // change-set ids with an undo in flight (a double click runs once)
   // provider name → string[] of model ids. Populated lazily; null = failed.
   const catalog = new Map();
 
@@ -57,11 +144,15 @@ export default function models(container, params, opts = {}) {
   async function load() {
     if (disposed) return;
     mount(container, header(), loading("Loading models & connections…"));
-    let roles, conns;
+    let roles, conns, history;
     try {
-      [roles, conns] = await Promise.all([
+      [roles, conns, history] = await Promise.all([
         api.get("/models/roles"),
         api.get("/models/connections"),
+        // §17.3090 — admin only (GET /models/changes is require_admin); a failed history never blanks the page.
+        isAdmin
+          ? api.get("/models/changes", { query: { limit: HISTORY_LIMIT } }).then((r) => r.changes || [], (e) => ({ error: e }))
+          : Promise.resolve(null),
       ]);
     } catch (e) {
       mount(container, header(), errorPanel(e, load));
@@ -69,7 +160,119 @@ export default function models(container, params, opts = {}) {
     }
     if (disposed) return;
     catalog.clear();
-    render(roles.roles || [], conns);
+    render(roles.roles || [], conns, history);
+  }
+
+  // ── Undo (§17.3090–3093) ───────────────────────────────────────────
+  function showUndoOutcome(nodes) {
+    if (!nodes) { undoMsg.hidden = true; mount(undoMsg); return; }
+    mount(undoMsg, ...nodes);
+    undoMsg.hidden = false;
+  }
+
+  function showRefusal(ref) {
+    const lines = refusalLines(ref);
+    if (disposed || !undoMsg.isConnected) { toast(lines.join(" "), "err"); return; }
+    const [lead, ...rest] = lines;
+    const offBtn = ref.kind === "profile"
+      ? el("button", { class: "btn btn-sm", text: "Turn the profile off", "aria-label": "Turn the active model profile off",
+                       onClick: () => profileOff(offBtn) })
+      : null;
+    showUndoOutcome([
+      el("p", { text: lead }),
+      rest.length ? el("ul", {}, ...rest.map((t) => el("li", { text: t }))) : null,
+      offBtn,
+    ]);
+  }
+
+  async function profileOff(btn) {
+    if (!await askConfirm("Every model and setting the profile changed goes back to what it was before it was applied.",
+        { title: "Turn the profile off?", confirmText: "Turn it off" })) return;
+    if (btn) btn.disabled = true;
+    try {
+      await api.del("/config/profile");
+      showUndoOutcome(null);
+      toast("Profile turned off; its models and settings are restored.", "ok");
+      if (!disposed) load();
+    } catch (e) {
+      toast(`Could not turn the profile off: ${e.detail || e.message}`, "err");
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  /** The one undo flow (history row and toast alike): dry run → confirm listing current → restored → undo. */
+  async function undoChange(csId, btn) {
+    if (!csId || undoing.has(csId)) return;
+    undoing.add(csId);
+    if (btn) btn.disabled = true;
+    try {
+      let dry;
+      try {
+        dry = await api.post("/models/undo", { change_set_id: csId, dry_run: true });
+      } catch (e) { showRefusal(undoRefusal(e)); return; }
+      const lines = undoPreviewLines(dry);
+      const ok = await askConfirm(
+        el("div", {},
+          el("p", { text: `This restores ${lines.length === 1 ? "this role" : `these ${lines.length} roles`} (now → after the undo):` }),
+          el("ul", { class: "model-undo-preview" }, ...lines.map((t) => el("li", { text: t })))),
+        { title: "Undo this model change?", confirmText: "Undo it" });
+      if (!ok) return;
+      let res;
+      try {
+        res = await api.post("/models/undo", { change_set_id: csId });
+      } catch (e) { showRefusal(undoRefusal(e)); return; }
+      showUndoOutcome(null);
+      const n = Object.keys((res && res.restore) || {}).length;
+      offerUndo(`Model change undone — ${n} role${n === 1 ? "" : "s"} restored.`, res && res.change_set && res.change_set.id);
+      if (!disposed) load();
+    } finally {
+      undoing.delete(csId);
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  /** §17.3091 — a write's success toast, offering Undo for `undoWindowMs` when the write recorded a change-set. */
+  function offerUndo(msg, csId) {
+    if (!isAdmin || !csId) { toast(msg, "ok"); return; }
+    toast(msg, "ok", { duration: undoWindowMs,
+                       action: { label: "Undo", ariaLabel: `Undo: ${msg}`, onClick: () => undoChange(csId) } });
+  }
+
+  function historySection(history) {
+    if (!isAdmin) return null;
+    let body;
+    if (history && history.error) {
+      body = el("p", { class: "dim", text: `Could not load the change history: ${history.error.detail || history.error.message}` });
+    } else if (!history || !history.length) {
+      body = el("p", { class: "dim", text: "No model changes recorded yet." });
+    } else {
+      body = el("ul", { class: "model-changes", "aria-label": "Recent model changes" }, ...history.map(changeRow));
+    }
+    return el("div", { class: "models-section" },
+      el("h2", { text: "Recent model changes" }),
+      el("p", { class: "dim", text: "Who changed which role, and when. Undo puts the roles back as they were — " +
+        "only while nothing has changed them since, so a later change is never overwritten." }),
+      el("div", { class: "card card-pad" }, undoMsg, body));
+  }
+
+  function changeRow(cs) {
+    const label = scopeLabel(cs.scope);
+    const roles = Object.keys(cs.changes || {}).sort().map(roleToken);
+    const undoBtn = cs.undoable
+      ? el("button", { class: "btn btn-sm", text: "Undo",
+                       "aria-label": `Undo ${label.toLowerCase()} ${shortId(cs.id)} (${roles.join(", ") || "no roles"})` })
+      : null;
+    if (undoBtn) undoBtn.addEventListener("click", () => undoChange(cs.id, undoBtn));
+    return el("li", { class: "model-change", dataset: { changeSet: cs.id } },
+      el("div", { class: "model-change-body" },
+        el("div", {},
+          el("strong", { text: label }),
+          el("span", { class: "faint", text: ` · ${cs.actor || "unknown"} · ` }),
+          el("span", { class: "faint", text: timeAgo(cs.created_at), title: fmtDate(cs.created_at) })),
+        el("ul", { class: "model-change-roles" }, ...changeLines(cs).map((t) => el("li", {}, el("code", { text: t }))))),
+      undoBtn || el("span", { class: "faint",
+        text: String(cs.scope || "").startsWith("profile") ? "undo by turning the profile off" : "" }));
   }
 
   function header() {
@@ -269,7 +472,7 @@ export default function models(container, params, opts = {}) {
   }
 
   // ── Roles ──────────────────────────────────────────────────────────
-  function render(roles, conns) {
+  function render(roles, conns, history) {
     if (disposed) return;
     mount(
       container,
@@ -315,7 +518,8 @@ export default function models(container, params, opts = {}) {
               "set their env vars and restart to change them.",
           })
         )
-      )
+      ),
+      historySection(history)
     );
   }
 
@@ -396,18 +600,18 @@ export default function models(container, params, opts = {}) {
           toast("Enter or pick a model first.", "err");
           return;
         }
-        await api.req(`/models/roles/${r.role}`, {
+        const res = await api.req(`/models/roles/${r.role}`, {
           method: "PUT", body: { model, provider: provSel.value },
         });
-        toast(`${token} → ${provSel.value}/${model} (persisted engine-wide)`, "ok");
+        offerUndo(`${token} → ${provSel.value}/${model} (persisted engine-wide)`, res && res.change_set_id);
         load();
       }, "Setting…")
     );
 
     resetBtn.addEventListener("click", () =>
       act(resetBtn, async () => {
-        await api.del(`/models/roles/${r.role}`);
-        toast(`${token} reverted to env default`, "ok");
+        const res = await api.del(`/models/roles/${r.role}`);
+        offerUndo(`${token} reverted to env default`, res && res.change_set_id);
         load();
       }, "Resetting…")
     );
