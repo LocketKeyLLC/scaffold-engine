@@ -275,6 +275,11 @@ async def test_instantiate_binds_the_parameters_and_lands_at_the_approval_gate(e
     assert "<MEDIA_PASSWORD>" in nodes["T2"]["prompt_template"] and nodes["T5"]["is_output_node"]
     assert "CT 215" in job["input_text"]
 
+    # the brief cannot be sent back for a new refinement under a stored plan
+    rev = await env["c"].post("/ideate/revise", json={"job_id": jid, "notes": "use another port"},
+                              headers=_h(env["alice_key"]))
+    assert rev.status_code == 409 and "template" in rev.text
+
     # approving it runs the chain every job runs: research is skipped, the stored plan starts, no planner draw
     started = await advance_chain.start_advance_chain(jid, source="test")
     assert started["started"] is True
