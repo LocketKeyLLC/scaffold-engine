@@ -344,8 +344,17 @@ async def test_runner_loop_end_to_end(session, helper):
         spec = await get_server(db, RUNNER_NAME)
     out = await mcp_client.call_tool(spec, "run_readonly", {"command": "cat /etc/os-release | grep -E 'NAME|VERSION' | head -1", "timeout_s": 10})
     assert "NAME" in (out.structured or {}).get("result", out.text)
-    out = await mcp_client.call_tool(spec, "run_readonly", {"command": "sh -c 'ls /tmp && rm -rf /tmp/nope'", "timeout_s": 10})
-    assert "refused by the local runner" in (out.structured or {}).get("result", out.text)
+    write = {"command": "sh -c 'ls /tmp && rm -rf /tmp/nope'", "timeout_s": 10}
+    # §17.2354 — the ENGINE refuses first: every unsigned read passes `read_only_command` in `call_tool`, so the
+    # write never leaves the engine (a structured McpToolError, not a runner answer)
+    runs_before = Path(os.environ.get("ITEST_LOG_DIR", "/tmp") + "/itest_helper.log").read_text(errors="replace").count("RUN:")
+    with pytest.raises(mcp_client.McpToolError, match="the engine refused to send a command that is not read-only"):
+        await mcp_client.call_tool(spec, "run_readonly", write)
+    # …and the RUNNER still refuses on its own (defence in depth): the same command sent past the engine's gate,
+    # straight over the session, is answered "refused by the local runner" and runs nothing
+    raw = await mcp_client._with_session(spec, lambda s: s.call_tool("run_readonly", write))
+    assert "refused by the local runner" in mcp_client._result_to_text(raw), mcp_client._result_to_text(raw)
+    assert Path(os.environ.get("ITEST_LOG_DIR", "/tmp") + "/itest_helper.log").read_text(errors="replace").count("RUN:") == runs_before
     tools = await mcp_client.list_tools(spec, use_cache=False)
     assert f"(helper v{es.expected_helper_version()})" in tools[0]["description"]
 

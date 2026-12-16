@@ -405,3 +405,51 @@ def test_a_request_the_server_was_running_when_its_session_ended_is_never_sent_t
         return s1.calls
     assert _run(go()) == 2          # the warm-up call and the one refused call — never a second send
     assert transport.initialized == 1
+
+
+# ── §17.3046 — closing the pool WAITS for the sessions to close (the lifespan's shutdown, a test's settle) ──────
+
+def test_aclose_sessions_closes_every_session_on_the_loop_and_waits_for_their_tasks(transport):
+    other = McpServerSpec(name="lab-runner-2", transport="streamable_http", endpoint="http://runner2.lab.test:8765/mcp/")
+
+    async def go():
+        await mc.list_tools(SPEC, use_cache=False)
+        await mc.list_tools(other, use_cache=False)
+        loop = asyncio.get_running_loop()
+        owners = [e.task for e in mc._owners[loop]]
+        assert len(owners) == 2 and transport.closed == 0      # idle, not closed: they would live _IDLE_CLOSE_S
+        await mc.aclose_sessions(timeout=2.0)
+        return owners, list(mc._owners.get(loop, ())), dict(mc._pools.get(loop, {}))
+    owners, left, pool = _run(go())
+    assert transport.closed == 2 and all(t.done() and not t.cancelled() for t in owners)
+    assert left == [] and pool == {}
+
+
+def test_aclose_sessions_cancels_a_session_stuck_in_a_call_after_its_timeout(transport):
+    async def go():
+        await mc.list_tools(SPEC, use_cache=False)
+        transport.sessions[0].hang = True
+        call = asyncio.create_task(mc.call_tool(SPEC, "run_readonly", {"command": "slow"}))
+        await asyncio.sleep(0.05)
+        t0 = time.monotonic()
+        await mc.aclose_sessions(timeout=0.2)
+        waited = time.monotonic() - t0
+        res = await asyncio.gather(call, return_exceptions=True)
+        return waited, res[0]
+    waited, res = _run(go())
+    assert 0.15 <= waited < 2.0, waited
+    assert isinstance(res, BaseException), res                 # the stuck call did not outlive the close
+    assert transport.closed == 1
+
+
+def test_the_lifespan_closes_the_mcp_sessions_after_the_runs_stop_and_before_the_clients_close():
+    """The lifespan cannot run in a unit test (it boots every service), so its source is read, as §17.2076 does:
+    the close sits after the detached runs and the scheduler stop (nothing can call a runner after it) and before
+    the shared HTTP clients close."""
+    import inspect
+
+    from app import main
+    src = inspect.getsource(main.lifespan)
+    at = src.index("await aclose_sessions(")
+    assert src.index("await shutdown_all()") < at and src.index("await shutdown_scheduler()") < at
+    assert at < src.index("await close_clients()")
