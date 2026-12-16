@@ -2,7 +2,8 @@
 
 Mounted as a **sub-app** in ``app/main.py`` (``app.mount("/v1", openai_app)``), so
 it bypasses the parent app's global ``Depends(require_api_key)`` and carries its
-own :func:`app.auth.require_openai_key` guard (Bearer OR X-API-Key). Errors are
+own :func:`app.auth.require_openai_key` guard (Bearer OR X-API-Key; §17.3010 any
+key the API accepts — master, scoped, service + On-Behalf-Of). Errors are
 rendered as the OpenAI ``{"error": {...}}`` envelope that stock OpenAI SDKs
 expect. Mounting (rather than ``include_router``) also keeps these routes out of
 the main OpenAPI snapshot — the OpenAI contract is a separate surface.
@@ -25,7 +26,10 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app import model_router, native_chat, openai_schemas as oai
 from app.auth import require_openai_key
+from app.authz import get_principal
 from app.config import settings
+from app.modules import on_behalf_of as _obo
+from app.native_chat import engine_client as _ec
 
 logger = logging.getLogger("scaffold")
 
@@ -67,10 +71,27 @@ async def list_models(_: str = Depends(require_openai_key)) -> oai.ModelList:
     return oai.model_list(settings.native_openai_model_id)
 
 
+def _caller(request: Request, key: str) -> tuple[str, str | None]:
+    """§17.3010 — the credentials the turn's in-process engine calls must carry: the caller's own key, plus the
+    front-door user when the key is a service key acting On-Behalf-Of one (``via_service`` is set only then; any
+    other key's header was ignored by auth and is not forwarded)."""
+    principal = get_principal(request)
+    return key, (_obo.presented(request.headers) if principal.via_service else None)
+
+
+async def _as_caller(caller: tuple[str, str | None], agen):
+    """Re-bind the caller inside the response's streaming task: StreamingResponse iterates in a task whose context
+    is copied after the handler returned (and reset its binding)."""
+    _ec.bind_caller(*caller)
+    async for piece in agen:
+        yield piece
+
+
 @openai_app.post("/chat/completions")
 async def chat_completions(
     body: oai.ChatCompletionRequest,
-    _: str = Depends(require_openai_key),
+    request: Request,
+    key: str = Depends(require_openai_key),
 ):
     """OpenAI ``chat.completions`` — native dispatch.
 
@@ -85,26 +106,31 @@ async def chat_completions(
     max_tokens = body.resolved_max_tokens(4096)
     completion_id = oai.new_completion_id()
     model_id = body.model or settings.native_openai_model_id
+    caller = _caller(request, key)
 
-    route_gen = await native_chat.route(router_messages)
+    token = _ec.bind_caller(*caller)
+    try:
+        route_gen = await native_chat.route(router_messages)
 
-    if body.stream:
-        text_agen = route_gen if route_gen is not None else _passthrough_text(
-            router_messages, temperature, max_tokens
-        )
-        return StreamingResponse(
-            _frame_text(text_agen, completion_id, model_id),
-            media_type="text/event-stream",
-            headers=_SSE_HEADERS,
-        )
+        if body.stream:
+            text_agen = route_gen if route_gen is not None else _passthrough_text(
+                router_messages, temperature, max_tokens
+            )
+            return StreamingResponse(
+                _frame_text(_as_caller(caller, text_agen), completion_id, model_id),
+                media_type="text/event-stream",
+                headers=_SSE_HEADERS,
+            )
 
-    # Non-stream. A handled command has no meaningful token usage (synthetic
-    # zeros); the passthrough reports the model's real usage.
-    if route_gen is not None:
-        parts = [piece async for piece in route_gen]
-        return oai.completion_response(
-            completion_id=completion_id, model=model_id, content="".join(parts),
-        )
+        # Non-stream. A handled command has no meaningful token usage (synthetic
+        # zeros); the passthrough reports the model's real usage.
+        if route_gen is not None:
+            parts = [piece async for piece in route_gen]
+            return oai.completion_response(
+                completion_id=completion_id, model=model_id, content="".join(parts),
+            )
+    finally:
+        _ec.reset_caller(token)
 
     resp = await model_router.chat(
         router_messages, role="model_general",

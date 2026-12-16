@@ -18,18 +18,31 @@ redundant round of auth + serialization.
 Long-running work (run_job, research) is spawned as a background task and the
 tool returns immediately with an id to poll — a single MCP tool call can't
 block for the minutes/hours a full build takes.
+
+§17.3011 — every tool acts as its CALLER. The /mcp guard resolves the presented
+key through ``app.auth.authenticate_request`` (the chokepoint every API route
+uses: master key, scoped keys, service key + On-Behalf-Of) and leaves the
+Principal on the request; each tool reads it with ``_caller(ctx, name)``, which
+also enforces the tool's level in ``TOOL_ACCESS`` (``user`` = any caller, rows
+owner-scoped in the tool; ``admin`` = admin principals only; a tool missing from
+the table is refused). stdio runs as the admin principal (exec into the
+container is operator access) unless ``SCAFFOLD_MCP_KEY`` names a key to act as.
 """
 from __future__ import annotations
 
 import asyncio
 import contextlib
 import logging
+import os
 from typing import Any, Literal
 from uuid import UUID
 
 from mcp.server import MCPServer
+from mcp.server.mcpserver import Context
+from mcp.server.mcpserver.exceptions import ToolError
 from sqlalchemy import text
 
+from app.authz import ADMIN_PRINCIPAL, Principal, can_access
 from app.config import settings
 from app.database import async_session
 
@@ -69,27 +82,102 @@ def _valid_uuid(job_id: str) -> UUID | None:
 
 
 # ---------------------------------------------------------------------------
+# §17.3011 — who is calling, and may they call this tool
+# ---------------------------------------------------------------------------
+ACCESS_USER = "user"
+ACCESS_ADMIN = "admin"
+
+#: Every published tool's level. ``user``: any authenticated caller — the tool scopes every row it reads or writes to
+#: the caller's owner (admins see all), like the HTTP route it mirrors. ``admin``: refused for a non-admin, like the
+#: route's ``require_admin``. A tool missing here is treated as admin-only (fail closed); a test keeps this table and
+#: the registered tools equal.
+TOOL_ACCESS: dict[str, str] = {
+    "ideate": ACCESS_USER,             # POST /ideate — the job is stamped with the caller as owner
+    "run_job": ACCESS_USER,            # POST /jobs/{id}/advance — the caller's own job only
+    "job_status": ACCESS_USER,         # GET /exec/status/{id} — owner-scoped
+    "job_results": ACCESS_USER,        # GET /exec/nodes/{id} — owner-scoped
+    "list_jobs": ACCESS_USER,          # GET /jobs — owner-scoped
+    "rag_query": ACCESS_USER,          # POST /rag — the shared corpus, open to every key
+    "research": ACCESS_USER,           # POST /research/start — the session is stamped with the caller as owner
+    "research_sessions": ACCESS_USER,  # GET /research/sessions — owner-scoped
+    "model_changes": ACCESS_ADMIN,     # GET /models/changes — require_admin
+}
+
+#: The principal of a transport with no HTTP request (stdio, an in-process ``Client(mcp)``); set by ``main()``.
+_local_principal: Principal = ADMIN_PRINCIPAL
+
+
+def set_local_principal(principal: Principal) -> None:
+    """The principal tools act as when the call did not arrive over HTTP (stdio / in-process)."""
+    global _local_principal
+    _local_principal = principal
+
+
+def _request_principal(ctx: Context | None) -> Principal:
+    """The caller of this tool call. Over HTTP it is the Principal the /mcp guard attached to the request; a request
+    without one is refused (fail closed — the guard always attaches one, so this is a mount that skipped it). With no
+    HTTP request (stdio / in-process) it is ``_local_principal``."""
+    request = None
+    if ctx is not None:
+        try:
+            request = ctx.request_context.request
+        except ValueError:          # no request context: called outside a session
+            request = None
+    if request is None:
+        return _local_principal
+    principal = getattr(getattr(request, "state", None), "principal", None)
+    if not isinstance(principal, Principal):
+        raise ToolError("Unauthenticated: no caller on this MCP request")
+    return principal
+
+
+def _caller(ctx: Context | None, tool: str) -> Principal:
+    """The caller, after checking the tool's level in ``TOOL_ACCESS`` (unknown tool → admin-only)."""
+    principal = _request_principal(ctx)
+    if TOOL_ACCESS.get(tool, ACCESS_ADMIN) != ACCESS_USER and not principal.is_admin:
+        raise ToolError(f"Admin privileges required for the {tool} tool")
+    return principal
+
+
+def _owner_param(principal: Principal) -> str | None:
+    """The ``:owner`` bind of the tools' static ``(CAST(:owner AS text) IS NULL OR owner = :owner)`` predicate: None
+    (no restriction) for an admin, the identity for anyone else — ``authz.owner_filter``'s rule without SQL building."""
+    return None if principal.is_admin else principal.identity
+
+
+async def _visible_job(db, principal: Principal, job_id: str) -> bool:
+    """May ``principal`` see this job? A missing job and another user's job answer alike (no existence leak)."""
+    row = (await db.execute(text("SELECT owner FROM jobs WHERE id = :id"), {"id": job_id})).first()
+    return row is not None and can_access(principal, row[0])
+
+
+# ---------------------------------------------------------------------------
 # Tools
 # ---------------------------------------------------------------------------
 @mcp.tool()
-async def ideate(idea: str, domain: str | None = None) -> dict[str, Any]:
+async def ideate(idea: str, domain: str | None = None, ctx: Context | None = None) -> dict[str, Any]:
     """Turn a raw idea into a refined brief + feasibility assessment, creating a
     job that halts awaiting confirmation. Returns the job_id and the assessment;
     call `run_job(job_id)` to execute it."""
+    principal = _caller(ctx, "ideate")
     from app.modules.ideation_workflow import analyze_and_confirm, get_ideation_slot_sem
 
     async with get_ideation_slot_sem():
         async with async_session() as db:
-            result = await analyze_and_confirm(idea, db, domain=domain)
+            result = await analyze_and_confirm(idea, db, domain=domain, owner=principal.identity)
     return result if isinstance(result, dict) else {"result": str(result)}
 
 
 @mcp.tool()
-async def run_job(job_id: str) -> dict[str, Any]:
+async def run_job(job_id: str, ctx: Context | None = None) -> dict[str, Any]:
     """Execute a confirmed job end-to-end in the background: Phase-2 research →
     DAG generation → node execution. Returns immediately; poll `job_status`."""
+    principal = _caller(ctx, "run_job")
     if _valid_uuid(job_id) is None:
         return {"error": "job_id must be a valid UUID", "job_id": job_id}
+    async with async_session() as db:
+        if not await _visible_job(db, principal, job_id):
+            return {"error": f"job not found: {job_id}"}
 
     async def _drive() -> None:
         from app.modules.dag_generator import generate_dag
@@ -122,20 +210,24 @@ async def run_job(job_id: str) -> dict[str, Any]:
 
 
 @mcp.tool()
-async def job_status(job_id: str) -> dict[str, Any]:
+async def job_status(job_id: str, ctx: Context | None = None) -> dict[str, Any]:
     """Execution state for a job: overall status plus per-node status counts."""
+    principal = _caller(ctx, "job_status")
     uid = _valid_uuid(job_id)
     if uid is None:
         return {"error": "job_id must be a valid UUID", "job_id": job_id}
     from app.modules.execution_handler import execution_status
 
     async with async_session() as db:
+        if not await _visible_job(db, principal, job_id):
+            return {"error": f"job not found: {job_id}"}
         return await execution_status(uid, db)
 
 
 @mcp.tool()
-async def job_results(job_id: str) -> dict[str, Any]:
+async def job_results(job_id: str, ctx: Context | None = None) -> dict[str, Any]:
     """The compiled deliverable for a job plus each node's output text."""
+    principal = _caller(ctx, "job_results")
     uid = _valid_uuid(job_id)
     if uid is None:
         return {"error": "job_id must be a valid UUID", "job_id": job_id}
@@ -145,9 +237,9 @@ async def job_results(job_id: str) -> dict[str, Any]:
         row = (await db.execute(
             text(
                 "SELECT title, status, deliverable_kind, compiled_output "
-                "FROM jobs WHERE id = :id"
+                "FROM jobs WHERE id = :id AND (CAST(:owner AS text) IS NULL OR owner = :owner)"
             ),
-            {"id": job_id},
+            {"id": job_id, "owner": _owner_param(principal)},
         )).mappings().first()
         if not row:
             return {"error": f"job not found: {job_id}"}
@@ -163,21 +255,19 @@ async def job_results(job_id: str) -> dict[str, Any]:
 
 
 @mcp.tool()
-async def list_jobs(limit: int = 20, status: str | None = None) -> dict[str, Any]:
+async def list_jobs(limit: int = 20, status: str | None = None, ctx: Context | None = None) -> dict[str, Any]:
     """List recent jobs (id, title, status, timestamps), newest first. Optionally
     filter by status (e.g. 'completed', 'executing', 'awaiting_confirmation')."""
+    principal = _caller(ctx, "list_jobs")
     limit = max(1, min(int(limit), 100))
-    sql = (
-        "SELECT id, title, status, job_type, created_at, completed_at "
-        "FROM jobs {where} ORDER BY created_at DESC LIMIT :lim"
+    sql = text(
+        "SELECT id, title, status, job_type, created_at, completed_at FROM jobs "
+        "WHERE (CAST(:owner AS text) IS NULL OR owner = :owner) AND (CAST(:st AS text) IS NULL OR status = :st) "
+        "ORDER BY created_at DESC LIMIT :lim"
     )
-    params: dict[str, Any] = {"lim": limit}
-    where = ""
-    if status:
-        where = "WHERE status = :st"
-        params["st"] = status
+    params = {"lim": limit, "owner": _owner_param(principal), "st": status or None}
     async with async_session() as db:
-        rows = (await db.execute(text(sql.format(where=where)), params)).mappings().all()
+        rows = (await db.execute(sql, params)).mappings().all()
     return {
         "count": len(rows),
         "jobs": [
@@ -196,10 +286,11 @@ async def list_jobs(limit: int = 20, status: str | None = None) -> dict[str, Any
 
 @mcp.tool()
 async def rag_query(
-    query: str, top_k: int = 8, domain: str | None = None
+    query: str, top_k: int = 8, domain: str | None = None, ctx: Context | None = None
 ) -> dict[str, Any]:
     """Search the ingested knowledge corpus (embed → vector+keyword → rerank)
     and return the top matching passages."""
+    _caller(ctx, "rag_query")
     from app.modules.rag_pipeline import query_rag
 
     result = await query_rag(query, top_k=max(1, min(int(top_k), 50)), domain=domain)
@@ -208,16 +299,18 @@ async def rag_query(
 
 @mcp.tool()
 async def research(
-    topic: str, depth: Literal["shallow", "medium", "deep"] = "medium", domain: str | None = None
+    topic: str, depth: Literal["shallow", "medium", "deep"] = "medium", domain: str | None = None,
+    ctx: Context | None = None,
 ) -> dict[str, Any]:
     """Start autonomous web research on a topic (decompose → search → extract →
     ingest → iterate) in the background. Returns immediately; use
     `research_sessions` to find the resulting session and its status."""
+    principal = _caller(ctx, "research")
     from app.modules.research_agent import run_research
 
     async def _drive() -> None:
         try:
-            async for _ in run_research(topic=topic, depth=depth, domain=domain):
+            async for _ in run_research(topic=topic, depth=depth, domain=domain, owner=principal.identity):
                 pass
         except Exception:
             logger.exception("mcp_research: background run failed topic=%s", topic)
@@ -231,18 +324,20 @@ async def research(
 
 
 @mcp.tool()
-async def research_sessions(limit: int = 10) -> dict[str, Any]:
+async def research_sessions(limit: int = 10, ctx: Context | None = None) -> dict[str, Any]:
     """List recent autonomous-research sessions (topic, status, coverage), newest
     first — the way to locate a session started by `research`."""
+    principal = _caller(ctx, "research_sessions")
     limit = max(1, min(int(limit), 50))
     async with async_session() as db:
         rows = (await db.execute(
             text(
                 "SELECT id, topic, status, depth, coverage_pct, "
                 "total_entries_ingested, created_at, completed_at "
-                "FROM research_sessions ORDER BY created_at DESC LIMIT :lim"
+                "FROM research_sessions WHERE (CAST(:owner AS text) IS NULL OR owner = :owner) "
+                "ORDER BY created_at DESC LIMIT :lim"
             ),
-            {"lim": limit},
+            {"lim": limit, "owner": _owner_param(principal)},
         )).mappings().all()
     return {
         "count": len(rows),
@@ -260,6 +355,17 @@ async def research_sessions(limit: int = 10) -> dict[str, Any]:
             for r in rows
         ],
     }
+
+
+@mcp.tool()
+async def model_changes(limit: int = 20, ctx: Context | None = None) -> dict[str, Any]:
+    """Admin only. Recent model change-sets (which role moved to which model, who, when), newest first — the
+    MCP twin of GET /models/changes."""
+    _caller(ctx, "model_changes")
+    from app.modules import model_overrides
+
+    async with async_session() as db:
+        return {"changes": await model_overrides.list_change_sets(db, max(1, min(int(limit), 200)))}
 
 
 # ---------------------------------------------------------------------------
@@ -339,51 +445,62 @@ async def session_manager_context():
 
 
 class ApiKeyASGIGuard:
-    """Minimal ASGI middleware enforcing X-API-Key on the mounted MCP app.
+    """ASGI middleware authenticating every request to the mounted MCP app.
 
     A mounted sub-app does NOT inherit the parent FastAPI's route dependencies,
     so the engine's global ``require_api_key`` gate does not cover ``/mcp``.
-    This wrapper reinstates it: HTTP requests must carry the matching
-    ``X-API-Key`` header (constant-time compared). Non-HTTP scopes pass through.
+    This wrapper reinstates it through the SAME chokepoint
+    (``app.auth.authenticate_request``): ``X-API-Key`` or ``Authorization:
+    Bearer`` carrying the master key, a scoped key (multi-user) or a service key
+    with ``X-Scaffold-On-Behalf-Of``. The resolved Principal is left on the
+    request (``scope["state"]``), where every tool reads it (``_caller``) to
+    scope rows to the caller and refuse admin-only tools to a user.
 
-    §17.810 — ADMIN-ONLY BY DESIGN under multi-user. Compares only against the
-    master key, so scoped keys get 401. The MCP SDK does not thread a request
-    principal into tool handlers, and the tool SQL (list_jobs / job_results /
-    research_sessions) is unscoped; admitting scoped keys here would expose every
-    user's jobs. MCP is therefore an admin/operator surface — per-user access is
-    via the direct JSON API + /ui SPA, which resolve and enforce a Principal.
+    §17.3011 — it used to compare against the master key only (and the tools
+    ran unscoped), so MCP was admin-only by construction.
     """
 
-    def __init__(self, app, api_key: str):
+    def __init__(self, app):
         self.app = app
-        self._key = api_key
 
     async def __call__(self, scope, receive, send):
-        if scope["type"] != "http" or settings.scaffold_auth_disabled:
+        if scope["type"] == "lifespan":
             await self.app(scope, receive, send)
             return
-        import secrets
+        if scope["type"] != "http":
+            # The MCP transport is HTTP only: refuse anything else rather than pass it through unauthenticated.
+            if scope["type"] == "websocket":
+                await send({"type": "websocket.close", "code": 1008})
+            return
+        from fastapi import HTTPException
+        from starlette.requests import Request
 
-        headers = dict(scope.get("headers") or [])
-        presented = headers.get(b"x-api-key", b"").decode("latin-1")
-        # §17.854 — compare_digest raises TypeError on non-ASCII str input; a
-        # header byte >0x7F must yield a 401, not a 500 + error_logs row (the
-        # §17.596 hardening in app/auth.py, mirrored here).
+        from app import auth
+
+        request = Request(scope)
+        if settings.scaffold_auth_disabled:
+            request.state.principal = ADMIN_PRINCIPAL
+            await self.app(scope, receive, send)
+            return
+        key = auth.presented_key(request.headers.get("authorization"), request.headers.get("x-api-key"))
         try:
-            matched = bool(self._key) and secrets.compare_digest(presented, self._key)
-        except TypeError:
-            matched = False
-        if matched:
+            ok = key is not None and await auth.authenticate_request(request, key)
+        except HTTPException as exc:      # a service key with a malformed On-Behalf-Of user → its 400
+            await _send_error(send, exc.status_code, str(exc.detail))
+            return
+        if ok:
             await self.app(scope, receive, send)
             return
-        await _send_401(send)
+        await _send_error(send, 401, "Invalid or missing API key")
 
 
-async def _send_401(send) -> None:
-    body = b'{"detail":"Invalid or missing X-API-Key"}'
+async def _send_error(send, status_code: int, detail: str) -> None:
+    import json
+
+    body = json.dumps({"detail": detail}).encode()
     await send({
         "type": "http.response.start",
-        "status": 401,
+        "status": status_code,
         "headers": [
             (b"content-type", b"application/json"),
             (b"content-length", str(len(body)).encode()),
@@ -395,12 +512,36 @@ async def _send_401(send) -> None:
 # ---------------------------------------------------------------------------
 # stdio entrypoint — `python -m app.mcp_server`
 # ---------------------------------------------------------------------------
+async def resolve_stdio_principal(environ=None) -> Principal:
+    """§17.3011 — who a stdio session acts as. ``SCAFFOLD_MCP_KEY`` names a key to act as, resolved by the same
+    ``app.auth.principal_for_key`` as every HTTP surface (``SCAFFOLD_MCP_ON_BEHALF_OF`` for a service key's user).
+    Unset, the session is the admin principal: running ``python -m app.mcp_server`` inside the container already
+    holds every credential the container has. A key that authenticates as nobody is an error, never a fallback."""
+    env = os.environ if environ is None else environ
+    key = (env.get("SCAFFOLD_MCP_KEY") or "").strip()
+    if not key:
+        return ADMIN_PRINCIPAL
+    from app import auth
+
+    obo = (env.get("SCAFFOLD_MCP_ON_BEHALF_OF") or "").strip() or None
+    principal = await auth.principal_for_key(key, on_behalf_of=obo, method="STDIO", path="/mcp/stdio")
+    if principal is None:
+        raise SystemExit("SCAFFOLD_MCP_KEY does not authenticate (wrong, revoked, or multi-user mode is off)")
+    return principal
+
+
 def main() -> None:
     import anyio
 
     logging.basicConfig(level=logging.INFO)
-    logger.info("scaffold-engine MCP server starting on stdio")
-    anyio.run(mcp.run_stdio_async)
+
+    async def _run() -> None:
+        principal = await resolve_stdio_principal()
+        set_local_principal(principal)
+        logger.info("scaffold-engine MCP server starting on stdio as %s (%s)", principal.identity, principal.role)
+        await mcp.run_stdio_async()
+
+    anyio.run(_run)
 
 
 if __name__ == "__main__":
