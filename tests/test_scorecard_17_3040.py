@@ -325,5 +325,156 @@ def test_generate_and_check_round_trip(tmp_path):
 def test_the_readme_links_the_scorecard_with_how_to_reproduce():
     readme = (ROOT / "README.md").read_text()
     assert "docs/SCORECARD.md" in readme
-    for cmd in ("make goldens", "make retrieval-golden", "make scorecard"):
+    for cmd in ("make goldens", "make retrieval-golden", "make retrieval-golden-v2", "make scorecard"):
         assert cmd in readme
+
+
+# ── §17.3053 — the harder v2 retrieval set is measured by the nightly, not "scored on demand" ──────────────
+
+def _v2(d: Path, *, n=20, hits=16, kept=True, log=True) -> Path:
+    """Add the retrieval-golden-v2 step's outputs to run ``d``, in the shapes nightly_evals.sh leaves them."""
+    s = json.loads((d / "summary.json").read_text())
+    s["steps"]["retrieval-golden-v2"] = {"rc": 0, "secs": 41}
+    (d / "summary.json").write_text(json.dumps(s))
+    if log:
+        (d / "retrieval-golden-v2.log").write_text(_RETRIEVAL_LOG.format(n=n, c5=hits / n, mrr=0.6))
+    if kept:
+        (d / "results").mkdir(exist_ok=True)
+        (d / "results" / "retrieval_report_v2.json").write_text(json.dumps(_report(n, hits)))
+    return d
+
+
+def test_the_v2_set_is_a_nightly_suite_with_its_own_step_and_report():
+    spec = next(s for s in sc.SUITES if s["id"] == "retrieval-golden-v2")
+    assert spec["step"] == "retrieval-golden-v2" and "not_run" not in spec
+    assert spec["reproduce"] == "make retrieval-golden-v2" and spec["dataset"] == "tests/fixtures/golden_set.json"
+    assert {sid: kept for sid, kept, _log in sc.RETRIEVAL_SUITES} == {
+        "retrieval-golden": "retrieval_report.json", "retrieval-golden-v2": "retrieval_report_v2.json"}
+    nightly = (ROOT / "scripts" / "nightly_evals.sh").read_text()
+    for sid, kept, _log in sc.RETRIEVAL_SUITES:
+        assert f'{sid}) echo "make {sid}"' in nightly, sid
+        assert f" {kept}\n" in nightly, f"nightly_evals.sh does not keep {kept} under the name the scorecard reads"
+
+
+def test_the_v2_set_is_measured_from_its_own_report_with_interval_and_trend(tmp_path):
+    _v2(_run(tmp_path, "20261215T093000Z", "2026-12-15T09:40:00Z", hits=22), hits=15)
+    cur = _v2(_run(tmp_path, "20261216T093000Z", "2026-12-16T09:40:00Z", hits=22), hits=16)
+    card = sc.build(cur, now=NOW)
+    s = {x["id"]: x for x in card["suites"]}
+    v2 = s["retrieval-golden-v2"]
+    assert v2["status"] == "measured" and v2["reason"] is None
+    r = {m["id"]: m for m in v2["metrics"]}
+    assert (r["hit_at_5"]["value"], r["hit_at_5"]["n"]) == (0.8, 20) and r["hit_at_5"]["ci"]["method"] == "wilson"
+    assert r["mrr"]["ci"]["method"] == "bootstrap"
+    assert r["hit_at_5"]["previous"]["value"] == 0.75 and r["hit_at_5"]["previous"]["run"] == "20261215T093000Z"
+    assert v2["step"] == {"rc": 0, "secs": 41}
+    assert v2["models"]["embedder"] == {"id": "made-embed", "source": "recorded by the run"}
+    assert {m["id"]: m for m in s["retrieval-golden"]["metrics"]}["hit_at_5"]["value"] == 1.0, \
+        "the corpus set keeps its own report; the two sets are not mixed"
+    jtext, mtext = sc.dump_json(card), sc.render_markdown(card)
+    for p in PRIVATE + ["made-up-nas", "someone"]:
+        assert p not in jtext and p not in mtext, f"{p!r} leaked into the scorecard"
+    assert sc.leak_findings(jtext + mtext, NO_IDENTITY) == []
+    import jsonschema
+    jsonschema.Draft202012Validator(json.loads((DOCS / "scorecard.schema.json").read_text())).validate(card)
+    assert "| Retrieval golden v2 | hit@5 | 0.800 |" in mtext
+
+
+def test_the_v2_set_falls_back_to_its_own_log_and_an_explicit_report_only_from_the_run(tmp_path):
+    cur = _v2(_run(tmp_path, "20261216T093000Z", "2026-12-16T09:40:00Z", hits=22), hits=10, kept=False)
+    r = {x["id"]: x for x in sc.build(cur, now=NOW)["suites"]}["retrieval-golden-v2"]["metrics"][0]
+    assert r["value"] == 0.5 and r["ci"]["method"] == "wilson"
+    rep = tmp_path / "retrieval_report_v2.json"
+    rep.write_text(json.dumps(_report(20, 18)))
+    inside = datetime(2026, 12, 16, 9, 39, tzinfo=timezone.utc).timestamp()
+    os.utime(rep, (inside, inside))
+    r = {x["id"]: x for x in sc.build(cur, retrieval_report_v2=rep, now=NOW)["suites"]}["retrieval-golden-v2"]
+    assert r["metrics"][0]["value"] == 0.9
+
+
+def test_without_a_v2_result_the_card_says_why_never_an_older_number(tmp_path):
+    # an older run measured v2; the current one did not run the step (a pre-§17.3053 nightly) → not measured
+    _v2(_run(tmp_path, "20261215T093000Z", "2026-12-15T09:40:00Z"))
+    cur = _run(tmp_path, "20261216T093000Z", "2026-12-16T09:40:00Z")
+    card = sc.build(cur, now=NOW)
+    v2 = {x["id"]: x for x in card["suites"]}["retrieval-golden-v2"]
+    assert v2["status"] == "not_measured" and v2["metrics"] == []
+    assert v2["reason"] == "the retrieval-golden-v2 step was not in this run"
+    assert v2["dataset"]["name"] == "tests/fixtures/golden_set.json" and v2["dataset"]["size"] == 20
+    assert "| Retrieval golden v2 | the retrieval-golden-v2 step was not in this run |" in sc.render_markdown(card)
+    # the step ran and failed without leaving a report or a scorable log
+    cur = _v2(_run(tmp_path / "b", "20261216T093000Z", "2026-12-16T09:40:00Z"), kept=False, log=False)
+    s = json.loads((cur / "summary.json").read_text())
+    s["steps"]["retrieval-golden-v2"] = {"rc": 2, "secs": 5}
+    (cur / "summary.json").write_text(json.dumps(s))
+    (cur / "retrieval-golden-v2.log").write_text("docker: Error response from daemon\n")
+    v2 = {x["id"]: x for x in sc.build(cur, now=NOW)["suites"]}["retrieval-golden-v2"]
+    assert v2["status"] == "not_measured"
+    assert v2["reason"] == "the retrieval-golden-v2 step exited 2 and left no result"
+    assert v2["step"] == {"rc": 2, "secs": 5}
+
+
+def test_capture_meta_records_the_v2_dataset_hash(tmp_path):
+    import hashlib
+    out = tmp_path / "meta.json"
+    assert sc.main(["capture-meta", "--out", str(out)]) == 0
+    rec = json.loads(out.read_text())["datasets"]["tests/fixtures/golden_set.json"]
+    assert rec["sha256"] == hashlib.sha256((ROOT / "tests/fixtures/golden_set.json").read_bytes()).hexdigest()
+    assert (rec["version"], rec["size"]) == ("2.0", 20)
+
+
+# The make target, run for real with a stand-in `docker` that writes the report score_retrieval.py would, at the
+# path the recipe mounts as /host-tmp. Host-only: ci-tier-0 runs this file on the host, where make exists.
+_FAKE_DOCKER_V2 = r"""#!/bin/bash
+printf '%s\n' "$*" >> "$FAKE_DOCKER_ARGS"
+[ -n "${FAKE_DOCKER_FAIL:-}" ] && { echo "docker: Error response from daemon" >&2; exit 125; }
+host=""; prev=""
+for a in "$@"; do
+  case "$a" in *:/host-tmp) [ "$prev" = "-v" ] && host="${a%:/host-tmp}" ;; esac
+  prev="$a"
+done
+printf '{"total_queries": 20, "coverage_at_5": %s, "coverage_at_10": 0.85, "mean_title_mrr": %s}\n' \
+  "$FAKE_C5" "$FAKE_MRR" > "$host/retrieval_report_v2.json"
+echo "Queries:              20"
+"""
+
+
+def _make_v2(tmp_path: Path, **env):
+    import subprocess
+    repo = tmp_path / "repo"
+    repo.mkdir(exist_ok=True)
+    shutil.copy(ROOT / "Makefile", repo / "Makefile")
+    b = tmp_path / "bin"
+    b.mkdir(exist_ok=True)
+    (b / "docker").write_text(_FAKE_DOCKER_V2)
+    (b / "docker").chmod(0o755)
+    e = {"PATH": f"{b}:/usr/local/bin:/usr/bin:/bin", "HOME": str(tmp_path),
+         "FAKE_DOCKER_ARGS": str(tmp_path / "args"), "FAKE_C5": "0.55", "FAKE_MRR": "0.40"} | env
+    return subprocess.run([MAKE, "--no-print-directory", "retrieval-golden-v2",  # noqa: S603 — fixed argv
+                           f"RETRIEVAL_V2_REPORT_DIR={tmp_path / 'out'}"], cwd=repo, env=e, capture_output=True,
+                          text=True, timeout=60, check=False)
+
+
+MAKE = shutil.which("make") or "make"
+
+
+@pytest.mark.skipif(shutil.which("make") is None, reason="needs make (ci-tier-0 runs this file on the host)")
+def test_make_retrieval_golden_v2_reports_without_a_floor_and_gates_only_when_one_is_set(tmp_path):
+    r = _make_v2(tmp_path)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "coverage_at_5=55.0%" in r.stdout and "mean_mrr=0.400" in r.stdout and "report-only" in r.stdout
+    args = (tmp_path / "args").read_text()
+    assert "--golden tests/fixtures/golden_set.json" in args and "--output /host-tmp/retrieval_report_v2.json" in args
+    assert "SCAFFOLD_CORPUS_WRITE_GUARD=1" in args and "REDIS_URL=redis://127.0.0.1:9/0" in args
+    assert json.loads((tmp_path / "out" / "retrieval_report_v2.json").read_text())["coverage_at_5"] == 0.55
+
+    r = _make_v2(tmp_path, RETRIEVAL_V2_MIN_COV5="0.70")
+    assert r.returncode != 0 and "cov5>=0.70" in r.stdout
+    r = _make_v2(tmp_path, RETRIEVAL_V2_MIN_MRR="0.5")
+    assert r.returncode != 0
+    r = _make_v2(tmp_path, RETRIEVAL_V2_MIN_COV5="0.50", RETRIEVAL_V2_MIN_MRR="0.30")
+    assert r.returncode == 0 and "cov5>=0.50, mrr>=0.30" in r.stdout
+
+    # a failed scorer fails the step although the floors are report-only, and last night's report is not reused
+    r = _make_v2(tmp_path, FAKE_DOCKER_FAIL="1")
+    assert r.returncode != 0 and not (tmp_path / "out" / "retrieval_report_v2.json").exists()

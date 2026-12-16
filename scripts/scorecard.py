@@ -17,7 +17,8 @@ closed). ``render_markdown`` is a pure function of the JSON, so ``check`` can pr
 
 Usage:
   scripts/scorecard.py generate [--nightly-dir DIR | --nightly-root DIR] [--out-dir docs]
-                                [--retrieval-report F] [--ab-jsonl F ...] [--engine-commit SHA]
+                                [--retrieval-report F] [--retrieval-report-v2 F] [--ab-jsonl F ...]
+                                [--engine-commit SHA]
   scripts/scorecard.py capture-meta --out DIR/meta.json [--commit SHA] [--dirty]
   scripts/scorecard.py check [--dir docs]
 Stdlib only, except ``check`` (jsonschema). Reads files; never calls a service.
@@ -163,11 +164,13 @@ SUITES: list[dict] = [
      "measures": "The share of the integration tests (real engine, throwaway database, the configured models) "
                  "that pass; skipped tests are counted apart and left out of the rate.",
      "harness": "tests/integration", "reproduce": "make test-integration-lane", "dataset": None},
-    {"id": "retrieval-golden-v2", "title": "Retrieval golden v2", "step": None,
-     "not_run": "the nightly runs the corpus set (retrieval-golden); this set is scored on demand",
-     "measures": "Retrieval hit@5 / MRR on the second-generation question set.",
+    # §17.3053 — the harder second-generation set is measured every night too (report-only: no floor turns the
+    # nightly red), so the published retrieval number is not only the saturated corpus set.
+    {"id": "retrieval-golden-v2", "title": "Retrieval golden v2", "step": "retrieval-golden-v2",
+     "measures": "The same retrieval measures on the harder second-generation question set; reported every "
+                 "night with no pass floor, so a known-imperfect set is published rather than gated.",
      "harness": "scripts/score_retrieval.py --golden tests/fixtures/golden_set.json",
-     "reproduce": "python scripts/score_retrieval.py --golden tests/fixtures/golden_set.json",
+     "reproduce": "make retrieval-golden-v2",
      "dataset": "tests/fixtures/golden_set.json", "size_key": "pairs"},
     {"id": "goldens-codegen", "title": "Codegen goldens", "step": None,
      "not_run": "the nightly runs TASKS=\"routing verifier\"; codegen needs the code sandbox and runs on demand",
@@ -389,8 +392,38 @@ def _in_window(path: Path, window) -> bool:
     return window is not None and window[0] <= mtime <= window[1]
 
 
+#: §17.3053 — the retrieval suites the nightly measures: (suite id = its nightly step, the name its report is kept
+#: under in results/, its step log). scripts/nightly_evals.sh keeps each report under exactly this name.
+RETRIEVAL_SUITES = (("retrieval-golden", "retrieval_report.json", "retrieval-golden.log"),
+                    ("retrieval-golden-v2", "retrieval_report_v2.json", "retrieval-golden-v2.log"))
+
+
+def _read_retrieval(run_dir: Path, kept: Path, explicit: Path | None, log: Path, window, warn) -> dict | None:
+    """One retrieval suite's metrics and recorded models from a run; None when the run left no result for it."""
+    rep = _load_json(kept)
+    rep_models = None
+    if rep is None and explicit is not None:
+        if _in_window(explicit, window):
+            rep = _load_json(explicit)
+        else:
+            warn(f"{explicit.name} was not written during run {run_dir.name}: ignored")
+    if isinstance(rep, dict) and rep.get("total_queries"):
+        metrics = retrieval_from_report(rep)
+        rep_models = rep.get("models") if isinstance(rep.get("models"), dict) else None
+    else:
+        metrics = retrieval_from_log(_read(log) or "")
+    if not metrics:
+        return None
+    models = {}
+    for role in ("embedder", "reranker"):
+        mid = _token((rep_models or {}).get(role))
+        if mid:
+            models[role] = {"id": mid, "source": "recorded by the run"}
+    return {"metrics": metrics, "models": models}
+
+
 def read_run(run_dir: Path, *, retrieval_report: Path | None = None, ab_jsonl: list[Path] | None = None,
-             warn=lambda _m: None) -> dict:
+             retrieval_report_v2: Path | None = None, warn=lambda _m: None) -> dict:
     """Everything one nightly run measured: {suite_id: {"metrics", "model", "counts", "dataset", "step"}}."""
     summary = _load_json(run_dir / "summary.json") or {}
     steps = summary.get("steps") if isinstance(summary.get("steps"), dict) else {}
@@ -398,26 +431,12 @@ def read_run(run_dir: Path, *, retrieval_report: Path | None = None, ab_jsonl: l
     results = run_dir / "results"
     out: dict[str, dict] = {}
 
-    # retrieval: results/retrieval_report.json > an explicit report written during the run > the step log
-    rep = _load_json(results / "retrieval_report.json")
-    rep_models = None
-    if rep is None and retrieval_report is not None:
-        if _in_window(retrieval_report, window):
-            rep = _load_json(retrieval_report)
-        else:
-            warn(f"{retrieval_report.name} was not written during run {run_dir.name}: ignored")
-    if isinstance(rep, dict) and rep.get("total_queries"):
-        metrics = retrieval_from_report(rep)
-        rep_models = rep.get("models") if isinstance(rep.get("models"), dict) else None
-    else:
-        metrics = retrieval_from_log(_read(run_dir / "retrieval-golden.log") or "")
-    if metrics:
-        models = {}
-        for role in ("embedder", "reranker"):
-            mid = _token((rep_models or {}).get(role))
-            if mid:
-                models[role] = {"id": mid, "source": "recorded by the run"}
-        out["retrieval-golden"] = {"metrics": metrics, "models": models}
+    # retrieval, each set: results/<its report> > an explicit report written during the run > the step log
+    explicit = {"retrieval-golden": retrieval_report, "retrieval-golden-v2": retrieval_report_v2}
+    for sid, kept, log in RETRIEVAL_SUITES:
+        got = _read_retrieval(run_dir, results / kept, explicit.get(sid), run_dir / log, window, warn)
+        if got:
+            out[sid] = got
 
     # goldens: results/ab_<task>.jsonl > explicit JSONL written during the run > the step log
     for task, sid in (("routing", "goldens-routing"), ("verifier", "goldens-verifier")):
@@ -559,10 +578,11 @@ def _previous(runs_before: list[Path], sid: str, mid: str, prior_card: dict | No
 
 def build(run_dir: Path, *, repo: Path = ROOT, engine_commit: str | None = None,
           retrieval_report: Path | None = None, ab_jsonl: list[Path] | None = None,
-          prior_card: dict | None = None, now: datetime | None = None,
+          retrieval_report_v2: Path | None = None, prior_card: dict | None = None, now: datetime | None = None,
           max_age_days: int = DEFAULT_MAX_AGE_DAYS, warn=lambda _m: None) -> dict:
     """The scorecard dict for nightly run ``run_dir`` (pure apart from reading files)."""
-    run = read_run(run_dir, retrieval_report=retrieval_report, ab_jsonl=ab_jsonl, warn=warn)
+    run = read_run(run_dir, retrieval_report=retrieval_report, retrieval_report_v2=retrieval_report_v2,
+                   ab_jsonl=ab_jsonl, warn=warn)
     summary = run["summary"]
     meta = _load_json(run_dir / "meta.json") or {}
     measured_at = summary.get("at") if isinstance(summary.get("at"), str) else None
@@ -616,7 +636,7 @@ def build(run_dir: Path, *, repo: Path = ROOT, engine_commit: str | None = None,
             if got.get("dataset"):
                 entry["dataset"] = got["dataset"]
             entry["models"] = dict(got.get("models") or {})
-            if spec["id"] == "retrieval-golden":
+            if any(spec["id"] == sid for sid, _kept, _log in RETRIEVAL_SUITES):
                 for role, key in (("embedder", "model_embedder_pipeline"), ("reranker", "model_reranker")):
                     if role not in entry["models"] and _token(defaults.get(key)):
                         entry["models"][role] = {"id": _token(defaults[key]),
@@ -773,6 +793,7 @@ def _cmd_generate(a) -> int:
     prior = _load_json(out / "scorecard.json")
     card = build(run_dir, engine_commit=a.engine_commit,
                  retrieval_report=Path(a.retrieval_report) if a.retrieval_report else None,
+                 retrieval_report_v2=Path(a.retrieval_report_v2) if a.retrieval_report_v2 else None,
                  ab_jsonl=[Path(p) for p in a.ab_jsonl or []], prior_card=prior if isinstance(prior, dict) else None,
                  max_age_days=a.max_age_days, warn=lambda m: print(f"scorecard: {m}", file=sys.stderr))
     jtext, mtext = dump_json(card), render_markdown(card)
@@ -818,6 +839,7 @@ def main(argv: list[str] | None = None) -> int:
     g.add_argument("--nightly-dir", help="one run dir (default: the newest finished run)")
     g.add_argument("--out-dir", default=str(ROOT / "docs"))
     g.add_argument("--retrieval-report", help="score_retrieval.py JSON written during that run (if results/ lacks it)")
+    g.add_argument("--retrieval-report-v2", help="the v2 set's score_retrieval.py JSON written during that run")
     g.add_argument("--ab-jsonl", action="append", help="model_ab.py ab_<task>.jsonl written during that run")
     g.add_argument("--engine-commit", help="the commit the run measured, when its meta.json does not say")
     g.add_argument("--max-age-days", type=int, default=DEFAULT_MAX_AGE_DAYS)
