@@ -185,6 +185,19 @@ COPY --chown=root:root tests/fixtures/*_goldens.json /code/tests/fixtures/
 # itself stays root-owned: the app does not write under /code.
 RUN mkdir -p /var/log/scaffold && chown scaffold:scaffold /var/log/scaffold
 
+# §17.3060 — the image knows which engine it is. scripts/deploy.sh / `make build` pass the checked-out commit (suffix
+# -dirty) and `git describe`; the release workflow passes the tag. Declared LAST in the stage so a new commit
+# invalidates only these metadata layers, never the venv or code layers above. settings.engine_commit /
+# engine_version read the ENV; /health (keyed) and /auth/whoami report them; deploy_smoke.sh compares the commit.
+ARG ENGINE_COMMIT=""
+ARG ENGINE_VERSION=""
+ENV ENGINE_COMMIT="${ENGINE_COMMIT}" \
+    ENGINE_VERSION="${ENGINE_VERSION}"
+LABEL org.opencontainers.image.title="scaffold-engine" \
+      org.opencontainers.image.source="https://github.com/LocketKeyLLC/scaffold-engine" \
+      org.opencontainers.image.revision="${ENGINE_COMMIT}" \
+      org.opencontainers.image.version="${ENGINE_VERSION}"
+
 # scaffold:scaffold — numeric so the host can resolve it (hadolint DL3066, §17.1141).
 # NOT an inline comment: Docker keeps `# …` on a USER line as part of the value.
 USER 10001:10001

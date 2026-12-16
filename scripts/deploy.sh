@@ -15,6 +15,9 @@
 #   7. `up -d` across every active profile: compose recreates each service whose image or config changed
 #   8. runs scripts/deploy_smoke.sh and exits with its status
 #
+# §17.3060 — ENGINE_COMMIT / ENGINE_VERSION are exported before the build (scripts/engine_version.sh), so the image
+# carries the commit it was built from and the smoke test proves the running engine is this checkout.
+#
 # Knobs: FORCE_DEPLOY=1, SKIP_PREDEPLOY_DUMP=1, SKIP_OWUI_BACKUP=1, DEPLOY_PROFILES=a,b (exact profile list),
 # SKIP_SMOKE=1, OWUI_BACKUP_KEEP (default 3), VERILATOR_MAKE_JOBS (default 1 here: -O3 g++ segfaults at -j>1 on the
 # laptop; set it in .env to change).
@@ -38,6 +41,10 @@ say "active profiles"
 dl_resolve
 printf '  project %s; profiles: %s\n' "$DL_PROJECT" "${DL_PROFILES[*]:-(none)}"
 P=("${DL_PROFILE_ARGS[@]}")
+
+say "engine version"
+dl_engine_version
+printf '  commit %s; version %s\n' "${ENGINE_COMMIT:-unknown (not a checkout)}" "${ENGINE_VERSION:-unknown}"
 
 if [[ -z "$(dl_env_value VERILATOR_MAKE_JOBS)" ]]; then
     export VERILATOR_MAKE_JOBS=1

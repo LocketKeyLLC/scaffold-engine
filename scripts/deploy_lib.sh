@@ -113,6 +113,19 @@ dl_active() {
     return 1
 }
 
+# §17.3060 — export ENGINE_COMMIT / ENGINE_VERSION (scripts/engine_version.sh) for the image build
+# (docker-compose.yml build.args) and for deploy_smoke.sh's "the running engine is this commit" check.
+# The checkout is the truth; a value already in the environment is kept only where the checkout has none (a build
+# from an exported tree that was told its version).
+dl_engine_version() {
+    local c v
+    c="$(bash "$DL_REPO/scripts/engine_version.sh" commit)"
+    v="$(bash "$DL_REPO/scripts/engine_version.sh" version)"
+    ENGINE_COMMIT="${c:-${ENGINE_COMMIT:-}}"
+    ENGINE_VERSION="${v:-${ENGINE_VERSION:-}}"
+    export ENGINE_COMMIT ENGINE_VERSION
+}
+
 # The env var compose reads for a service's scaffold.build-context-hash label (docker-compose.yml build.labels).
 dl_ctxhash_var() {
     local v="${1^^}"

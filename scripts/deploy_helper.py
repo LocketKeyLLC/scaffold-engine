@@ -25,7 +25,7 @@ Subcommands (all read files / stdin and print; none touch docker or the network)
   image-tag IMAGE
       The tag of an image reference without a leading "v" (ghcr.io/x/y:v0.14.0@sha256:… → 0.14.0).
   jget KEY
-      Read JSON from stdin, print top-level KEY (empty when absent or not JSON).
+      Read JSON from stdin, print KEY (a dotted KEY walks nested objects; empty when absent or not JSON).
   otlp-span
       A one-span OTLP/protobuf ExportTraceServiceRequest on stdout (project "deploy-smoke").
 
@@ -231,7 +231,9 @@ def main(argv: list[str] | None = None) -> int:
         print(image_tag(args.image))
     elif args.cmd == "jget":
         try:
-            v = json.loads(sys.stdin.read()).get(args.key, "")
+            v = json.loads(sys.stdin.read())
+            for part in args.key.split("."):  # §17.3060 — a dotted key walks nested objects (engine.commit)
+                v = v.get(part, "")
         except (ValueError, AttributeError):
             v = ""
         print(v if isinstance(v, str) else json.dumps(v))

@@ -62,6 +62,37 @@ make bootstrap
 
 The rest of this section is the same install done **manually**, step by step — read it to understand what bootstrap did, or if you prefer explicit control.
 
+### Install a release instead (no source checkout)
+
+Each tagged release ships a signed image on GHCR, a compose file that runs it **by digest**, and an installer:
+
+```bash
+curl -fsSLO https://github.com/LocketKeyLLC/scaffold-engine/releases/latest/download/install.sh
+less install.sh            # read it first; `curl … | bash` also works
+bash install.sh            # or: bash install.sh --version v1.7.0 --dir /opt/scaffold-engine [--owui] [--cloud-only]
+```
+
+It checks Docker + compose v2 + RAM/disk, verifies the release bundle against `SHA256SUMS` (and the checksum file's
+signature when `cosign` is installed), writes `.env` once with fresh secrets (mode 600; a re-run never overwrites it),
+checks that Ollama answers from the engine's own network, starts the stack and runs the post-install checks. A release
+runs the core engine; the EDA, code-runner, rehearsal and engine-test sandboxes are built from a source checkout.
+
+Verify an image yourself (keyless signature from this repo's release workflow):
+
+```bash
+cosign verify ghcr.io/locketkeyllc/scaffold-engine@sha256:<digest> \
+  --certificate-identity-regexp '^https://github.com/LocketKeyLLC/scaffold-engine/\.github/workflows/release\.yml@refs/tags/v' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+cosign verify-attestation --type spdxjson ghcr.io/locketkeyllc/scaffold-engine@sha256:<digest> \
+  --certificate-identity-regexp '^https://github.com/LocketKeyLLC/scaffold-engine/\.github/workflows/release\.yml@refs/tags/v' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
+
+Cutting a release (maintainers): bump the version in `pyproject.toml`, `app/main.py`, `sdk/scaffold_client/_version.py`
+and `cli/scaffold_cli/__init__.py` (`make check-version`), add a `## [X.Y.Z]` section to `CHANGELOG.md`, merge, then
+`git tag vX.Y.Z && git push origin vX.Y.Z`. `.github/workflows/release.yml` refuses a tag whose version or changelog
+section is missing, then builds (linux/amd64), signs, attests the SBOM and publishes the GitHub Release.
+
 ### 1. Clone the repo
 
 ```bash

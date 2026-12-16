@@ -405,7 +405,12 @@ class Settings(BaseSettings):
 
     # §17.3050 — workflow templates. The engine commit a saved template version records in its provenance (set it at
     # deploy time to the checked-out commit's SHA); empty records "unknown".
+    # §17.3060 — filled by the image itself: the Dockerfile's ENGINE_COMMIT / ENGINE_VERSION build args become ENV
+    # (scripts/deploy.sh, `make build` and the release workflow pass them). Reported by /health (keyed) and
+    # /auth/whoami through app.version.engine_identity().
     engine_commit: str = ""
+    #: the build's describe string (a release tag such as v1.7.0, or v1.7.0-12-g1234abcd-dirty); empty = unknown
+    engine_version: str = ""
     #: the most nodes one template version may hold (a captured run or an edited DAG)
     template_max_nodes: int = Field(default=200, ge=2, le=2000)
 

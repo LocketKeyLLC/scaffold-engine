@@ -13,6 +13,7 @@ from app.modules.audit import AuditedRoute  # §17.3030 — every mutating route
 
 from app.authz import Principal, get_principal
 from app.config import settings
+from app.version import engine_identity
 
 router = APIRouter(route_class=AuditedRoute, tags=["Auth"])
 
@@ -28,4 +29,6 @@ async def whoami(principal: Principal = Depends(get_principal)) -> dict:
         # §17.2960 — the service key's identity when it acts for this front-door user, else None
         "via_service": principal.via_service,
         "multi_user": bool(settings.multi_user_enabled),
+        # §17.3060 — the running build, so a console or CLI can say which engine it talks to
+        "engine": engine_identity(),
     }

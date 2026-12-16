@@ -350,6 +350,8 @@ ci-tier-0: check-schemas check-sse-events check-next-actions check-run-outcome c
 			tests/test_requirements_lock_is_fresh_17_2840.py tests/test_ci_tool_versions_match_the_image_17_2843.py \
 			tests/test_dockerignore_keeps_secrets_out_17_2844.py tests/test_security_policy_is_current_17_2845.py \
 			tests/test_trivyignore_entries_expire_17_2846.py tests/test_scorecard_17_3040.py \
+			tests/test_engine_version_plumbing_17_3060.py tests/test_release_workflow_17_3061.py tests/test_install_script_17_3062.py \
+			tests/test_no_host_specific_config_17_3063.py \
 			--noconftest -o addopts="" -p no:cacheprovider -q || exit 1; \
 	else \
 		printf '\033[1;33m⚠ host pytest not found — skipped the inventory scans (byte-equal gates above still ran). Full coverage: make test\033[0m\n'; \
@@ -714,6 +716,9 @@ check-version: ## §17.854/§17.2794 — Verify the version agrees across pyproj
 ## Build & Ops
 ## ──────────────────────────────────────────────
 
+#: §17.3060 — ENGINE_COMMIT / ENGINE_VERSION for a build, read from the checkout when the recipe runs (not at parse).
+ENGINE_VERSION_ENV = ENGINE_COMMIT="$$(bash scripts/engine_version.sh commit)" ENGINE_VERSION="$$(bash scripts/engine_version.sh version)"
+
 build: ## Rebuild scaffold-engine:${SCAFFOLD_IMAGE_TAG:-local} (prod) and restart orchestrator. §17.2198: dumps Postgres to .backups/predeploy/ first. Explicit rebuild gate — `compose up` no longer auto-rebuilds. §17.875: refuses while assist turns are IN FLIGHT (a restart kills their background drivers mid-conversation); override with FORCE_BUILD=1.
 	@# §17.3000 — the in-flight refusal lives in one script, shared with `make deploy`
 	@bash scripts/assist_inflight_check.sh
@@ -724,7 +729,8 @@ build: ## Rebuild scaffold-engine:${SCAFFOLD_IMAGE_TAG:-local} (prod) and restar
 	$(COMPOSE) up -d --build scaffold-rehearsal
 	@# §17.1765 — and the engine-test sandbox, built from the same source as the orchestrator it tests for
 	$(COMPOSE) up -d --build scaffold-enginetest
-	$(COMPOSE) up -d --build $(CONTAINER)
+	@# §17.3060 — the image carries the commit it was built from (scripts/engine_version.sh → build args)
+	$(ENGINE_VERSION_ENV) $(COMPOSE) up -d --build $(CONTAINER)
 	@$(MAKE) --no-print-directory prune-images
 
 # §17.3000 — ONE command for a deploy. `make build` above names three services; `make deploy` brings every service of

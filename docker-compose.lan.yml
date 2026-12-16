@@ -6,8 +6,8 @@
 # host's LAN address. It is OFF unless your .env names it:
 #
 #   COMPOSE_FILE=docker-compose.yml:docker-compose.lan.yml
-#   SCAFFOLD_LAN_ADDRESS=192.168.1.43      # this host's LAN address
-#   SCAFFOLD_LAN_ALLOW=192.168.1.25        # the ONE client allowed in
+#   SCAFFOLD_LAN_ADDRESS=192.0.2.43       # this host's LAN address
+#   SCAFFOLD_LAN_ALLOW=192.0.2.25         # the ONE client allowed in
 #
 # ufw cannot filter a Docker-published port (Docker's DNAT bypasses it), so
 # the allow-list is a DOCKER-USER rule: install scripts/scaffold-lan-gate.service

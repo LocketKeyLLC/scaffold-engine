@@ -1,6 +1,7 @@
 # Scaffold Engine — Docker Compose
 # Milvus runs in compose with ETCD_USE_EMBED=true (standalone, no external etcd/minio).
-# Ollama is HOST-installed — reachable at 172.18.0.1:11434
+# Ollama is HOST-installed — containers reach it at OLLAMA_BASE_URL (default http://172.18.0.1:11434: the gateway of
+# ai-network, which bootstrap/install create pinned to SCAFFOLD_NETWORK_SUBNET, default 172.18.0.0/16).
 #
 # Hardening posture (X.28, 2026-05-09):
 #   - scaffold-orchestrator runs as scaffold:scaffold (UID/GID 10001), see Dockerfile.
@@ -90,7 +91,8 @@ services:
     ports:
       - "127.0.0.1:3000:8080"
     environment:
-      - OLLAMA_BASE_URL=http://172.18.0.1:11434
+      # §17.3063 — the same variable the orchestrator reads (was a literal only right on a 172.18.0.0/16 ai-network)
+      - OLLAMA_BASE_URL=${OLLAMA_BASE_URL:-http://172.18.0.1:11434}
       - OPENAI_API_BASE_URLS=http://pipelines:9099
       # §17.824 (plan 6.1) — soft default, NOT :?-required: compose interpolates
       # the whole file even for profile-off services, so a hard requirement
@@ -341,6 +343,11 @@ services:
       # no manual Dockerfile edit needed.
       args:
         MODEL_RERANKER: ${MODEL_RERANKER:-cross-encoder/ms-marco-MiniLM-L-12-v2}
+        # §17.3060 — the engine's own version, baked into the image (ENV + OCI labels). scripts/deploy.sh and
+        # `make build` export both from git (scripts/engine_version.sh); deliberately NOT in `environment:` below,
+        # where an unset shell var would blank the image's value at `up` time.
+        ENGINE_COMMIT: ${ENGINE_COMMIT:-}
+        ENGINE_VERSION: ${ENGINE_VERSION:-}
     container_name: scaffold-orchestrator
     logging: *default-logging
     # §17.232 — raised 3g → 6g. The CrossEncoder reranker batch under live
