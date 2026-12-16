@@ -163,7 +163,7 @@ async def _quota_set(identity: str, given: dict[str, str | None]) -> int:
         print("! nothing to set: pass at least one limit")
         return 2
     try:
-        merged = await quotas.set_override(identity, limits)
+        merged = await quotas.set_override(identity, limits, actor="operator:keyctl")
     except ValueError as exc:
         print(f"! {exc}")
         return 2
@@ -173,7 +173,7 @@ async def _quota_set(identity: str, given: dict[str, str | None]) -> int:
 
 
 async def _quota_clear(identity: str) -> int:
-    if await quotas.clear_override(identity):
+    if await quotas.clear_override(identity, actor="operator:keyctl"):
         print(f"✓ {identity!r} is back on the default quotas")
         return 0
     print(f"! no override for {identity!r}")

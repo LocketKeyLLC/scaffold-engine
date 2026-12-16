@@ -505,7 +505,7 @@ def start_job(job_id: str, *, model_overrides: dict | None = None) -> _Run:
     if existing is None or existing.done.is_set():
         quotas.enforce_run_start(caller)
     run = start(job_id, lambda: execution_agent.execute_all_nodes(job_id, model_overrides=model_overrides))
-    if run.owner is None and caller is not None:
+    if caller is not None and getattr(run, "owner", "") is None:   # a stubbed start may hand back anything
         run.owner = caller.identity
     return run
 

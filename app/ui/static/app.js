@@ -635,6 +635,8 @@ function registerRoutes() {
   router.route("/machines", (p) => go("settings", p, { tab: "machines" }));   // §17.1193
   router.route("/costs", (p) => go("settings", p, { tab: "costs" }));
   router.route("/traces", (p) => go("settings", p, { tab: "traces" }));
+  router.route("/audit", (p) => go("settings", p, { tab: "audit" }));      // §17.3032
+  router.route("/usage", (p) => go("settings", p, { tab: "usage" }));      // §17.3034
   router.route("/alerts", (p) => go("settings", p, { tab: "alerts" }));
   router.route("/setup", (p) => go("setup", p));
   // §17.1114 (ledger U-1) — an unknown route is a visible "Page not found",

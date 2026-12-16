@@ -4205,5 +4205,103 @@ def artifacts_get(ctx: click.Context, artifact_id: str, as_json: bool) -> None:
     click.echo(data.get("content") or "")
 
 
+# ---------------------------------------------------------------------------
+# §17.3032 — the audit log (admin key) and §17.3034 — your own quota usage
+# ---------------------------------------------------------------------------
+AUDIT_EPILOG = """\b
+Examples:
+  scaffold audit                                  # newest 50 events
+  scaffold audit --actor alice --since 2026-12-01
+  scaffold audit --action key.                    # key mints and revokes
+  scaffold audit --action "http:POST /jobs" --outcome refused
+  scaffold audit --target 1234abcd-…              # everything done to one job
+  scaffold audit --all --json > audit.json        # every page
+"""
+
+
+def _audit_credential(e: dict) -> str:
+    if e.get("session_ref"):
+        return f"sso:{str(e['session_ref'])[:8]}"
+    if e.get("via_service"):
+        return f"via {e['via_service']}"
+    if e.get("key_id") is not None:
+        return f"key#{e['key_id']}"
+    return "master" if e.get("actor") else "-"
+
+
+@cli.command("audit", help="Show the engine's audit log, newest first (admin key).", epilog=AUDIT_EPILOG)
+@click.option("--actor", default=None, help="Exact identity.")
+@click.option("--action", default=None, help="Action prefix (key. / sso. / secret. / http:POST /jobs).")
+@click.option("--target", default=None, help="Exact target id (job id, key id, secret name …).")
+@click.option("--outcome", type=click.Choice(["ok", "denied", "refused", "error"]), default=None)
+@click.option("--since", default=None, help="ISO time or date (UTC).")
+@click.option("--until", default=None, help="ISO time or date (UTC).")
+@click.option("--limit", type=click.IntRange(1, 200), default=50, show_default=True, help="Events per page.")
+@click.option("--cursor", default=None, help="Continue from a previous page's next_cursor.")
+@click.option("--all", "all_pages", is_flag=True, help="Follow next_cursor to the end.")
+@click.option("--json", "as_json", is_flag=True)
+@click.pass_context
+def audit(ctx: click.Context, actor: str | None, action: str | None, target: str | None, outcome: str | None,
+          since: str | None, until: str | None, limit: int, cursor: str | None, all_pages: bool,
+          as_json: bool) -> None:
+    cfg = ctx.obj["cfg"]
+    params = {k: v for k, v in {"actor": actor, "action": action, "target": target, "outcome": outcome,
+                                "since": since, "until": until, "limit": limit}.items() if v not in (None, "")}
+    events: list[dict] = []
+    next_cursor = cursor
+    try:
+        with Client(cfg.api_url, cfg.api_key) as c:
+            while True:
+                page = c.get("/audit", params={**params, **({"cursor": next_cursor} if next_cursor else {})})
+                page = page if isinstance(page, dict) else {}
+                events.extend(page.get("events") or [])
+                next_cursor = page.get("next_cursor")
+                if not (all_pages and next_cursor):
+                    break
+    except CLIError as exc:
+        click.secho(str(exc), fg="red", err=True)
+        sys.exit(1)
+    if as_json:
+        click.echo(_json.dumps({"events": events, "next_cursor": next_cursor}, indent=2, default=str))
+        return
+    if not events:
+        click.echo("(no audit events match)")
+        return
+    for e in events:
+        status = f"{e.get('outcome')}{' ' + str(e['status_code']) if e.get('status_code') else ''}"
+        target_s = f"{e.get('target_type') or 'target'}={e['target_id']}" if e.get("target_id") else ""
+        color = {"ok": None, "denied": "red", "refused": "yellow", "error": "red"}.get(e.get("outcome"))
+        click.echo(f"{str(e.get('at'))[:19]}  ", nl=False)
+        click.secho(f"{status:<12}", fg=color, nl=False)
+        click.echo(f" {e.get('action')}  {e.get('actor') or 'anonymous'} ({e.get('role') or '-'}, "
+                   f"{_audit_credential(e)})  {target_s}  {e.get('source_ip') or ''}".rstrip())
+    if next_cursor:
+        _hint(f"older events: scaffold audit --cursor '{next_cursor}' (or --all)")
+
+
+@cli.command("usage", help="Show your own quota usage and when each limit resets.")
+@click.option("--json", "as_json", is_flag=True)
+@click.pass_context
+def usage(ctx: click.Context, as_json: bool) -> None:
+    cfg = ctx.obj["cfg"]
+    try:
+        with Client(cfg.api_url, cfg.api_key) as c:
+            u = c.get("/me/usage")
+    except CLIError as exc:
+        click.secho(str(exc), fg="red", err=True)
+        sys.exit(1)
+    u = u if isinstance(u, dict) else {}
+    if as_json:
+        click.echo(_json.dumps(u, indent=2, default=str))
+        return
+    click.echo(f"{u.get('identity')} ({u.get('role')})" + ("  — exempt (admin)" if u.get("exempt") else ""))
+    for name, lim in (u.get("limits") or {}).items():
+        money = name.startswith("llm_usd")
+        fmt = (lambda v: f"${float(v or 0):.2f}") if money else (lambda v: str(int(float(v or 0))))
+        cap = "no limit" if lim.get("unlimited") else fmt(lim.get("limit"))
+        resets = f"  resets {str(lim['resets_at'])[:16]}Z" if lim.get("resets_at") else ""
+        click.echo(f"  {name:<20} {fmt(lim.get('used')):>10} / {cap:<10}{resets}")
+
+
 if __name__ == "__main__":
     cli()
