@@ -33,8 +33,8 @@ def main(argv: list[str] | None = None, *, client=None, ask=input) -> int:
     from app.config import settings
     from app.utils.milvus_utils import (
         COLLECTION_NAME as COLLECTION,
-        build_toon_v2_index_params,
         build_toon_v2_schema,
+        create_toon_v2_collection,
     )
     if client is None:
         from pymilvus import MilvusClient
@@ -56,14 +56,7 @@ def main(argv: list[str] | None = None, *, client=None, ask=input) -> int:
 
     schema = build_toon_v2_schema()
     print(f"Schema: {len(schema.fields)} fields")
-    index_params = build_toon_v2_index_params(client)
-    client.create_collection(
-        collection_name=COLLECTION,
-        schema=schema,
-        index_params=index_params,
-        num_partitions=settings.milvus_num_partitions,
-        properties={"partitionkey.isolation": "true"},
-    )
+    create_toon_v2_collection(client, name=COLLECTION)
     print(f"Created {COLLECTION} with HNSW_SQ8 + partition key isolation")
     info = client.describe_collection(COLLECTION)
     print(f"Collection: {info['collection_name']}, fields: {len(info['fields'])}")

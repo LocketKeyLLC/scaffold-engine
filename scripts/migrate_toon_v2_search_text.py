@@ -44,9 +44,8 @@ from app.config import VALID_DOMAINS, settings  # noqa: E402
 from app.utils.milvus_utils import (  # noqa: E402
     BM25_SPARSE_FIELD,
     SEARCH_TEXT_FIELD,
-    build_toon_v2_index_params,
-    build_toon_v2_schema,
     collection_field_names,
+    create_toon_v2_collection,
     with_derived_fields,
 )
 
@@ -125,13 +124,7 @@ def insert_rows(client, name: str, rows: list[dict], batch: int) -> int:
 
 
 def create_target(client, name: str) -> None:
-    client.create_collection(
-        collection_name=name,
-        schema=build_toon_v2_schema(bm25=True),
-        index_params=build_toon_v2_index_params(client, bm25=True),
-        num_partitions=settings.milvus_num_partitions,
-        properties={"partitionkey.isolation": "true"},
-    )
+    create_toon_v2_collection(client, name=name, bm25=True)
 
 
 def title_probe(client, name: str, rows: list[dict]) -> tuple[int, int]:

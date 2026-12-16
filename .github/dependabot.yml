@@ -116,8 +116,10 @@ updates:
     ignore:
       - dependency-name: "postgres"
         update-types: ["version-update:semver-major"]
-      # §17.2878 — Milvus minors are format upgrades too (2.6 adds the streaming node and a new WAL and has its own upgrade path; #1377), so only
-      # patch and digest bumps come through for it.
+      # §17.2878 — Milvus minors are format upgrades too, so only patch and digest bumps come through for it.
+      # §17.3100 — 2.5 → 2.6 was done by hand as a LOGICAL migration (scripts/milvus_migrate.py, docs/MILVUS_2_6_MIGRATION.md):
+      # 2.6 on a 2.5 volume did not survive a recreate. The next minor (2.7 / 3.0) gets the same treatment: rehearse it
+      # on a copy (write, restart, `docker rm -f` + recreate) before it reaches compose.
       - dependency-name: "milvusdb/milvus"
         update-types: ["version-update:semver-major", "version-update:semver-minor"]
     groups:

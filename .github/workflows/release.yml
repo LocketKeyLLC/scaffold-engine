@@ -157,7 +157,7 @@ jobs:
           cd "$work/scaffold-engine-${TAG}"
           printf 'SCAFFOLD_API_KEY=ci-made-up\nPOSTGRES_PASSWORD=ci-made-up\n' > .env
           docker compose --profile '*' config -q
-          for f in db/init.sql milvus-config/user.yaml .env.example; do test -s "$f"; done
+          for f in db/init.sql milvus-config/user.yaml milvus-config/embedEtcd.yaml .env.example; do test -s "$f"; done
 
       - name: Checksums (signed)
         working-directory: dist
