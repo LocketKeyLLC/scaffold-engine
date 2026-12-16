@@ -4,7 +4,7 @@
 #   curl -fsSL https://github.com/LocketKeyLLC/scaffold-engine/releases/latest/download/install.sh | bash
 #   # or, to read it first (recommended):
 #   curl -fsSLO https://github.com/LocketKeyLLC/scaffold-engine/releases/latest/download/install.sh
-#   less install.sh && bash install.sh --version v1.7.0
+#   less install.sh && bash install.sh --version v1.8.0
 #
 # What it does, in order (re-running is safe: it never overwrites an existing .env):
 #   1. checks prerequisites: docker + compose v2 + a reachable daemon, curl, tar, sha256sum, RAM and free disk
