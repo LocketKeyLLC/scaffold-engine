@@ -290,7 +290,9 @@ services:
     networks:
       - ai-network
   scaffold-postgres:
-    image: postgres:16@sha256:ce81150802644ddfac1db4da9e63be6f2a3818aa6ee98a7a28838aeea65dc37a
+    # §17.3110 — PostgreSQL 18. Moved from 16 by DUMP/RESTORE onto a NEW volume (scripts/pg_major_migrate.sh, runbook
+    # docs/POSTGRES_18_MIGRATION.md), never in place: a major cannot open an older major's data directory.
+    image: postgres:18.7@sha256:768da55bc59463b98ff61568830df30af8bd092a37cd58b96de65ce3ceb8b2a1
     container_name: scaffold-postgres
     logging: *default-logging
     mem_limit: 1g
@@ -308,8 +310,11 @@ services:
     # posture OWUI/pipelines already follow): the wholesale .env injected
     # SCAFFOLD_API_KEY / MODEL_* / WEBUI_SECRET_KEY into a container that
     # only reads the three POSTGRES_* values set explicitly above.
+    # §17.3110 — the 18 image keeps its data in /var/lib/postgresql/18/docker (PGDATA) and declares the VOLUME one level
+    # up, so the volume mounts at /var/lib/postgresql. Its entrypoint REFUSES to start with anything mounted at the old
+    # /var/lib/postgresql/data. A new volume: postgres-data (the 16 cluster) stays declared below for rollback.
     volumes:
-      - postgres-data:/var/lib/postgresql/data
+      - postgres-data-18:/var/lib/postgresql
       - ./db/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-scaffold} -d scaffold_engine"]
@@ -1048,7 +1053,7 @@ services:
   # internal rehearsal network only, data on tmpfs. It holds no engine data: the sandbox builds a template from the
   # repo's own schema files, copies it per test run and drops the copy. The password guards nothing reachable.
   scaffold-enginetest-db:
-    image: postgres:16@sha256:ce81150802644ddfac1db4da9e63be6f2a3818aa6ee98a7a28838aeea65dc37a
+    image: postgres:18.7@sha256:768da55bc59463b98ff61568830df30af8bd092a37cd58b96de65ce3ceb8b2a1
     container_name: scaffold-enginetest-db
     logging: *default-logging
     mem_limit: 768m
@@ -1056,8 +1061,9 @@ services:
       POSTGRES_USER: sandbox
       POSTGRES_PASSWORD: sandbox
       POSTGRES_DB: postgres
+    # §17.3110 — the 18 image's data dir is under /var/lib/postgresql (see scaffold-postgres).
     tmpfs:
-      - /var/lib/postgresql/data:rw,size=1g
+      - /var/lib/postgresql:rw,size=1g
     restart: always
     networks:
       - rehearsal
@@ -1217,6 +1223,14 @@ volumes:
   # transcript, API key, reconciliation ledger and pre-image — was never closed.
   # `make backup` exists; nothing prevented the command. An external volume is
   # not removed by `down -v`, and `make bootstrap` creates it.
+  # §17.3110 — the PostgreSQL 18 cluster. A NEW external volume: until it exists, `docker compose up` fails with
+  # "external volume not found" instead of starting an empty database (create it in the runbook's step 5,
+  # docs/POSTGRES_18_MIGRATION.md; `make bootstrap` creates it on a new install).
+  postgres-data-18:
+    external: true
+    name: scaffold-postgres-data-18
+  # §17.3110 — the PostgreSQL 16 cluster, kept for rollback and mounted by no service. Remove this entry (and, by hand,
+  # the volume) only once 18 has run long enough to trust.
   postgres-data:
     external: true
     name: scaffold-postgres-data

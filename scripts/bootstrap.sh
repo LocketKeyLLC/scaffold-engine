@@ -193,7 +193,10 @@ ensure_volume "milvus-data-v3"
 # §17.1177 — external, so `docker compose down -v` cannot delete the database
 # (§17.855 did this for the Milvus corpus and the same exposure on Postgres was
 # left open). An external volume must exist before `compose up`.
-ensure_volume "scaffold-postgres-data"
+# §17.3110 — PostgreSQL 18's volume. scaffold-postgres-data (16) is only the rollback copy on an upgraded host; a new
+# install never needs it. On an UPGRADED host do not run this before the runbook's step 5
+# (docs/POSTGRES_18_MIGRATION.md): an existing empty volume lets `compose up` start an empty database.
+ensure_volume "scaffold-postgres-data-18"
 
 # §17.824 (plan 6.1) — OWUI is an optional compose profile (§17.821,
 # operator decision 2). Ask once; the answer lands in .env as
