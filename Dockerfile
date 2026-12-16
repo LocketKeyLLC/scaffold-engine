@@ -109,10 +109,14 @@ WORKDIR /code
 # §17.1141 — apt packages are deliberately unpinned: the base image is pinned by digest, so the
 # apt index it ships with is reproducible per digest, and Debian drops superseded versions from
 # the index, which makes `pkg=version` pins the thing that breaks rebuilds.
+# §17.2882 — passwd + login.defs named so the fresh index upgrades them: the pinned base (2026-12-08) ships
+# shadow 1:4.17.4-2 (CVE-2026-150246, HIGH; fixed 1:4.17.5-0+deb13u1). Drop them once a rebuilt base carries the fix.
 # hadolint ignore=DL3008
 RUN apt-get update && apt-get install -y --no-install-recommends \
         curl \
         jq \
+        login.defs \
+        passwd \
     && rm -rf /var/lib/apt/lists/*
 
 # Non-root runtime user. Fixed UID/GID 10001 so volume ownership is
@@ -201,11 +205,15 @@ WORKDIR /code
 # §17.1141 — apt packages are deliberately unpinned: the base image is pinned by digest, so the
 # apt index it ships with is reproducible per digest, and Debian drops superseded versions from
 # the index, which makes `pkg=version` pins the thing that breaks rebuilds.
+# §17.2882 — passwd + login.defs named so the fresh index upgrades them: the pinned base (2026-12-08) ships
+# shadow 1:4.17.4-2 (CVE-2026-150246, HIGH; fixed 1:4.17.5-0+deb13u1). Drop them once a rebuilt base carries the fix.
 # hadolint ignore=DL3008
 RUN apt-get update && apt-get install -y --no-install-recommends \
         curl \
         jq \
+        login.defs \
         make \
+        passwd \
     && rm -rf /var/lib/apt/lists/*
 
 RUN groupadd --system --gid 10001 scaffold \
