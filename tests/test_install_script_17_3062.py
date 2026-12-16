@@ -222,7 +222,7 @@ def test_a_fresh_install_writes_a_private_env_starts_the_stack_and_passes_its_ch
     creates = [c["argv"] for c in rig.calls("docker") if c["argv"][:2] == ["network", "create"]]
     assert creates == [["network", "create", "--driver", "bridge", "--subnet", "172.18.0.0/16", "--gateway",
                         "172.18.0.1", "ai-network"]]
-    assert {"scaffold-postgres-data", "milvus-data-v3"} <= set(rig.state["volumes"])
+    assert {"scaffold-postgres-data-18", "milvus-data-v3"} <= set(rig.state["volumes"])
     verbs = [c["argv"][1] for c in rig.calls("docker") if c["argv"][0] == "compose" and c["argv"][1] != "version"]
     assert verbs == ["pull", "up"]
     assert all(not c["env_key"] for c in rig.compose("up") + rig.compose("pull"))

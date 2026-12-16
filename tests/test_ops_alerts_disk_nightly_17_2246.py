@@ -353,7 +353,8 @@ def test_nightly_dry_run_prints_the_plan_and_runs_nothing(tmp_path):
     root = _repo(tmp_path)
     r = _run(root / "scripts" / "nightly_evals.sh", tmp_path, "--dry-run")
     assert r.returncode == 0, r.stderr
-    for step in ("make test-integration-lane INTEGRATION_LANE_LOG_DIR=", "make goldens", "make retrieval-golden"):
+    for step in ("make test-integration-lane INTEGRATION_LANE_LOG_DIR=", "make goldens", "make retrieval-golden\n",
+                 "make retrieval-golden-v2\n"):
         assert step in r.stdout
     assert not (tmp_path / "calls.log").exists()
 
@@ -366,7 +367,8 @@ def test_nightly_runs_every_step_records_the_outcome_and_fails_when_one_fails(tm
     assert r.returncode == 1 and "FAILED: goldens" in r.stdout
     calls = (tmp_path / "calls.log").read_text()
     order = [ln.split()[1] for ln in calls.splitlines() if ln.startswith("make ")]
-    assert order == ["test-integration-lane", "goldens", "retrieval-golden"]   # a failure does not stop the night
+    # a failure does not stop the night; §17.3053 the v2 retrieval set runs after the corpus set
+    assert order == ["test-integration-lane", "goldens", "retrieval-golden", "retrieval-golden-v2"]
     (run_dir,) = list(logs.iterdir())
     summary = json.loads((run_dir / "summary.json").read_text())
     assert summary["ok"] is False and summary["failed"] == ["goldens"]
@@ -426,12 +428,37 @@ def test_every_eval_the_nightly_runs_carries_the_corpus_write_guard():
     guard = mk.split("\n_EVAL_GUARD_ENV = ", 1)[1].split("\n", 1)[0]
     assert "SCAFFOLD_CORPUS_WRITE_GUARD=1" in guard and "PYTHONPATH=/code/tests/_corpus_guard_site:" in guard
     assert "REDIS_URL=$(DEAD_REDIS_URL)" in guard
-    for target in ("goldens", "retrieval-golden"):
+    for target in ("goldens", "retrieval-golden", "retrieval-golden-v2"):
         body = _recipe(mk, target)
         assert body.count("docker run") == 1 and body.count("$(_EVAL_GUARD_ENV)") == 1, target
     assert "$(MAKE) retrieval-golden" in _recipe(mk, "ci-tier-2")
     assert "rm -f /tmp/ci-tier-2/retrieval_report_ci_tier_2.json" in _recipe(mk, "retrieval-golden")
     assert "scripts/nightly_evals.sh" in _recipe(mk, "nightly-evals")
+
+
+def test_the_v2_retrieval_target_runs_the_corpus_targets_container_on_its_own_set():
+    """§17.3053 — retrieval-golden-v2 is retrieval-golden's container (same image, network, user, mounts, guard)
+    pointed at golden_set.json with its own report; a flag added to one and not the other fails here."""
+    import re
+    mk = (REPO / "Makefile").read_text()
+
+    def run_flags(target):
+        body = _recipe(mk, target)
+        run = body[body.index("docker run"):body.index("python3 scripts/score_retrieval.py")]
+        return [ln.strip(" \\\t") for ln in run.splitlines() if ln.strip(" \\\t")]
+
+    corpus, v2 = run_flags("retrieval-golden"), run_flags("retrieval-golden-v2")
+    host_tmp = re.compile(r'^-v "?(/tmp/ci-tier-2|\$\(RETRIEVAL_V2_REPORT_DIR\)):/host-tmp"?$')
+    assert len(corpus) > 8
+    assert [f for f in corpus if not host_tmp.match(f)] == [f for f in v2 if not host_tmp.match(f)]
+    assert sum(bool(host_tmp.match(f)) for f in corpus) == sum(bool(host_tmp.match(f)) for f in v2) == 1
+    body = _recipe(mk, "retrieval-golden-v2")
+    assert "--golden tests/fixtures/golden_set.json" in body and "--output /host-tmp/retrieval_report_v2.json" in body
+    assert 'rm -f "$(RETRIEVAL_V2_REPORT_DIR)/retrieval_report_v2.json"' in body
+    assert "RETRIEVAL_V2_MIN_COV5" in body and "RETRIEVAL_V2_MIN_MRR" in body
+    assert re.search(r"^RETRIEVAL_V2_REPORT_DIR \?= /tmp/ci-tier-2$", mk, re.M)
+    nightly = (REPO / "scripts" / "nightly_evals.sh").read_text()
+    assert "NIGHTLY_RETRIEVAL_V2_REPORT:-/tmp/ci-tier-2/retrieval_report_v2.json}" in nightly
 
 
 # §17.3042 — the run keeps what it measured and writes its scorecard (never into the checkout's docs/).
@@ -446,6 +473,9 @@ case "$1" in
     done > .profiles/ab_routing.jsonl ;;
   retrieval-golden)
     printf 'Queries:              2\nCoverage @5:          50.0%%\n' ;;
+  retrieval-golden-v2)
+    rep='{"total_queries": 20, "coverage_at_5": 0.8, "coverage_at_10": 0.85, "mean_title_mrr": 0.717, "per_query": []}'
+    printf '%s\n' "$rep" > "$FAKE_V2_REPORT" ;;
 esac
 echo "ok $1"
 """
@@ -457,11 +487,18 @@ def test_nightly_keeps_its_results_meta_and_scorecard(tmp_path):
     (root / ".profiles").mkdir()
     (root / ".profiles" / "ab_verifier.jsonl").write_text('{"task": "verifier", "passed": true}\n')  # last night's
     logs = tmp_path / "nightly"
+    v2_report = tmp_path / "ci-tier-2" / "retrieval_report_v2.json"
+    v2_report.parent.mkdir()
     r = _run(root / "scripts" / "nightly_evals.sh", tmp_path, "--no-record", NIGHTLY_LOG_ROOT=logs,
-             NIGHTLY_RETRIEVAL_REPORT=tmp_path / "no-report.json")
+             NIGHTLY_RETRIEVAL_REPORT=tmp_path / "no-report.json", NIGHTLY_RETRIEVAL_V2_REPORT=v2_report,
+             FAKE_V2_REPORT=v2_report)
     assert r.returncode == 0, r.stdout + r.stderr
     (run_dir,) = list(logs.iterdir())
-    assert json.loads((run_dir / "meta.json").read_text())["commit"] is None   # not a git checkout here
+    meta = json.loads((run_dir / "meta.json").read_text())
+    assert meta["commit"] is None   # not a git checkout here
+    assert "tests/fixtures/golden_set.json" in meta["datasets"], "the v2 set's dataset is recorded at run start"
+    # §17.3053 — the v2 report is kept under the name the scorecard reads, and the card measures the v2 set
+    assert json.loads((run_dir / "results" / "retrieval_report_v2.json").read_text())["coverage_at_5"] == 0.8
     assert (run_dir / "results" / "ab_routing.jsonl").is_file()
     assert not (run_dir / "results" / "ab_verifier.jsonl").exists(), "a file the run did not write is not its result"
     card = json.loads((run_dir / "scorecard" / "scorecard.json").read_text())
@@ -469,6 +506,8 @@ def test_nightly_keeps_its_results_meta_and_scorecard(tmp_path):
     assert s["goldens-routing"]["metrics"][0]["value"] == round(11 / 12, 3)
     assert s["goldens-routing"]["models"]["general"]["id"] == "made-model:cloud"
     assert s["goldens-verifier"]["status"] == "not_measured"
+    assert s["retrieval-golden-v2"]["status"] == "measured"
+    assert s["retrieval-golden-v2"]["metrics"][0]["value"] == 0.8 and s["retrieval-golden-v2"]["step"]["rc"] == 0
     assert (run_dir / "scorecard" / "SCORECARD.md").is_file() and not (root / "docs").exists()
 
 

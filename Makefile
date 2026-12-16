@@ -18,7 +18,7 @@ API_URL   ?= http://localhost:8000
 # §17.854 (audit H7) — completed the phony list: coverage/backup/restore/rebaseline/ci-smoke/
 # test-ui/lint-migrations/check-env-example/check-version/clean-pyc/bench-check-rag-* were real
 # targets missing here, so a same-named file at repo root would make them silently no-op.
-.PHONY: audit-gate _ensure_dev _ensure_dev_image test-db test-db-reset test-integration test-integration-lane test-runner-loop test test-pipelines test-all test-cli test-sdk agent eval bench bench-rag bench-embed bench-check bench-check-rag bench-check-rag-embed bench-check-rag-search bench-check-rag-rerank bench-check-embed bench-check-pipeline coverage backup restore rebaseline ci-smoke test-ui lint-migrations check-env-example check-pipe-exit check-version build build-dev deploy deploy-smoke phoenix-key logs logs-follow logs-errors logs-jobs logs-research logs-since restart dev-up migrate clean clean-pyc status status-raw health ci help bootstrap bootstrap-host bootstrap-host-check doctor doctor-explain apply-preset model-portability init sync-valves sync-api-key signin-link costs reindex openapi-snapshot openapi-check sync-schemas check-schemas sync-sse-events check-sse-events sync-next-actions check-next-actions sync-run-outcome check-run-outcome check-rerank-drift check-tuned-picks ci-tier-0 lock ci-tier-2 retrieval-golden nightly-evals scorecard scorecard-check hooks-install idea resume explain whatnow confirm retry skip node-logs config audit key-add key-list key-revoke key-delegates key-delegate-map sso-users sso-map sso-revoke quotas quota-set quota-clear
+.PHONY: audit-gate _ensure_dev _ensure_dev_image test-db test-db-reset test-integration test-integration-lane test-runner-loop test test-pipelines test-all test-cli test-sdk agent eval bench bench-rag bench-embed bench-check bench-check-rag bench-check-rag-embed bench-check-rag-search bench-check-rag-rerank bench-check-embed bench-check-pipeline coverage backup restore rebaseline ci-smoke test-ui lint-migrations check-env-example check-pipe-exit check-version build build-dev deploy deploy-smoke phoenix-key logs logs-follow logs-errors logs-jobs logs-research logs-since restart dev-up migrate clean clean-pyc status status-raw health ci help bootstrap bootstrap-host bootstrap-host-check doctor doctor-explain apply-preset model-portability init sync-valves sync-api-key signin-link costs reindex openapi-snapshot openapi-check sync-schemas check-schemas sync-sse-events check-sse-events sync-next-actions check-next-actions sync-run-outcome check-run-outcome check-rerank-drift check-tuned-picks ci-tier-0 lock ci-tier-2 retrieval-golden retrieval-golden-v2 nightly-evalsscorecard scorecard-check hooks-install idea resume explain whatnow confirm retry skip node-logs config audit key-add key-list key-revoke key-delegates key-delegate-map sso-users sso-map sso-revoke quotas quota-set quota-clear
 
 ## ──────────────────────────────────────────────
 ## Testing
@@ -351,7 +351,7 @@ ci-tier-0: check-schemas check-sse-events check-next-actions check-run-outcome c
 			tests/test_dockerignore_keeps_secrets_out_17_2844.py tests/test_security_policy_is_current_17_2845.py \
 			tests/test_trivyignore_entries_expire_17_2846.py tests/test_scorecard_17_3040.py \
 			tests/test_engine_version_plumbing_17_3060.py tests/test_release_workflow_17_3061.py tests/test_install_script_17_3062.py \
-			tests/test_no_host_specific_config_17_3063.py tests/test_milvus_26_compose_17_3100.py \
+			tests/test_no_host_specific_config_17_3063.py tests/test_milvus_26_compose_17_3100.py tests/test_postgres_18_compose_17_3110.py \
 			--noconftest -o addopts="" -p no:cacheprovider -q || exit 1; \
 	else \
 		printf '\033[1;33m⚠ host pytest not found — skipped the inventory scans (byte-equal gates above still ran). Full coverage: make test\033[0m\n'; \
@@ -654,6 +654,37 @@ retrieval-golden: ## §17.2249 — the golden retrieval gate (§17.550 corpus se
 	print('  coverage_at_5=%.1f%%  coverage_at_10=%.1f%%  mean_mrr=%.3f  (§17.550 corpus set; floors cov5>=%.0f%% mrr>=%.2f)' % (c5*100,c10*100,mrr,min5*100,minmrr)); \
 	sys.exit(0 if (c5>=min5 and mrr>=minmrr) else 1)" \
 	|| { printf '\033[1;31m✗ retrieval quality below floor — corpus golden set §17.550 (override: RETRIEVAL_MIN_COV5 / RETRIEVAL_MIN_MRR)\033[0m\n'; exit 1; };
+
+# §17.3053 — where make retrieval-golden-v2 leaves its report (scripts/nightly_evals.sh keeps it from there).
+RETRIEVAL_V2_REPORT_DIR ?= /tmp/ci-tier-2
+retrieval-golden-v2: ## §17.3053 — the harder v2 retrieval set (tests/fixtures/golden_set.json) on the LIVE corpus, read-only like retrieval-golden. REPORT-ONLY: exits 0 below a floor unless RETRIEVAL_V2_MIN_COV5 / RETRIEVAL_V2_MIN_MRR are set. The nightly runs it.
+	@set -euo pipefail; \
+	mkdir -p "$(RETRIEVAL_V2_REPORT_DIR)"; rm -f "$(RETRIEVAL_V2_REPORT_DIR)/retrieval_report_v2.json"; \
+	docker run --rm \
+		--network ai-network \
+		--env-file .env \
+		--memory 6g \
+		--user 1000:1000 \
+		-e HF_HUB_OFFLINE=1 $(_EVAL_GUARD_ENV) \
+		-e HF_HOME=/sidecar-hf \
+		-v "$$PWD:/code:ro" \
+		-v "$(RETRIEVAL_V2_REPORT_DIR):/host-tmp" \
+		-v scaffold-engine_hf-cache:/sidecar-hf:ro \
+		-w /code \
+		scaffold-engine:dev \
+		python3 scripts/score_retrieval.py \
+			--golden tests/fixtures/golden_set.json \
+			--output /host-tmp/retrieval_report_v2.json \
+		2>&1 | grep -vE "reranker_decision|provenance_fetch_failed|Loading weights" | tail -15; \
+	python3 -c "import json,sys,os; \
+	d=json.load(open('$(RETRIEVAL_V2_REPORT_DIR)/retrieval_report_v2.json')); \
+	c5=d['coverage_at_5']; c10=d['coverage_at_10']; mrr=d['mean_title_mrr']; \
+	f5=os.environ.get('RETRIEVAL_V2_MIN_COV5','').strip(); fm=os.environ.get('RETRIEVAL_V2_MIN_MRR','').strip(); \
+	low=[n for n,v,f in (('cov5',c5,f5),('mrr',mrr,fm)) if f and v<float(f)]; \
+	floors=', '.join(n+'>='+f for n,f in (('cov5',f5),('mrr',fm)) if f) or 'none set, report-only'; \
+	print('  coverage_at_5=%.1f%%  coverage_at_10=%.1f%%  mean_mrr=%.3f  (§17.3053 v2 set; floors: %s)' % (c5*100,c10*100,mrr,floors)); \
+	sys.exit(1 if low else 0)" \
+	|| { printf '\033[1;31m✗ v2 retrieval below a floor you set, or no report — golden_set.json §17.3053 (RETRIEVAL_V2_MIN_COV5 / RETRIEVAL_V2_MIN_MRR)\033[0m\n'; exit 1; };
 
 check-tuned-picks: ## §17.1174 — Verify the tuned cloud picks agree across presets/tuned-cloud.env ↔ the SPA wizard's CLOUD_PICKS ↔ the docker-compose opt-in comment (CI gate; they had drifted on 4 of 9 roles)
 	@python3 scripts/check_tuned_picks.py

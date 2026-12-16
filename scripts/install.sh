@@ -370,7 +370,7 @@ main() {
     download_release
     say "network and volumes"
     ensure_network
-    local vols=(scaffold-postgres-data milvus-data-v3)
+    local vols=(scaffold-postgres-data-18 milvus-data-v3)
     [[ $OWUI -eq 1 ]] && vols+=(open-webui)
     ensure_volumes "${vols[@]}"
     say "configuration"
