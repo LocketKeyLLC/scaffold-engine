@@ -136,6 +136,9 @@ export function toast(msg, kind = "", opts = {}) {
   }
   while (toastHost.children.length >= TOAST_MAX) toastHost.firstChild.remove();
 
+  // §17.3091 — an optional action ({label, onClick, ariaLabel}), e.g. "Undo", offered for as long as the toast is
+  // up: one click dismisses the toast and runs it once. Its accessible name says what it acts on.
+  const act = opts.action && opts.action.label ? opts.action : null;
   let dismissed = false;
   const dismiss = () => {
     if (dismissed) return;
@@ -148,6 +151,10 @@ export function toast(msg, kind = "", opts = {}) {
     { class: `toast ${kind}`.trim(), role: kind === "err" ? "alert" : "status" },
     el("span", { class: "toast-ico", "aria-hidden": "true", text: TOAST_ICON[kind] ?? TOAST_ICON[""] }),
     el("span", { class: "toast-msg", text: msg }),
+    act ? el("button", {
+      class: "toast-act", text: act.label, "aria-label": act.ariaLabel || act.label,
+      onClick: () => { if (dismissed) return; dismiss(); act.onClick(); },
+    }) : null,
     el("button", { class: "toast-x", text: "✕", title: "Dismiss", "aria-label": "Dismiss", onClick: dismiss })
   );
   toastHost.append(t);
@@ -338,8 +345,11 @@ export function askConfirm(message, { title = "Are you sure?", confirmText = "Co
     });
     const no = el("button", { class: "btn btn-sm btn-ghost", text: cancelText,
                               onClick: () => finish(false) });
-    const shell = _modalShell(title, el("p", { class: "modal-body", text: message }),
-                              [ok, el("span", { class: "spacer" }), no], title);
+    // §17.3091 — a message may be a node (a confirm that lists what it will change, e.g. a model undo's
+    // role-by-role preview); a string stays one paragraph.
+    const body = typeof message === "string" ? el("p", { class: "modal-body", text: message })
+                                             : el("div", { class: "modal-body" }, message);
+    const shell = _modalShell(title, body, [ok, el("span", { class: "spacer" }), no], title);
     // §17.2759 (review-1212 clients3-28) — a destructive confirm opens on Cancel (WAI-ARIA APG
     // alertdialog: focus the least destructive action), so a reflexive Enter never stops or deletes.
     shell.arm(() => finish(false), { initialFocus: danger ? no : undefined });

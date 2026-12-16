@@ -19,6 +19,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -144,11 +145,16 @@ async def run_ngspice(
     seed: int | None = None,
     job_id: uuid.UUID | None = None,
     dag_node_id: uuid.UUID | None = None,
+    read_measurements: Callable[[str], dict[str, float]] | None = None,
 ) -> NgspiceResult:
     """Run ngspice on ``netlist`` via the sidecar; persist the audit row.
 
     ``timeout_s`` defaults to ``settings.ngspice_run_timeout_s`` and is
     forwarded to the sidecar, which enforces it on the subprocess.
+
+    §17.3080 — ``read_measurements`` (stdout -> measurements) replaces the sidecar's own parse of every
+    ``name = value`` line: under the engine's analog harness only its nonce-tagged KPI lines are measurements, and
+    the ``sim_runs`` row records exactly those.
     """
     if not netlist or not netlist.strip():
         raise ValueError("netlist must be non-empty")
@@ -186,6 +192,8 @@ async def run_ngspice(
             seed=body.get("seed", seed),
             netlist_sha256=netlist_sha,
         )
+        if read_measurements is not None:
+            result.measurements = read_measurements(result.stdout) if not result.timed_out else {}
 
     result.sim_run_id = await _insert_sim_run(
         db,

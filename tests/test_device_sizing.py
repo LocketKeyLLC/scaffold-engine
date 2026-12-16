@@ -136,9 +136,15 @@ def _patch_insert(monkeypatch):
     return mock
 
 
-def _llm_proposal(params: dict, netlist: str = "* netlist\n.end\n") -> ModelResponse:
+#: §17.3080 — a reply in the harness shape: the circuit only, plus a catalogue measurement for the spec's constraint
+_RC_NETLIST = "* RC low-pass\nV1 in 0 DC 0 AC 1\nR1 in out 1k\nC1 out 0 159.155n\n.end\n"
+_RC_MEASURE = [{"id": "fc_3db", "kind": "bandwidth_3db", "out": "out", "in": "in"}]
+
+
+def _llm_proposal(params: dict, netlist: str = _RC_NETLIST, measurements: list | None = None) -> ModelResponse:
     return ModelResponse(
-        text=json.dumps({"params": params, "netlist": netlist}),
+        text=json.dumps({"params": params, "netlist": netlist,
+                         "measurements": _RC_MEASURE if measurements is None else measurements}),
         model="qwen3-vl:235b-instruct-cloud",
         success=True,
     )
@@ -315,7 +321,7 @@ async def test_ngspice_failure_in_iter_feeds_back_to_llm(monkeypatch):
     _patch_topology_fetch(monkeypatch)
     _patch_require_confirmed(monkeypatch, _spec_row())
     _patch_chat(monkeypatch, [
-        _llm_proposal({"R1": "1k", "C1": "1u"}, netlist="* broken\n.bad\n.end"),
+        _llm_proposal({"R1": "1k", "C1": "1u"}, netlist="* broken: R1 has no value\nV1 in 0 AC 1\nR1 in out\n"),
         _llm_proposal({"R1": "1k", "C1": "159.155n"}),
     ])
     _patch_ngspice(monkeypatch, [
@@ -471,7 +477,7 @@ def test_system_prompt_includes_worked_example_and_pitfalls():
     pitfall callouts. The §17.147 live-test convergence depended on
     these; a future edit that drops them could silently regress
     cloud-LLM convergence rate without breaking any other test."""
-    prompt = ds_mod._SYSTEM_PROMPT
+    prompt = ds_mod._LEGACY_SYSTEM_PROMPT    # §17.3080 — the logged legacy fallback keeps its pitfalls
     # Worked example markers.
     assert "WORKED EXAMPLE" in prompt
     assert "RC low-pass" in prompt

@@ -5,8 +5,10 @@ design pipeline (§17.147).
 Takes a confirmed spec + a chosen topology candidate from a persisted
 ``topology_selections`` row, drives an LLM/SPICE iteration loop:
 
-    1. LLM proposes parameter values + an ngspice .cir netlist
-       (.control/.endc form, .meas names matching constraint ids).
+    1. LLM proposes parameter values + the circuit's ngspice cards and,
+       per constraint id, a measurement from the engine's catalogue;
+       the engine writes the analyses, meas lines and prints
+       (§17.3080, ``app.sim.analog_harness``).
     2. Run ngspice via the §17.140 sidecar wrapper. One sim_runs row
        written per iteration — that's the audit-per-attempt invariant
        upheld by ``app.sim.ngspice``.
@@ -35,6 +37,7 @@ in-the-loop) is a separate stage on the deferred list.
 """
 from __future__ import annotations
 
+import functools
 import json
 import logging
 import uuid
@@ -48,6 +51,16 @@ from app import model_router
 from app.config import settings
 from app.utils.llm_retry import chat_until_nonempty
 from app.sim._measure import drop_unmeasured, literal_lets
+from app.sim.analog_harness import (
+    assemble,
+    build_harness,
+    catalogue_text,
+    new_nonce,
+    parse_analyses,
+    parse_measurements,
+    read_kpis,
+    refuse_model_netlist,
+)
 from app.sim.ngspice import run_ngspice
 from app.sim.spec_store import (
     SpecNotConfirmedError,
@@ -83,7 +96,9 @@ DEFAULT_TOLERANCE_PCT = 1.0
 _FEEDBACK_TRUNCATE = 1500
 
 
-_SYSTEM_PROMPT = (
+#: §17.3080 — the pre-harness prompt: the model writes the .control block and its own meas/let/print lines. Used
+#: only when ``settings.analog_engine_measurements`` is off (the logged legacy fallback).
+_LEGACY_SYSTEM_PROMPT = (
     "You are an analog circuit sizing assistant. Given (a) a confirmed "
     "engineering spec, (b) a chosen topology candidate, and (c) "
     "optionally one or more prior simulation results, emit a JSON "
@@ -356,6 +371,62 @@ _SYSTEM_PROMPT = (
 )
 
 
+#: §17.3080 — the model builds and drives the circuit and CHOOSES measurements from the engine's catalogue; the engine
+#: writes the analyses, the meas/let lines and the prints, and reads only its own lines.
+_EXAMPLE_REPLY = {
+    "params": {"R_source": "50", "R1": "1.5k", "C1": "100n", "R_load": "100k"},
+    "netlist": "* RC low-pass fc=1000Hz with source+load\nV1 src 0 DC 0 AC 1\nR_source src in 50\nR1 in out 1.5k\n"
+               "C1 out 0 100n\nR_load out lprobe 100k\nVload lprobe 0 DC 0\n",
+    "analyses": {"ac": {"fstart": 1, "fstop": 1e6, "points_per_decade": 100}},
+    "measurements": [
+        {"id": "fc_3db", "kind": "bandwidth_3db", "out": "out", "in": "src", "direction": "fall"},
+        {"id": "insertion_loss_dc", "kind": "gain_db_at", "out": "out", "in": "src", "freq": 1},
+        {"id": "source_impedance", "kind": "impedance", "pos": "src", "neg": "in", "source": "V1", "freq": 1},
+        {"id": "load_impedance", "kind": "impedance", "pos": "out", "source": "Vload", "freq": 1},
+    ],
+}
+
+_SYSTEM_PROMPT = (
+    "You are an analog circuit sizing assistant. Given (a) a confirmed engineering spec, (b) a chosen topology "
+    "candidate, and (c) optionally prior simulation results, emit ONE JSON object with four fields:\n"
+    "  - params: component values (e.g. R1=1k, C1=159.155n).\n"
+    "  - netlist: the CIRCUIT ONLY, as one JSON string (`\\n` between lines): element cards, the sources that "
+    "stimulate it, and if needed .model/.subckt/.param/.ic/.options cards. Comments start with `*`; the first line "
+    "is NOT a title (the engine adds the title).\n"
+    "  - analyses (optional): {\"ac\": {\"fstart\", \"fstop\", \"points_per_decade\"}, \"tran\": {\"step\", "
+    "\"stop\"}} as plain numbers in Hz / seconds. AC defaults to 1 Hz..1 GHz at 100 points/decade; a transient "
+    "measurement needs tran.stop (and step).\n"
+    "  - measurements: one entry per spec constraint: {\"id\": <constraint id>, \"kind\": <catalogue kind>, "
+    "<parameters>}. Nodes and sources must be ones your netlist defines; numbers are plain (1000, not 1k).\n"
+    "\n"
+    "The ENGINE runs the analyses, measures and prints. Your netlist must NOT contain .control/.endc, .meas, any "
+    "analysis card (.ac/.tran/.op/.dc/.noise/.four), print/echo/write/let/meas lines, shell/system, or an "
+    ".include outside the run's directory: such a netlist is refused without being simulated.\n"
+    "\n"
+    "Measurement catalogue (`?` = optional, `=x` = default):\n"
+    + catalogue_text()
+    + "\n\n"
+    "Stimulus rules: give the input source `AC 1` for small-signal kinds (with `in` omitted, gain is v(out) "
+    "against that 1 V source). For transient kinds give the source a PULSE/SIN/PWL waveform and set "
+    "analyses.tran.stop long enough for the response to settle (the final value is v at tran.stop). Measure a "
+    "branch current or impedance through a 0 V voltage source placed in the branch as an ammeter. For "
+    "phase_margin, `out`/`in` is the open loop gain (the engine reports 180 + its phase at 0 dB).\n"
+    "\n"
+    "WORKED EXAMPLE — RC low-pass, constraints fc_3db = 1000 Hz ±5%, insertion_loss_dc max 1 dB, "
+    "source_impedance = 50 ohm, load_impedance = 100 kohm. R_eff seen by C1 = (R_source + R1) || R_load, so "
+    "(R_source + R1) ≈ 1/(2π·1000·100n) = 1591.55 ohm → R1 = 1.5k. Reply:\n"
+    + json.dumps(_EXAMPLE_REPLY)
+    + "\n\n"
+    "Output ONLY the JSON object — no prose, no markdown fences.\n"
+    "\n"
+    "ITERATIVE REFINEMENT (when prior iterations are provided): a measurement out of tolerance → adjust values "
+    "analytically (for an RC low-pass fc ∝ 1/(R·C): if fc is K× too high, scale C by K). `refused:` gaps name what "
+    "the engine would not run — fix exactly that. `not measured` means no measurement was chosen for that id, or "
+    "the simulation could not produce it (e.g. the crossing is outside the sweep): add it or widen the analysis. "
+    "Do not randomly perturb parameters.\n"
+)
+
+
 @dataclass
 class IterationRecord:
     iteration: int
@@ -457,7 +528,7 @@ def _check_constraints(
             if _is_measurable_kind(kind) and c.get("criticality", "required") == "required":
                 gaps.append(
                     f"{cid}: required {kind} constraint not measured — "
-                    f"LLM must emit `.meas` with name '{cid}'"
+                    f"add a measurement with id '{cid}'"
                 )
             continue
 
@@ -540,7 +611,8 @@ async def _call_llm_propose(
                 )
 
     messages = [
-        {"role": "system", "content": _SYSTEM_PROMPT},
+        {"role": "system", "content": _SYSTEM_PROMPT if settings.analog_engine_measurements
+         else _LEGACY_SYSTEM_PROMPT},
         {"role": "user", "content": "\n".join(user_lines)},
     ]
     # §17.494 — retry-on-empty (cloud thinking model, §17.465 class).
@@ -715,12 +787,36 @@ async def size_device(
         last_params = params
         last_netlist = netlist
 
-        sim = await run_ngspice(netlist, db=db)
+        if settings.analog_engine_measurements:
+            # §17.3080 -- the engine writes the analyses + measurements and reads only its own lines; the model's
+            # netlist builds and drives the circuit, and its measurement choices come from the catalogue
+            analyses, refused = parse_analyses(body.get("analyses"))
+            measures, refused_m = parse_measurements(spec_json, body.get("measurements"), netlist, analyses)
+            refused += refused_m
+            refusal = refuse_model_netlist(netlist)
+            if refusal is not None:
+                refused.insert(0, refusal)
+            if refused:
+                last_measurements = {}
+                history.append(IterationRecord(
+                    iteration=i, params=params, netlist=netlist, sim_run_id=None, measurements={},
+                    gaps=[f"refused: {r}" for r in refused], ngspice_ok=False, ngspice_stderr_tail="",
+                ))
+                continue
+            nonce = new_nonce()
+            netlist = assemble(netlist, build_harness(measures, netlist, analyses, nonce))
+            last_netlist = netlist
+            sim = await run_ngspice(netlist, db=db, read_measurements=functools.partial(
+                read_kpis, nonce=nonce, measurements=measures))
+            measurements, faked_gaps = sim.measurements, []
+        else:
+            logger.warning('event="analog_legacy_measurement" iteration=%d reason="analog_engine_measurements is '
+                           'off: the model wrote its own meas lines; only the §17.2696 constant guard applies"', i)
+            sim = await run_ngspice(netlist, db=db)
+            # §17.2696 -- a vector the netlist sets to a constant with `let` is not a measurement
+            measurements, faked_gaps = drop_unmeasured(sim.measurements, literal_lets(netlist))
         if sim.sim_run_id is not None:
             sim_run_ids.append(sim.sim_run_id)
-
-        # §17.2696 -- a vector the netlist sets to a constant with `let` is not a measurement
-        measurements, faked_gaps = drop_unmeasured(sim.measurements, literal_lets(netlist))
         last_measurements = measurements
         ngspice_ok = sim.ok
         stderr_tail = (sim.stderr or "")[-_FEEDBACK_TRUNCATE:]

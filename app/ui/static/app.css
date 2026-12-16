@@ -1310,6 +1310,20 @@ button.step-hero-loop.linklike:hover { color: var(--text); text-decoration: unde
 .models-table td:last-child { white-space: nowrap; }
 .models-table .models-actions { flex-wrap: nowrap; gap: 5px; }
 .models-table .models-input { min-width: 0; width: 150px; }
+/* §17.3090 — Recent model changes: one row per change-set, its roles before → after, an Undo button. */
+.model-changes { list-style: none; margin: 0; padding: 0; }
+.model-change { display: flex; gap: 10px; align-items: flex-start; padding: 8px 0; border-top: 1px solid var(--border); }
+.model-change:first-child { border-top: none; }
+.model-change-body { flex: 1; min-width: 0; }
+.model-change-roles { margin: 4px 0 0; padding-left: 16px; font-size: 12px; overflow-wrap: anywhere; }
+.model-undo-msg { margin: 0 0 10px; font-size: 12.5px; line-height: 1.45; border-left: 2px solid var(--warn); padding-left: 8px; }
+.model-undo-msg ul { margin: 4px 0; padding-left: 16px; }
+.model-undo-preview { margin: 6px 0 0; padding-left: 18px; overflow-wrap: anywhere; }
+.toast-act {
+  flex-shrink: 0; font: inherit; font-size: var(--fs-xs); font-weight: 600; padding: 2px 8px;
+  background: transparent; border: 1px solid currentColor; border-radius: 4px; color: var(--text); cursor: pointer;
+}
+.toast-act:hover { background: var(--bg-inset); }
 @media (max-width: 900px) {
   .conn-grid { grid-template-columns: 1fr; }
 }
