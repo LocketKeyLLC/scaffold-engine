@@ -407,3 +407,52 @@ class AsyncObservabilityResource:
             "PATCH", f"/observability/errors/{error_id}",
             json={"resolved": resolved, "resolution": resolution},
         )
+
+
+class AsyncTemplatesResource:
+    """Async mirror of ``TemplatesResource`` (§17.3050)."""
+
+    def __init__(self, client: "AsyncClient"):
+        self._client = client
+
+    async def list(self, *, scope: str = "all", q: str | None = None) -> list[dict[str, Any]]:
+        return await self._client.request("GET", "/templates", params=_drop_none({"scope": scope, "q": q}))
+
+    async def get(self, template_id: str) -> dict[str, Any]:
+        return await self._client.request("GET", f"/templates/{template_id}")
+
+    async def create(self, job_id: str, *, name: str, description: str = "", shared: bool = False) -> dict[str, Any]:
+        return await self._client.request("POST", "/templates", json={
+            "job_id": job_id, "name": name, "description": description, "shared": shared})
+
+    async def update(self, template_id: str, *, name: str | None = None, description: str | None = None,
+                     shared: bool | None = None) -> dict[str, Any]:
+        return await self._client.request("PATCH", f"/templates/{template_id}", json=_drop_none(
+            {"name": name, "description": description, "shared": shared}))
+
+    async def delete(self, template_id: str) -> Any:
+        return await self._client.request("DELETE", f"/templates/{template_id}")
+
+    async def version(self, template_id: str, version: int) -> dict[str, Any]:
+        return await self._client.request("GET", f"/templates/{template_id}/versions/{version}")
+
+    async def add_version(self, template_id: str, *, job_id: str | None = None, base_version: int | None = None,
+                          nodes: list[dict[str, Any]] | None = None, brief: dict[str, Any] | None = None,
+                          input_text: str | None = None, parameters: list[dict[str, Any]] | None = None,
+                          note: str = "") -> dict[str, Any]:
+        return await self._client.request("POST", f"/templates/{template_id}/versions", json=_drop_none({
+            "job_id": job_id, "base_version": base_version, "nodes": nodes, "brief": brief,
+            "input_text": input_text, "parameters": parameters, "note": note}))
+
+    async def diff(self, template_id: str, from_version: int, to_version: int) -> dict[str, Any]:
+        return await self._client.request("GET", f"/templates/{template_id}/diff",
+                                          params={"from": from_version, "to": to_version})
+
+    async def run(self, template_id: str, *, params: dict[str, str] | None = None, version: int | None = None,
+                  title: str | None = None) -> dict[str, Any]:
+        return await self._client.request("POST", f"/templates/{template_id}/instantiate", json=_drop_none({
+            "params": params or {}, "version": version, "title": title}))
+
+    async def runs(self, template_id: str, *, version: int | None = None, limit: int = 50) -> dict[str, Any]:
+        return await self._client.request("GET", f"/templates/{template_id}/runs",
+                                          params=_drop_none({"version": version, "limit": limit}))

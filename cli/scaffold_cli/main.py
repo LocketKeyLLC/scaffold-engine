@@ -4303,5 +4303,244 @@ def usage(ctx: click.Context, as_json: bool) -> None:
         click.echo(f"  {name:<20} {fmt(lim.get('used')):>10} / {cap:<10}{resets}")
 
 
+# ---------------------------------------------------------------------------
+# §17.3050 — workflow templates: save a finished run, version it, diff it, run it again with new parameters
+# ---------------------------------------------------------------------------
+TEMPLATE_EPILOG = """\b
+Examples:
+  scaffold template save <job-id> --name "Jellyfin on a container"   # a completed job → version 1
+  scaffold template list [--mine | --shared]
+  scaffold template show <template-id> [--version 2]
+  scaffold template run <template-id> -p JELLYFIN_IP=10.73.9.40 -p MEDIA_VAULT_VMID=215
+  scaffold template run <template-id> --approve --execute             # straight through the approval gate
+  scaffold template version <template-id> --job <later-job-id>        # a later run → a new version
+  scaffold template version <template-id> --file edited.json          # an edited DAG → a new version
+  scaffold template diff <template-id> 1 2
+  scaffold template runs <template-id>                                # success rate, duration, cost per version
+  scaffold template share <template-id> [--off]
+"""
+
+
+def _template_call(ctx: click.Context, fn):
+    cfg = ctx.obj["cfg"]
+    try:
+        with Client(cfg.api_url, cfg.api_key) as c:
+            return fn(c)
+    except CLIError as exc:
+        click.secho(str(exc), fg="red", err=True)
+        sys.exit(1)
+
+
+def _template_params(pairs: tuple[str, ...]) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for p in pairs:
+        name, sep, value = p.partition("=")
+        if not sep or not name.strip():
+            click.secho(f"--param wants NAME=VALUE, got {p!r}", fg="red", err=True)
+            sys.exit(2)
+        out[name.strip()] = value
+    return out
+
+
+@cli.group(help="Workflow templates: save a finished run and run it again with new inputs.", epilog=TEMPLATE_EPILOG)
+def template() -> None:
+    pass
+
+
+@template.command("list", help="Templates you can see (yours and shared ones).")
+@click.option("--mine", "scope", flag_value="mine", help="Only yours.")
+@click.option("--shared", "scope", flag_value="shared", help="Only shared ones.")
+@click.option("--q", default=None, help="Name contains.")
+@click.option("--json", "as_json", is_flag=True)
+@click.pass_context
+def template_list(ctx: click.Context, scope: str | None, q: str | None, as_json: bool) -> None:
+    rows = _template_call(ctx, lambda c: c.get("/templates", params={k: v for k, v in
+                                                                     {"scope": scope or "all", "q": q}.items() if v}))
+    rows = rows if isinstance(rows, list) else []
+    if as_json:
+        click.echo(_json.dumps(rows, indent=2, default=str))
+        return
+    if not rows:
+        click.echo("(no templates — save one with: scaffold template save <completed-job-id> --name …)")
+        return
+    for t in rows:
+        flags = ("shared" if t.get("shared") else "private") + ("" if t.get("can_edit") else ", read-only")
+        click.echo(f"{t['template_id']}  v{t.get('latest_version') or '-':<3} {t['name']}  ({t.get('owner')}, {flags})")
+
+
+@template.command("save", help="Save a completed job as a new template (version 1).")
+@click.argument("job_id")
+@click.option("--name", required=True)
+@click.option("--description", default="")
+@click.option("--shared", is_flag=True, help="Let every user read and run it.")
+@click.pass_context
+def template_save(ctx: click.Context, job_id: str, name: str, description: str, shared: bool) -> None:
+    out = _template_call(ctx, lambda c: c.post("/templates", json={
+        "job_id": job_id, "name": name, "description": description, "shared": shared}))
+    click.echo(f"Saved template {out['template_id']} (version {out['version']}).")
+    _hint(f"its parameters: scaffold template show {out['template_id']}")
+
+
+@template.command("show", help="A template's versions, or one version's parameters and steps.")
+@click.argument("template_id")
+@click.option("--version", "version", type=int, default=None, help="Show this version in full (default: latest).")
+@click.option("--json", "as_json", is_flag=True)
+@click.pass_context
+def template_show(ctx: click.Context, template_id: str, version: int | None, as_json: bool) -> None:
+    def go(c):
+        t = c.get(f"/templates/{template_id}")
+        v = c.get(f"/templates/{template_id}/versions/{version or t.get('latest_version') or 1}")
+        return t, v
+    t, v = _template_call(ctx, go)
+    if as_json:
+        click.echo(_json.dumps({"template": t, "version": v}, indent=2, default=str))
+        return
+    click.echo(f"{t['name']}  ({t.get('owner')}, {'shared' if t.get('shared') else 'private'})")
+    for s in t.get("versions") or []:
+        mark = "*" if s["version"] == v["version"] else " "
+        click.echo(f" {mark} v{s['version']}  {str(s['created_at'])[:16]}  {s['node_count']} steps  {s.get('note') or ''}")
+    click.echo(f"\nVersion {v['version']} parameters:")
+    for p in v.get("parameters") or []:
+        val = "(secret — stored by name, never here)" if p.get("secret") else (
+            p.get("default") if p.get("default") not in (None, "") else "(required)")
+        click.echo(f"  {p['name']:<28} {p.get('type', 'string'):<9} {val}")
+    click.echo(f"\nSteps ({len(v.get('nodes') or [])}):")
+    for n in v.get("nodes") or []:
+        deps = f"  ← {', '.join(n['depends_on'])}" if n.get("depends_on") else ""
+        click.echo(f"  {n['node_key']:<6} [{n.get('tool')}] {n.get('title')}{deps}")
+    prov = v.get("provenance") or {}
+    click.echo(f"\nFrom job {prov.get('source_job_id') or '-'} at engine {str(prov.get('engine_commit') or '-')[:12]}")
+
+
+@template.command("run", help="Start a job from a template with your parameters (lands at the approval gate).")
+@click.argument("template_id")
+@click.option("-p", "--param", "params", multiple=True, help="NAME=VALUE (repeat). Others take their defaults.")
+@click.option("--version", "version", type=int, default=None, help="Default: the latest.")
+@click.option("--title", default=None)
+@click.option("--approve", is_flag=True, help="Approve it at once (the server runs the chain).")
+@click.option("--execute", is_flag=True, help="With --approve: run the steps automatically.")
+@click.option("--assist", is_flag=True, help="With --approve: walk the steps with you (Assist).")
+@click.pass_context
+def template_run(ctx: click.Context, template_id: str, params: tuple[str, ...], version: int | None,
+                 title: str | None, approve: bool, execute: bool, assist: bool) -> None:
+    body = {"params": _template_params(params), **({"version": version} if version else {}),
+            **({"title": title} if title else {})}
+
+    def go(c):
+        out = c.post(f"/templates/{template_id}/instantiate", json=body)
+        chain = c.post(f"/jobs/{out['job_id']}/approve", json={"execute": execute, "assist": assist}) \
+            if approve else None
+        return out, chain
+    out, chain = _template_call(ctx, go)
+    click.echo(f"Job {out['job_id']} from v{out['version']} — {out['node_count']} steps, at the approval gate.")
+    for k, v in (out.get("params") or {}).items():
+        click.echo(f"  {k} = {v}")
+    if out.get("missing_secrets"):
+        click.secho(f"Store these secrets before it runs: {', '.join(out['missing_secrets'])}", fg="yellow")
+    if chain is not None:
+        click.echo(f"Approved: chain {chain.get('chain')} ({chain.get('phase') or 'starting'}).")
+    else:
+        _hint(f"approve it in the SPA, or: scaffold template run … --approve (job {out['job_id']})")
+
+
+@template.command("version", help="Add a version: from a later completed job, or an edited DAG (JSON file).")
+@click.argument("template_id")
+@click.option("--job", "job_id", default=None, help="A later completed job.")
+@click.option("--file", "path", type=click.Path(exists=True, dir_okay=False), default=None,
+              help="JSON with any of nodes / brief / input_text / parameters (as `show --json` prints them).")
+@click.option("--base", "base_version", type=int, default=None, help="Edit on top of this version (default latest).")
+@click.option("--note", default="")
+@click.pass_context
+def template_version(ctx: click.Context, template_id: str, job_id: str | None, path: str | None,
+                     base_version: int | None, note: str) -> None:
+    if bool(job_id) == bool(path):
+        click.secho("give exactly one of --job or --file", fg="red", err=True)
+        sys.exit(2)
+    body: dict[str, Any] = {"note": note}
+    if job_id:
+        body["job_id"] = job_id
+    else:
+        with open(path or "", encoding="utf-8") as fh:
+            data = _json.load(fh)
+        data = data.get("version", data) if isinstance(data, dict) else {}
+        body.update({k: data[k] for k in ("nodes", "brief", "input_text", "parameters") if k in data})
+        if base_version:
+            body["base_version"] = base_version
+    out = _template_call(ctx, lambda c: c.post(f"/templates/{template_id}/versions", json=body))
+    click.echo(f"Added version {out['version']} to {template_id}.")
+
+
+@template.command("diff", help="What changed between two versions.")
+@click.argument("template_id")
+@click.argument("from_version", type=int)
+@click.argument("to_version", type=int)
+@click.option("--json", "as_json", is_flag=True)
+@click.pass_context
+def template_diff(ctx: click.Context, template_id: str, from_version: int, to_version: int, as_json: bool) -> None:
+    d = _template_call(ctx, lambda c: c.get(f"/templates/{template_id}/diff",
+                                            params={"from": from_version, "to": to_version}))
+    if as_json:
+        click.echo(_json.dumps(d, indent=2, default=str))
+        return
+    click.echo(f"v{from_version} → v{to_version}")
+    for label, key in (("steps added", "nodes_added"), ("steps removed", "nodes_removed"),
+                       ("parameters added", "parameters_added"), ("parameters removed", "parameters_removed"),
+                       ("parameters changed", "parameters_changed")):
+        if d.get(key):
+            click.echo(f"  {label}: {', '.join(d[key])}")
+    for e, sign in (("edges_added", "+"), ("edges_removed", "-")):
+        for a, b in d.get(e) or []:
+            click.echo(f"  {sign} {a} → {b}")
+    for ch in d.get("nodes_changed") or []:
+        click.echo(f"  ~ {ch['node_key']}: {', '.join(ch['fields'])}")
+        for text_diff in (ch.get("text_diffs") or {}).values():
+            for line in text_diff.splitlines():
+                click.secho("      " + line, fg="green" if line.startswith("+") else "red" if line.startswith("-")
+                            else None)
+    if d.get("brief_diff"):
+        click.echo("  brief changed")
+
+
+@template.command("runs", help="Each version's runs: success rate, duration and LLM cost.")
+@click.argument("template_id")
+@click.option("--version", "version", type=int, default=None)
+@click.option("--json", "as_json", is_flag=True)
+@click.pass_context
+def template_runs(ctx: click.Context, template_id: str, version: int | None, as_json: bool) -> None:
+    h = _template_call(ctx, lambda c: c.get(f"/templates/{template_id}/runs",
+                                            params={"version": version} if version else None))
+    if as_json:
+        click.echo(_json.dumps(h, indent=2, default=str))
+        return
+    if not h.get("runs"):
+        click.echo("(no runs yet — scaffold template run " + template_id + ")")
+        return
+    for s in h.get("versions") or []:
+        rate = "-" if s.get("success_rate") is None else f"{100 * s['success_rate']:.0f}%"
+        dur = "-" if s.get("mean_duration_s") is None else f"{s['mean_duration_s'] / 60:.1f} min"
+        click.echo(f"v{s['version']}: {s['runs']} runs, {rate} succeeded, mean {dur}, ${s['cost_usd']:.4f}")
+    for r in h["runs"]:
+        dur = "-" if r.get("duration_s") is None else f"{r['duration_s'] / 60:.1f} min"
+        click.echo(f"  {r['job_id']}  v{r['version']}  {r['status']:<10} {dur:>9}  ${r['cost_usd']:.4f}")
+
+
+@template.command("share", help="Let every user read and run a template (--off to make it private again).")
+@click.argument("template_id")
+@click.option("--off", is_flag=True)
+@click.pass_context
+def template_share(ctx: click.Context, template_id: str, off: bool) -> None:
+    _template_call(ctx, lambda c: c.patch(f"/templates/{template_id}", json={"shared": not off}))
+    click.echo(f"{template_id} is now {'private' if off else 'shared'}.")
+
+
+@template.command("delete", help="Delete a template and its versions (jobs it started stay).")
+@click.argument("template_id")
+@click.confirmation_option(prompt="Delete this template and every version?")
+@click.pass_context
+def template_delete(ctx: click.Context, template_id: str) -> None:
+    _template_call(ctx, lambda c: c.delete(f"/templates/{template_id}"))
+    click.echo(f"Deleted {template_id}.")
+
+
 if __name__ == "__main__":
     cli()
