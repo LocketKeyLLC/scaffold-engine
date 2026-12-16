@@ -269,6 +269,15 @@ async def compute_cost_usd(
     return (pt * in_rate + ct * out_rate) / 1_000_000.0
 
 
+def _current_principal_identity() -> Optional[str]:
+    try:
+        from app.modules.audit import current_principal
+        p = current_principal.get()
+        return p.identity if p is not None else None
+    except Exception:
+        return None
+
+
 async def record_llm_call(resp, *, accrue: bool = True) -> None:
     """Insert one ``llm_call_logs`` row for a completed LLM call.
 
@@ -312,6 +321,8 @@ async def record_llm_call(resp, *, accrue: bool = True) -> None:
 
     job_id = current_job_id.get()
     node_id = current_node_id.get()
+    # §17.3033 — the caller whose request (or task) made this call; the per-principal spend quota sums it
+    principal = _current_principal_identity()
     # §17.1109 (ledger L-1) — accrue latency to the active assist turn's stage. §17.2197 — the kind comes from
     # the one resolver both recorders share. Fail-soft like everything else here.
     kind = resolve_call_kind()
@@ -333,11 +344,13 @@ async def record_llm_call(resp, *, accrue: bool = True) -> None:
                     "INSERT INTO llm_call_logs ("
                     "  job_id, node_id, provider, model, "
                     "  prompt_tokens, completion_tokens, latency_ms, "
-                    "  cost_usd, success, call_kind, error, done_reason, starved"
+                    "  cost_usd, success, call_kind, error, done_reason, starved, principal"
                     ") VALUES ("
                     "  :job_id, :node_id, :provider, :model, "
                     "  :prompt_tokens, :completion_tokens, :latency_ms, "
-                    "  :cost_usd, :success, :call_kind, :error, :done_reason, :starved"
+                    "  :cost_usd, :success, :call_kind, :error, :done_reason, :starved, "
+                    # §17.3033 — whose spend: the job's owner when the call ran for a job, else the caller
+                    "  COALESCE((SELECT owner FROM jobs WHERE id = CAST(:job_id AS uuid)), CAST(:principal AS text))"
                     ")"
                 ),
                 {
@@ -354,6 +367,7 @@ async def record_llm_call(resp, *, accrue: bool = True) -> None:
                     "error": error,
                     "done_reason": done_reason,
                     "starved": starved,
+                    "principal": principal,
                 },
             )
             await db.commit()

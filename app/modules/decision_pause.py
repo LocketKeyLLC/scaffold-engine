@@ -26,6 +26,7 @@ engine's to make.
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import logging
 import re
@@ -36,6 +37,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
+from app.modules import audit as _audit
 from app.modules.job_state import transition
 
 if TYPE_CHECKING:
@@ -463,6 +465,39 @@ def decision_record(choice: str, note: str, frame: dict | None) -> str:
     return "\n".join(lines)
 
 
+#: §17.3031 — what a decision outcome is in the audit log
+_DECISION_OUTCOMES = {"resolved": "ok", "delegated": "ok"}
+
+
+def _audited_decision(fn):
+    """§17.3031 — every answer to a parked step lands in the audit log through here, whoever gave it (the Run button,
+    the chat, the auto_run policy, a delegation): the job, the step, the choice, who answered and the outcome. A
+    ``run`` answer executes a parked hands-on step's block, i.e. overrides the destructive-step gate: it is flagged
+    ``gate_override``."""
+    @functools.wraps(fn)
+    async def wrapper(db, job_id, node_key, *args, **kwargs):
+        choice = kwargs.get("choice")
+        delegate = bool(kwargs.get("delegate", False))
+        principal = kwargs.get("principal")
+        detail = {"step": node_key, "choice": (choice or "")[:80] or None, "delegate": delegate,
+                  "by": kwargs.get("by", "operator"), "gate_override": is_run_approval(choice, delegate)}
+        try:
+            out = await fn(db, job_id, node_key, *args, **kwargs)
+        except Exception as exc:
+            status_code = getattr(exc, "status_code", 500)
+            await _audit.record("run.decision", outcome=_audit.outcome_for_status(int(status_code)),
+                                principal=principal, target_type="job", target_id=job_id,
+                                status_code=int(status_code), detail=detail)
+            raise
+        result = (out or {}).get("outcome") if isinstance(out, dict) else None
+        await _audit.record("run.decision", outcome=_DECISION_OUTCOMES.get(result or "", "refused"),
+                            principal=principal, target_type="job", target_id=job_id,
+                            detail={**detail, "result": result})
+        return out
+    return wrapper
+
+
+@_audited_decision
 async def resolve_decision(
     db: AsyncSession, job_id: str, node_key: str, *, choice: str | None, note: str = "", delegate: bool = False,
     inputs: dict | None = None, verdict: str | None = None, by: str = "operator",

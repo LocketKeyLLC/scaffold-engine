@@ -28,6 +28,7 @@ import uuid
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from app.modules.audit import AuditedRoute  # §17.3030 — every mutating route is audited
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.authz import Principal, assert_visible_by_query, get_principal
@@ -95,6 +96,7 @@ async def _require_spec_visible(
 
 
 router = APIRouter(
+    route_class=AuditedRoute,
     tags=["Specs"], prefix="/specs",
     dependencies=[Depends(_require_spec_visible)],
 )
@@ -294,6 +296,7 @@ async def _fetch_created_at(db: AsyncSession, selection_id: uuid.UUID):
 # pair, not a bare spec.
 
 sizing_router = APIRouter(
+    route_class=AuditedRoute,
     tags=["Specs"], prefix="/topology-selections",
     dependencies=[Depends(_parent_job_visible(
         "topology_selection_id", _SELECTION_OWNER_SQL, "topology selection"))],
@@ -576,6 +579,7 @@ async def _render_report(
 
 
 report_router = APIRouter(
+    route_class=AuditedRoute,
     tags=["Specs"], prefix="/device-sizings",
     dependencies=[Depends(_parent_job_visible(
         "sizing_id", _DEVICE_SIZING_OWNER_SQL, "sizing"))],
@@ -621,6 +625,7 @@ async def get_report(
 # analog URL.
 
 digital_report_router = APIRouter(
+    route_class=AuditedRoute,
     tags=["Specs"], prefix="/digital-sizings",
     dependencies=[Depends(_parent_job_visible(
         "sizing_id", _DIGITAL_SIZING_OWNER_SQL, "sizing"))],

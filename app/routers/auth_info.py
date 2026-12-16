@@ -9,11 +9,12 @@ server still enforces authz on every route — this is display, not security).
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends
+from app.modules.audit import AuditedRoute  # §17.3030 — every mutating route is audited
 
 from app.authz import Principal, get_principal
 from app.config import settings
 
-router = APIRouter(tags=["Auth"])
+router = APIRouter(route_class=AuditedRoute, tags=["Auth"])
 
 
 @router.get("/auth/whoami")

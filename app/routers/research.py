@@ -22,6 +22,7 @@ import logging
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile
+from app.modules.audit import AuditedRoute  # §17.3030 — every mutating route is audited
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.responses import RedirectResponse, StreamingResponse
@@ -35,6 +36,7 @@ from app.authz import (
 from app.config import settings
 from app.database import async_session, get_db
 from app.modules.research_agent import run_research, run_research_pdf, resume_research
+from app.modules.quotas import enforce_new_research
 from app.schemas import (
     DeleteResponse,
     RESEARCH_SESSION_STATUSES,
@@ -48,7 +50,7 @@ from app.utils.model_validation import _require_valid_models
 from app.utils.sse import _sse_with_disconnect_watch
 from app.utils.upload import read_capped
 
-router = APIRouter()
+router = APIRouter(route_class=AuditedRoute)
 
 logger = logging.getLogger("scaffold")
 
@@ -68,6 +70,8 @@ async def research_endpoint(
     allowing the lifecycle wrapper to finalize the session as ``cancelled``.
     """
     await _require_valid_models(body.model_overrides)
+    # §17.3033 — over the caller's research quota → 429 now, not an error frame after the stream opened
+    await enforce_new_research()
     # §17.810 — stamp the creating principal as the session owner.
     source = run_research(
         topic=body.topic,
@@ -97,6 +101,8 @@ async def research_start_endpoint(
     ``GET /research/sessions`` / ``GET /research/sessions/{id}``.
     """
     await _require_valid_models(body.model_overrides)
+    # §17.3033 — over the caller's research quota → 429 now, not an error frame after the stream opened
+    await enforce_new_research()
     from app.modules.research_agent import spawn_research_background
 
     spawn_research_background(
@@ -126,6 +132,8 @@ async def research_run_start(
     Replaces the streaming ``POST /research`` for the SPA (which cancelled the
     session on disconnect) and the handle-less ``POST /research/start``."""
     await _require_valid_models(body.model_overrides)
+    # §17.3033 — over the caller's research quota → 429 now, not an error frame after the stream opened
+    await enforce_new_research()
     from app.modules import research_runs
     run_id = research_runs.start(
         lambda: run_research(
@@ -376,6 +384,8 @@ async def research_pdf_endpoint(
         raise HTTPException(status_code=400, detail="Empty file")
 
     await _require_valid_models(None)
+    # §17.3033 — over the caller's research quota → 429 now, not an error frame after the stream opened
+    await enforce_new_research()
 
     source = run_research_pdf(
         pdf_bytes=pdf_bytes,

@@ -32,6 +32,8 @@ import logging
 
 from sqlalchemy import text
 
+from app.modules import audit as _audit
+
 from app.config import (
     SWITCHABLE_ROLE_FIELDS,
     clear_runtime_model,
@@ -232,6 +234,11 @@ async def apply_model_changes(db, changes: dict, *, actor: str, scope: str, exac
         raise
     logger.info('event="model_change_set" actor=%s scope=%s id=%s roles=%s', actor, scope,
                 recorded["id"] if recorded else "-", ",".join(sorted(diff)) or "-")
+    # §17.3031 — every role change and every undo (a learning swap, a profile, a route, the chat) lands here
+    if recorded:
+        await _audit.record("model.undo" if undo_of else "model.change", actor=actor[:200],
+                            target_type="model_change_set", target_id=recorded["id"],
+                            detail={"scope": scope, "roles": sorted(diff), "undo_of": undo_of})
     return recorded
 
 

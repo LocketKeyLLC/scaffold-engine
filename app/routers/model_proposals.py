@@ -14,6 +14,7 @@ reads staged rows and applies an operator-confirmed decision.
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException
+from app.modules.audit import AuditedRoute  # §17.3030 — every mutating route is audited
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.authz import Principal, get_principal, require_admin
@@ -21,7 +22,7 @@ from app.database import get_db
 from app.modules import model_role_learning as _mrl
 from app.utils.ids import Int64Path
 
-router = APIRouter(tags=["Models"])
+router = APIRouter(route_class=AuditedRoute, tags=["Models"])
 
 
 @router.get("/models/proposals")

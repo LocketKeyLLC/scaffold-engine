@@ -16,6 +16,7 @@ from typing import Literal, Optional
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from app.modules.audit import AuditedRoute  # §17.3030 — every mutating route is audited
 from pydantic import BaseModel, Field
 from sqlalchemy import text
 from starlette.responses import StreamingResponse
@@ -80,6 +81,7 @@ async def _require_assist_session_visible(
 
 
 router = APIRouter(
+    route_class=AuditedRoute,
     tags=["Assist"],
     dependencies=[Depends(_require_assist_session_visible)],
 )

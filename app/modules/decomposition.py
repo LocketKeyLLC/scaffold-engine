@@ -521,6 +521,9 @@ async def create_and_run_decomposition(
     same ``owner`` as the caller, so a user sees their decomposition and all its
     children, and nobody else's.
     """
+    # §17.3033 — the caller's jobs_per_day + LLM spend quota (429 when over), before the row exists
+    from app.modules.quotas import enforce_new_job
+    await enforce_new_job(db)
     umbrella_id = (await db.execute(
         text("""
             INSERT INTO jobs (title, input_text, status, job_type, owner)
@@ -532,6 +535,7 @@ async def create_and_run_decomposition(
 
     children: list[dict] = []
     for idx, comp in enumerate(components):
+        # quota: a component rides on its umbrella, counted above (jobs_per_day counts top-level jobs)
         child_id = (await db.execute(
             text("""
                 INSERT INTO jobs

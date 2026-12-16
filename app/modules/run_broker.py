@@ -116,7 +116,7 @@ class _Run:
     """
 
     __slots__ = ("job_id", "task", "frames", "seq", "epoch", "subscribers",
-                 "done", "ended_at", "cancelling")
+                 "done", "ended_at", "cancelling", "owner")
 
     def __init__(self, job_id: str) -> None:
         self.job_id = job_id
@@ -132,6 +132,8 @@ class _Run:
         self.done = asyncio.Event()
         self.ended_at: float | None = None
         self.cancelling = False
+        #: §17.3033 — the identity of the caller who started this job run (None: the engine's own restart)
+        self.owner: str | None = None
 
     def publish(self, frame: str) -> None:
         if _is_comment(frame):
@@ -331,6 +333,11 @@ def _evict_stale() -> None:
             _runs.pop(job_id, None)
 
 
+def live_job_runs_by(identity: str) -> int:
+    """§17.3033 — job runs started by ``identity`` that have not ended (the ``concurrent_jobs`` quota's usage)."""
+    return sum(1 for r in list(_runs.values()) if r.owner == identity and not r.done.is_set())
+
+
 def is_running(job_id: str) -> bool:
     run = _runs.get(job_id)
     return bool(run and not run.done.is_set())
@@ -489,9 +496,18 @@ def start_job(job_id: str, *, model_overrides: dict | None = None) -> _Run:
     second start on the same job ran the DAG twice. A ratchet
     (tests/test_run_broker_is_the_only_entry_17_2130.py) keeps it that way.
     """
-    from app.modules import execution_agent
+    from app.modules import audit, execution_agent, quotas
 
-    return start(job_id, lambda: execution_agent.execute_all_nodes(job_id, model_overrides=model_overrides))
+    # §17.3033 — a NEW run counts against its caller's concurrent_jobs quota (attaching to a live one does not);
+    # QuotaExceeded is the 429 the route returns. No caller in context (a restart) is not limited.
+    existing = _runs.get(job_id)
+    caller = audit.caller()
+    if existing is None or existing.done.is_set():
+        quotas.enforce_run_start(caller)
+    run = start(job_id, lambda: execution_agent.execute_all_nodes(job_id, model_overrides=model_overrides))
+    if run.owner is None and caller is not None:
+        run.owner = caller.identity
+    return run
 
 
 async def run_job(job_id: str, *, model_overrides: dict | None = None) -> _Run:

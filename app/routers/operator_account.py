@@ -32,6 +32,7 @@ import secrets
 import time
 
 from fastapi import APIRouter, Depends, HTTPException, Request
+from app.modules.audit import AuditedRoute  # §17.3030 — every mutating route is audited
 from pydantic import BaseModel, Field
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -41,7 +42,7 @@ from app.config import settings
 from app.database import get_db
 from app.modules import sso
 
-router = APIRouter(tags=["Auth"])
+router = APIRouter(route_class=AuditedRoute, tags=["Auth"])
 
 _FLAG = "operator_account"
 

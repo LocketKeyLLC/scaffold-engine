@@ -12,13 +12,14 @@ import re
 from urllib.parse import quote
 
 from fastapi import APIRouter, HTTPException, Request
+from app.modules.audit import AuditedRoute  # §17.3030 — every mutating route is audited
 from fastapi.responses import JSONResponse, RedirectResponse
 
 from app.modules import sso
 
 logger = logging.getLogger("scaffold")
 
-router = APIRouter(tags=["Auth"])
+router = APIRouter(route_class=AuditedRoute, tags=["Auth"])
 
 
 def _require_enabled() -> None:

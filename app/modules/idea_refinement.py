@@ -304,6 +304,9 @@ async def create_ideation_job(
         raise ValueError(
             f"invalid domain override {domain!r}; allowed: {sorted(ALLOWED_DOMAINS)}"
         )
+    # §17.3033 — the caller's jobs_per_day + LLM spend quota (429 when over), before the row exists
+    from app.modules.quotas import enforce_new_job
+    await enforce_new_job(db)
     result = await db.execute(
         text("""
             INSERT INTO jobs (title, input_text, status, owner)
@@ -346,6 +349,9 @@ async def refine_idea(
     # 1. Create job directly in 'refining' state (single INSERT, single commit),
     #    OR reuse a row pre-created by create_ideation_job (async-kickoff path).
     if job_id is None:
+        # §17.3033 — the caller's jobs_per_day + LLM spend quota (429 when over), before the row exists
+        from app.modules.quotas import enforce_new_job
+        await enforce_new_job(db)
         result = await db.execute(
             text("""
                 INSERT INTO jobs (title, input_text, status, owner)

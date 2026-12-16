@@ -13,6 +13,7 @@ Each validates the job_id (400 on malformed) and maps a module-layer
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException
+from app.modules.audit import AuditedRoute  # §17.3030 — every mutating route is audited
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.authz import Principal, assert_visible, get_principal
@@ -28,7 +29,7 @@ from app.schemas import (
 )
 from app.utils.ids import UuidPath
 
-router = APIRouter()
+router = APIRouter(route_class=AuditedRoute)
 
 
 def _dispatch(result: dict) -> dict:

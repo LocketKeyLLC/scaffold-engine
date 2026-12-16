@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import dataclasses
 import hmac
 import logging
 import re
@@ -47,6 +48,7 @@ from fastapi import HTTPException, status
 from sqlalchemy import text
 
 from app.authz import ROLE_ADMIN, ROLE_USER, VALID_ROLES, Principal
+from app.modules import audit as _audit
 from app.config import settings
 from app.database import async_session
 
@@ -468,6 +470,12 @@ async def open_session(claims: dict[str, Any]) -> tuple[str, str]:
     principal = principal_from_row(dict(row)) if row is not None else None
     logger.info('event="sso_login" identity=%s role=%s claim_admin=%s',
                 principal.identity if principal else "?", principal.role if principal else "?", claim_admin)
+    # §17.3031 — the login itself is a GET (the provider's redirect back): no mutating route records it
+    if principal is not None:
+        principal = dataclasses.replace(principal, session_ref=_h(token)[:16])
+    await _audit.record("sso.login", principal=principal, actor=principal.identity if principal else None,
+                        target_type="sso_subject", target_id=subject,
+                        detail={"issuer": issuer, "claim_admin": claim_admin})
     return token, csrf
 
 
@@ -498,7 +506,8 @@ async def principal_for_session(token: str | None, *, method: str, csrf: str | N
         if row["stale"]:
             await db.execute(text("UPDATE sso_sessions SET last_seen_at = now() WHERE token_hash = :h"), {"h": h})
             await db.commit()
-    return principal_from_row(dict(row))
+    # §17.3030 — the audit log's session reference: a prefix of the token's hash, never the token
+    return dataclasses.replace(principal_from_row(dict(row)), session_ref=h[:16])
 
 
 async def principal_for_request(request: Any) -> Principal | None:
@@ -522,9 +531,12 @@ async def revoke_session(token: str | None, csrf: str | None) -> bool:
     async with async_session() as db:
         row = (await db.execute(text(
             "UPDATE sso_sessions SET revoked_at = now() WHERE token_hash = :t AND csrf_hash = :c "
-            "AND revoked_at IS NULL RETURNING issuer"
+            "AND revoked_at IS NULL RETURNING issuer, subject"
         ), {"t": _h(token), "c": _h(csrf)})).first()
         await db.commit()
+    if row is not None:
+        await _audit.record("sso.logout", target_type="sso_subject", target_id=row[1],
+                            detail={"session_ref": _h(token)[:16]})
     return row is not None
 
 
@@ -586,6 +598,9 @@ async def map_principal(*, subject: str, role: str, identity: str | None = None,
             "mapped_at = now()"
         ), {"issuer": issuer, "subject": subject, "identity": identity, "role": role})
         await db.commit()
+    await _audit.record("sso.map", actor=(_audit.caller().identity if _audit.caller() else "operator:keyctl"),
+                        target_type="sso_subject", target_id=subject,
+                        detail={"issuer": issuer, "identity": identity, "role": role})
 
 
 async def revoke_subject(*, subject: str, issuer: str | None = None) -> int:
@@ -597,4 +612,7 @@ async def revoke_subject(*, subject: str, issuer: str | None = None) -> int:
             "AND revoked_at IS NULL RETURNING token_hash"
         ), {"issuer": issuer, "subject": subject})).all()
         await db.commit()
+    await _audit.record("sso.revoke", actor=(_audit.caller().identity if _audit.caller() else "operator:keyctl"),
+                        target_type="sso_subject", target_id=subject,
+                        detail={"issuer": issuer, "sessions_revoked": len(rows)})
     return len(rows)

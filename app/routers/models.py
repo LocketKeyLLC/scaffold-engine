@@ -35,6 +35,7 @@ import uuid
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query
+from app.modules.audit import AuditedRoute  # §17.3030 — every mutating route is audited
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -55,7 +56,7 @@ from app.modules.model_overrides import clear_override, list_overrides, set_over
 
 logger = logging.getLogger("scaffold")
 
-router = APIRouter(tags=["Models"])
+router = APIRouter(route_class=AuditedRoute, tags=["Models"])
 
 
 class RoleModelInput(BaseModel):

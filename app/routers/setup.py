@@ -9,6 +9,7 @@ the deployment, so it is admin-only like the models wizard.
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException
+from app.modules.audit import AuditedRoute  # §17.3030 — every mutating route is audited
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.authz import Principal, assert_visible, get_principal, require_admin
@@ -20,7 +21,7 @@ from app.utils.ids import is_uuid
 
 logger = logging.getLogger("scaffold")
 
-router = APIRouter(tags=["Setup"])
+router = APIRouter(route_class=AuditedRoute, tags=["Setup"])
 
 
 #: §17.2597 — what a non-admin key sees of a recipe: the static catalog text and the status word. The detected

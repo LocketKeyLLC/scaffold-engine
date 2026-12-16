@@ -18,7 +18,7 @@ API_URL   ?= http://localhost:8000
 # §17.854 (audit H7) — completed the phony list: coverage/backup/restore/rebaseline/ci-smoke/
 # test-ui/lint-migrations/check-env-example/check-version/clean-pyc/bench-check-rag-* were real
 # targets missing here, so a same-named file at repo root would make them silently no-op.
-.PHONY: audit-gate _ensure_dev _ensure_dev_image test-db test-db-reset test-integration test-integration-lane test-runner-loop test test-pipelines test-all test-cli test-sdk agent eval bench bench-rag bench-embed bench-check bench-check-rag bench-check-rag-embed bench-check-rag-search bench-check-rag-rerank bench-check-embed bench-check-pipeline coverage backup restore rebaseline ci-smoke test-ui lint-migrations check-env-example check-pipe-exit check-version build build-dev deploy deploy-smoke logs logs-follow logs-errors logs-jobs logs-research logs-since restart dev-up migrate clean clean-pyc status status-raw health ci help bootstrap bootstrap-host bootstrap-host-check doctor doctor-explain apply-preset model-portability init sync-valves sync-api-key signin-link costs reindex openapi-snapshot openapi-check sync-schemas check-schemas sync-sse-events check-sse-events sync-next-actions check-next-actions sync-run-outcome check-run-outcome check-rerank-drift check-tuned-picks ci-tier-0 lock ci-tier-2 retrieval-golden nightly-evals hooks-install idea resume explain whatnow confirm retry skip node-logs config audit key-add key-list key-revoke key-delegates key-delegate-map sso-users sso-map sso-revoke
+.PHONY: audit-gate _ensure_dev _ensure_dev_image test-db test-db-reset test-integration test-integration-lane test-runner-loop test test-pipelines test-all test-cli test-sdk agent eval bench bench-rag bench-embed bench-check bench-check-rag bench-check-rag-embed bench-check-rag-search bench-check-rag-rerank bench-check-embed bench-check-pipeline coverage backup restore rebaseline ci-smoke test-ui lint-migrations check-env-example check-pipe-exit check-version build build-dev deploy deploy-smoke logs logs-follow logs-errors logs-jobs logs-research logs-since restart dev-up migrate clean clean-pyc status status-raw health ci help bootstrap bootstrap-host bootstrap-host-check doctor doctor-explain apply-preset model-portability init sync-valves sync-api-key signin-link costs reindex openapi-snapshot openapi-check sync-schemas check-schemas sync-sse-events check-sse-events sync-next-actions check-next-actions sync-run-outcome check-run-outcome check-rerank-drift check-tuned-picks ci-tier-0 lock ci-tier-2 retrieval-golden nightly-evals hooks-install idea resume explain whatnow confirm retry skip node-logs config audit key-add key-list key-revoke key-delegates key-delegate-map sso-users sso-map sso-revoke quotas quota-set quota-clear
 
 ## ──────────────────────────────────────────────
 ## Testing
@@ -424,6 +424,17 @@ sso-map: ## §17.3020 Give an SSO subject a role (admin only this way or via OID
 sso-revoke: ## §17.3020 End every live SSO session of a subject. Usage: make sso-revoke SUB=<sub>
 	@if [ -z "$(SUB)" ]; then echo 'usage: make sso-revoke SUB=<sub from make sso-users>'; exit 2; fi
 	@docker exec $(CONTAINER) python scripts/keyctl.py sso-revoke --subject "$(SUB)"
+
+quotas: ## §17.3033 Show the default per-principal quotas and every override
+	@docker exec $(CONTAINER) python scripts/keyctl.py quotas
+
+quota-set: ## §17.3033 Override one principal's quotas (0 = unlimited, none = default). Usage: make quota-set WHO=alice [CONCURRENT=2] [JOBS_PER_DAY=20] [USD_DAY=5] [USD_MONTH=50] [RESEARCH_PER_DAY=10]
+	@if [ -z "$(WHO)" ]; then echo 'usage: make quota-set WHO=<identity> [CONCURRENT=n] [JOBS_PER_DAY=n] [USD_DAY=x] [USD_MONTH=x] [RESEARCH_PER_DAY=n]'; exit 2; fi
+	@docker exec $(CONTAINER) python scripts/keyctl.py quota-set --identity "$(WHO)" $(if $(CONCURRENT),--concurrent "$(CONCURRENT)") $(if $(JOBS_PER_DAY),--jobs-per-day "$(JOBS_PER_DAY)") $(if $(USD_DAY),--usd-day "$(USD_DAY)") $(if $(USD_MONTH),--usd-month "$(USD_MONTH)") $(if $(RESEARCH_PER_DAY),--research-per-day "$(RESEARCH_PER_DAY)")
+
+quota-clear: ## §17.3033 Put one principal back on the default quotas. Usage: make quota-clear WHO=alice
+	@if [ -z "$(WHO)" ]; then echo 'usage: make quota-clear WHO=<identity>'; exit 2; fi
+	@docker exec $(CONTAINER) python scripts/keyctl.py quota-clear --identity "$(WHO)"
 
 key-list: ## §17.807 List scoped API keys. Usage: make key-list [ALL=1]
 	@docker exec $(CONTAINER) python scripts/keyctl.py list $(if $(ALL),--all)

@@ -11,6 +11,7 @@ from typing import Any, Optional
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from app.modules.audit import AuditedRoute  # §17.3030 — every mutating route is audited
 from pydantic import BaseModel
 from sqlalchemy import text
 
@@ -55,7 +56,7 @@ def _row_progress(row) -> Optional[dict[str, Any]]:
     }
 
 logger = logging.getLogger("scaffold.routers.status")
-router = APIRouter()
+router = APIRouter(route_class=AuditedRoute)
 
 
 # ── Canonical job status enum ─────────────────────────────────────────

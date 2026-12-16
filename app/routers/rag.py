@@ -11,13 +11,14 @@ Routes:
 """
 from typing import Annotated
 from fastapi import APIRouter, HTTPException, Query
+from app.modules.audit import AuditedRoute  # §17.3030 — every mutating route is audited
 from sqlalchemy import text
 
 from app.database import async_session
 from app.modules.rag_pipeline import query_rag as _query_rag
 from app.schemas import DedupLogResponse, RagInput
 
-router = APIRouter()
+router = APIRouter(route_class=AuditedRoute)
 
 
 @router.post("/rag")

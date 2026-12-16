@@ -18,6 +18,7 @@ validate + assert_visible the node CRUD surface uses): a non-owner key gets a
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException
+from app.modules.audit import AuditedRoute  # §17.3030 — every mutating route is audited
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.authz import Principal, get_principal
@@ -28,7 +29,7 @@ from app.schemas import (PromptDetailResponse, PromptHistoryResponse, PromptList
                          PromptUpdateResponse)
 from app.utils.ids import UuidPath
 
-router = APIRouter()
+router = APIRouter(route_class=AuditedRoute)
 
 
 @router.get("/prompts/{job_id}", response_model=PromptListResponse)   # §17.2804

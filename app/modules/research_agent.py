@@ -93,6 +93,7 @@ from app.modules.research_extractors import (
     _searxng_cache_set,
     SEARXNG_FALLBACK_ENGINES,
 )
+from app.modules.quotas import QuotaExceeded, refusal_payload
 from app.modules.research_state import (
     HEARTBEAT_INTERVAL_SECONDS,
     SNAPSHOT_SCHEMA_VERSION,
@@ -3362,9 +3363,13 @@ async def run_research(
     else:
         mode, state_depth = "topic", depth
 
-    session_id, existing = await _guard_and_create_session(
-        topic, state_depth, research_domain, owner,
-    )
+    try:
+        session_id, existing = await _guard_and_create_session(
+            topic, state_depth, research_domain, owner,
+        )
+    except QuotaExceeded as _qx:      # §17.3033 — over the caller's research quota: say which, and when it resets
+        yield _sse("error", refusal_payload(_qx))
+        return
     if session_id is None:
         payload = {
             "message": (
@@ -3683,9 +3688,13 @@ async def run_research_pdf(
     t0 = time.monotonic()
     research_domain = domain or _detect_domain(filename)
 
-    session_id, existing = await _guard_and_create_session(
-        filename, "direct_pdf", research_domain, owner,
-    )
+    try:
+        session_id, existing = await _guard_and_create_session(
+            filename, "direct_pdf", research_domain, owner,
+        )
+    except QuotaExceeded as _qx:      # §17.3033 — over the caller's research quota: say which, and when it resets
+        yield _sse("error", refusal_payload(_qx))
+        return
     if session_id is None:
         payload = {
             "message": (
