@@ -1858,6 +1858,12 @@ async def generate_dag(
     """
     uid = UUID(job_id)
 
+    # §17.3054 — a job a workflow template started already holds its plan: it starts with that plan, no new draw.
+    from app.modules.workflow_templates import template_plan_ready
+    from_template = await template_plan_ready(db, job_id)
+    if from_template is not None:
+        return from_template
+
     # 1. Fetch job + refined brief + existing dag_nodes count under a row lock.
     # FOR UPDATE serializes concurrent /dag calls on the same job_id so the
     # status + node-count checks below are race-free with the INSERT block.

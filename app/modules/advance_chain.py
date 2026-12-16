@@ -65,6 +65,14 @@ async def _job_state(job_id: str) -> Optional[dict]:
             "has_session": bool(row["has_session"]), "metadata": md or {}}
 
 
+def _needs_plan(st: dict) -> bool:
+    """A job in ``planning`` whose plan is still to come: none drawn yet, or (§17.3054) a workflow template's stored
+    plan that ``generate_dag`` starts without a draw (``workflow_templates.template_plan_ready``)."""
+    if st["status"] != "planning":
+        return False
+    return st["node_count"] == 0 or bool((st.get("metadata") or {}).get("template_instance"))
+
+
 async def _mark(job_id: str, **fields: Any) -> None:
     """Merge chain state into ``jobs.metadata.advance_chain`` (never clobbers
     other metadata keys)."""
@@ -144,7 +152,7 @@ async def _run_chain(job_id: str, *, feedback: Optional[str], model_overrides: O
         # Phase 2 — plan, only when there is none. generate_dag serialises
         # concurrent callers under FOR UPDATE and refuses a job outside
         # planning/running, so a second caller cannot double-plan.
-        if st["status"] == "planning" and st["node_count"] == 0:
+        if _needs_plan(st):
             await _mark(job_id, phase="planning")
             async with async_session() as db:
                 dag = await generate_dag(job_id, db, model_overrides=model_overrides)
@@ -223,7 +231,7 @@ async def start_advance_chain(
         if st is None:
             return {"job_id": job_id, "chain": "unknown", "started": False}
         needs = (st["status"] == "awaiting_confirmation"
-                 or (st["status"] == "planning" and st["node_count"] == 0)
+                 or _needs_plan(st)
                  or (assist and st["node_count"] > 0 and not st["has_session"]
                      and st["status"] in ("executing", "planning"))
                  or (execute and st["node_count"] > 0 and st["status"] == "executing"))
@@ -256,7 +264,8 @@ _STRANDED_SQL = """
     SELECT j.id, j.metadata
       FROM jobs j
      WHERE j.status = 'planning'
-       AND NOT EXISTS (SELECT 1 FROM dag_nodes n WHERE n.job_id = j.id)
+       AND (NOT EXISTS (SELECT 1 FROM dag_nodes n WHERE n.job_id = j.id)
+            OR j.metadata -> 'template_instance' IS NOT NULL)   -- §17.3054: a template's stored plan, not started
        AND j.updated_at < NOW() - make_interval(mins => :older_min)
      ORDER BY j.updated_at ASC
      LIMIT :lim

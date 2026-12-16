@@ -403,6 +403,12 @@ class Settings(BaseSettings):
     #: admins are not limited unless this is false (an override row for an admin identity applies either way)
     quota_admin_exempt: bool = True
 
+    # §17.3050 — workflow templates. The engine commit a saved template version records in its provenance (set it at
+    # deploy time to the checked-out commit's SHA); empty records "unknown".
+    engine_commit: str = ""
+    #: the most nodes one template version may hold (a captured run or an edited DAG)
+    template_max_nodes: int = Field(default=200, ge=2, le=2000)
+
     # Sprint J.2 — native web UI loopback (HTTP-loopback so the SDK gets
     # dogfooded as the second consumer after CLI). Override via env when
     # running the orchestrator on a non-default port or behind a proxy.
