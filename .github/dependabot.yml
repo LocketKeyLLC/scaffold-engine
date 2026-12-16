@@ -113,6 +113,9 @@ updates:
     # data dir without dump/restore or pg_upgrade; Milvus 3 is the parked corpus upgrade), not a digest roll.
     # Grouped with the safe bumps it made the whole weekly PR unmergeable (#1372: postgres 16→19, milvus 2.5→3.0).
     # Those upgrades are planned by hand; minor/patch/digest bumps still come through.
+    # §17.3110 — 16 → 18 was done by hand as a dump/restore onto a new volume (scripts/pg_major_migrate.sh,
+    # docs/POSTGRES_18_MIGRATION.md). The next major (19) gets the same treatment: the same script, rehearsed on a
+    # throwaway copy, with the compose image, the CI service image and the volume moving together.
     ignore:
       - dependency-name: "postgres"
         update-types: ["version-update:semver-major"]

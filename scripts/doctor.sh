@@ -142,7 +142,7 @@ for n in ai-network; do
     fi
 done
 # (_compose_profiles resolved in section 1 — §17.824.)
-for vol in milvus-data-v3; do   # §17.3100 — Milvus 2.6 (milvus-data-v2 is the 2.5 rollback copy)
+for vol in milvus-data-v3 scaffold-postgres-data-18; do   # §17.3100 Milvus 2.6, §17.3110 PostgreSQL 18 (milvus-data-v2 / scaffold-postgres-data are the rollback copies)
     if docker volume inspect "$vol" >/dev/null 2>&1; then
         pass "volume $vol exists"
     else
