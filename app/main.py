@@ -781,6 +781,11 @@ async def lifespan(app: FastAPI):
         await shutdown_scheduler()
     except Exception as exc:
         logger.warning('event="scheduler_shutdown_failed" error=%s', exc)
+    try:                                           # §17.3046 — the pooled MCP client sessions (runners, tool
+        from app.modules.mcp_client import aclose_sessions   # servers) close cleanly once nothing can call them
+        await aclose_sessions(timeout=5.0)
+    except Exception as exc:
+        logger.warning('event="mcp_client_sessions_close_failed" error=%s', exc)
     try:                                           # §17.2564 — the queued llm_call_logs / llm_traces rows
         from app.model_router import stop_telemetry_writer
         await stop_telemetry_writer(timeout=10.0)     # §17.2950 — drains the rows, then ends the writer task

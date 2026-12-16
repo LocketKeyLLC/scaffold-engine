@@ -54,6 +54,10 @@ AUDITED_MOUNTS: dict[str, str] = {
     "/ui": "static SPA assets: GET only",
     "/v1": "a FastAPI app whose router uses AuditedRoute (walked by the gate test)",
     "/mcp": "app.mcp_server._caller records every state-changing tool (MCP_READ_TOOLS are the reads)",
+    # §17.3049 — a delivered paper lab mounts its static assets at runtime (paper_serve_static_asset_under.install);
+    # a StaticFiles mount answers GET/HEAD only. It was missing here, so the gate failed whenever a test earlier in
+    # the same process had installed it (CI shard order).
+    "/labs/paper/static": "the paper lab's static assets (StaticFiles): GET only",
 }
 
 #: §17.3030 — path parameter → target type, for the ``target_type`` column (others: the parameter name minus ``_id``)

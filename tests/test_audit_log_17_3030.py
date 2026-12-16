@@ -298,3 +298,12 @@ def test_no_caller_in_context_is_never_limited(monkeypatch):
     monkeypatch.setattr(settings, "quota_concurrent_jobs", 1)
     assert audit.current_principal.get() is None
     quotas.enforce_run_start()          # a crash-resume / scheduler restart: no caller, no limit
+
+
+def test_the_paper_labs_runtime_static_mount_is_covered_17_3049():
+    """§17.3049 — the paper lab mounts /labs/paper/static at runtime; once it has, the gate must still pass."""
+    from app.modules import paper_serve_static_asset_under as paper_static
+    app = _live_app()
+    paper_static.install(app)
+    assert paper_static.is_mounted(app)
+    assert coverage_gaps(app) == []

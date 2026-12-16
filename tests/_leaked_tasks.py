@@ -12,8 +12,9 @@ starters doing what they are for: the model router's telemetry writer (`_telemet
 `_cleanup_stuck_running_job`, `_reconcile_bg`, `_derive_turn_memory_bg`, the run broker's `_writer`/`_pump`.
 One chokepoint settles them all: conftest wraps every coroutine test body so that, when the body returns and
 while its mocks are still in place, ``settle`` stops the per-loop telemetry writer (after writing what it holds)
-and awaits — bounded — every task the body started. A fire-and-forget task finishes inside its own test; only a
-task that is still running after ``SETTLE_S`` is a leak.
+and awaits — bounded — every task the body started. §17.3046 — it also retires the MCP client's pooled sessions
+(as `mcp_client.aclose_sessions` does at the lifespan's shutdown): an idle one otherwise lives a minute. A
+fire-and-forget task finishes inside its own test; only a task that is still running after ``SETTLE_S`` is a leak.
 """
 from __future__ import annotations
 
@@ -66,6 +67,7 @@ async def settle(before: set[asyncio.Task], timeout: float = SETTLE_S) -> None:
     deadline = loop.time() + timeout
     while True:
         await _stop_telemetry_writer(max(deadline - loop.time(), 0.1))
+        _retire_mcp_sessions()
         pending, left = leaked_since(before), deadline - loop.time()
         if not pending or left <= 0:
             return
@@ -73,6 +75,18 @@ async def settle(before: set[asyncio.Task], timeout: float = SETTLE_S) -> None:
         if not done:
             await _stop_telemetry_writer(0.1)
             return
+
+
+def _retire_mcp_sessions() -> None:
+    """§17.3046 — the MCP client pool keeps a session (an owner task plus the transport's GET stream, post writer
+    and dispatcher tasks) open for `_IDLE_CLOSE_S` after the last call. Retiring the pool makes each idle session's
+    owner close it now; `settle`'s wait then sees those tasks finish like any other the test started (a session
+    still in a call closes when the call ends). The engine's lifespan does the same at shutdown
+    (`mcp_client.aclose_sessions`)."""
+    client = sys.modules.get("app.modules.mcp_client")
+    if client is not None and hasattr(client, "close_sessions"):
+        with contextlib.suppress(Exception):
+            client.close_sessions()
 
 
 async def _stop_telemetry_writer(timeout: float) -> None:

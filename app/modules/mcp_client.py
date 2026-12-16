@@ -264,6 +264,9 @@ _IDLE_CLOSE_S = 60.0
 _pools: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, dict[tuple, _PooledSession]]" = (
     weakref.WeakKeyDictionary()
 )
+#: §17.3046 — every session whose owner task has not ended, per loop: the pooled ones AND the retired ones still
+#: closing (a retired session leaves `_pools` at once). What `aclose_sessions` waits for.
+_owners: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, set[_PooledSession]]" = weakref.WeakKeyDictionary()
 _open_locks: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, dict[tuple, asyncio.Lock]]" = (
     weakref.WeakKeyDictionary()
 )
@@ -303,7 +306,10 @@ class _PooledSession:
         self._wake = asyncio.Event()
         # A fresh context: the session outlives the request that opened it, so
         # its transport's log lines must not carry that request's id.
+        _owners.setdefault(loop, set()).add(self)
         self.task = loop.create_task(self._own(spec), context=contextvars.Context())
+        # a done-callback, not `_own`'s finally: a task cancelled before its first step never runs that
+        self.task.add_done_callback(lambda _t: _owners.get(loop, set()).discard(self))
 
     def alive(self) -> bool:
         return (self.session is not None and not self.retired and not self.closing
@@ -450,6 +456,27 @@ def close_sessions(name: str | None = None) -> None:
                         loop.call_soon_threadsafe(entry.retire)
                 except RuntimeError:                         # pragma: no cover — loop closed under us
                     pass
+
+
+async def aclose_sessions(timeout: float = 5.0) -> None:
+    """§17.3046 — close every session this loop holds and WAIT for it: retire each (pooled and already-retired
+    ones alike), let its owner task leave `_open_session` (the transport's GET stream, post writer and dispatcher
+    tasks end with it), and cancel an owner still running after ``timeout`` (a call stuck in flight). The
+    shutdown counterpart of `close_sessions`, which only retires: without it an idle session's owner task (and
+    its transport tasks) lived for `_IDLE_CLOSE_S` after the last call -- past the engine's lifespan, and past
+    the test that opened it."""
+    loop = asyncio.get_running_loop()
+    entries = list(_owners.get(loop, ()))
+    for entry in entries:
+        entry.retire()
+    tasks = [e.task for e in entries if not e.task.done() and e.task is not asyncio.current_task()]
+    if not tasks:
+        return
+    _, pending = await asyncio.wait(tasks, timeout=timeout)
+    for t in pending:
+        t.cancel()
+    if pending:
+        await asyncio.wait(pending, timeout=1.0)
 
 
 def _running_loop() -> asyncio.AbstractEventLoop | None:
