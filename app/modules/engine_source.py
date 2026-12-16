@@ -4282,6 +4282,11 @@ def _render_capability(cap: dict) -> str:
     return "\n".join(lines) + "\n"
 
 
+#: §17.3020 — words that are rare among settings names but common in step titles ("Implement the news signal
+#: client"): rarity among settings alone cannot tell, so the SSO settings (`oidc_client_id`, …) made "client" look rare
+_COMMON_TITLE_WORDS = frozenset({"client"})
+
+
 def matching_settings(want: set[str], rare: int = 3) -> list[str]:
     """The settings fields a step's TITLE names: a word of six letters or more that at most `rare` fields have
     ("reddit" → `reddit_max_posts` …). Matched on the whole step text, or on common words ("order", "stats", "check"),
@@ -4293,7 +4298,8 @@ def matching_settings(want: set[str], rare: int = 3) -> list[str]:
     for f in fields:
         for w in set(f.split("_")):
             df[w] = df.get(w, 0) + 1
-    return [f for f in fields if any(len(w) >= 6 and df[w] <= rare and w in want for w in f.split("_"))][:20]
+    return [f for f in fields if any(len(w) >= 6 and df[w] <= rare and w in want and w not in _COMMON_TITLE_WORDS
+                                     for w in f.split("_"))][:20]
 
 
 def subject_modules(text: str, users: dict[str, dict]) -> list[str]:
