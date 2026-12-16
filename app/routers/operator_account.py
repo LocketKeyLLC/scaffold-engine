@@ -39,6 +39,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.authz import require_admin
 from app.config import settings
 from app.database import get_db
+from app.modules import sso
 
 router = APIRouter(tags=["Auth"])
 
@@ -196,6 +197,8 @@ async def account_status(db: AsyncSession = Depends(get_db)) -> dict:
         "claimed": acct is not None,
         "display_name": (acct or {}).get("display_name"),
         "login_available": acct is not None and _login_available(),
+        # §17.3020 — the sign-in card offers "Sign in with <provider>" when single sign-on is configured
+        "sso": {"enabled": sso.enabled(), "provider": sso.provider_name() if sso.enabled() else None},
     }
 
 

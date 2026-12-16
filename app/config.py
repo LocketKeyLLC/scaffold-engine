@@ -351,6 +351,36 @@ class Settings(BaseSettings):
     # `make key-add` / `make key-revoke` (scripts/keyctl.py).
     multi_user_enabled: bool = False
 
+    # §17.3020 — single sign-on (OpenID Connect, Authorization Code + PKCE, confidential client) for the native
+    # SPA and every surface behind ``app.auth.authenticate_request``. OFF by default: off = today's behaviour
+    # exactly (no cookie is read, the /auth/oidc/* routes answer 404). Any standards-compliant provider works
+    # (Authentik, Keycloak, Google, Entra): the endpoints and signing keys come from
+    # ``<issuer>/.well-known/openid-configuration``. The login maps (iss, sub) — never the e-mail — to an engine
+    # principal (``sso_principals``); a first login is a ``user``. Admin comes only from an operator mapping
+    # (``make sso-map``) or the optional allow-list below, read from the SIGNED id_token. See docs/USER_GUIDE.md.
+    oidc_enabled: bool = False
+    #: the provider's issuer URL exactly as its discovery document states it (Authentik:
+    #: https://auth.<host>/application/o/<slug>/ ; Keycloak: https://kc.<host>/realms/<realm>)
+    oidc_issuer: str = ""
+    oidc_client_id: str = ""
+    oidc_client_secret: SecretStr = SecretStr("")
+    #: the callback URL registered at the provider: <engine base URL>/auth/oidc/callback. Its scheme also decides
+    #: the cookies' Secure flag (https → Secure).
+    oidc_redirect_uri: str = ""
+    #: the name on the SPA's "Sign in with <provider>" button
+    oidc_provider_name: str = "SSO"
+    oidc_scopes: str = "openid profile email"
+    #: how the engine authenticates at the token endpoint: client_secret_basic (default) or client_secret_post
+    oidc_token_auth_method: str = "client_secret_basic"
+    #: optional admin allow-list: when BOTH are set, a login whose signed id_token carries
+    #: ``oidc_admin_claim`` (a string or a list of strings, e.g. ``groups``) with one of the comma-separated
+    #: ``oidc_admin_values`` is an admin. An operator mapping (``make sso-map``) always wins over it.
+    oidc_admin_claim: str = ""
+    oidc_admin_values: str = ""
+    #: a session ends after this long without a request (idle) and, regardless, this long after login (absolute)
+    oidc_session_idle_minutes: int = Field(default=30, ge=1, le=1440)
+    oidc_session_max_hours: int = Field(default=12, ge=1, le=720)
+
     # Sprint J.2 — native web UI loopback (HTTP-loopback so the SDK gets
     # dogfooded as the second consumer after CLI). Override via env when
     # running the orchestrator on a non-default port or behind a proxy.

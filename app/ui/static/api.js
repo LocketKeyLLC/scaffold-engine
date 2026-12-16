@@ -21,10 +21,31 @@ export function hasKey() {
   return !!getKey();
 }
 
+// §17.3020 — single sign-on. A browser signed in with SSO holds no key: its HttpOnly session cookie rides every
+// same-origin fetch, and the server refuses a cookie-authenticated write (POST/PUT/PATCH/DELETE) unless it carries
+// the session's CSRF token, which the server hands over in the readable `scaffold_csrf` cookie.
+const CSRF_COOKIE = "scaffold_csrf";
+
+/** The SSO session's CSRF token from document.cookie, or "" (no session, or not a browser). */
+export function csrfToken() {
+  try {
+    const raw = typeof document !== "undefined" && typeof document.cookie === "string" ? document.cookie : "";
+    for (const part of raw.split(";")) {
+      const i = part.indexOf("=");
+      if (i > 0 && part.slice(0, i).trim() === CSRF_COOKIE) return decodeURIComponent(part.slice(i + 1).trim());
+    }
+  } catch { /* cookies blocked: no session */ }
+  return "";
+}
+
 function authHeaders(extra = {}) {
   const h = { ...extra };
   const k = getKey();
   if (k) h["X-API-Key"] = k;
+  else {
+    const c = csrfToken();
+    if (c) h["X-CSRF-Token"] = c;   // §17.3020 — a key always wins; without one the session cookie authenticates
+  }
   return h;
 }
 
@@ -368,6 +389,21 @@ export async function login(password) {
   if (out?.api_key) setKey(out.api_key);
   clearMemo();   // §17.1122
   return out;
+}
+
+/** §17.3020 — where "Sign in with <provider>" sends the browser (the engine redirects on to the provider). */
+export function ssoLoginUrl(returnTo = "/ui/") {
+  return "/auth/oidc/login?return_to=" + encodeURIComponent(returnTo);
+}
+
+/** Sign out: forget the stored key AND end the SSO session server-side (best-effort; cookies are cleared either
+ *  way by the server's answer). */
+export async function signOut() {
+  setKey("");
+  try {
+    await fetch("/auth/logout", { method: "POST", headers: authHeaders() });
+  } catch { /* offline: the stored key is gone; the session ends at its idle timeout */ }
+  clearMemo();
 }
 
 /** Create/replace the admin account (requires the current session's key). */

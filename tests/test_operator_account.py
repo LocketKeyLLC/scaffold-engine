@@ -61,7 +61,8 @@ def test_hashes_are_salted_unique():
 @pytest.mark.asyncio
 async def test_status_unclaimed():
     out = await oa.account_status(db=_db_scalar(None))
-    assert out == {"claimed": False, "display_name": None, "login_available": False}
+    assert out == {"claimed": False, "display_name": None, "login_available": False,
+                   "sso": {"enabled": False, "provider": None}}   # §17.3020 — SSO off by default
 
 
 @pytest.mark.asyncio
@@ -69,7 +70,8 @@ async def test_status_claimed_with_master_key():
     acct = {"display_name": "Adam", "password_hash": oa.hash_password("pw123456")}
     with patch.object(oa, "settings", _settings_with_key("sk-live")):
         out = await oa.account_status(db=_db_scalar(acct))
-    assert out == {"claimed": True, "display_name": "Adam", "login_available": True}
+    assert out == {"claimed": True, "display_name": "Adam", "login_available": True,
+                   "sso": {"enabled": False, "provider": None}}
 
 
 @pytest.mark.asyncio

@@ -54,7 +54,7 @@ export default function preferences(container) {
                 } })
             : el("span", { class: "dim", text: "This browser has no Notification API." })),
         pref("Signed in as", p ? `${p.identity} (${p.role})` : "—",
-          el("button", { class: "btn btn-sm btn-ghost", text: "Sign out", onClick: () => { api.setKey(""); location.reload(); } })),
+          el("button", { class: "btn btn-sm btn-ghost", text: "Sign out", onClick: () => api.signOut().then(() => location.reload()) })),
         pref("Console build", `ui ${UI_BUILD} — assets revalidate on every reload.`)));
   }
   render();
