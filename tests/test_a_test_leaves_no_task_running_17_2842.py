@@ -82,3 +82,47 @@ async def test_settle_writes_the_queued_telemetry_and_stops_the_writer(monkeypat
 async def test_a_fire_and_forget_task_the_body_never_awaits_is_settled_not_leaked():
     """Without the §17.2950 body wrapper the strict guard fails this test (the task is still sleeping at teardown)."""
     asyncio.create_task(asyncio.sleep(0.2), name="fire-and-forget")
+
+
+
+async def test_settle_closes_the_mcp_sessions_the_body_opened(monkeypatch):
+    """§17.3046 — live (nightly integration lane 2026-12-16): a test that called a real runner left the pooled
+    session's owner task and its transport's GET stream, post writer and dispatcher running for the pool's idle
+    minute, and the strict guard failed the test at teardown. The fake opens a session the way the real transport
+    does (a task group holding background tasks); settle must close both servers' sessions, not wait them out."""
+    from contextlib import asynccontextmanager
+
+    import anyio
+
+    from app.modules import mcp_client as mc
+    from app.modules.mcp_registry import McpServerSpec
+
+    closed = []
+
+    class _Session:
+        async def list_tools(self):
+            class R:
+                tools = []
+            return R()
+
+    @asynccontextmanager
+    async def fake_open(spec):
+        try:
+            async with anyio.create_task_group() as tg:
+                tg.start_soon(anyio.sleep_forever)          # the GET stream
+                tg.start_soon(anyio.sleep_forever)          # the post writer
+                yield _Session()
+                tg.cancel_scope.cancel()
+        finally:
+            closed.append(spec.name)
+
+    monkeypatch.setattr(mc, "_open_session", fake_open)
+    specs = [McpServerSpec(name=f"lab-runner-{i}", transport="streamable_http",
+                           endpoint=f"http://runner{i}.lab.test:8765/mcp/") for i in (1, 2)]
+    before = _leaked_tasks.pending_tasks()
+    for spec in specs:
+        await mc.list_tools(spec, use_cache=False)
+    assert len(_leaked_tasks.leaked_since(before)) >= 2 * 3      # owner + two transport tasks per session
+    await _leaked_tasks.settle(before, timeout=2.0)
+    assert sorted(closed) == ["lab-runner-1", "lab-runner-2"]
+    assert _leaked_tasks.leaked_since(before) == []

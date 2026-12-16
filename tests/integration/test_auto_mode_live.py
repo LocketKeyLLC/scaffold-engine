@@ -291,7 +291,14 @@ async def test_auto_mode_asks_then_runs(job):
 
     # ── 4. approving it RUNS it on the runner and verifies ──────────────
     values = {i["name"]: (i.get("value") or "stage1") for i in (run_ask.get("inputs") or [])}
+    # §17.2595 — a `run` answer names the frame it approves; one without is refused before anything runs
+    assert run_ask.get("frame_id"), "the run pause carried no frame_id to approve"
     r = await _decide(jid, {"node_key": "H1", "choice": "run", "inputs": values or None})
+    assert r.status_code == 428, r.text
+    assert r.json()["detail"]["frame_id"] == run_ask["frame_id"], r.text
+    assert not os.path.isdir(f"{MARKER_DIR}/stage1"), "a run without a frame_id ran anyway"
+    r = await _decide(jid, {"node_key": "H1", "choice": "run", "inputs": values or None,
+                            "frame_id": run_ask["frame_id"]})
     assert r.status_code == 200, r.text
     body = r.json()
     assert body["outcome"] == "ran", body
@@ -315,7 +322,7 @@ async def test_auto_mode_asks_then_runs(job):
     assert not ask3.get("refused"), f"the gate refused H3's block: {ask3.get('refused')}"
     assert "run" in [o["id"] for o in ask3["options"]], ask3["options"]
 
-    r = await _decide(jid, {"node_key": "H3", "choice": "run"})
+    r = await _decide(jid, {"node_key": "H3", "choice": "run", "frame_id": ask3["frame_id"]})
     assert r.status_code == 200, r.text
     assert r.json()["outcome"] == "ran", r.json()
     h3 = await _node(jid, "H3")
@@ -338,9 +345,9 @@ async def test_auto_mode_asks_then_runs(job):
     assert ask2["suggested"] == "myself", ask2["suggested"]
     assert "run" not in [o["id"] for o in ask2["options"]], ask2["options"]
     assert ask2.get("refused"), "the gate passed a command that is not on the allow-list"
-    r = await _decide(jid, {"node_key": "H2", "choice": "run"})
+    r = await _decide(jid, {"node_key": "H2", "choice": "run", "frame_id": ask2["frame_id"]})
     assert r.status_code == 409, r.text          # the engine refuses to run what it refused to offer
-    r = await _decide(jid, {"node_key": "H2", "choice": "myself"})
+    r = await _decide(jid, {"node_key": "H2", "choice": "myself", "frame_id": ask2["frame_id"]})
     assert r.status_code == 200 and r.json()["outcome"] == "runbook", r.text
     h2 = await _node(jid, "H2")
     assert h2["status"] == "done" and "systemctl restart" in (h2["output_text"] or ""), h2

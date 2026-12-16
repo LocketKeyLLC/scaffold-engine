@@ -260,7 +260,6 @@
   "tests/integration/test_get_next_node_atomic_claim.py::S608": 1,
   "tests/integration/test_main_db.py::S608": 1,
   "tests/integration/test_milvus_schema_parity.py::S110": 1,
-  "tests/integration/test_runner_loop_live.py::S108": 8,
   "tests/integration/test_runner_loop_live.py::S603": 2,
   "tests/integration/test_runner_secrets_db.py::B017": 1,
   "tests/integration/test_the_integration_lane_never_writes_the_live_corpus_17_2082_db.py::S603": 1,
