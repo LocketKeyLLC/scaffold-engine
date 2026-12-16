@@ -218,6 +218,10 @@ def _bearer_token(raw: str | None) -> str | None:
     parts = raw.split(None, 1)
     if len(parts) == 2 and parts[0].lower() == "bearer":
         return parts[1].strip() or None
+    # §17.3014 — "Bearer " splits to the scheme word alone; it carried no token. Read as a bare token it reached the
+    # scoped-key lookup (a DB query for the key "Bearer") once /v1 accepted scoped keys (§17.3010).
+    if len(parts) == 1 and parts[0].lower() == "bearer":
+        return None
     return raw.strip() or None
 
 

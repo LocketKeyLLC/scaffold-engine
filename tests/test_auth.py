@@ -440,6 +440,31 @@ async def test_openai_key_empty_master_rejects_empty_bearer(_empty_master_multiu
 
 
 @pytest.mark.smoke
+@pytest.mark.parametrize("raw", ["Bearer", "Bearer ", "bearer   ", "BEARER\t", "", "   ", None])
+def test_a_scheme_without_a_token_is_no_token_17_3014(raw):
+    from app import auth
+    assert auth._bearer_token(raw) is None
+
+
+@pytest.mark.smoke
+@pytest.mark.parametrize("raw,token", [("Bearer abc", "abc"), ("bearer  abc ", "abc"), ("abc", "abc")])
+def test_a_token_is_still_read_17_3014(raw, token):
+    from app import auth
+    assert auth._bearer_token(raw) == token
+
+
+@pytest.mark.smoke
+async def test_an_empty_bearer_never_reaches_the_key_table_17_3014(_empty_master_multiuser, monkeypatch):
+    """Multi-user on, master empty: "Bearer " is refused before any scoped-key lookup (no DB in the CI lane)."""
+    async def _no_db(*a, **k):
+        raise AssertionError("an empty bearer must not reach resolve_key")
+    monkeypatch.setattr(_empty_master_multiuser, "resolve_key", _no_db)
+    with pytest.raises(HTTPException) as exc_info:
+        await _empty_master_multiuser.require_openai_key(_mk_request("/v1/models"), bearer="Bearer ", x_api_key=None)
+    assert exc_info.value.status_code == 401
+
+
+@pytest.mark.smoke
 async def test_openai_key_valid_master_accepted(_api_key_set):
     """Sanity: a real master key is still accepted via both header forms."""
     assert await _api_key_set.require_openai_key(_mk_request("/v1/models"),
