@@ -308,6 +308,8 @@ class _PooledSession:
         # its transport's log lines must not carry that request's id.
         _owners.setdefault(loop, set()).add(self)
         self.task = loop.create_task(self._own(spec), context=contextvars.Context())
+        # a done-callback, not `_own`'s finally: a task cancelled before its first step never runs that
+        self.task.add_done_callback(lambda _t: _owners.get(loop, set()).discard(self))
 
     def alive(self) -> bool:
         return (self.session is not None and not self.retired and not self.closing
@@ -353,7 +355,6 @@ class _PooledSession:
             self.session = None
             self.retire()
             self._ready.set()
-            _owners.get(self.loop, set()).discard(self)
 
     def release(self) -> None:
         self.in_use -= 1
