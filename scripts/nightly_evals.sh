@@ -8,6 +8,8 @@
 #                      TEST database (own engines/helpers; the §17.2082 corpus guard blocks every Milvus write)
 #   goldens            make goldens — routing + verifier on the pinned models (corpus guard on, Redis dead)
 #   retrieval-golden   make retrieval-golden — §17.550 corpus set, coverage/MRR floors (read-only, same guard)
+#   retrieval-golden-v2  make retrieval-golden-v2 — §17.3053 the harder v2 set (golden_set.json), report-only: its
+#                      number is published, but no floor turns the night red (read-only, same guard)
 # and records the outcome in system_flags.last_nightly_evals, which the engine's threshold tick turns into
 # evals.nightly_failed / evals.nightly_stale alerts. Live Milvus is only ever READ: every step's Python carries the
 # write guard, and this script refuses to start if the guard is missing from the checkout.
@@ -19,10 +21,12 @@
 # Usage: scripts/nightly_evals.sh [--dry-run] [--no-record]
 #   --dry-run    print the plan (steps, commands, log dir) and exit; runs and writes nothing
 #   --no-record  run, but do not write system_flags.last_nightly_evals
-# Env: NIGHTLY_STEPS (default "integration-lane goldens retrieval-golden"), NIGHTLY_STEP_TIMEOUT (s, default 3600),
+# Env: NIGHTLY_STEPS (default "integration-lane goldens retrieval-golden retrieval-golden-v2"),
+#      NIGHTLY_STEP_TIMEOUT (s, default 3600),
 #      NIGHTLY_LOG_ROOT (default ~/.cache/scaffold-nightly), NIGHTLY_KEEP (log dirs kept, default 14),
 #      NIGHTLY_RETRIEVAL_REPORT (where make retrieval-golden leaves its report, default
-#      /tmp/ci-tier-2/retrieval_report_ci_tier_2.json).
+#      /tmp/ci-tier-2/retrieval_report_ci_tier_2.json), NIGHTLY_RETRIEVAL_V2_REPORT (where make retrieval-golden-v2
+#      leaves its report, default /tmp/ci-tier-2/retrieval_report_v2.json).
 # Scheduled by scripts/install_nightly_evals_timer.sh (not installed by default).
 set -uo pipefail
 
@@ -39,25 +43,27 @@ for a in "$@"; do
     esac
 done
 
-STEPS="${NIGHTLY_STEPS:-integration-lane goldens retrieval-golden}"
+STEPS="${NIGHTLY_STEPS:-integration-lane goldens retrieval-golden retrieval-golden-v2}"
 STEP_TIMEOUT="${NIGHTLY_STEP_TIMEOUT:-3600}"
 LOG_ROOT="${NIGHTLY_LOG_ROOT:-$HOME/.cache/scaffold-nightly}"
 KEEP="${NIGHTLY_KEEP:-14}"
 STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
 LOG_DIR="$LOG_ROOT/$STAMP"
 RETRIEVAL_REPORT="${NIGHTLY_RETRIEVAL_REPORT:-/tmp/ci-tier-2/retrieval_report_ci_tier_2.json}"
+RETRIEVAL_V2_REPORT="${NIGHTLY_RETRIEVAL_V2_REPORT:-/tmp/ci-tier-2/retrieval_report_v2.json}"
 
 step_cmd() {
     case "$1" in
         integration-lane) echo "make test-integration-lane INTEGRATION_LANE_LOG_DIR=$LOG_DIR/integration-lane" ;;
         goldens) echo "make goldens" ;;
         retrieval-golden) echo "make retrieval-golden" ;;
+        retrieval-golden-v2) echo "make retrieval-golden-v2" ;;
         *) return 1 ;;
     esac
 }
 
 for s in $STEPS; do
-    step_cmd "$s" >/dev/null || { echo "nightly: unknown step '$s' (known: integration-lane goldens retrieval-golden)" >&2; exit 2; }
+    step_cmd "$s" >/dev/null || { echo "nightly: unknown step '$s' (known: integration-lane goldens retrieval-golden retrieval-golden-v2)" >&2; exit 2; }
 done
 case "$STEP_TIMEOUT" in ''|*[!0-9]*) echo "nightly: NIGHTLY_STEP_TIMEOUT must be seconds" >&2; exit 2 ;; esac
 
@@ -71,7 +77,7 @@ grep -q '^_EVAL_GUARD_ENV = .*SCAFFOLD_CORPUS_WRITE_GUARD=1' Makefile \
 if [ "$DRY" = 1 ]; then
     echo "nightly evals — plan (dry run, nothing runs or is written)"
     echo "  log dir: $LOG_DIR"
-    for s in $STEPS; do printf '  %-17s timeout %ss: %s\n' "$s" "$STEP_TIMEOUT" "$(step_cmd "$s")"; done
+    for s in $STEPS; do printf '  %-19s timeout %ss: %s\n' "$s" "$STEP_TIMEOUT" "$(step_cmd "$s")"; done
     if [ "$RECORD" = 1 ]; then echo "  record:  system_flags.last_nightly_evals"; else echo "  record:  (off)"; fi
     echo "  keep:    meta.json, results/, scorecard/ (scripts/scorecard.py)"
     exit 0
@@ -130,6 +136,7 @@ keep_result() {
     if [ -f "$1" ] && [ "$1" -nt "$LOG_DIR/.started" ]; then cp -- "$1" "$LOG_DIR/results/$2"; fi
 }
 keep_result "$RETRIEVAL_REPORT" retrieval_report.json
+keep_result "$RETRIEVAL_V2_REPORT" retrieval_report_v2.json
 keep_result .profiles/ab_routing.jsonl ab_routing.jsonl
 keep_result .profiles/ab_verifier.jsonl ab_verifier.jsonl
 python3 -I scripts/scorecard.py generate --nightly-dir "$LOG_DIR" --out-dir "$LOG_DIR/scorecard" \
