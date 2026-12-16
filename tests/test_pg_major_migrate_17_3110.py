@@ -309,3 +309,24 @@ def test_every_runbook_invocation_uses_only_flags_the_script_accepts():
         used = set(re.findall(r"(?<!\S)(--[a-z-]+)", line.split("pg_major_migrate.sh", 1)[1].split(";")[0]))
         assert used and used <= accepted, (line, used - accepted)
         assert "--target-container scaffold-postgres" in line
+
+
+def _fingerprint_sql() -> str:
+    text = SCRIPT.read_text()
+    body = text.split("db_fingerprint_sql() {", 1)[1]
+    return body.split("\nSQL\n", 1)[0]
+
+
+def test_an_acl_equal_to_the_owners_default_is_fingerprinted_as_none_17_3112():
+    """§17.3112 — live cutover 2026-12-16: 40 tables carried an explicit owner-default ACL (scaffold=arwdDxt/scaffold)
+    on 16 and NULL on 18 after the restore (pg_dump writes a default ACL as nothing): 80 false MISMATCH lines. Proven on
+    real 16/18 servers: the relation (table AND sequence) and schema ACLs compare against acldefault() on the server
+    they are read from, and an ACL with another grantee is still fingerprinted item by item."""
+    sql = _fingerprint_sql()
+    cls = sql.split("SELECT 'class|'", 1)[1].split(";", 1)[0]
+    assert re.search(r"c\.relacl\s*=\s*acldefault\(\(CASE WHEN c\.relkind = 'S' THEN 's' ELSE 'r' END\)::\"char\", "
+                     r"c\.relowner\)", cls), cls
+    assert "unnest(c.relacl)" in cls          # a non-default ACL still lists every item
+    schema = sql.split("SELECT 'schema|'", 1)[1].split(";", 1)[0]
+    assert "nspacl = acldefault('n', nspowner)" in schema, schema
+    assert "unnest(nspacl)" in schema

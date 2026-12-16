@@ -118,6 +118,10 @@ SQL
 #     definitions are compared with casts, parentheses and spaces removed (columns, literals, operators still count);
 #   - PG17 added the MAINTAIN privilege (`m`): an owner's materialised ACL reads arwdDxt on 16 and arwdDxtm on 18.
 #     `m` is dropped from relation ACL items before comparing.
+#   - §17.3112 — an ACL that equals the owner's default (`acldefault`, on the server it is read from) is the same
+#     access as no ACL at all, and pg_dump writes it as nothing. Live 2026-12-16: 40 tables carried an explicit
+#     `scaffold=arwdDxt/scaffold` on 16 and NULL on 18 after the restore — 80 false MISMATCH lines. Relation and schema
+#     ACLs equal to their default are fingerprinted as `-` (an ACL with any other grantee or privilege still counts).
 db_fingerprint_sql() {
     cat <<'SQL'
 SELECT format($q$SELECT 'table|' || %L || '|' || count(*) || '|' || coalesce(md5(string_agg(h, '' ORDER BY h)), '-')
@@ -138,11 +142,14 @@ SELECT 'seq|' || schemaname || '.' || sequencename || '|' || concat_ws(',', data
   FROM pg_sequences;
 SELECT 'ext|' || extname || '|' || extversion || '|' || extnamespace::regnamespace FROM pg_extension;
 SELECT 'schema|' || nspname || '|' || pg_get_userbyid(nspowner) || '|'
-       || coalesce((SELECT string_agg(a::text, ' ' ORDER BY a::text) FROM unnest(nspacl) a), '-')
+       || CASE WHEN nspacl IS NULL OR nspacl = acldefault('n', nspowner) THEN '-'
+               ELSE (SELECT string_agg(a::text, ' ' ORDER BY a::text) FROM unnest(nspacl) a) END
   FROM pg_namespace WHERE nspname NOT IN ('pg_catalog', 'information_schema') AND nspname !~ '^pg_(toast|temp)';
 SELECT 'class|' || c.oid::regclass || '|' || c.relkind::text || '|' || pg_get_userbyid(c.relowner) || '|'
-       || coalesce((SELECT string_agg(regexp_replace(a::text, '^([^=]*=[^/m]*)m\*?', '\1'), ' ' ORDER BY a::text)
-                      FROM unnest(c.relacl) a), '-')
+       || CASE WHEN c.relacl IS NULL
+                     OR c.relacl = acldefault((CASE WHEN c.relkind = 'S' THEN 's' ELSE 'r' END)::"char", c.relowner) THEN '-'
+               ELSE (SELECT string_agg(regexp_replace(a::text, '^([^=]*=[^/m]*)m\*?', '\1'), ' ' ORDER BY a::text)
+                       FROM unnest(c.relacl) a) END
   FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
  WHERE n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname !~ '^pg_(toast|temp)';
 SELECT 'column|' || a.attrelid::regclass || '|' || a.attname || '|' || format_type(a.atttypid, a.atttypmod) || '|'
