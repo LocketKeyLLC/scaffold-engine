@@ -4,6 +4,23 @@ Notable changes to scaffold-engine. Format follows [Keep a Changelog](https://ke
 
 Day-to-day development is tracked at sprint granularity in the commit log (`fix(§X.Y)` / `feat(§X.Y)` references). This file records the release-level view.
 
+## [Unreleased]
+
+### Added
+
+- **Signed releases anyone can install** (§17.3060–3063). A `vX.Y.Z` tag builds the runtime image (linux/amd64) with
+  its version and commit baked in, pushes it to GHCR, generates SPDX + CycloneDX SBOMs, signs the image and attests
+  the SBOM keylessly with cosign, and publishes a GitHub Release with a compose file that runs the image by digest,
+  an install bundle, `install.sh`, and signed checksums. `scripts/install.sh` is the one-line install.
+- **The engine knows which build it is.** `/health` (with a key) and `/auth/whoami` report `engine.version` and
+  `engine.commit`; `make deploy`'s smoke test fails when the running engine is not the deployed commit.
+
+### Fixed
+
+- The tuned-cloud model preset no longer moves the SearXNG config mount to one operator's home directory; Open WebUI
+  reads `OLLAMA_BASE_URL` like the orchestrator; the ai-network pin is `SCAFFOLD_NETWORK_SUBNET` /
+  `SCAFFOLD_NETWORK_GATEWAY`.
+
 ## [1.7.0] — 2026-09-10
 
 The operator console, reworked around how people actually use it. A design
