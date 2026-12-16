@@ -152,7 +152,7 @@ async def env(monkeypatch):
 async def _create(env, **kw) -> dict:
     r = await env["c"].post("/templates", json={"job_id": env["job"], "name": f"Jellyfin {env['tag']}", **kw},
                             headers=_h(env["alice_key"]))
-    assert r.status_code == 201, r.text
+    assert r.status_code == 200, r.text
     return r.json()
 
 
@@ -191,7 +191,7 @@ async def test_only_a_completed_job_the_caller_can_see_is_saved(env):
     assert r.status_code == 409 and "completed" in r.text
     admin = await env["c"].post("/templates", json={"job_id": env["job"], "name": f"admin copy {env['tag']}"},
                                 headers=_h(MASTER))
-    assert admin.status_code == 201, admin.text
+    assert admin.status_code == 200, admin.text
 
 
 # ── parameters ─────────────────────────────────────────────────────────────
@@ -238,7 +238,7 @@ async def test_secrets_are_never_persisted(env):
     r = await env["c"].post(f"/templates/{tid}/versions", headers=_h(env["alice_key"]), json={
         "parameters": [{"name": "MEDIA_PASSWORD", "type": "string", "default": MEDIA_LOGIN_VALUE}] + [
             p for p in v["parameters"] if p["name"] != "MEDIA_PASSWORD"]})
-    assert r.status_code == 201, r.text
+    assert r.status_code == 200, r.text
     async with async_session() as db:
         stored = (await db.execute(text(
             "SELECT string_agg(row_to_json(v)::text, '') FROM workflow_template_versions v WHERE template_id = :t"),
@@ -255,7 +255,7 @@ async def test_instantiate_binds_the_parameters_and_lands_at_the_approval_gate(e
     assert {"unknown parameter(s): NOPE"} <= set(bad.json()["detail"]["problems"])
     r = await env["c"].post(f"/templates/{tid}/instantiate", headers=_h(env["alice_key"]),
                             json={"params": {"JELLYFIN_IP": "10.73.9.40", "MEDIA_VAULT_VMID": "215"}})
-    assert r.status_code == 201, r.text
+    assert r.status_code == 200, r.text
     out = r.json()
     assert out["status"] == "awaiting_confirmation" and out["secret_names"] == ["MEDIA_PASSWORD"]
     assert out["missing_secrets"] == ["MEDIA_PASSWORD"] and out["node_count"] == 4
@@ -301,7 +301,7 @@ async def test_an_instantiated_job_is_quota_checked_and_audited(env, monkeypatch
     assert [(r["action"], r["outcome"]) for r in rows] == [("quota.exceeded", "refused")]
     monkeypatch.setattr(settings, "quota_jobs_per_day", 0)
     ok = await env["c"].post(f"/templates/{tid}/instantiate", json={}, headers=_h(env["alice_key"]))
-    assert ok.status_code == 201, ok.text
+    assert ok.status_code == 200, ok.text
     jid = ok.json()["job_id"]
     rows = await _audit_rows("actor = :a AND (action = 'template.instantiate' OR action LIKE 'http:POST /templates%')",
                              {"a": env["alice"]})
@@ -325,7 +325,7 @@ async def test_a_new_version_is_immutable_and_diffs_structurally(env):
     params = v1["parameters"] + [{"name": "LIBRARY_PATH", "type": "string", "default": "/srv/media"}]
     r = await env["c"].post(f"/templates/{tid}/versions", headers=_h(env["alice_key"]),
                             json={"nodes": nodes, "parameters": params, "note": "mount step"})
-    assert r.status_code == 201 and r.json()["version"] == 2, r.text
+    assert r.status_code == 200 and r.json()["version"] == 2, r.text
     d = (await env["c"].get(f"/templates/{tid}/diff?from=1&to=2", headers=_h(env["alice_key"]))).json()
     assert d["nodes_added"] == ["T6"] and d["nodes_removed"] == ["T3"]
     assert [c["node_key"] for c in d["nodes_changed"]] == ["T5"]
@@ -343,7 +343,7 @@ async def test_a_new_version_is_immutable_and_diffs_structurally(env):
     # a later completed job is a new version too
     later = await _finished_job(env["alice"], env["tag"] + "later")
     r = await env["c"].post(f"/templates/{tid}/versions", json={"job_id": later}, headers=_h(env["alice_key"]))
-    assert r.status_code == 201 and r.json()["version"] == 3
+    assert r.status_code == 200 and r.json()["version"] == 3
     # and no version is ever rewritten
     async with async_session() as db:
         with pytest.raises(DBAPIError, match="immutable"):
@@ -366,7 +366,7 @@ async def test_templates_are_owner_scoped_and_shared_ones_are_runnable_not_edita
     assert tid in seen and seen[tid]["can_edit"] is False
     assert tid not in [t["template_id"] for t in (await c.get("/templates?scope=mine", headers=bob)).json()]
     run = await c.post(f"/templates/{tid}/instantiate", json={}, headers=bob)
-    assert run.status_code == 201, run.text
+    assert run.status_code == 200, run.text
     async with async_session() as db:
         owner = (await db.execute(text("SELECT owner FROM jobs WHERE id = :j"), {"j": run.json()["job_id"]})).scalar()
     assert owner == env["bob"]

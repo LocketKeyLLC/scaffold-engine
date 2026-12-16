@@ -206,7 +206,7 @@ def _summary(row: dict, principal: Principal) -> dict:
             "can_edit": wt.can_write(principal, row)}
 
 
-@router.post("/templates", response_model=TemplateCreated, status_code=201)
+@router.post("/templates", response_model=TemplateCreated)
 async def create_template(body: TemplateCreateInput, db=Depends(get_db),
                           principal: Principal = Depends(get_principal)) -> dict:
     """Save a completed job (yours, or any as an admin) as a new template; its run becomes version 1."""
@@ -279,7 +279,7 @@ async def delete_template(template_id: UuidPath, db=Depends(get_db),
     await _audit.record("template.delete", principal=principal, target_type="template", target_id=template_id)
 
 
-@router.post("/templates/{template_id}/versions", response_model=TemplateCreated, status_code=201)
+@router.post("/templates/{template_id}/versions", response_model=TemplateCreated)
 async def add_template_version(template_id: UuidPath, body: TemplateVersionInput, db=Depends(get_db),
                                principal: Principal = Depends(get_principal)) -> dict:
     """A new immutable version: from a later completed job, or an edited DAG (owner or admin)."""
@@ -318,7 +318,7 @@ async def diff_template_versions(
                             await wt.get_version(db, template_id, to_version))
 
 
-@router.post("/templates/{template_id}/instantiate", response_model=TemplateInstance, status_code=201)
+@router.post("/templates/{template_id}/instantiate", response_model=TemplateInstance)
 async def instantiate_template(template_id: UuidPath, body: TemplateInstantiateInput, db=Depends(get_db),
                                principal: Principal = Depends(get_principal)) -> dict:
     """Run a version with your parameters: a new job (yours) at the approval gate with the plan in place — no
