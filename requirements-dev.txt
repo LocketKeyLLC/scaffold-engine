@@ -24,6 +24,6 @@ import-linter==2.17
 # dead-code report with whitelist (make dead-code): vulture is in requirements.txt since §17.1939 (an engine gate;
 # listing it here too would prune it from the runtime image)
 # structural rules gate (make check-ast-grep / tests/test_ast_grep_rules.py)
-ast-grep-cli==0.51.3
+ast-grep-cli==0.51.4
 # §17.1068 — property tests over the phrase gates (tests/test_assist_policy_properties.py)
 hypothesis==6.173.2
