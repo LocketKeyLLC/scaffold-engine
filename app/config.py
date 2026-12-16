@@ -737,6 +737,10 @@ class Settings(BaseSettings):
     # one refinement → safety net, without making a non-convergent
     # design wait for an expensive 10-iter futile loop.
     device_sizing_max_iterations: int = Field(default=3, ge=1, le=10)
+    # §17.3080 — the engine writes the analog measurement harness (app/sim/analog_harness.py): the model picks
+    # measurements from a catalogue and the engine expands, runs and prints them. False runs the pre-§17.3080 path
+    # (model-written .control/.meas, graded through the §17.2696 constant guard), logged on every iteration.
+    analog_engine_measurements: bool = True
     # §17.567 — model_verifier qwen3.5:397b-cloud → kimi-k2.7-code:cloud after
     # an objective A/B (scripts/model_ab.py --task verifier, repeat=5 over the
     # verdict-match goldens): kimi matched the baseline's perfect accuracy
