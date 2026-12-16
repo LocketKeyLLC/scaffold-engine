@@ -14,7 +14,8 @@
 #   * the UI_BUILD the orchestrator serves equals app/ui/static/prefs.js
 #   * open-webui /api/version equals the tag compose pins (owui profile)
 #   * phoenix (observability profile): no "Failed to export spans … 401" in the orchestrator log since --since, and
-#     a test span POSTed to /v1/traces gets a 2xx — the 2026-12-15 auth-on image roll 401'd every span silently
+#     a test span POSTed to /v1/traces gets a 2xx — the 2026-12-15 auth-on image roll 401'd every span silently;
+#     the span carries PHOENIX_API_KEY (.env) as a Bearer header when one is set (§17.3073), as the exporter does
 #   * ntfy /v1/health is healthy (alerts profile)
 #   * each sidecar (every built service but the orchestrator) answers its /health from inside its container
 #   * no ERROR/CRITICAL line (or Traceback) in the orchestrator log since --since
@@ -176,15 +177,30 @@ if dl_active scaffold-phoenix; then
     else
         fail "phoenix: $n401 'Failed to export spans … 401' line(s) in the orchestrator log since $SINCE"
     fi
+    # §17.3073 — with Phoenix's auth on (PHOENIX_SECRET), the test span carries the same key the orchestrator's
+    # exporter sends (PHOENIX_API_KEY), so a 401 here means the key the engine uses is missing, wrong or revoked.
+    # The key goes to curl on stdin (-H @-), never on argv; the span body is a file for that reason.
+    phx_key="$(dl_env_value PHOENIX_API_KEY)"
+    phx_note=""
+    [[ -n "$phx_key" ]] && phx_note=" (with PHOENIX_API_KEY)"
     span="$(mktemp)"
     python3 "$DL_HELPER" otlp-span > "$span"
-    code="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 10 -H 'Content-Type: application/x-protobuf' \
-        --data-binary @"$span" "$PHOENIX_URL/v1/traces" 2>/dev/null)"
+    phx_post=(curl -sS -o /dev/null -w '%{http_code}' --max-time 10 -H 'Content-Type: application/x-protobuf'
+              --data-binary @"$span" "$PHOENIX_URL/v1/traces")
+    if [[ -n "$phx_key" ]]; then
+        code="$(printf 'Authorization: Bearer %s\n' "$phx_key" | "${phx_post[@]}" -H @- 2>/dev/null)"
+    else
+        code="$("${phx_post[@]}" 2>/dev/null </dev/null)"
+    fi
     rm -f -- "$span"
     if [[ "$code" =~ ^2[0-9][0-9]$ ]]; then
-        pass "phoenix: test span POST /v1/traces → $code"
+        pass "phoenix: test span POST /v1/traces$phx_note → $code"
+    elif [[ "$code" == 401 && -z "$phx_key" ]]; then
+        fail "phoenix: test span POST /v1/traces → 401: Phoenix runs with auth on and no PHOENIX_API_KEY is set (make phoenix-key)"
+    elif [[ "$code" == 401 ]]; then
+        fail "phoenix: test span POST /v1/traces$phx_note → 401: the key was refused (revoked or from another volume; make phoenix-key)"
     else
-        fail "phoenix: test span POST /v1/traces → ${code:-no answer}"
+        fail "phoenix: test span POST /v1/traces$phx_note → ${code:-no answer}"
     fi
 else
     skip "phoenix: observability profile not running"

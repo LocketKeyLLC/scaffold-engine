@@ -424,6 +424,9 @@ services:
       OTEL_BSP_MAX_EXPORT_BATCH_SIZE: "${OTEL_BSP_MAX_EXPORT_BATCH_SIZE:-512}"
       OTEL_BSP_SCHEDULE_DELAY_MS: "${OTEL_BSP_SCHEDULE_DELAY_MS:-5000}"
       OTEL_EXPORT_TIMEOUT_S: "${OTEL_EXPORT_TIMEOUT_S:-30.0}"
+      # §17.3070 — the Phoenix SYSTEM key (`make phoenix-key`) the span exporter sends when scaffold-phoenix runs
+      # with auth on (PHOENIX_SECRET set). Blank = no header.
+      PHOENIX_API_KEY: "${PHOENIX_API_KEY:-}"
       # §17.348 — Tunable MODEL_* roles use ${VAR:-default} so operator
       # overrides in .env (and the scaffold model set CLI from §17.347)
       # actually take effect. Pre-§17.348 these were hardcoded literals
@@ -1102,12 +1105,22 @@ services:
       # `python scripts/phoenix_retention.py --apply`.
       - PHOENIX_DEFAULT_RETENTION_POLICY_DAYS=14
       # §17.2881 — Phoenix 23 turned authentication ON by default; the digest roll (#1384) then 401'd every span the
-      # orchestrator exported (it sends no Phoenix key). Phoenix is published on loopback only and reached over
-      # ai-network, as before, so the old behaviour is set explicitly. Turning auth on needs PHOENIX_SECRET, a
-      # minted system key and OTEL export headers on the orchestrator (and scripts/phoenix_retention.py) together.
-      - PHOENIX_ENABLE_AUTH=false
+      # orchestrator exported (it sent no Phoenix key), so auth is never left to the upstream default.
+      # §17.3070 — auth follows PHOENIX_SECRET: set in .env → ON, unset → OFF (a host that sets nothing is unchanged);
+      # PHOENIX_ENABLE_AUTH=true|false overrides. scripts/phoenix_launch.py (the entrypoint below) decides it and drops
+      # blank values, which Phoenix would refuse. With auth on: PHOENIX_ADMIN_PASSWORD is the admin's bootstrap
+      # password, `make phoenix-key` mints the SYSTEM key, and PHOENIX_API_KEY in .env makes the orchestrator's
+      # exporter (and phoenix_retention.py, deploy_smoke.sh) send it as `Authorization: Bearer`. USER_GUIDE.md has the steps.
+      - PHOENIX_ENABLE_AUTH=${PHOENIX_ENABLE_AUTH:-}
+      - PHOENIX_SECRET=${PHOENIX_SECRET:-}
+      - PHOENIX_DEFAULT_ADMIN_INITIAL_PASSWORD=${PHOENIX_ADMIN_PASSWORD:-}
+    # The image's own interpreter runs the launcher, which execs Phoenix's own CMD (repeated here: an entrypoint
+    # override drops the image's CMD).
+    entrypoint: ["python", "/opt/scaffold/phoenix_launch.py"]
+    command: ["-m", "phoenix.server.main", "serve"]
     volumes:
       - phoenix-data:/mnt/data
+      - ./scripts/phoenix_launch.py:/opt/scaffold/phoenix_launch.py:ro
     ports:
       - "127.0.0.1:6006:6006"
     restart: always

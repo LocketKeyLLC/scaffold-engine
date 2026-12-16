@@ -114,10 +114,13 @@ while i < len(args):
         url = a
     i += 1
 keyed = any(h.lower().startswith("x-api-key:") for h in headers)
+bearer = next((h.split(" ", 2)[2] for h in headers if h.lower().startswith("authorization: bearer ")), "")
 with open(os.environ["FAKE_LOG"], "a") as f:
-    f.write(json.dumps({"curl": {"argv": args, "keyed": keyed, "url": url}}) + "\n")
+    f.write(json.dumps({"curl": {"argv": args, "keyed": keyed, "bearer": bool(bearer), "url": url}}) + "\n")
 u = urlsplit(url)
 k = u.netloc + u.path + ("#key" if keyed and (u.netloc + u.path + "#key") in state["http"] else "")
+if bearer and (u.netloc + u.path + "#bearer:" + bearer) in state["http"]:
+    k = u.netloc + u.path + "#bearer:" + bearer
 code, body = state["http"].get(k, [404, ""])
 if out != "/dev/null":
     sys.stdout.write(body)
@@ -277,6 +280,44 @@ def test_a_planted_span_401_fails_the_smoke(rig):
     assert "phoenix: 1 'Failed to export spans" in fails
     assert "test span POST /v1/traces → 401" in fails
     assert "ERROR line(s)" in fails
+
+
+PHX_KEY = "made-up-phoenix-system-key-5d1e"
+
+
+def _phoenix_auth_on(rig, accepted_key: str = PHX_KEY) -> None:
+    """Phoenix with auth on (§17.3073): unauthenticated spans 401, the minted key's spans 200."""
+    rig.state["http"]["phoenix:6006/v1/traces"] = [401, "Unauthorized"]
+    rig.state["http"][f"phoenix:6006/v1/traces#bearer:{accepted_key}"] = [200, ""]
+
+
+def _phoenix_posts(rig) -> list[dict]:
+    return [c for c in rig.calls("curl") if c["url"].endswith("/v1/traces")]
+
+
+def test_phoenix_with_auth_passes_when_the_key_is_configured_and_it_never_reaches_argv(rig):
+    _phoenix_auth_on(rig)
+    with open(rig.root / ".env", "a") as f:
+        f.write(f'PHOENIX_API_KEY="{PHX_KEY}"\n')
+    r = rig.run("deploy_smoke.sh")
+    assert "PASS  phoenix: test span POST /v1/traces (with PHOENIX_API_KEY) → 200" in r.stdout, r.stdout
+    (post,) = _phoenix_posts(rig)
+    assert post["bearer"] and PHX_KEY not in " ".join(post["argv"])
+
+
+@pytest.mark.parametrize("env_line,expect", [
+    ("", "→ 401: Phoenix runs with auth on and no PHOENIX_API_KEY is set (make phoenix-key)"),
+    ('PHOENIX_API_KEY="made-up-revoked-key"\n', "(with PHOENIX_API_KEY) → 401: the key was refused"),
+])
+def test_phoenix_with_auth_still_fails_on_a_401(rig, env_line, expect):
+    _phoenix_auth_on(rig)
+    with open(rig.root / ".env", "a") as f:
+        f.write(env_line)
+    r = rig.run("deploy_smoke.sh")
+    assert r.returncode == 1
+    assert any(expect in ln for ln in _lines(r.stdout, "FAIL")), r.stdout
+    (post,) = _phoenix_posts(rig)
+    assert post["bearer"] == bool(env_line)
 
 
 def test_a_stopped_container_fails_the_smoke(rig):
