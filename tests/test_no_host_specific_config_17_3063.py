@@ -78,7 +78,7 @@ def host_specific_literals(text: str) -> list[str]:
 
 def _shipped_files() -> list[Path]:
     try:
-        out = subprocess.run(["git", "-C", str(ROOT), "ls-files", "-z"],  # noqa: S607 — git from PATH, fixed argv
+        out = subprocess.run(["git", "-C", str(ROOT), "ls-files", "-z"],  # noqa: S603,S607 — git from PATH, fixed argv
                              capture_output=True, text=True, check=True).stdout
     except (OSError, subprocess.CalledProcessError):
         pytest.skip("not a git checkout")
