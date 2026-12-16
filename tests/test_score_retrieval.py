@@ -173,3 +173,22 @@ class TestScoreQuery:
             })
         assert r.n_relevant == 3
         assert r.context_recall == pytest.approx(1.0 / 3.0)
+
+
+@pytest.mark.asyncio
+async def test_the_report_names_the_models_it_retrieved_with(tmp_path, monkeypatch):
+    """§17.3043 — the published scorecard names the embedder/reranker the run used, read from the report."""
+    import json
+
+    import scripts.score_retrieval as sr
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "model_embedder_pipeline", "made-embed")
+    monkeypatch.setattr(settings, "model_reranker", "made/reranker-L6")
+    golden = tmp_path / "g.json"
+    golden.write_text(json.dumps({"pairs": [{"query": "q", "expected_titles_contain": ["x"]}]}))
+    with patch.object(sr, "init_clients"), \
+            patch.object(sr, "query_rag", AsyncMock(return_value={"results": []})):
+        summary = await sr.run(golden, tmp_path / "out.json")
+    assert summary["models"] == {"embedder": "made-embed", "reranker": "made/reranker-L6"}
+    assert json.loads((tmp_path / "out.json").read_text())["models"]["reranker"] == "made/reranker-L6"

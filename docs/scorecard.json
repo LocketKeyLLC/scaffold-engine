@@ -1,0 +1,459 @@
+{
+  "schema_version": 1,
+  "run": {
+    "nightly_run": "20261216T093241Z",
+    "measured_at": "2026-12-16T09:40:29Z",
+    "nightly_ok": false,
+    "failed_steps": [
+      "integration-lane"
+    ],
+    "engine_commit": "8ee5cd9681ee65d19797714e324cbaaa27eeeaa1",
+    "engine_commit_source": "supplied at generation; the run recorded none",
+    "hardware": "Intel(R) Core(TM) i5-8350U CPU @ 1.70GHz; 8 logical cores; 15 GiB RAM; no local GPU",
+    "hardware_source": "the generating machine; the run recorded none"
+  },
+  "method": {
+    "confidence": 0.95,
+    "min_n_for_interval": 10,
+    "proportion_interval": "wilson",
+    "mean_interval": "seeded percentile bootstrap (2000 resamples, seed 3040)"
+  },
+  "suites": [
+    {
+      "id": "retrieval-golden",
+      "title": "Retrieval golden (corpus set)",
+      "measures": "Whether hybrid retrieval puts the expected knowledge-base entry in the top results for a fixed set of operator-style questions, and how high it ranks (title-substring match, RAGAS context precision/recall).",
+      "harness": "scripts/score_retrieval.py",
+      "reproduce": "make retrieval-golden",
+      "status": "measured",
+      "reason": null,
+      "dataset": {
+        "name": "tests/fixtures/golden_set_corpus.json",
+        "version": "corpus-2.0",
+        "size": 22,
+        "sha256": "fe84f720ee3fb2175d446a003277876fe9880410338685b4dd5635e10b0f74a0",
+        "hash_of": "the file in the working tree at generation; the run recorded none"
+      },
+      "models": {
+        "embedder": {
+          "id": "nomic-embed-text",
+          "source": "engine default at generation; the run recorded none"
+        },
+        "reranker": {
+          "id": "cross-encoder/ms-marco-MiniLM-L-12-v2",
+          "source": "engine default at generation; the run recorded none"
+        }
+      },
+      "step": {
+        "rc": 0,
+        "secs": 39
+      },
+      "counts": null,
+      "metrics": [
+        {
+          "id": "hit_at_5",
+          "label": "hit@5",
+          "status": "measured",
+          "value": 1.0,
+          "n": 22,
+          "ci": {
+            "low": 0.851,
+            "high": 1.0,
+            "method": "wilson",
+            "level": 0.95
+          },
+          "ci_note": null,
+          "reason": null,
+          "previous": {
+            "value": 1.0,
+            "measured_at": "2026-12-15T09:40:58Z",
+            "run": "20261215T093441Z"
+          }
+        },
+        {
+          "id": "hit_at_10",
+          "label": "hit@10",
+          "status": "measured",
+          "value": 1.0,
+          "n": 22,
+          "ci": {
+            "low": 0.851,
+            "high": 1.0,
+            "method": "wilson",
+            "level": 0.95
+          },
+          "ci_note": null,
+          "reason": null,
+          "previous": {
+            "value": 1.0,
+            "measured_at": "2026-12-15T09:40:58Z",
+            "run": "20261215T093441Z"
+          }
+        },
+        {
+          "id": "mrr",
+          "label": "MRR (title)",
+          "status": "measured",
+          "value": 0.852,
+          "n": 22,
+          "ci": {
+            "low": 0.735,
+            "high": 0.966,
+            "method": "bootstrap",
+            "level": 0.95
+          },
+          "ci_note": null,
+          "reason": null,
+          "previous": {
+            "value": 0.852,
+            "measured_at": "2026-12-15T09:40:58Z",
+            "run": "20261215T093441Z"
+          }
+        },
+        {
+          "id": "ndcg_at_10",
+          "label": "nDCG@10 (ranking lane)",
+          "status": "measured",
+          "value": 0.87,
+          "n": 22,
+          "ci": {
+            "low": 0.789,
+            "high": 0.948,
+            "method": "bootstrap",
+            "level": 0.95
+          },
+          "ci_note": null,
+          "reason": null,
+          "previous": {
+            "value": 0.87,
+            "measured_at": "2026-12-15T09:40:58Z",
+            "run": "20261215T093441Z"
+          }
+        },
+        {
+          "id": "context_precision",
+          "label": "context precision",
+          "status": "measured",
+          "value": 0.816,
+          "n": 22,
+          "ci": {
+            "low": 0.706,
+            "high": 0.924,
+            "method": "bootstrap",
+            "level": 0.95
+          },
+          "ci_note": null,
+          "reason": null,
+          "previous": {
+            "value": 0.816,
+            "measured_at": "2026-12-15T09:40:58Z",
+            "run": "20261215T093441Z"
+          }
+        },
+        {
+          "id": "context_recall",
+          "label": "context recall",
+          "status": "measured",
+          "value": 1.0,
+          "n": 22,
+          "ci": {
+            "low": 1.0,
+            "high": 1.0,
+            "method": "bootstrap",
+            "level": 0.95
+          },
+          "ci_note": null,
+          "reason": null,
+          "previous": {
+            "value": 1.0,
+            "measured_at": "2026-12-15T09:40:58Z",
+            "run": "20261215T093441Z"
+          }
+        },
+        {
+          "id": "faithfulness",
+          "label": "faithfulness",
+          "status": "not_measured",
+          "value": null,
+          "n": null,
+          "ci": null,
+          "ci_note": null,
+          "reason": "the nightly runs score_retrieval.py without --faithfulness",
+          "previous": null
+        },
+        {
+          "id": "citation_faithfulness",
+          "label": "citation faithfulness",
+          "status": "not_measured",
+          "value": null,
+          "n": null,
+          "ci": null,
+          "ci_note": null,
+          "reason": "the nightly runs score_retrieval.py without --citation-faithfulness",
+          "previous": null
+        }
+      ]
+    },
+    {
+      "id": "goldens-routing",
+      "title": "Routing goldens",
+      "measures": "Whether the top-level router model picks the known-correct command intent for an operator message, through the engine's real tool-call path.",
+      "harness": "scripts/model_ab.py --task routing",
+      "reproduce": "make goldens",
+      "status": "measured",
+      "reason": null,
+      "dataset": {
+        "name": "tests/fixtures/routing_goldens.json",
+        "version": null,
+        "size": 12,
+        "sha256": "7283116bc02a9e758ddf38d3cc5842ecb50a226d4433398ec59babb9f33561b6",
+        "hash_of": "the file in the working tree at generation; the run recorded none"
+      },
+      "models": {
+        "general": {
+          "id": "deepseek-v4.1-flash:cloud",
+          "source": "recorded by the run"
+        }
+      },
+      "step": {
+        "rc": 0,
+        "secs": 31
+      },
+      "counts": null,
+      "metrics": [
+        {
+          "id": "accuracy",
+          "label": "accuracy",
+          "status": "measured",
+          "value": 1.0,
+          "n": 12,
+          "ci": {
+            "low": 0.758,
+            "high": 1.0,
+            "method": "wilson",
+            "level": 0.95
+          },
+          "ci_note": null,
+          "reason": null,
+          "previous": {
+            "value": 1.0,
+            "measured_at": "2026-12-15T09:40:58Z",
+            "run": "20261215T093441Z"
+          }
+        }
+      ]
+    },
+    {
+      "id": "goldens-verifier",
+      "title": "Verifier goldens",
+      "measures": "Whether the verifier model returns the known-correct pass/fail verdict for a (task, output) pair, probing both too-lenient and too-strict failure.",
+      "harness": "scripts/model_ab.py --task verifier",
+      "reproduce": "make goldens",
+      "status": "measured",
+      "reason": null,
+      "dataset": {
+        "name": "tests/fixtures/verifier_goldens.json",
+        "version": null,
+        "size": 13,
+        "sha256": "125e9a2dcede80c9c041183933d1eef82d07f9d0b7cc0aeedb7b1a2c380acfda",
+        "hash_of": "the file in the working tree at generation; the run recorded none"
+      },
+      "models": {
+        "verifier": {
+          "id": "glm-5.3-flash:cloud",
+          "source": "recorded by the run"
+        }
+      },
+      "step": {
+        "rc": 0,
+        "secs": 31
+      },
+      "counts": null,
+      "metrics": [
+        {
+          "id": "accuracy",
+          "label": "accuracy",
+          "status": "measured",
+          "value": 1.0,
+          "n": 13,
+          "ci": {
+            "low": 0.772,
+            "high": 1.0,
+            "method": "wilson",
+            "level": 0.95
+          },
+          "ci_note": null,
+          "reason": null,
+          "previous": {
+            "value": 1.0,
+            "measured_at": "2026-12-15T09:40:58Z",
+            "run": "20261215T093441Z"
+          }
+        }
+      ]
+    },
+    {
+      "id": "integration-lane",
+      "title": "Integration lane",
+      "measures": "The share of the integration tests (real engine, throwaway database, the configured models) that pass; skipped tests are counted apart and left out of the rate.",
+      "harness": "tests/integration",
+      "reproduce": "make test-integration-lane",
+      "status": "measured",
+      "reason": null,
+      "dataset": {
+        "name": "tests/integration",
+        "version": null,
+        "size": 269,
+        "sha256": "9d9f51e5f6818cc6d78c76e62547c8d71294a2923c6b0d7ccd93536e28e3271f",
+        "hash_of": "the sorted test ids the run collected"
+      },
+      "models": {},
+      "step": {
+        "rc": 2,
+        "secs": 398
+      },
+      "counts": {
+        "passed": 255,
+        "failed": 2,
+        "errors": 5,
+        "skipped": 7
+      },
+      "metrics": [
+        {
+          "id": "pass_rate",
+          "label": "pass rate",
+          "status": "measured",
+          "value": 0.973,
+          "n": 262,
+          "ci": {
+            "low": 0.946,
+            "high": 0.987,
+            "method": "wilson",
+            "level": 0.95
+          },
+          "ci_note": null,
+          "reason": null,
+          "previous": {
+            "value": 0.992,
+            "measured_at": "2026-12-15T09:40:58Z",
+            "run": "20261215T093441Z"
+          }
+        }
+      ]
+    },
+    {
+      "id": "retrieval-golden-v2",
+      "title": "Retrieval golden v2",
+      "measures": "Retrieval hit@5 / MRR on the second-generation question set.",
+      "harness": "scripts/score_retrieval.py --golden tests/fixtures/golden_set.json",
+      "reproduce": "python scripts/score_retrieval.py --golden tests/fixtures/golden_set.json",
+      "status": "not_measured",
+      "reason": "not scheduled: the nightly runs the corpus set (retrieval-golden); this set is scored on demand",
+      "dataset": {
+        "name": "tests/fixtures/golden_set.json",
+        "version": "2.0",
+        "size": 20,
+        "sha256": "50a4fac42f3c1578b19331093a76602504816e81067946893094d20a2d4ce643",
+        "hash_of": "the file in the working tree at generation; the run recorded none"
+      },
+      "models": {},
+      "step": null,
+      "counts": null,
+      "metrics": []
+    },
+    {
+      "id": "goldens-codegen",
+      "title": "Codegen goldens",
+      "measures": "Whether generated code satisfies structural assertions and passes the sandbox run.",
+      "harness": "scripts/model_ab.py --task codegen",
+      "reproduce": "make goldens TASKS=codegen",
+      "status": "not_measured",
+      "reason": "not scheduled: the nightly runs TASKS=\"routing verifier\"; codegen needs the code sandbox and runs on demand",
+      "dataset": {
+        "name": "tests/fixtures/codegen_goldens.json",
+        "version": null,
+        "size": 8,
+        "sha256": "b72352a28646b868a56333bb0b995a2f39790e85eff44a06230f8690989e87ae",
+        "hash_of": "the file in the working tree at generation; the run recorded none"
+      },
+      "models": {},
+      "step": null,
+      "counts": null,
+      "metrics": []
+    },
+    {
+      "id": "goldens-extraction",
+      "title": "Extraction goldens",
+      "measures": "Whether the extraction model returns the expected structured entries.",
+      "harness": "scripts/model_ab.py --task extraction",
+      "reproduce": "make goldens TASKS=extraction",
+      "status": "not_measured",
+      "reason": "not scheduled: not part of the nightly; run on demand when the extraction model changes",
+      "dataset": {
+        "name": "tests/fixtures/extraction_goldens.json",
+        "version": "extraction-1.0",
+        "size": 6,
+        "sha256": "1062ede3b6a643f6c300944ffaff489251b853b65802cbae0e045d6ce32f5103",
+        "hash_of": "the file in the working tree at generation; the run recorded none"
+      },
+      "models": {},
+      "step": null,
+      "counts": null,
+      "metrics": []
+    },
+    {
+      "id": "goldens-triage",
+      "title": "Triage goldens",
+      "measures": "Whether chat triage classifies a message the known-correct way.",
+      "harness": "scripts/model_ab.py --task triage",
+      "reproduce": "make goldens TASKS=triage",
+      "status": "not_measured",
+      "reason": "not scheduled: not part of the nightly; run on demand when the triage model changes",
+      "dataset": {
+        "name": "tests/fixtures/triage_goldens.json",
+        "version": "triage-1.0",
+        "size": 5,
+        "sha256": "92b523945314d1de05bf6a877806fb93a2b8ba4e978b95bc11db4df691f69f59",
+        "hash_of": "the file in the working tree at generation; the run recorded none"
+      },
+      "models": {},
+      "step": null,
+      "counts": null,
+      "metrics": []
+    },
+    {
+      "id": "research-synthesis",
+      "title": "Research synthesis",
+      "measures": "Facet coverage and grounding (faithfulness) of the research summary over fixed collected entries.",
+      "harness": "scripts/score_research.py",
+      "reproduce": "python scripts/score_research.py",
+      "status": "not_measured",
+      "reason": "not scheduled: not part of the nightly (LLM-judged grounding; run on demand)",
+      "dataset": {
+        "name": "tests/fixtures/research_goldens.json",
+        "version": "research-1.0",
+        "size": 3,
+        "sha256": "e015703ade7129a96482712d727638d2c62d73eef38859a9b411399760ae1c7d",
+        "hash_of": "the file in the working tree at generation; the run recorded none"
+      },
+      "models": {},
+      "step": null,
+      "counts": null,
+      "metrics": []
+    },
+    {
+      "id": "e2e-question-bank",
+      "title": "E2E hard-question bank",
+      "measures": "Answers to trap and program-specific questions asked inside live jobs.",
+      "harness": "manual",
+      "reproduce": "manual",
+      "status": "not_measured",
+      "reason": "not scheduled: graded by hand against real jobs; the questions and answers are private operator data",
+      "dataset": null,
+      "models": {},
+      "step": null,
+      "counts": null,
+      "metrics": []
+    }
+  ]
+}

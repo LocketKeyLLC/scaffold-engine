@@ -296,7 +296,7 @@ def _bin(tmp: pathlib.Path, **extra: str) -> pathlib.Path:
 def _repo(tmp: pathlib.Path, *, guard: bool = True) -> pathlib.Path:
     root = tmp / "repo"
     (root / "scripts").mkdir(parents=True)
-    for f in ("record_volume_usage.sh", "nightly_evals.sh", "install_nightly_evals_timer.sh"):
+    for f in ("record_volume_usage.sh", "nightly_evals.sh", "install_nightly_evals_timer.sh", "scorecard.py"):
         shutil.copy(REPO / "scripts" / f, root / "scripts" / f)
     shutil.copy(REPO / "Makefile", root / "Makefile")
     if guard:
@@ -432,3 +432,48 @@ def test_every_eval_the_nightly_runs_carries_the_corpus_write_guard():
     assert "$(MAKE) retrieval-golden" in _recipe(mk, "ci-tier-2")
     assert "rm -f /tmp/ci-tier-2/retrieval_report_ci_tier_2.json" in _recipe(mk, "retrieval-golden")
     assert "scripts/nightly_evals.sh" in _recipe(mk, "nightly-evals")
+
+
+# §17.3042 — the run keeps what it measured and writes its scorecard (never into the checkout's docs/).
+_FAKE_MAKE_WITH_RESULTS = r"""#!/bin/bash
+echo "make $*" >> "$FAKE_LOG"
+case "$1" in
+  goldens)
+    mkdir -p .profiles
+    for i in 1 2 3 4 5 6 7 8 9 10 11 12; do
+      p=true; [ "$i" = 12 ] && p=false
+      printf '{"task": "routing", "model": "made-model:cloud", "golden": "g%s", "passed": %s, "resolved_model": "made-model:cloud"}\n' "$i" "$p"
+    done > .profiles/ab_routing.jsonl ;;
+  retrieval-golden)
+    printf 'Queries:              2\nCoverage @5:          50.0%%\n' ;;
+esac
+echo "ok $1"
+"""
+
+
+def test_nightly_keeps_its_results_meta_and_scorecard(tmp_path):
+    _bin(tmp_path, make=_FAKE_MAKE_WITH_RESULTS, curl="#!/bin/bash\nexit 0\n")
+    root = _repo(tmp_path)
+    (root / ".profiles").mkdir()
+    (root / ".profiles" / "ab_verifier.jsonl").write_text('{"task": "verifier", "passed": true}\n')  # last night's
+    logs = tmp_path / "nightly"
+    r = _run(root / "scripts" / "nightly_evals.sh", tmp_path, "--no-record", NIGHTLY_LOG_ROOT=logs,
+             NIGHTLY_RETRIEVAL_REPORT=tmp_path / "no-report.json")
+    assert r.returncode == 0, r.stdout + r.stderr
+    (run_dir,) = list(logs.iterdir())
+    assert json.loads((run_dir / "meta.json").read_text())["commit"] is None   # not a git checkout here
+    assert (run_dir / "results" / "ab_routing.jsonl").is_file()
+    assert not (run_dir / "results" / "ab_verifier.jsonl").exists(), "a file the run did not write is not its result"
+    card = json.loads((run_dir / "scorecard" / "scorecard.json").read_text())
+    s = {x["id"]: x for x in card["suites"]}
+    assert s["goldens-routing"]["metrics"][0]["value"] == round(11 / 12, 3)
+    assert s["goldens-routing"]["models"]["general"]["id"] == "made-model:cloud"
+    assert s["goldens-verifier"]["status"] == "not_measured"
+    assert (run_dir / "scorecard" / "SCORECARD.md").is_file() and not (root / "docs").exists()
+
+
+def test_make_scorecard_generates_then_checks():
+    mk = (REPO / "Makefile").read_text()
+    body = _recipe(mk, "scorecard")
+    assert body.index("scorecard.py generate") < body.index("scorecard.py check")
+    assert "scorecard.py check" in _recipe(mk, "scorecard-check")
