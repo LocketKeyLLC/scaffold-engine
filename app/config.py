@@ -2651,6 +2651,10 @@ class Settings(BaseSettings):
     otel_enabled: bool = False
     otel_service_name: str = "scaffold-engine"
     otel_otlp_endpoint: str = ""           # http://otel-collector:4318/v1/traces
+    # §17.3070 — the Phoenix API key the span exporter sends as ``Authorization: Bearer <key>`` (and the host scripts:
+    # phoenix_retention.py, deploy_smoke.sh). Blank = no header, as before; Phoenix then must run with auth off
+    # (docker-compose.yml: auth follows PHOENIX_SECRET). Mint one with `make phoenix-key`.
+    phoenix_api_key: SecretStr = SecretStr("")
     # §17.2092 — the BatchSpanProcessor's buffer and the exporter's retry budget. The SDK defaults (queue 2048, 10 s per
     # batch) dropped spans on 2026-11-30 11:01 UTC: Phoenix answered 503 for ~20 s while the paper lab's daily ingest
     # ran, the worker sat in retries, the queue filled ("Queue full, dropping Span.") and a batch was abandoned at its

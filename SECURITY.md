@@ -52,6 +52,17 @@ changes only rows it owns (jobs, sessions, decisions, research); admin-only oper
 | `/mcp` Streamable HTTP (`MCP_SERVER_ENABLED`) | `Authorization: Bearer` or `X-API-Key` | as above (§17.3011) | `ideate`, `run_job`, `job_status`, `job_results`, `list_jobs`, `research`, `research_sessions`: owner-scoped (another user's job answers "job not found"; new jobs and sessions are owned by the caller); `rag_query`: the shared corpus, any key; `model_changes`: admin only (MCP tool error for a user key). A tool the server does not list in `app/mcp_server.py` `TOOL_ACCESS` is admin-only |
 | stdio MCP (`docker exec -i scaffold-orchestrator python -m app.mcp_server`) | container exec; optional `SCAFFOLD_MCP_KEY` (+ `SCAFFOLD_MCP_ON_BEHALF_OF`) | admin without a key (exec already holds every container credential); with a key, that key's principal — a key that does not authenticate stops the server | same tool rules as `/mcp` |
 
+### Phoenix trace viewer (§17.3070)
+
+Phoenix (`observability` profile) is published on `127.0.0.1:6006` and reached by the orchestrator over the
+internal `ai-network`. Its authentication is off unless `.env` sets `PHOENIX_SECRET` (or `PHOENIX_ENABLE_AUTH=true`);
+with it off, anything that can reach the port (a local process, any container on `ai-network`) can read every trace,
+which includes prompts and model answers. With it on, the viewer needs a login, and span export needs a SYSTEM API
+key (`make phoenix-key`) that the orchestrator sends as `Authorization: Bearer` from `PHOENIX_API_KEY` (a secret
+setting: masked in `/config` and never logged). `PHOENIX_SECRET` signs Phoenix's tokens and encrypts the credentials
+it stores; `PHOENIX_ADMIN_PASSWORD` is only the admin's bootstrap password. Host scripts read these values from the
+environment or `.env` as text and send them as request headers or bodies, never on a command line.
+
 ### Single sign-on (OpenID Connect, §17.3020)
 
 Off by default; with SSO off no cookie is read and the behaviour above is unchanged. With `OIDC_ENABLED=true` the

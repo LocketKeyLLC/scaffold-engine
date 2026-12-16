@@ -224,7 +224,6 @@
   "scripts/oom_watcher.py::S101": 1,
   "scripts/oom_watcher.py::S603": 2,
   "scripts/openapi_breaking_gate.py::S603": 1,
-  "scripts/phoenix_retention.py::S310": 2,
   "scripts/redis_drop_stale_prefixes.py::S110": 1,
   "scripts/ruff_ratchet.py::S603": 1,
   "scripts/score_research.py::S108": 1,

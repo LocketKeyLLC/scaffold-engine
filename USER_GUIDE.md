@@ -905,12 +905,38 @@ It runs, in order (`scripts/deploy.sh`):
 | Database | `alembic_version` equals the repo's alembic head |
 | Web app | the `UI_BUILD` the orchestrator serves equals `app/ui/static/prefs.js` |
 | Open WebUI | `/api/version` equals the tag in `docker-compose.yml` |
-| Phoenix | no `Failed to export spans … 401` in the orchestrator log since the deploy, and a test span sent to `/v1/traces` is accepted |
+| Phoenix | no `Failed to export spans … 401` in the orchestrator log since the deploy, and a test span sent to `/v1/traces` is accepted — sent with `PHOENIX_API_KEY` when `.env` has one, as the orchestrator sends its spans |
 | ntfy | `/v1/health` is healthy |
 | Sidecars | each one answers its `/health` from inside its container |
 | Orchestrator log | no `error`/`critical` line since the deploy |
 
 URLs default to the loopback ports in `docker-compose.yml`; override with `API_URL`, `OWUI_URL`, `PHOENIX_URL`, `NTFY_URL`.
+
+### Phoenix with authentication
+
+Phoenix (the `observability` profile, the trace viewer on `http://127.0.0.1:6006`) runs with authentication **off**
+until you set `PHOENIX_SECRET` in `.env`; a host that sets nothing keeps working as before. With it on, the viewer
+asks for a login and every span the orchestrator sends must carry a key. To turn it on:
+
+1. Add two secrets to `.env` (any editor; never `source .env`):
+   ```
+   PHOENIX_SECRET=<openssl rand -hex 32>
+   PHOENIX_ADMIN_PASSWORD=<a password for admin@localhost>
+   ```
+   Set the password **before** the first start with auth on: Phoenix applies it to the admin account only while that
+   account still has the default password `admin`.
+2. Recreate Phoenix: `docker compose --profile observability up -d scaffold-phoenix`. Its log says
+   `phoenix_launch: authentication ON (PHOENIX_SECRET set)`. From now until step 4 the orchestrator's spans are
+   refused (401).
+3. Mint the key: `make phoenix-key`. It logs in as the admin and prints `PHOENIX_API_KEY=…` once (Phoenix keeps only
+   a hash).
+4. Put that line in `.env` and recreate the orchestrator: `docker compose up -d scaffold-orchestrator`.
+5. Check: `make deploy-smoke` — both Phoenix lines must pass.
+
+`PHOENIX_ENABLE_AUTH=true|false` in `.env` overrides the rule either way. `python3 scripts/phoenix_retention.py` reads
+with the key; its `--apply` is admin-only in Phoenix, so it logs in with `PHOENIX_ADMIN_PASSWORD`. To replace a lost or
+leaked key, mint a new one, swap it into `.env`, recreate the orchestrator, then delete the old key in Phoenix
+(Settings → API Keys). The exporter also keeps any headers you set in `OTEL_EXPORTER_OTLP_HEADERS`.
 
 ---
 
