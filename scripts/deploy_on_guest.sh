@@ -46,12 +46,15 @@ if [ -n "$missing" ]; then
     exit 3
 fi
 
-echo "== 1. ai-network (172.18.0.0/16) and the guest's Ollama on it"
+# §17.3063 — the pin is a variable (SCAFFOLD_NETWORK_SUBNET / _GATEWAY in the environment); default unchanged
+NET_SUBNET="${SCAFFOLD_NETWORK_SUBNET:-172.18.0.0/16}"
+NET_GATEWAY="${SCAFFOLD_NETWORK_GATEWAY:-172.18.0.1}"
+echo "== 1. ai-network ($NET_SUBNET) and the guest's Ollama on it"
 OLLAMA_DIR=$(get OLLAMA_COMPOSE_DIR)
 if ! docker network inspect ai-network >/dev/null 2>&1; then
     # a compose project's default network may hold 172.18.0.0/16: take it down first so the pin can be made
     if [ -n "$OLLAMA_DIR" ] && [ -f "$OLLAMA_DIR/docker-compose.yml" ]; then (cd "$OLLAMA_DIR" && docker compose down); fi
-    docker network create --driver bridge --subnet 172.18.0.0/16 --gateway 172.18.0.1 ai-network >/dev/null
+    docker network create --driver bridge --subnet "$NET_SUBNET" --gateway "$NET_GATEWAY" ai-network >/dev/null
     echo "created ai-network"
 fi
 if [ -n "$OLLAMA_DIR" ] && [ -f "$OLLAMA_DIR/docker-compose.yml" ]; then

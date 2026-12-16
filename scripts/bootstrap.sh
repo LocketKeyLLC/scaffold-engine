@@ -135,8 +135,8 @@ ensure_network() {
     # IPAM pin. If the network already exists with a different subnet, warn —
     # don't recreate (would require detaching every running container). The
     # ai-network pin is load-bearing: containers reach the host-installed
-    # Ollama at the bridge gateway 172.18.0.1, hardcoded in compose env and
-    # operator memory. Without the pin a fresh bootstrap on any host lands on
+    # Ollama at the bridge gateway (OLLAMA_BASE_URL defaults to 172.18.0.1,
+    # the gateway of the default SCAFFOLD_NETWORK_SUBNET). Without the pin a fresh bootstrap on any host lands on
     # the next free 172.X.0.0/16 and silently breaks Ollama reachability.
     local name="$1"
     local subnet="${2:-}"
@@ -181,7 +181,12 @@ ensure_volume() {
     fi
 }
 
-ensure_network "ai-network" "172.18.0.0/16" "172.18.0.1"
+# §17.3063 — the ai-network pin is a documented variable (SCAFFOLD_NETWORK_SUBNET / _GATEWAY: the environment, else
+# the .env line read as text, else the engine's 172.18.0.0/16 default); containers reach a host Ollama at the gateway.
+net_var() { local v="${!1:-}"; [[ -n "$v" ]] || v="$(grep -E "^$1=" "$ENV_FILE" 2>/dev/null | tail -1 | cut -d= -f2- || true)"; printf '%s' "${v:-$2}"; }
+NET_SUBNET="$(net_var SCAFFOLD_NETWORK_SUBNET 172.18.0.0/16)"
+NET_GATEWAY="$(net_var SCAFFOLD_NETWORK_GATEWAY 172.18.0.1)"
+ensure_network "ai-network" "$NET_SUBNET" "$NET_GATEWAY"
 ensure_volume "milvus-data-v2"
 # §17.1177 — external, so `docker compose down -v` cannot delete the database
 # (§17.855 did this for the Milvus corpus and the same exposure on Postgres was

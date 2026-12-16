@@ -232,12 +232,15 @@ fi
 
 # ---- 5. Ollama reachable from host bridge ---------------------------
 hdr "Ollama (host)"
-explain "Ollama runs on the host (not in a container). Containers reach it via the docker bridge gateway 172.18.0.1:11434. host.docker.internal isn't available on Pop!_OS native Docker, which is why the bridge IP is the right address."
+# §17.3063 — probe the URL the containers are configured with (OLLAMA_BASE_URL, read from .env as text), not a literal
+DOCTOR_OLLAMA_URL="$(grep -E '^OLLAMA_BASE_URL=' "$ENV_FILE" 2>/dev/null | tail -1 | cut -d= -f2- | tr -d '"' || true)"
+DOCTOR_OLLAMA_URL="${DOCTOR_OLLAMA_URL:-http://172.18.0.1:11434}"
+explain "Ollama runs on the host (not in a container). Containers reach it at OLLAMA_BASE_URL ($DOCTOR_OLLAMA_URL; default: the ai-network bridge gateway). host.docker.internal isn't available on native Linux Docker without an extra_hosts entry, which is why the bridge IP is the default."
 
-if curl -sf --max-time 3 http://172.18.0.1:11434/api/tags >/dev/null 2>&1; then
-    pass "Ollama reachable at 172.18.0.1:11434 (bridge gateway)"
+if curl -sf --max-time 3 "$DOCTOR_OLLAMA_URL/api/tags" >/dev/null 2>&1; then
+    pass "Ollama reachable at $DOCTOR_OLLAMA_URL (OLLAMA_BASE_URL)"
 elif curl -sf --max-time 3 http://localhost:11434/api/tags >/dev/null 2>&1; then
-    warn "Ollama reachable at localhost but not bridge gateway 172.18.0.1 — containers may fail"
+    warn "Ollama reachable at localhost but not at $DOCTOR_OLLAMA_URL — containers may fail (OLLAMA_HOST=0.0.0.0?)"
 else
     warn "Ollama not reachable — install Ollama or set MODEL_*_PROVIDER to a cloud provider"
 fi

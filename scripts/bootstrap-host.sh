@@ -137,34 +137,40 @@ if command -v docker >/dev/null 2>&1; then
 fi
 
 # ── 3. ai-network subnet pin ──────────────────────────────────────────
-hdr "3. ai-network subnet pin (172.18.0.0/16, gateway 172.18.0.1)"
+ENV_FILE="$REPO_ROOT/.env"
+# §17.3063 — the ai-network pin is a documented variable (SCAFFOLD_NETWORK_SUBNET / _GATEWAY: the environment, else
+# the .env line read as text, else the engine's 172.18.0.0/16 default); containers reach a host Ollama at the gateway.
+net_var() { local v="${!1:-}"; [[ -n "$v" ]] || v="$(grep -E "^$1=" "$ENV_FILE" 2>/dev/null | tail -1 | cut -d= -f2- || true)"; printf '%s' "${v:-$2}"; }
+NET_SUBNET="$(net_var SCAFFOLD_NETWORK_SUBNET 172.18.0.0/16)"
+NET_GATEWAY="$(net_var SCAFFOLD_NETWORK_GATEWAY 172.18.0.1)"
+hdr "3. ai-network subnet pin ($NET_SUBNET, gateway $NET_GATEWAY)"
 
 if ! command -v docker >/dev/null 2>&1; then
     warn "docker CLI not found — install Docker before this step"
 elif docker network inspect ai-network >/dev/null 2>&1; then
     actual="$(docker network inspect ai-network --format '{{range .IPAM.Config}}{{.Subnet}}{{end}}' 2>/dev/null)"
-    if [[ "$actual" == "172.18.0.0/16" ]]; then
-        ok "ai-network present (subnet 172.18.0.0/16)"
+    if [[ "$actual" == "$NET_SUBNET" ]]; then
+        ok "ai-network present (subnet $NET_SUBNET)"
     else
-        warn "ai-network exists but subnet is '${actual:-<unset>}' (expected 172.18.0.0/16)"
-        dim "    Containers reach the host-installed Ollama at 172.18.0.1:11434, hardcoded across compose env."
+        warn "ai-network exists but subnet is '${actual:-<unset>}' (expected $NET_SUBNET)"
+        dim "    Containers reach the host-installed Ollama at $NET_GATEWAY:11434 (OLLAMA_BASE_URL in .env)."
         need_manual "Stop the stack, recreate the network with the correct pin:
        cd $REPO_ROOT && docker compose down
        docker network rm ai-network
-       docker network create --driver bridge --subnet 172.18.0.0/16 --gateway 172.18.0.1 ai-network"
+       docker network create --driver bridge --subnet $NET_SUBNET --gateway $NET_GATEWAY ai-network"
     fi
 else
     if [[ "$MODE" == "apply" ]]; then
         info "creating ai-network with subnet pin"
         docker network create \
             --driver bridge \
-            --subnet 172.18.0.0/16 \
-            --gateway 172.18.0.1 \
+            --subnet "$NET_SUBNET" \
+            --gateway "$NET_GATEWAY" \
             ai-network >/dev/null
-        ok "ai-network created (subnet 172.18.0.0/16, gateway 172.18.0.1)"
+        ok "ai-network created (subnet $NET_SUBNET, gateway $NET_GATEWAY)"
     else
         warn "ai-network missing"
-        need_manual "docker network create --driver bridge --subnet 172.18.0.0/16 --gateway 172.18.0.1 ai-network"
+        need_manual "docker network create --driver bridge --subnet $NET_SUBNET --gateway $NET_GATEWAY ai-network"
     fi
 fi
 
