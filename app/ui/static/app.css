@@ -203,6 +203,9 @@ a:hover { text-decoration: underline; }
 .gate-status { min-height: 20px; margin-top: 12px; color: var(--warn); font-size: 13px; }
 .gate-hint { margin-top: 16px; color: var(--text-faint); font-size: 12px; }
 .gate-alt { margin-top: 12px; }
+.gate-sso { margin-top: 12px; }
+.gate-sso:empty { display: none; }
+.gate-sso-btn { width: 100%; }  /* §17.3020 — "Sign in with <provider>" */
 
 /* ── Shell layout: the rail ───────────────────────────────────────
    UX overhaul (2026-09-27). One 64 px rail — three places, the current job,

@@ -25,6 +25,11 @@ SHA-256 digest is stored. Distribute it as the X-API-Key value for that user.
 ``X-Scaffold-On-Behalf-Of: <its user id>`` acts as that user, not as the key. Each user
 is a ``user``-role principal ``<OWNER>/<user id>`` until ``key-delegate-map`` says
 otherwise (another identity, or the admin role). Front-door roles are never trusted.
+
+§17.3020 — single sign-on (OIDC_ENABLED): each provider subject that has signed in is listed by
+``make sso-users``; a first login is a ``user``. ``make sso-map SUB=<sub> ROLE=admin [IDENTITY=…]``
+is the operator's explicit mapping (it always wins over the optional OIDC_ADMIN_* allow-list and
+applies to live sessions at once); ``make sso-revoke SUB=<sub>`` ends every session of a subject.
 """
 from __future__ import annotations
 
@@ -35,6 +40,7 @@ import sys
 from app.database import async_session
 from app.modules import api_keys as ak
 from app.modules import on_behalf_of as obo
+from app.modules import sso
 
 
 async def _add(label: str, owner: str | None, role: str, service: bool = False) -> int:
@@ -76,6 +82,37 @@ async def _delegate_map(service: str, user: str, role: str, identity: str | None
     acts_as = identity or obo.derived_identity(service, user)
     print(f"✓ {service} user {user!r} now acts as {acts_as!r} with role {role}")
     return 0
+
+
+async def _sso_users() -> int:
+    rows = await sso.list_principals()
+    if not rows:
+        print("(no single sign-on users yet — they appear on their first login)")
+        return 0
+    print(f"{'SUBJECT':<38} {'NAME':<24} {'ACTS AS':<34} {'ROLE':<14} {'SESSIONS':>8}  LAST LOGIN")
+    for r in rows:
+        acts_as = r["identity"] or sso.derived_identity(r["issuer"], r["subject"])
+        role = r["role"] if r["mapped_at"] else "user (unmapped; allow-list may raise it)"
+        print(f"{r['subject']:<38} {(r['display_name'] or ''):<24} {acts_as:<34} {role:<14} "
+              f"{r['live_sessions']:>8}  {str(r['last_login_at'] or '')[:19]}")
+    return 0
+
+
+async def _sso_map(subject: str, role: str, identity: str | None, issuer: str | None) -> int:
+    try:
+        await sso.map_principal(subject=subject, role=role, identity=identity, issuer=issuer)
+    except ValueError as exc:
+        print(f"! {exc}")
+        return 2
+    print(f"✓ SSO subject {subject!r} is now role {role}"
+          + (f" acting as {identity!r}" if identity else "") + " (live sessions included)")
+    return 0
+
+
+async def _sso_revoke(subject: str, issuer: str | None) -> int:
+    n = await sso.revoke_subject(subject=subject, issuer=issuer)
+    print(f"✓ revoked {n} live session(s) of SSO subject {subject!r}" if n else f"! no live session for {subject!r}")
+    return 0 if n else 1
 
 
 async def _list(include_revoked: bool) -> int:
@@ -138,6 +175,16 @@ def main(argv: list[str] | None = None) -> int:
     p_map.add_argument("--role", default="user", choices=("user", "admin"))
     p_map.add_argument("--identity", default=None, help="act as this identity (default: <service>/<user id>)")
 
+    sub.add_parser("sso-users", help="list the single sign-on subjects that have logged in (§17.3020)")
+    p_smap = sub.add_parser("sso-map", help="give an SSO subject a role / identity (§17.3020)")
+    p_smap.add_argument("--subject", required=True, help="the provider's 'sub' (see `sso-users`)")
+    p_smap.add_argument("--role", default="user", choices=("user", "admin"))
+    p_smap.add_argument("--identity", default=None, help="act as this identity (default: the derived sso:… one)")
+    p_smap.add_argument("--issuer", default=None, help="default: the configured OIDC_ISSUER")
+    p_srev = sub.add_parser("sso-revoke", help="end every live session of an SSO subject (§17.3020)")
+    p_srev.add_argument("--subject", required=True)
+    p_srev.add_argument("--issuer", default=None)
+
     args = parser.parse_args(argv)
 
     if args.cmd == "add":
@@ -146,6 +193,12 @@ def main(argv: list[str] | None = None) -> int:
         return asyncio.run(_delegates())
     if args.cmd == "delegate-map":
         return asyncio.run(_delegate_map(args.service, args.user, args.role, args.identity))
+    if args.cmd == "sso-users":
+        return asyncio.run(_sso_users())
+    if args.cmd == "sso-map":
+        return asyncio.run(_sso_map(args.subject, args.role, args.identity, args.issuer))
+    if args.cmd == "sso-revoke":
+        return asyncio.run(_sso_revoke(args.subject, args.issuer))
     if args.cmd == "list":
         return asyncio.run(_list(args.all))
     if args.cmd == "revoke":

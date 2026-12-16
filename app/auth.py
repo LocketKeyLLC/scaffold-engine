@@ -8,6 +8,7 @@ from app.config import settings
 from app.database import async_session
 from app.authz import ADMIN_PRINCIPAL, Principal, principal_for_key_row
 from app.modules import on_behalf_of as _obo
+from app.modules import sso as _sso
 from app.modules.api_keys import resolve_key
 from app.utils.exc_text import describe_exc
 
@@ -50,6 +51,9 @@ _AUTH_EXEMPT_PATHS = frozenset({
     "/health", "/", settings.metrics_path,
     "/auth/login", "/auth/account/status",
     "/setup/runner/local_runner_mcp.py",   # §17.1146 — the target machine fetches the helper with plain curl
+    # §17.3020 — the SSO sign-in itself: start, the provider's redirect back, and logout (which revokes only with
+    # the session's own CSRF token). Login/callback answer 404 while SSO is off.
+    "/auth/oidc/login", "/auth/oidc/callback", "/auth/logout",
 })
 
 # Prefix-based auth exemption. ``/ui/*`` is the standalone operator SPA
@@ -133,13 +137,20 @@ async def principal_for_key(
 async def authenticate_request(request: Request, key: str | None) -> bool:
     """``principal_for_key`` for an HTTP request: on success the caller's Principal is attached to
     ``request.state`` (read by ``authz.get_principal`` and by the MCP tools). Shared by ``require_api_key``,
-    ``require_openai_key``, the /mcp guard and §17.2940's ``caller_holds_a_key`` so no gate can drift from another."""
-    principal = await principal_for_key(
-        key,
-        on_behalf_of=_obo.presented(getattr(request, "headers", None)),
-        method=request.method,
-        path=request.url.path,
-    )
+    ``require_openai_key``, the /mcp guard and §17.2940's ``caller_holds_a_key`` so no gate can drift from another.
+
+    §17.3020 — with NO key presented, a signed-in browser's SSO session cookie is the credential
+    (``sso.principal_for_request``: the same Principal type; an unsafe method must carry the session's
+    X-CSRF-Token or it is a 403). A presented key always decides on its own, and with SSO off no cookie is read."""
+    if key is None:
+        principal = await _sso.principal_for_request(request)
+    else:
+        principal = await principal_for_key(
+            key,
+            on_behalf_of=_obo.presented(getattr(request, "headers", None)),
+            method=request.method,
+            path=request.url.path,
+        )
     if principal is None:
         return False
     request.state.principal = principal
@@ -166,8 +177,9 @@ async def require_api_key(
     if settings.scaffold_auth_disabled:
         return ""
 
-    if key is not None and await authenticate_request(request, key):
-        return key
+    # §17.3020 — no key: the SSO session cookie may still authenticate (None when SSO is off)
+    if await authenticate_request(request, key or None):
+        return key or ""
 
     raise HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
@@ -185,9 +197,7 @@ async def caller_holds_a_key(request: Request) -> bool:
     a 500 on the liveness probe."""
     if settings.scaffold_auth_disabled:
         return True
-    key = request.headers.get("X-API-Key")
-    if not key:
-        return False
+    key = request.headers.get("X-API-Key") or None   # §17.3020 — none sent: a signed-in SSO browser still counts
     try:
         return await authenticate_request(request, key)
     except Exception as exc:  # the liveness body must still answer
@@ -255,8 +265,9 @@ async def require_openai_key(
         return ""
 
     candidate = presented_key(bearer, x_api_key)
-    if candidate is not None and await authenticate_request(request, candidate):
-        return candidate
+    # §17.3020 — no key presented: the SSO session cookie may authenticate (the returned key is then "")
+    if await authenticate_request(request, candidate):
+        return candidate or ""
     raise HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
         detail="Invalid or missing API key",

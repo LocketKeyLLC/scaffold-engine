@@ -29,6 +29,7 @@ from app.auth import require_openai_key
 from app.authz import get_principal
 from app.config import settings
 from app.modules import on_behalf_of as _obo
+from app.modules import sso as _sso
 from app.native_chat import engine_client as _ec
 
 logger = logging.getLogger("scaffold")
@@ -71,15 +72,20 @@ async def list_models(_: str = Depends(require_openai_key)) -> oai.ModelList:
     return oai.model_list(settings.native_openai_model_id)
 
 
-def _caller(request: Request, key: str) -> tuple[str, str | None]:
+def _caller(request: Request, key: str) -> tuple[str, str | None, tuple[str, str | None] | None]:
     """§17.3010 — the credentials the turn's in-process engine calls must carry: the caller's own key, plus the
     front-door user when the key is a service key acting On-Behalf-Of one (``via_service`` is set only then; any
-    other key's header was ignored by auth and is not forwarded)."""
+    other key's header was ignored by auth and is not forwarded). §17.3020 — no key: the caller is a browser
+    signed in with SSO, so its session cookie and X-CSRF-Token are what the loopback carries."""
     principal = get_principal(request)
-    return key, (_obo.presented(request.headers) if principal.via_service else None)
+    session = None
+    if not key:
+        token = request.cookies.get(_sso.SESSION_COOKIE)
+        session = (token, request.headers.get(_sso.CSRF_HEADER)) if token else None
+    return key, (_obo.presented(request.headers) if principal.via_service else None), session
 
 
-async def _as_caller(caller: tuple[str, str | None], agen):
+async def _as_caller(caller: tuple[str, str | None, tuple[str, str | None] | None], agen):
     """Re-bind the caller inside the response's streaming task: StreamingResponse iterates in a task whose context
     is copied after the handler returned (and reset its binding)."""
     _ec.bind_caller(*caller)

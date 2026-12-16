@@ -159,6 +159,7 @@ function passwordGate(displayName, message) {
         input,
         btn,
         status,
+        ssoSlot(),
         el("button", {
           class: "btn btn-ghost btn-sm gate-alt",
           text: "Use an API key instead",
@@ -168,6 +169,40 @@ function passwordGate(displayName, message) {
     )
   );
   input.focus();
+}
+
+// §17.3020 — "Sign in with <provider>" when the engine has single sign-on configured. Filled in once the
+// (memoized, key-less) account status answers, so every gate gets it without waiting on the network first.
+function ssoSlot() {
+  const slot = el("div", { class: "gate-sso" });
+  api.accountStatus().then((acct) => {
+    const sso = acct?.sso;
+    if (!sso?.enabled) return;
+    mount(slot, el("button", {
+      class: "btn btn-primary gate-sso-btn",
+      text: `Sign in with ${sso.provider || "SSO"}`,
+      onClick: () => location.assign(api.ssoLoginUrl("/ui/" + (location.hash || ""))),
+    }));
+  }, () => { /* status unreachable: the key gate still works */ });
+  return slot;
+}
+
+// §17.3020 — the callback sends a refused login back as /ui/?sso_error=<reason>: read it once, then drop it from
+// the address bar so a reload does not repeat it.
+const SSO_ERRORS = {
+  bad_state: "The sign-in expired or was started in another browser — try again.",
+  expired: "The provider's answer had expired — check this computer's clock and try again.",
+  provider_error: "The provider refused the sign-in.",
+  busy: "Too many sign-ins at once — try again in a minute.",
+};
+function takeSsoError() {
+  const q = new URLSearchParams(location.search || "");
+  const code = q.get("sso_error") || "";
+  if (!code) return "";
+  q.delete("sso_error");
+  const rest = q.toString();
+  history.replaceState(null, "", location.pathname + (rest ? "?" + rest : "") + location.hash);
+  return SSO_ERRORS[code] || `Single sign-on failed (${code}). Ask the operator to check the engine log.`;
 }
 
 function connectGate(message) {
@@ -246,6 +281,7 @@ function connectGate(message) {
         input,
         btn,
         status,
+        ssoSlot(),
         el("p", {
           class: "gate-hint",
           text: "Sent as the X-API-Key header on each request.",
@@ -342,7 +378,7 @@ function buildChrome() {
       el("div", { class: "health" }, healthText),
       el("div", { class: "faint mono ui-build", text: `ui ${UI_BUILD}` }),
       el("a", { class: "btn btn-ghost btn-sm", href: "#/settings/preferences", text: "Preferences" }),
-      el("button", { class: "btn btn-ghost btn-sm", text: "Sign out", onClick: () => { api.setKey(""); location.reload(); } })));
+      el("button", { class: "btn btn-ghost btn-sm", text: "Sign out", onClick: () => api.signOut().then(() => location.reload()) })));
   const onDocClick = (e) => { if (menu.open && !menu.contains(e.target)) menu.open = false; };
   document.addEventListener("click", onDocClick);
 
@@ -661,13 +697,22 @@ async function main() {
     },
     ask: askConfirm,
   });
+  const ssoError = takeSsoError();
   if (!api.hasKey()) {
     // §17.840 — an install with an admin account gets the friendly password
     // gate; everything else (fresh install, pre-account, no-master multi-user)
     // gets the key gate with its step-by-step instructions.
     const acct = await api.accountStatus();
-    if (acct?.claimed && acct?.login_available) passwordGate(acct.display_name);
-    else connectGate();
+    // §17.3020 — no key, but single sign-on is on: a live session cookie may already sign this browser in.
+    if (acct?.sso?.enabled && !ssoError) {
+      try {
+        if (await api.validateKey()) { boot(); return; }
+      } catch (e) {
+        console.warn("single sign-on session check failed:", e);   // the gate below says the rest
+      }
+    }
+    if (acct?.claimed && acct?.login_available) passwordGate(acct.display_name, ssoError);
+    else connectGate(ssoError);
     return;
   }
   // Have a key — verify it before showing the app.

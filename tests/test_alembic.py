@@ -10,7 +10,8 @@ def test_script_directory_loads_with_one_head():
     cfg = Config(str(ROOT / "alembic.ini")); cfg.set_main_option("script_location", str(ROOT / "alembic"))
     sd = ScriptDirectory.from_config(cfg)
     heads = sd.get_heads()
-    assert heads == ["0020_g10_on_behalf_of"]    # §17.1463 — bump when a revision is added (0020: §17.2960)
+    assert heads == ["0021_t3_oidc_sso"]    # §17.1463 — bump when a revision is added (0021: §17.3020)
+    assert sd.get_revision("0021_t3_oidc_sso").down_revision == "0020_g10_on_behalf_of"
     assert sd.get_revision("0020_g10_on_behalf_of").down_revision == "0019_g6_undo_model_change_sets"
     assert sd.get_revision("0019_g6_undo_model_change_sets").down_revision == "0018_g5_idem_idempotency_keys"
     assert sd.get_revision("0018_g5_idem_idempotency_keys").down_revision == "0017_g4_tls_runner_fingerprint"

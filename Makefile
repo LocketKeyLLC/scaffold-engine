@@ -18,7 +18,7 @@ API_URL   ?= http://localhost:8000
 # §17.854 (audit H7) — completed the phony list: coverage/backup/restore/rebaseline/ci-smoke/
 # test-ui/lint-migrations/check-env-example/check-version/clean-pyc/bench-check-rag-* were real
 # targets missing here, so a same-named file at repo root would make them silently no-op.
-.PHONY: audit-gate _ensure_dev _ensure_dev_image test-db test-db-reset test-integration test-integration-lane test-runner-loop test test-pipelines test-all test-cli test-sdk agent eval bench bench-rag bench-embed bench-check bench-check-rag bench-check-rag-embed bench-check-rag-search bench-check-rag-rerank bench-check-embed bench-check-pipeline coverage backup restore rebaseline ci-smoke test-ui lint-migrations check-env-example check-pipe-exit check-version build build-dev deploy deploy-smoke logs logs-follow logs-errors logs-jobs logs-research logs-since restart dev-up migrate clean clean-pyc status status-raw health ci help bootstrap bootstrap-host bootstrap-host-check doctor doctor-explain apply-preset model-portability init sync-valves sync-api-key signin-link costs reindex openapi-snapshot openapi-check sync-schemas check-schemas sync-sse-events check-sse-events sync-next-actions check-next-actions sync-run-outcome check-run-outcome check-rerank-drift check-tuned-picks ci-tier-0 lock ci-tier-2 retrieval-golden nightly-evals hooks-install idea resume explain whatnow confirm retry skip node-logs config audit key-add key-list key-revoke key-delegates key-delegate-map
+.PHONY: audit-gate _ensure_dev _ensure_dev_image test-db test-db-reset test-integration test-integration-lane test-runner-loop test test-pipelines test-all test-cli test-sdk agent eval bench bench-rag bench-embed bench-check bench-check-rag bench-check-rag-embed bench-check-rag-search bench-check-rag-rerank bench-check-embed bench-check-pipeline coverage backup restore rebaseline ci-smoke test-ui lint-migrations check-env-example check-pipe-exit check-version build build-dev deploy deploy-smoke logs logs-follow logs-errors logs-jobs logs-research logs-since restart dev-up migrate clean clean-pyc status status-raw health ci help bootstrap bootstrap-host bootstrap-host-check doctor doctor-explain apply-preset model-portability init sync-valves sync-api-key signin-link costs reindex openapi-snapshot openapi-check sync-schemas check-schemas sync-sse-events check-sse-events sync-next-actions check-next-actions sync-run-outcome check-run-outcome check-rerank-drift check-tuned-picks ci-tier-0 lock ci-tier-2 retrieval-golden nightly-evals hooks-install idea resume explain whatnow confirm retry skip node-logs config audit key-add key-list key-revoke key-delegates key-delegate-map sso-users sso-map sso-revoke
 
 ## ──────────────────────────────────────────────
 ## Testing
@@ -413,6 +413,17 @@ key-delegates: ## §17.2960 List the front-door (OWUI) users a service key has a
 key-delegate-map: ## §17.2960 Give a front-door user an identity/role. Usage: make key-delegate-map SERVICE=owui USER_ID=<id> [ROLE=user|admin] [IDENTITY=...]
 	@if [ -z "$(SERVICE)" ] || [ -z "$(USER_ID)" ]; then echo 'usage: make key-delegate-map SERVICE=<owner tag> USER_ID=<user id> [ROLE=user|admin] [IDENTITY=...]'; exit 2; fi
 	@docker exec $(CONTAINER) python scripts/keyctl.py delegate-map --service "$(SERVICE)" --user "$(USER_ID)" $(if $(ROLE),--role "$(ROLE)") $(if $(IDENTITY),--identity "$(IDENTITY)")
+
+sso-users: ## §17.3020 List the single sign-on (OIDC) subjects that have logged in, their role and live sessions
+	@docker exec $(CONTAINER) python scripts/keyctl.py sso-users
+
+sso-map: ## §17.3020 Give an SSO subject a role (admin only this way or via OIDC_ADMIN_*). Usage: make sso-map SUB=<sub> [ROLE=user|admin] [IDENTITY=...]
+	@if [ -z "$(SUB)" ]; then echo 'usage: make sso-map SUB=<sub from make sso-users> [ROLE=user|admin] [IDENTITY=...]'; exit 2; fi
+	@docker exec $(CONTAINER) python scripts/keyctl.py sso-map --subject "$(SUB)" $(if $(ROLE),--role "$(ROLE)") $(if $(IDENTITY),--identity "$(IDENTITY)")
+
+sso-revoke: ## §17.3020 End every live SSO session of a subject. Usage: make sso-revoke SUB=<sub>
+	@if [ -z "$(SUB)" ]; then echo 'usage: make sso-revoke SUB=<sub from make sso-users>'; exit 2; fi
+	@docker exec $(CONTAINER) python scripts/keyctl.py sso-revoke --subject "$(SUB)"
 
 key-list: ## §17.807 List scoped API keys. Usage: make key-list [ALL=1]
 	@docker exec $(CONTAINER) python scripts/keyctl.py list $(if $(ALL),--all)

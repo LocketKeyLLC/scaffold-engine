@@ -484,8 +484,9 @@ class ApiKeyASGIGuard:
             return
         key = auth.presented_key(request.headers.get("authorization"), request.headers.get("x-api-key"))
         try:
-            ok = key is not None and await auth.authenticate_request(request, key)
-        except HTTPException as exc:      # a service key with a malformed On-Behalf-Of user → its 400
+            # §17.3020 — no key: a signed-in SSO browser's session cookie (None while SSO is off)
+            ok = await auth.authenticate_request(request, key)
+        except HTTPException as exc:      # a malformed On-Behalf-Of user → 400; a session write without CSRF → 403
             await _send_error(send, exc.status_code, str(exc.detail))
             return
         if ok:

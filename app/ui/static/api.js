@@ -21,10 +21,34 @@ export function hasKey() {
   return !!getKey();
 }
 
+// §17.3020 — single sign-on. A browser signed in with SSO holds no key: its HttpOnly session cookie rides every
+// same-origin fetch, and the server refuses a cookie-authenticated write (POST/PUT/PATCH/DELETE) unless it carries
+// the session's CSRF token, which the server hands over in the readable `scaffold_csrf` cookie.
+const CSRF_COOKIE = "scaffold_csrf";
+
+/** The SSO session's CSRF token from document.cookie, or "" (no session, or not a browser). */
+export function csrfToken() {
+  let raw = "";
+  try {
+    raw = typeof document !== "undefined" && typeof document.cookie === "string" ? document.cookie : "";
+  } catch {
+    return "";   // cookies blocked: there is no session to protect
+  }
+  for (const part of raw.split(";")) {
+    const i = part.indexOf("=");
+    if (i > 0 && part.slice(0, i).trim() === CSRF_COOKIE) return part.slice(i + 1).trim();
+  }
+  return "";
+}
+
 function authHeaders(extra = {}) {
   const h = { ...extra };
   const k = getKey();
   if (k) h["X-API-Key"] = k;
+  else {
+    const c = csrfToken();
+    if (c) h["X-CSRF-Token"] = c;   // §17.3020 — a key always wins; without one the session cookie authenticates
+  }
   return h;
 }
 
@@ -368,6 +392,25 @@ export async function login(password) {
   if (out?.api_key) setKey(out.api_key);
   clearMemo();   // §17.1122
   return out;
+}
+
+/** §17.3020 — where "Sign in with <provider>" sends the browser (the engine redirects on to the provider). */
+const SSO_LOGIN_PATH = "/auth/oidc/login";   // a server route the browser navigates to, not an SPA route
+export function ssoLoginUrl(returnTo = "/ui/") {
+  return `${SSO_LOGIN_PATH}?return_to=${encodeURIComponent(returnTo)}`;
+}
+
+/** Sign out: forget the stored key AND end the SSO session server-side (best-effort; cookies are cleared either
+ *  way by the server's answer). */
+export async function signOut() {
+  setKey("");
+  try {
+    await fetch("/auth/logout", { method: "POST", headers: authHeaders() });
+  } catch (e) {
+    // offline: the stored key is gone; an SSO session then ends at its idle timeout
+    console.warn("sign-out could not reach the engine:", e);
+  }
+  clearMemo();
 }
 
 /** Create/replace the admin account (requires the current session's key). */

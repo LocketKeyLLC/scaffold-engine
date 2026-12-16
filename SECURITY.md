@@ -32,6 +32,9 @@ by default; every route requires the API key (or a signed-in console credential)
 - `/ui/*` — the operator console's static assets only; every API call the console makes is authenticated.
 - `GET /research/pdf` — a redirect to the requested PDF, key-less so a browser can open it.
 - `/auth/login` and `/auth/account/status` — the sign-in flow itself (throttled).
+- `/auth/oidc/login`, `/auth/oidc/callback` and `/auth/logout` — the single sign-on flow itself (§17.3020). The two
+  OIDC routes answer 404 unless `OIDC_ENABLED=true` and fully configured; logout revokes a session only when the
+  request carries that session's `X-CSRF-Token`.
 - `GET /setup/runner/local_runner_mcp.py` — the runner helper a target machine fetches with plain `curl`.
 
 ### Who can do what, per surface
@@ -44,10 +47,37 @@ changes only rows it owns (jobs, sessions, decisions, research); admin-only oper
 
 | Surface | Credential | Principal | Ownership and admin-only operations |
 |---|---|---|---|
-| HTTP API (every route not exempt above) | `X-API-Key` | as above | each route owner-scopes its rows (404 for another user's); key management, model roles/connections/undo, engine config and log level, observability, the shared runner and GitHub pushes are admin-only (403) |
+| HTTP API (every route not exempt above) | `X-API-Key`, or an SSO session cookie (below) | as above | each route owner-scopes its rows (404 for another user's); key management, model roles/connections/undo, engine config and log level, observability, the shared runner and GitHub pushes are admin-only (403) |
 | `/v1/*` OpenAI surface (`NATIVE_OPENAI_ENABLED`) | `Authorization: Bearer` or `X-API-Key` | as above (§17.3010) | the chat reaches the engine in-process **as the caller** (its key and On-Behalf-Of user are forwarded), so it gets exactly the HTTP API's answers: a user key lists only its own jobs and is told 403 for admin-only reads such as the engine config |
 | `/mcp` Streamable HTTP (`MCP_SERVER_ENABLED`) | `Authorization: Bearer` or `X-API-Key` | as above (§17.3011) | `ideate`, `run_job`, `job_status`, `job_results`, `list_jobs`, `research`, `research_sessions`: owner-scoped (another user's job answers "job not found"; new jobs and sessions are owned by the caller); `rag_query`: the shared corpus, any key; `model_changes`: admin only (MCP tool error for a user key). A tool the server does not list in `app/mcp_server.py` `TOOL_ACCESS` is admin-only |
 | stdio MCP (`docker exec -i scaffold-orchestrator python -m app.mcp_server`) | container exec; optional `SCAFFOLD_MCP_KEY` (+ `SCAFFOLD_MCP_ON_BEHALF_OF`) | admin without a key (exec already holds every container credential); with a key, that key's principal — a key that does not authenticate stops the server | same tool rules as `/mcp` |
+
+### Single sign-on (OpenID Connect, §17.3020)
+
+Off by default; with SSO off no cookie is read and the behaviour above is unchanged. With `OIDC_ENABLED=true` the
+console offers "Sign in with <provider>" (any standards-compliant provider: Authentik, Keycloak, Google, Entra):
+
+- **Flow.** Authorization Code with PKCE (S256) as a confidential client; endpoints and signing keys come from the
+  issuer's `/.well-known/openid-configuration`, whose `issuer` must equal `OIDC_ISSUER` exactly. `state` is bound to
+  the browser by a short-lived HttpOnly cookie and is single-use (a replayed callback is refused); the `nonce` is
+  checked in the id_token.
+- **id_token.** Asymmetric signatures only (RS*/PS*/ES* — never `none`, never an HMAC keyed with the client secret),
+  verified against the provider's JWKS with one refetch for an unknown `kid` (key rotation, rate-limited); `iss`,
+  `aud` (and `azp` for a multi-audience token), `exp`/`iat` with 60 s leeway and `nonce` must all match.
+- **Who the login is.** The (issuer, subject) pair — never the e-mail — maps to a principal in `sso_principals`. A
+  first login is role `user` with its own derived identity (`sso:<issuer tag>/<sub>`): it sees only its own rows.
+  Admin comes only from the operator (`make sso-map SUB=<sub> ROLE=admin`, which always wins) or from the optional
+  allow-list `OIDC_ADMIN_CLAIM`/`OIDC_ADMIN_VALUES`, read from the signed id_token only. Roles are resolved on every
+  request, so a mapping change or `make sso-revoke` applies to live sessions at once.
+- **Session.** A random token in an HttpOnly, `SameSite=Lax` cookie (`Secure` when `OIDC_REDIRECT_URI` is https);
+  the database keeps only its SHA-256. It ends after `OIDC_SESSION_IDLE_MINUTES` without a request (default 30),
+  `OIDC_SESSION_MAX_HOURS` after login (default 12), at logout, or at `make sso-revoke`.
+- **CSRF.** A cookie-authenticated unsafe request (anything but GET/HEAD/OPTIONS) must carry `X-CSRF-Token` equal to
+  the session's CSRF token (handed to the console in the readable `scaffold_csrf` cookie) or it is refused with 403.
+  A presented API key always decides on its own: a key-authenticated request is never cookie-authenticated.
+- **Every surface.** The session resolves through the same `app/auth.py` `authenticate_request` as a key, so the HTTP
+  API, `/v1/*` (whose in-process loopback forwards the caller's session) and the `/mcp` guard all accept it with the
+  same owner scoping and admin gates.
 
 Surfaces an operator can choose to publish beyond loopback:
 
