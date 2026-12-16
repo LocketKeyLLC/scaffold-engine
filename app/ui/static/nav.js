@@ -40,6 +40,7 @@ export const PAGES = [
   { id: "knowledge-research", path: "/knowledge/research", label: "Knowledge · Research", icon: "◎" },
   { id: "knowledge-library", path: "/knowledge/library", label: "Knowledge · Library", icon: "❒" },
   { id: "knowledge-schedules", path: "/knowledge/schedules", label: "Knowledge · Schedules", icon: "◷" },
+  { id: "knowledge-templates", path: "/knowledge/templates", label: "Knowledge · Templates", icon: "❏" },   // §17.3056
   { id: "settings-models", path: "/settings/models", label: "Settings · Models", icon: "⚙", adminOnly: true },
   { id: "settings-machines", path: "/settings/machines", label: "Settings · Machines", icon: "▤", adminOnly: true },
   { id: "settings-capabilities", path: "/settings/capabilities", label: "Settings · Capabilities", icon: "⚡", adminOnly: true },
@@ -61,6 +62,7 @@ export const PLACE_OF = {
   approvals: "home", assist: "home", compare: "home",
   systems: "systems",
   knowledge: "knowledge", research: "knowledge", rag: "knowledge", library: "knowledge", schedules: "knowledge",
+  templates: "knowledge",
   settings: "settings", models: "settings", costs: "settings", traces: "settings", alerts: "settings",
   capabilities: "settings", setup: "settings", config: "settings", audit: "settings", usage: "settings",
 };

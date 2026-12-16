@@ -50,6 +50,7 @@ from ._async_resources import (
     AsyncRagResource,
     AsyncResearchResource,
     AsyncScheduleResource,
+    AsyncTemplatesResource,
 )
 from ._resources import _drop_none
 from ._sse import parse_sse_lines
@@ -91,6 +92,7 @@ class AsyncClient:
         self.research = AsyncResearchResource(self)
         self.models = AsyncModelsResource(self)
         self.observability = AsyncObservabilityResource(self)
+        self.templates = AsyncTemplatesResource(self)  # §17.3050
 
     # ------------------------------------------------------------------
     # Generic dispatch

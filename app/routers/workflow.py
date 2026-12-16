@@ -337,6 +337,13 @@ async def ideate_revise_endpoint(
             ),
         )
 
+    # §17.3058 — a template run's plan is the template's: a re-refined brief would leave the stored plan behind it
+    from app.modules.workflow_templates import template_instance
+    if template_instance(row["metadata"]):
+        raise HTTPException(status_code=409, detail=(
+            "this job runs a workflow template's plan: change the template (a new version) or run it with other "
+            "parameters, instead of sending the brief back"))
+
     meta = dict(row["metadata"] or {})
     revisions = int(meta.get("revisions") or 0) + 1
     meta["revisions"] = revisions

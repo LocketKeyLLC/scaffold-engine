@@ -28,6 +28,7 @@ import { renderJobCosts } from "./costs.js";
 import { renderApprovalDetail, progressLine } from "./approvals.js";
 import * as router from "../router.js";
 import { renderChat } from "./assist.js";
+import { saveJobAsTemplate, templateSavable } from "./templates.js";   // §17.3056
 import { isAssist, startAssistFor } from "../exec_mode.js";
 import { deliverableLabel } from "../vocab.js";
 import { handOffAutorun } from "../storage.js";
@@ -407,6 +408,9 @@ export default function jobHub(container, params) {
   // renderTheater is also mounted from outside the hub.
   const ctx = { setNavGuard: () => {} };
 
+  let loadedJob = null;
+  const saveTemplateBtn = el("button", { class: "btn btn-sm btn-ghost", text: "Save as template…", hidden: true,
+    onClick: () => { moreMenu.open = false; saveJobAsTemplate(jobId, loadedJob, askText); } });
   const titleEl = el("h1", { class: "job-title", text: "Job" });
   const pillSlot = el("span", {});
   const backLink = el("a", { class: "btn btn-sm btn-ghost job-back", href: "#/", text: "← Home", "aria-label": "Back to Home" });
@@ -419,7 +423,9 @@ export default function jobHub(container, params) {
       el("a", { class: "btn btn-sm btn-ghost", href: `#/compare/${jobId}`, text: "Compare" }),
       el("a", { class: "btn btn-sm btn-ghost", href: jobHref(jobId, "full"), text: "Classic walkthrough view" }),
       // §17.2312 — a new attempt that carries every answer and decision this one was given
-      el("button", { class: "btn btn-sm btn-ghost", text: "Try again with changes…", onClick: () => { moreMenu.open = false; tryAgain(jobId); } })));
+      el("button", { class: "btn btn-sm btn-ghost", text: "Try again with changes…", onClick: () => { moreMenu.open = false; tryAgain(jobId); } }),
+      // §17.3056 — a completed run kept as a reusable, versioned plan (shown once the job is known to be completed)
+      saveTemplateBtn));
   const onDocClick = (e) => { if (moreMenu.open && !moreMenu.contains(e.target)) moreMenu.open = false; };
   document.addEventListener("click", onDocClick);
 
@@ -449,6 +455,8 @@ export default function jobHub(container, params) {
     if (disposed) return;
     titleEl.textContent = job.title || "(untitled)";
     mount(pillSlot, statusBadge(job.status));
+    loadedJob = job;
+    saveTemplateBtn.hidden = !templateSavable(job);
     const tab = requested === "auto" || !KNOWN_TABS.includes(requested) ? stageFor(job) : requested;
     // an "approve" link on a job past the gate reads its idea; "idea" at the gate IS the gate
     const pane = GATE_STATUSES.has(job.status) && (tab === "idea" || tab === "approve") ? "approve"
@@ -465,6 +473,7 @@ export default function jobHub(container, params) {
       if (disposed || !ev.detail || ev.detail.jobId !== jobId) return;
       job.status = ev.detail.status;
       mount(pillSlot, statusBadge(job.status));
+      saveTemplateBtn.hidden = !templateSavable(job);
       mount(stripSlot, stageStrip(job, jobId, stripFor), isFollow ? null : stageHint(job, jobId, stripFor));
     };
     window.addEventListener("scaffold:job-status", onStatus);

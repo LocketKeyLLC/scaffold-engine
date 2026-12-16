@@ -29,6 +29,7 @@ from ._resources import (
     RagResource,
     ResearchResource,
     ScheduleResource,
+    TemplatesResource,
     _drop_none,
 )
 from ._version import __version__
@@ -76,6 +77,7 @@ class Client:
         self.research = ResearchResource(self)
         self.models = ModelsResource(self)
         self.observability = ObservabilityResource(self)
+        self.templates = TemplatesResource(self)  # §17.3050
 
     # ------------------------------------------------------------------
     # Generic dispatch — typed methods delegate to this.

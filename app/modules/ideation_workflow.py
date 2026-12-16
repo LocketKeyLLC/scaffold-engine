@@ -525,7 +525,7 @@ async def research_and_compile(
                SET status = 'researching', error_summary = NULL  -- §17.2108
              WHERE id = :id
                AND status = 'awaiting_confirmation'
-         RETURNING research_data, refined_brief
+         RETURNING research_data, refined_brief, metadata
             """
         ),
         {"id": job_id},
@@ -565,6 +565,27 @@ async def research_and_compile(
 
     if user_feedback:
         brief["user_feedback"] = user_feedback
+
+    # §17.3054 — a job a workflow template started already holds its plan. Research only feeds the planner, so it is
+    # skipped: the job moves on to planning, where `workflow_templates.template_plan_ready` keeps the stored plan.
+    from app.modules.workflow_templates import template_instance
+    _tpl = template_instance(claimed.get("metadata"))
+    if _tpl:
+        async with async_session() as write_db:
+            await transition(
+                write_db, job_id, to="planning",
+                reason=f"template_run: research skipped (template {_tpl.get('template_id')} v{_tpl.get('version')})",
+                set_columns={"refined_brief": json.dumps(brief)},
+            )
+            await write_db.commit()
+        logger.info("phase2_template_run: job_id=%s template=%s version=%s", job_id,
+                    _tpl.get("template_id"), _tpl.get("version"))
+        return {
+            "job_id": job_id, "status": "planning", "from_template": _tpl,
+            "research_summary": {"skipped": "the plan comes from a workflow template"},
+            "workflow": None,
+            "message": "Template run: research skipped. The template's plan starts at the planning step.",
+        }
 
     # FastAPI's get_db owns ``db``'s lifecycle and will close it on
     # request teardown. We do not touch it again here — the long network

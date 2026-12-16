@@ -558,3 +558,69 @@ class ObservabilityResource:
             "PATCH", f"/observability/errors/{error_id}",
             json={"resolved": resolved, "resolution": resolution},
         )
+
+
+class TemplatesResource:
+    """``client.templates.*`` — §17.3050 workflow templates: save a completed run as a reusable, versioned plan,
+    version it, diff two versions, run it again with new parameters and read each version's run history.
+
+    A template is yours (or ``shared``: every caller may read and run it; only the owner or an admin changes it).
+    Parameters are typed ``<NAME>`` values with defaults; a secret parameter is a NAME only — never pass its value:
+    store it in the engine's secret store and the run reads it by name.
+    """
+
+    def __init__(self, client: "Client"):
+        self._client = client
+
+    def list(self, *, scope: str = "all", q: str | None = None) -> list[dict[str, Any]]:
+        """``GET /templates`` — ``scope`` is ``all`` (yours + shared), ``mine`` or ``shared``."""
+        return self._client.request("GET", "/templates", params=_drop_none({"scope": scope, "q": q}))
+
+    def get(self, template_id: str) -> dict[str, Any]:
+        """``GET /templates/{id}`` — the template and its versions, newest first."""
+        return self._client.request("GET", f"/templates/{template_id}")
+
+    def create(self, job_id: str, *, name: str, description: str = "", shared: bool = False) -> dict[str, Any]:
+        """``POST /templates`` — save a completed job as a new template (its version 1)."""
+        return self._client.request("POST", "/templates", json={
+            "job_id": job_id, "name": name, "description": description, "shared": shared})
+
+    def update(self, template_id: str, *, name: str | None = None, description: str | None = None,
+               shared: bool | None = None) -> dict[str, Any]:
+        """``PATCH /templates/{id}`` — rename, re-describe, share or unshare (owner or admin)."""
+        return self._client.request("PATCH", f"/templates/{template_id}", json=_drop_none(
+            {"name": name, "description": description, "shared": shared}))
+
+    def delete(self, template_id: str) -> Any:
+        """``DELETE /templates/{id}`` — the template and its versions (jobs it started stay)."""
+        return self._client.request("DELETE", f"/templates/{template_id}")
+
+    def version(self, template_id: str, version: int) -> dict[str, Any]:
+        """``GET /templates/{id}/versions/{n}`` — nodes, edges, brief, parameters, provenance."""
+        return self._client.request("GET", f"/templates/{template_id}/versions/{version}")
+
+    def add_version(self, template_id: str, *, job_id: str | None = None, base_version: int | None = None,
+                    nodes: list[dict[str, Any]] | None = None, brief: dict[str, Any] | None = None,
+                    input_text: str | None = None, parameters: list[dict[str, Any]] | None = None,
+                    note: str = "") -> dict[str, Any]:
+        """``POST /templates/{id}/versions`` — from a later completed job (``job_id``) or an edited DAG."""
+        return self._client.request("POST", f"/templates/{template_id}/versions", json=_drop_none({
+            "job_id": job_id, "base_version": base_version, "nodes": nodes, "brief": brief,
+            "input_text": input_text, "parameters": parameters, "note": note}))
+
+    def diff(self, template_id: str, from_version: int, to_version: int) -> dict[str, Any]:
+        """``GET /templates/{id}/diff`` — nodes / edges / parameters added, removed, changed; prompt diffs."""
+        return self._client.request("GET", f"/templates/{template_id}/diff",
+                                    params={"from": from_version, "to": to_version})
+
+    def run(self, template_id: str, *, params: dict[str, str] | None = None, version: int | None = None,
+            title: str | None = None) -> dict[str, Any]:
+        """``POST /templates/{id}/instantiate`` — a new job at the approval gate with ``params`` bound; approve it
+        (``POST /jobs/{id}/approve`` or the SPA) to run the stored plan."""
+        return self._client.request("POST", f"/templates/{template_id}/instantiate", json=_drop_none({
+            "params": params or {}, "version": version, "title": title}))
+
+    def runs(self, template_id: str, *, version: int | None = None, limit: int = 50) -> dict[str, Any]:
+        """``GET /templates/{id}/runs`` — per-version success rate, duration and LLM cost, and the runs."""
+        return self._client.request("GET", f"/templates/{template_id}/runs",
+                                    params=_drop_none({"version": version, "limit": limit}))

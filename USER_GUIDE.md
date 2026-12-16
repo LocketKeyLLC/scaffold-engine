@@ -131,6 +131,7 @@ The chat starts in **guided mode**: a small set of core commands is active, and 
    - [C. I want to ingest a specific source (URL, GitHub repo, OpenAPI spec, PDF)](#scenario-c--i-want-to-ingest-a-specific-source)
    - [D. I want to walk through a project myself, with the system as co-pilot](#scenario-d--i-want-to-walk-through-a-project-myself-with-the-system-as-co-pilot)
    - [E. I want a research job to run on a schedule](#scenario-e--i-want-a-research-job-to-run-on-a-schedule)
+   - [F. I want to run a finished job again with new values (workflow templates)](#scenario-f--i-want-to-run-a-finished-job-again-with-new-values-workflow-templates)
 4. [Programmatic access — Python SDK + CLI](#programmatic-access--python-sdk--cli)
 5. [Configuration — `.env`, model overrides, pipeline valves](#configuration--env-model-overrides-pipeline-valves)
 6. [Manage saved work — jobs, research sessions, schedules](#manage-saved-work)
@@ -560,6 +561,81 @@ APScheduler invokes the same `run_research` generator that handles interactive `
 | Schedule didn't fire | Check `scheduler_enabled` is `true` in `.env`; check `make doctor` reports the scheduler running |
 | Two scheduled runs racing for the same topic | The UNIQUE partial index on `research_sessions.status='running'` prevents this — the second run hits a 409 and finalizes as `last_status='failed'` with a clear error |
 | `last_status` stuck on `running` after a clean restart | The pre-migration startup sweep (audit item 7, in lifespan) cancels stale `running` rows on every boot. Re-running `make restart` cleans them |
+
+---
+
+## Scenario F — I want to run a finished job again with new values (workflow templates)
+
+A job that **completed** can be saved as a **template**: its plan (every step it kept, after your edits, with the
+dependencies between them, each step's tool and notes), its brief and request, and the values it was run with. Run the
+template later with new values and the engine skips ideation, research and planning: the new job lands at the
+**approval gate** with the plan already in place. Approve it like any job — every run gate, quota and the audit log
+apply exactly as for a job planned fresh.
+
+### F.1 Saving a run
+
+- **Web app:** open the completed job → **⋯ › Save as template…** → name it. You land on the template.
+- **CLI:** `scaffold template save <job-id> --name "Jellyfin on a container" [--shared]`
+- **SDK:** `client.templates.create(job_id, name="…", shared=False)`
+
+Only the job's owner (or an admin) can save it. The first save is **version 1**.
+
+### F.2 What becomes a parameter
+
+The values that belong to *this* run become named, typed **parameters** — `<JELLYFIN_IP>` in the stored text, with the
+value the run used as its default. They are found from what the engine already knows, not guessed:
+
+| Source | Example |
+|---|---|
+| Values you pinned in the job's environment (and values learned on a step) | `JELLYFIN_IP = 10.73.4.21` |
+| Your system map: a guest's address, name and id | `MEDIA_VAULT_IP`, `MEDIA_VAULT_HOSTNAME`, `MEDIA_VAULT_VMID` |
+| Addresses, URLs, ports and versions **you** stated in the request or brief | `PORT_1 = 8096`, `VERSION_1 = 10.9.11` |
+| Placeholders the plan already left open | `<LIBRARY_PATH>` (required, no default) |
+
+A value only the planner wrote (say, a service's default discovery port) is part of the plan and stays as it is.
+Types are `ip`, `port`, `vmid`, `hostname`, `url`, `version`, `string` and `secret`; each value you give a run is checked
+against its type and for shell metacharacters before it enters the plan.
+
+**Secrets are never stored.** A secret you pinned is replaced by its name (`<MEDIA_PASSWORD>`) wherever it appeared, and
+anything else that looks like a credential is redacted. A secret parameter has no default and refuses a value: store it
+once in the engine's secret store and the run reads it by name. Running a template tells you which of its secrets the
+store does not hold yet.
+
+### F.3 Running it
+
+- **Web app:** **Knowledge › Templates** → open the template → **Run with parameters**: the form is prefilled with the
+  defaults; change what differs and press **Run**. You land on the new job at the approval gate.
+- **CLI:** `scaffold template run <template-id> -p JELLYFIN_IP=10.73.9.40 [-p …] [--version 2] [--approve --execute]`
+- **SDK:** `client.templates.run(template_id, params={"JELLYFIN_IP": "10.73.9.40"})`, then `POST /jobs/{id}/approve`.
+
+The new job is yours, even when the template is someone else's shared one, and it counts against your quotas.
+
+### F.4 Versions, diffs and run history
+
+Versions never change. A new version comes from a later completed job (`scaffold template version <id> --job <job-id>`)
+or from an edited plan (`scaffold template version <id> --file edited.json`, where the file holds any of `nodes`,
+`brief`, `input_text`, `parameters` as `scaffold template show <id> --json` prints them). An edited plan is checked
+before it is kept: known tools, types and domains, dependencies that name real steps, no cycles.
+
+- `scaffold template diff <id> 1 2` (or **Compare versions** in the web app): steps added, removed and changed (with a
+  diff of each changed prompt), dependencies added and removed, parameters added, removed and changed, and the brief.
+- `scaffold template runs <id>` (or **Run history**): per version, how many runs, how many succeeded of those that
+  finished, the mean time of a successful run and the model cost (from the per-call cost record).
+
+### F.5 Who sees what
+
+A template is private to its owner unless shared (`scaffold template share <id>`, or **Share with everyone**). Anyone
+can read and run a shared template; only its owner or an admin can rename, share, add versions or delete it. An admin
+sees every template. In a template's run history you see your own runs; its owner sees everyone's.
+
+### F.6 What can go wrong
+
+| Symptom | Fix |
+|---|---|
+| `409 only a completed job can be saved` | Save it once the job has completed |
+| `422 invalid_parameters` | The message names each problem: an unknown name, a missing required value, a value of the wrong shape, or a value given for a secret |
+| `429 quota_exceeded` on Run | A template run is a new job and counts against `jobs_per_day` and the spend limits; see **Settings › Usage** |
+| `missing_secrets` names a secret after Run | Store it under that name in the engine's secret store before you approve the job |
 
 ---
 
