@@ -341,6 +341,11 @@ services:
       # no manual Dockerfile edit needed.
       args:
         MODEL_RERANKER: ${MODEL_RERANKER:-cross-encoder/ms-marco-MiniLM-L-12-v2}
+        # §17.3060 — the engine's own version, baked into the image (ENV + OCI labels). scripts/deploy.sh and
+        # `make build` export both from git (scripts/engine_version.sh); deliberately NOT in `environment:` below,
+        # where an unset shell var would blank the image's value at `up` time.
+        ENGINE_COMMIT: ${ENGINE_COMMIT:-}
+        ENGINE_VERSION: ${ENGINE_VERSION:-}
     container_name: scaffold-orchestrator
     logging: *default-logging
     # §17.232 — raised 3g → 6g. The CrossEncoder reranker batch under live

@@ -8,6 +8,8 @@
 #     default 240, for "starting" to settle)
 #   * orchestrator /health: "healthy" with full detail WITH the key (scripts/engine_key.sh — never on argv) and
 #     liveness-only WITHOUT it
+#   * the running engine's commit (/health engine.commit, §17.3060) equals the checkout's HEAD (scripts/engine_version.sh;
+#     suffix -dirty when tracked files differ) — a stale image, or one built without ENGINE_COMMIT, fails
 #   * alembic_version in Postgres equals the repo's alembic head
 #   * the UI_BUILD the orchestrator serves equals app/ui/static/prefs.js
 #   * open-webui /api/version equals the tag compose pins (owui profile)
@@ -94,10 +96,12 @@ for row in "${DL_ROWS[@]}"; do
 done
 
 # ── 2. orchestrator /health ───────────────────────────────────────────────────────────────────────────────────────
+keyed_body=""
 if [[ -z "$(scaffold_api_key)" ]]; then
     fail "orchestrator /health with key: no API key (SCAFFOLD_API_KEY in the environment or .env)"
 else
     body="$(scaffold_curl -sS --max-time 10 "$API_URL/health" 2>&1)"
+    keyed_body="$body"
     st="$(jget status <<< "$body")"; detail="$(jget detail <<< "$body")"
     if [[ "$st" == healthy && "$detail" == full ]]; then
         pass "orchestrator /health with key: healthy, full detail"
@@ -113,6 +117,18 @@ elif [[ -n "$st" && "$auth" == false ]]; then
     pass "orchestrator /health without key: $st (auth disabled — full detail is expected)"
 else
     fail "orchestrator /health without key: status=${st:-?} detail=${detail:-?} ${body:0:200}"
+fi
+
+# ── 2b. the running engine is this checkout (§17.3060) ─────────────────────────────────────────────────────────────
+dl_engine_version
+want_commit="$ENGINE_COMMIT"
+got_commit="$(jget engine.commit <<< "$keyed_body")"
+if [[ -z "$want_commit" ]]; then
+    fail "engine commit: this is not a checkout and ENGINE_COMMIT is unset — nothing to compare the running ${got_commit:-?} to"
+elif [[ "$got_commit" == "$want_commit" ]]; then
+    pass "engine commit: $got_commit (the deployed HEAD)"
+else
+    fail "engine commit: running ${got_commit:-?} != deployed HEAD $want_commit (an image built without ENGINE_COMMIT reports unknown)"
 fi
 
 # ── 3. alembic head ───────────────────────────────────────────────────────────────────────────────────────────────

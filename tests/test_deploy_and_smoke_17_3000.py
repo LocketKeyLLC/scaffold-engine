@@ -20,8 +20,10 @@ import yaml
 
 REPO = pathlib.Path(__file__).resolve().parents[1]
 SCRIPTS = ("deploy.sh", "deploy_smoke.sh", "deploy_lib.sh", "deploy_helper.py", "engine_key.sh",
-           "assist_inflight_check.sh", "predeploy_dump.sh")
+           "assist_inflight_check.sh", "predeploy_dump.sh", "engine_version.sh")
 KEY = "made-up-deploy-smoke-key-7f3a"
+#: §17.3060 — the commit the rig's engine reports; the scratch repo is not a checkout, so it is told this one
+COMMIT = "0123456789abcdef0123456789abcdef01234567"
 
 BASH = shutil.which("bash") or "/bin/bash"
 pytestmark = pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
@@ -36,7 +38,8 @@ import json, os, sys
 state = json.load(open(os.environ["FAKE_STATE"]))
 args = sys.argv[1:]
 rec = {"argv": args, "env": {k: v for k, v in os.environ.items()
-       if k.startswith("SCAFFOLD_CTXHASH_") or k in ("VERILATOR_MAKE_JOBS", "SCAFFOLD_API_KEY")}}
+       if k.startswith("SCAFFOLD_CTXHASH_") or k in ("VERILATOR_MAKE_JOBS", "SCAFFOLD_API_KEY",
+                                                       "ENGINE_COMMIT", "ENGINE_VERSION")}}
 with open(os.environ["FAKE_LOG"], "a") as f:
     f.write(json.dumps({"docker": rec}) + "\n")
 cs = state["containers"]
@@ -168,7 +171,9 @@ def _healthy_state(root: pathlib.Path, model: dict) -> dict:
         "db_head": dh.alembic_heads(REPO / "alembic/versions")[0], "probe_ok": {}, "inflight": 0,
         "orch_log": '{"event": "startup complete", "level": "info"}\n',
         "http": {
-            "orch:8000/health#key": [200, json.dumps({"status": "healthy", "detail": "full", "auth_enabled": True})],
+            "orch:8000/health#key": [200, json.dumps({"status": "healthy", "detail": "full", "auth_enabled": True,
+                                                      "engine": {"version": "v1.7.0", "commit": COMMIT,
+                                                                 "dirty": False}})],
             "orch:8000/health": [200, json.dumps({"status": "healthy", "detail": "liveness", "auth_enabled": True})],
             "orch:8000/ui/static/prefs.js": [200, f'export const UI_BUILD = "{ui}";\n'],
             "owui:3000/api/version": [200, json.dumps({"version": owui_tag})],
@@ -213,7 +218,7 @@ def rig(tmp_path):
             e = {"PATH": f"{bindir}:{os.environ['PATH']}", "HOME": str(tmp_path), "FAKE_STATE": str(sf),
                  "FAKE_LOG": str(self.log), "API_URL": "http://orch:8000", "OWUI_URL": "http://owui:3000",
                  "PHOENIX_URL": "http://phoenix:6006", "NTFY_URL": "http://ntfy:8095", "SMOKE_WAIT_S": "0",
-                 "SMOKE_POLL_S": "0", **env}
+                 "SMOKE_POLL_S": "0", "ENGINE_COMMIT": COMMIT, **env}
             # fixed argv: bash on a script this fixture copied from the repo
             return subprocess.run([BASH, str(root / "scripts" / script), *args],  # noqa: S603
                                   env=e, capture_output=True, text=True, timeout=120)
@@ -251,7 +256,8 @@ def test_a_healthy_stack_passes_every_line_and_the_key_never_reaches_argv(rig):
                  "container scaffold-coderunner", "container scaffold-verilator", "with key: healthy",
                  "without key: liveness", "alembic_version", "UI_BUILD", "open-webui /api/version",
                  "phoenix: no 401", "phoenix: test span", "ntfy /v1/health", "sidecar scaffold-ngspice",
-                 "sidecar scaffold-symbiyosys", "sidecar scaffold-rehearsal", "no ERROR lines"):
+                 "sidecar scaffold-symbiyosys", "sidecar scaffold-rehearsal", "no ERROR lines",
+                 f"engine commit: {COMMIT}"):
         assert want in passes, want
     curls = rig.calls("curl")
     assert curls and all(KEY not in " ".join(c["argv"]) for c in curls)
@@ -476,3 +482,36 @@ def test_the_test_span_is_a_valid_otlp_request():
     assert span.end_time_unix_nano > span.start_time_unix_nano
     attrs = {kv.key: kv.value.string_value for kv in req.resource_spans[0].resource.attributes}
     assert attrs["openinference.project.name"] == "deploy-smoke"
+
+
+# ── §17.3060: the running engine is the deployed commit ──────────────────────
+
+@pytest.mark.parametrize("engine,expect", [
+    ({"version": "v1.6.1", "commit": "f" * 40, "dirty": False}, f"running {'f' * 40} != deployed HEAD {COMMIT}"),
+    ({"version": "unknown", "commit": "unknown", "dirty": False}, f"running unknown != deployed HEAD {COMMIT}"),
+    (None, f"running ? != deployed HEAD {COMMIT}"),
+])
+def test_a_running_engine_on_another_commit_fails_the_smoke(rig, engine, expect):
+    body = {"status": "healthy", "detail": "full", "auth_enabled": True}
+    if engine is not None:
+        body["engine"] = engine
+    rig.state["http"]["orch:8000/health#key"] = [200, json.dumps(body)]
+    r = rig.run("deploy_smoke.sh")
+    assert r.returncode == 1, r.stdout
+    assert any(expect in ln for ln in _lines(r.stdout, "FAIL  engine commit")), r.stdout
+
+
+def test_a_smoke_with_nothing_to_compare_to_fails(rig):
+    r = rig.run("deploy_smoke.sh", ENGINE_COMMIT="")
+    assert r.returncode == 1
+    assert "FAIL  engine commit: this is not a checkout and ENGINE_COMMIT is unset" in r.stdout
+
+
+def test_deploy_passes_the_engine_commit_to_the_image_build(rig):
+    r = rig.run("deploy.sh", SKIP_SMOKE="1", SKIP_PREDEPLOY_DUMP="1", ENGINE_VERSION="v9.9.9-made-up")
+    assert r.returncode == 0, r.stdout + r.stderr
+    builds = rig.compose("build")
+    assert builds, "deploy built nothing"
+    for b in builds:
+        assert b["env"].get("ENGINE_COMMIT") == COMMIT and b["env"].get("ENGINE_VERSION") == "v9.9.9-made-up", b
+    assert f"commit {COMMIT}; version v9.9.9-made-up" in r.stdout

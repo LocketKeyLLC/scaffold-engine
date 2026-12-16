@@ -16,6 +16,7 @@ from sqlalchemy import text
 
 from app.config import SWITCHABLE_ROLE_FIELDS, settings
 from app.utils.exc_text import describe_exc  # §17.2084
+from app.version import engine_identity  # §17.3060
 
 logger = logging.getLogger("scaffold")
 
@@ -956,4 +957,6 @@ async def build_health_response(app, migration_state, *, detail: bool) -> dict:
         # an attacker could already detect by trying any non-/health URL.
         "auth_enabled": not settings.scaffold_auth_disabled,
         "detail": "full",  # §17.2940 — a keyed caller
+        # §17.3060 — which build this is (deploy_smoke.sh compares the commit to the deployed HEAD); keyed detail only
+        "engine": engine_identity(),
     }

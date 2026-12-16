@@ -1610,6 +1610,9 @@ class HealthCheckResponse(BaseModel):
     warnings: list[str] = Field(default_factory=list)
     # §17.2940 — "full" for a caller with a valid X-API-Key; "liveness" (empty ``checks`` and ``warnings``) without.
     detail: Literal["full", "liveness"] = "full"
+    # §17.3060 — the full (keyed) body also carries ``engine``: {"version", "commit", "dirty"} of the running build
+    # (app.version.engine_identity). Left undeclared ON PURPOSE (it rides ``extra="allow"``): a declared optional
+    # field would serialize as ``"engine": null`` into the key-less liveness body.
 
     model_config = ConfigDict(extra="allow")
 
