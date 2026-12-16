@@ -69,7 +69,7 @@ Each tagged release ships a signed image on GHCR, a compose file that runs it **
 ```bash
 curl -fsSLO https://github.com/LocketKeyLLC/scaffold-engine/releases/latest/download/install.sh
 less install.sh            # read it first; `curl … | bash` also works
-bash install.sh            # or: bash install.sh --version v1.7.0 --dir /opt/scaffold-engine [--owui] [--cloud-only]
+bash install.sh            # or: bash install.sh --version v1.8.0 --dir /opt/scaffold-engine [--owui] [--cloud-only]
 ```
 
 It checks Docker + compose v2 + RAM/disk, verifies the release bundle against `SHA256SUMS` (and the checksum file's

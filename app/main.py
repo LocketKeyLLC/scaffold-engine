@@ -834,7 +834,7 @@ app = FastAPI(
     # /device-sizings/*/report, /digital-sizings/*/report). The §17.174
     # router refactor itself introduces no OpenAPI changes — paths,
     # function names, tags, response_models all preserved verbatim.
-    version="1.7.0",
+    version="1.8.0",
     lifespan=lifespan,
     # §17.2129 — FastAPI serves /docs, /redoc and /openapi.json as plain
     # Starlette routes, OUTSIDE the app-level require_api_key dependency, so

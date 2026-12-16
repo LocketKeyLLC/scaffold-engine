@@ -6,4 +6,4 @@ root pyproject.toml and the FastAPI app version (``app/main.py``): v1.x.y of
 the SDK pins to v1.x.y of the orchestrator API contract. (It sat at 1.4.0
 through the 1.7.0 release because the gate read sdk/pyproject.toml instead.)
 """
-__version__ = "1.7.0"
+__version__ = "1.8.0"
