@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import os
 import pathlib
+import re
 import subprocess
 import textwrap
 
@@ -292,3 +293,19 @@ def test_the_source_is_only_ever_reached_read_only_and_the_target_only_locally(f
         assert c["args"][c["args"].index("-h") + 1] == "pg-mig-src"
     assert all("-h" not in c["args"] for c in dst)
     assert {c["container"] for c in calls} == {"pg18"}   # every client is the target container's (new major)
+
+
+# ── the runbook and the script agree ──────────────────────────────────────────────────────────────────────────────
+
+def test_every_runbook_invocation_uses_only_flags_the_script_accepts():
+    """docs/POSTGRES_18_MIGRATION.md is run by hand during the cutover: a flag the script does not know would stop
+    it there (exit 2), and a renamed flag would leave the runbook wrong."""
+    accepted = set(re.findall(r"^\s+(--[a-z-]+)\)", SCRIPT.read_text(), re.M))
+    assert {"--source-host", "--target-container", "--verify-only", "--exclude"} <= accepted
+    runbook = (ROOT / "docs/POSTGRES_18_MIGRATION.md").read_text()
+    calls = [line for line in runbook.splitlines() if "scripts/pg_major_migrate.sh --" in line]
+    assert len(calls) >= 3, calls   # step 6, and step 7's two re-verifications
+    for line in calls:
+        used = set(re.findall(r"(?<!\S)(--[a-z-]+)", line.split("pg_major_migrate.sh", 1)[1].split(";")[0]))
+        assert used and used <= accepted, (line, used - accepted)
+        assert "--target-container scaffold-postgres" in line
