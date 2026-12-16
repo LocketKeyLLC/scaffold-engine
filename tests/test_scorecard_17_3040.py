@@ -478,3 +478,12 @@ def test_make_retrieval_golden_v2_reports_without_a_floor_and_gates_only_when_on
     # a failed scorer fails the step although the floors are report-only, and last night's report is not reused
     r = _make_v2(tmp_path, FAKE_DOCKER_FAIL="1")
     assert r.returncode != 0 and not (tmp_path / "out" / "retrieval_report_v2.json").exists()
+
+
+def test_the_schema_id_is_an_absolute_uri_17_3121():
+    """§17.3121 — a relative ``$id`` made the system jsonschema (4.10, what ``python3 -I`` and so ``make scorecard`` /
+    ``make scorecard-check`` load on the host) try to fetch it as a URL: RefResolutionError on every ``#/$defs`` ref.
+    An absolute URI is an identifier only, in every jsonschema version."""
+    from urllib.parse import urlparse
+    schema_id = json.loads((DOCS / "scorecard.schema.json").read_text())["$id"]
+    assert urlparse(schema_id).scheme, f"$id must be an absolute URI, got {schema_id!r}"

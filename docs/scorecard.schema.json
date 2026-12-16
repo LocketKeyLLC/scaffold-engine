@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "scaffold-engine/scorecard.schema.json",
+  "$id": "urn:scaffold-engine:scorecard-schema:v1",
   "title": "scaffold-engine eval scorecard",
   "description": "§17.3040 — written by scripts/scorecard.py; docs/SCORECARD.md is rendered from it. Aggregates and dataset descriptors only.",
   "type": "object",
