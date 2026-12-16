@@ -350,7 +350,7 @@ ci-tier-0: check-schemas check-sse-events check-next-actions check-run-outcome c
 			tests/test_requirements_lock_is_fresh_17_2840.py tests/test_ci_tool_versions_match_the_image_17_2843.py \
 			tests/test_dockerignore_keeps_secrets_out_17_2844.py tests/test_security_policy_is_current_17_2845.py \
 			tests/test_trivyignore_entries_expire_17_2846.py tests/test_scorecard_17_3040.py \
-			tests/test_engine_version_plumbing_17_3060.py \
+			tests/test_engine_version_plumbing_17_3060.py tests/test_release_workflow_17_3061.py tests/test_install_script_17_3062.py \
 			--noconftest -o addopts="" -p no:cacheprovider -q || exit 1; \
 	else \
 		printf '\033[1;33m⚠ host pytest not found — skipped the inventory scans (byte-equal gates above still ran). Full coverage: make test\033[0m\n'; \

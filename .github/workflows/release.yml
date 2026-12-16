@@ -1,0 +1,176 @@
+name: Release
+
+# §17.3061 — a tag `vX.Y.Z` publishes a release anyone can install and verify:
+#   * the runtime image, built for linux/amd64 with the tag and commit baked in (§17.3060), pushed to
+#     ghcr.io/<owner>/scaffold-engine:<tag> and referenced everywhere after by its DIGEST
+#   * an SPDX and a CycloneDX SBOM of that image (syft)
+#   * a keyless cosign signature of the image and an SPDX attestation, both from this workflow's GitHub OIDC identity
+#   * a GitHub Release: notes from CHANGELOG.md, docker-compose.release.yml (the image by digest), the install bundle,
+#     install.sh, both SBOMs, SHA256SUMS and its sigstore bundle
+#
+# amd64 only: the hash-locked dependency graph (scripts/lock_requirements.sh) is resolved for x86_64-manylinux_2_28,
+# so an arm64 build is not reproducible from the same locks. Cut a release: bump pyproject/app/sdk/cli to X.Y.Z
+# (make check-version), add `## [X.Y.Z]` to CHANGELOG.md, merge, then `git tag vX.Y.Z && git push origin vX.Y.Z`.
+on:
+  push:
+    tags: ['v*']
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+# §17.2839 — least privilege: the token is read-only unless a job asks for more.
+permissions:
+  contents: read
+
+jobs:
+  release:
+    name: Build, sign and publish the release
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: write   # create the GitHub Release
+      packages: write   # push the image to ghcr
+      id-token: write   # keyless cosign signing through GitHub OIDC
+    env:
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      # Fail before building anything: the tag names pyproject's version and CHANGELOG.md has its section.
+      - name: Check the tag, the version and the changelog
+        run: |
+          python3 scripts/release.py check --tag "$TAG"
+          mkdir -p dist
+
+      - name: Free up runner disk space
+        uses: jlumbroso/free-disk-space@ceedf095f4ec1a097402bc6bd80831f2e1a6fde6  # v2.0.0
+        with:
+          tool-cache: true
+          android: true
+          dotnet: true
+          haskell: true
+          large-packages: true
+          docker-images: true
+          swap-storage: true
+
+      # ghcr paths must be lowercase; the owner ("LocketKeyLLC") isn't.
+      - name: Compute image ref
+        id: img
+        env:
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          owner=$(printf '%s' "$OWNER" | tr '[:upper:]' '[:lower:]')
+          echo "ref=ghcr.io/${owner}/scaffold-engine" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
+
+      - name: Log in to ghcr
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build + push the runtime image
+        id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
+        with:
+          context: .
+          target: runtime
+          platforms: linux/amd64
+          push: true
+          tags: ${{ steps.img.outputs.ref }}:${{ github.ref_name }}
+          build-args: |
+            ENGINE_COMMIT=${{ github.sha }}
+            ENGINE_VERSION=${{ github.ref_name }}
+          provenance: false
+          sbom: false
+
+      - name: Pin the image by digest
+        id: pin
+        env:
+          REF: ${{ steps.img.outputs.ref }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "no digest from the build: '$DIGEST'" >&2; exit 1; }
+          echo "image=${REF}@${DIGEST}" >> "$GITHUB_OUTPUT"
+
+      - name: SBOM (SPDX)
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56  # v0.24.4
+        with:
+          image: ${{ steps.pin.outputs.image }}
+          format: spdx-json
+          registry-username: ${{ github.actor }}
+          registry-password: ${{ secrets.GITHUB_TOKEN }}
+          output-file: dist/scaffold-engine-${{ github.ref_name }}.spdx.json
+          upload-artifact: false
+          upload-release-assets: false
+
+      - name: SBOM (CycloneDX)
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56  # v0.24.4
+        with:
+          image: ${{ steps.pin.outputs.image }}
+          format: cyclonedx-json
+          registry-username: ${{ github.actor }}
+          registry-password: ${{ secrets.GITHUB_TOKEN }}
+          output-file: dist/scaffold-engine-${{ github.ref_name }}.cdx.json
+          upload-artifact: false
+          upload-release-assets: false
+
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab  # v4.1.4
+
+      - name: Sign the image and attest its SBOM (keyless)
+        env:
+          IMAGE: ${{ steps.pin.outputs.image }}
+        run: |
+          cosign sign --yes "$IMAGE"
+          cosign attest --yes --type spdxjson --predicate "dist/scaffold-engine-${TAG}.spdx.json" "$IMAGE"
+
+      # The command the release notes tell users to run must pass here first.
+      - name: Verify the signature and the attestation as a user would
+        env:
+          IMAGE: ${{ steps.pin.outputs.image }}
+          IDENTITY: ^https://github.com/${{ github.repository }}/\.github/workflows/release\.yml@refs/tags/v
+        run: |
+          cosign verify "$IMAGE" --certificate-identity-regexp "$IDENTITY" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com > /dev/null
+          cosign verify-attestation --type spdxjson "$IMAGE" --certificate-identity-regexp "$IDENTITY" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com > /dev/null
+
+      - name: Release compose, install bundle and notes
+        env:
+          IMAGE: ${{ steps.pin.outputs.image }}
+        run: |
+          python3 scripts/release.py compose --tag "$TAG" --image "$IMAGE" --out dist/docker-compose.release.yml
+          python3 scripts/release.py bundle --tag "$TAG" --compose dist/docker-compose.release.yml \
+            --out "dist/scaffold-engine-${TAG}.tar.gz"
+          cp scripts/install.sh dist/install.sh
+          python3 scripts/release.py notes --tag "$TAG" --image "$IMAGE" > "$RUNNER_TEMP/notes.md"
+
+      # The bundle must be a compose project docker accepts, with every file it mounts present.
+      - name: Validate the release compose
+        run: |
+          work="$RUNNER_TEMP/bundle"
+          mkdir -p "$work"
+          tar -xzf "dist/scaffold-engine-${TAG}.tar.gz" -C "$work"
+          cd "$work/scaffold-engine-${TAG}"
+          printf 'SCAFFOLD_API_KEY=ci-made-up\nPOSTGRES_PASSWORD=ci-made-up\n' > .env
+          docker compose --profile '*' config -q
+          for f in db/init.sql milvus-config/user.yaml .env.example; do test -s "$f"; done
+
+      - name: Checksums (signed)
+        working-directory: dist
+        run: |
+          sha256sum -- * > SHA256SUMS
+          cosign sign-blob --yes --bundle SHA256SUMS.sigstore.json SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Publish the GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          pre=()
+          [[ "$TAG" == *-* ]] && pre=(--prerelease)
+          gh release create "$TAG" dist/* --verify-tag --title "scaffold-engine $TAG" \
+            --notes-file "$RUNNER_TEMP/notes.md" "${pre[@]}"

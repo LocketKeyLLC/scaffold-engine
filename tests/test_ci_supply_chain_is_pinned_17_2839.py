@@ -51,7 +51,10 @@ def test_every_workflow_token_is_read_only_by_default():
         for key, job in doc["jobs"].items():
             perms = job.get("permissions") or {}
             if perms.get("packages") == "write":
-                assert wf.name == "build-ci-image.yml", f"{wf.name}:{key} may not push packages"
+                # §17.3061 — the release workflow pushes the released image; it runs on a v* tag push and nothing else
+                assert wf.name in ("build-ci-image.yml", "release.yml"), f"{wf.name}:{key} may not push packages"
+                if wf.name == "release.yml":
+                    assert doc.get("on", doc.get(True)) == {"push": {"tags": ["v*"]}}, "release.yml must be tag-only"
 
 
 def test_every_downloaded_binary_is_checksummed():
