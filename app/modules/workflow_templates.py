@@ -427,10 +427,10 @@ async def get_template(db: AsyncSession, principal: Principal, template_id: str,
 
 
 async def get_version(db: AsyncSession, template_id: str, version: Optional[int] = None) -> dict:
-    sql = ("SELECT * FROM workflow_template_versions WHERE template_id = :t "
-           + ("AND version = :v" if version is not None else "ORDER BY version DESC LIMIT 1"))
-    row = (await db.execute(text(sql), {"t": template_id, **({"v": version} if version is not None else {})}
-                            )).mappings().first()
+    row = (await db.execute(text(
+        "SELECT * FROM workflow_template_versions WHERE template_id = :t "
+        "AND (CAST(:v AS integer) IS NULL OR version = CAST(:v AS integer)) ORDER BY version DESC LIMIT 1"),
+        {"t": template_id, "v": version})).mappings().first()
     if row is None:
         raise HTTPException(status_code=404, detail=f"version not found: {version}")
     v = dict(row)
@@ -747,18 +747,17 @@ async def run_history(db: AsyncSession, principal: Principal, template_id: str, 
     """Each version's runs: the instantiated jobs (the caller's own unless admin or template owner), with status,
     duration and attributed LLM cost, and per version the success rate (completed / finished), mean duration of the
     finished runs and total cost."""
-    from app.authz import owner_filter
     tpl = await get_template(db, principal, template_id)
-    owner_sql, owner_params = ("", {}) if can_write(principal, tpl) else owner_filter(principal, column="j.owner")
+    every_run = can_write(principal, tpl)       # the owner (or an admin) sees every run; anyone else their own
     rows = [dict(r) for r in (await db.execute(text(
         "SELECT r.job_id, v.version, j.title, j.status, j.owner, j.created_at, j.completed_at, j.updated_at, "
         "  (SELECT COALESCE(sum(cost_usd), 0) FROM llm_call_logs l WHERE l.job_id = r.job_id) AS cost_usd, "
         "  (SELECT count(*) FROM llm_call_logs l WHERE l.job_id = r.job_id) AS llm_calls "
         "FROM workflow_template_runs r JOIN workflow_template_versions v ON v.id = r.version_id "
-        "JOIN jobs j ON j.id = r.job_id WHERE r.template_id = :t"
-        + (" AND v.version = :v" if version is not None else "") + owner_sql
-        + " ORDER BY r.created_at DESC"),
-        {"t": template_id, **({"v": version} if version is not None else {}), **owner_params})).mappings().all()]
+        "JOIN jobs j ON j.id = r.job_id WHERE r.template_id = :t "
+        "AND (CAST(:v AS integer) IS NULL OR v.version = CAST(:v AS integer)) "
+        "AND (CAST(:every AS boolean) OR j.owner = :me) ORDER BY r.created_at DESC"),
+        {"t": template_id, "v": version, "every": every_run, "me": principal.identity})).mappings().all()]
     by_version: dict[int, dict] = {}
     runs = []
     for r in rows:

@@ -222,22 +222,15 @@ async def list_templates(
     db=Depends(get_db), principal: Principal = Depends(get_principal),
 ) -> list[dict]:
     """The templates you can see, newest change first: your own and the shared ones (an admin sees every one)."""
-    where, params = ["TRUE"], {}
-    if scope == "mine":
-        where.append("t.owner = :me")
-        params["me"] = principal.identity
-    elif scope == "shared":
-        where.append("t.shared")
-    if not principal.is_admin:
-        where.append("(t.owner = :me OR t.shared)")
-        params["me"] = principal.identity
-    if q:
-        where.append("t.name ILIKE :q")
-        params["q"] = f"%{q}%"
     rows = (await db.execute(text(
         "SELECT t.*, (SELECT max(version) FROM workflow_template_versions v WHERE v.template_id = t.id) "
-        "AS latest_version FROM workflow_templates t WHERE " + " AND ".join(where)
-        + " ORDER BY t.updated_at DESC LIMIT 500"), params)).mappings().all()
+        "AS latest_version FROM workflow_templates t "
+        "WHERE (CAST(:admin AS boolean) OR t.owner = :me OR t.shared) "
+        "AND (NOT CAST(:mine AS boolean) OR t.owner = :me) AND (NOT CAST(:shared_only AS boolean) OR t.shared) "
+        "AND (CAST(:q AS text) IS NULL OR t.name ILIKE CAST(:q AS text)) "
+        "ORDER BY t.updated_at DESC LIMIT 500"),
+        {"admin": principal.is_admin, "me": principal.identity, "mine": scope == "mine",
+         "shared_only": scope == "shared", "q": f"%{q}%" if q else None})).mappings().all()
     return [_summary(dict(r), principal) for r in rows]
 
 
@@ -262,18 +255,17 @@ async def update_template(template_id: UuidPath, body: TemplateUpdateInput, db=D
                           principal: Principal = Depends(get_principal)) -> dict:
     """Rename, re-describe, share or unshare a template (owner or admin). Its versions never change."""
     await wt.get_template(db, principal, template_id, write=True)
-    sets, params = [], {"t": template_id}
-    for f in ("name", "description", "shared"):
-        v = getattr(body, f)
-        if v is not None:
-            sets.append(f"{f} = :{f}")
-            params[f] = v.strip() if isinstance(v, str) and f == "name" else v
-    if sets:
-        await db.execute(text("UPDATE workflow_templates SET " + ", ".join(sets) + ", updated_at = now() "
-                              "WHERE id = :t"), params)
+    changes = {"name": body.name.strip() if body.name is not None else None, "description": body.description,
+               "shared": body.shared}
+    if any(v is not None for v in changes.values()):
+        await db.execute(text(
+            "UPDATE workflow_templates SET name = COALESCE(CAST(:name AS text), name), "
+            "description = COALESCE(CAST(:description AS text), description), "
+            "shared = COALESCE(CAST(:shared AS boolean), shared), updated_at = now() WHERE id = :t"),
+            {"t": template_id, **changes})
         await db.commit()
         await _audit.record("template.update", principal=principal, target_type="template", target_id=template_id,
-                            detail={k: v for k, v in params.items() if k != "t"})
+                            detail={k: v for k, v in changes.items() if v is not None})
     return _summary(await wt.get_template(db, principal, template_id), principal)
 
 

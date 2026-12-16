@@ -31,7 +31,7 @@ from app.routers import audit as audit_router, jobs, templates, workflow
 pytestmark = pytest.mark.timeout(900)
 
 MASTER = "master-key-made-up-3050"
-SECRET_PW = "Tq7-made-up-pw-58"
+MEDIA_LOGIN_VALUE = "Tq7-made-up-pw-58"
 API_KEY_VALUE = "9f8e7d6c5b4a3928170615e4d3c2b1a0"
 JELLYFIN_IP, VAULT_IP, VAULT_ID = "10.73.4.21", "10.73.4.30", "214"
 
@@ -65,7 +65,7 @@ async def _finished_job(owner: str, tag: str, *, status: str = "completed") -> s
          "(media-vault) must say running.", None, False),
         ("T2", "Install Jellyfin 10.9.11 in CT 214", "Shell", ["T1"],
          f"pct exec {VAULT_ID} -- bash -c 'curl -fsSL https://repo.jellyfin.org/install-debuntu.sh | bash'\n"
-         f"Pin 10.9.11. Log in with sshpass -p '{SECRET_PW}' ssh admin@{VAULT_IP}\n"
+         f"Pin 10.9.11. Log in with sshpass -p '{MEDIA_LOGIN_VALUE}' ssh admin@{VAULT_IP}\n"
          f"curl -H 'X-Api-Key: {API_KEY_VALUE}' http://{VAULT_IP}:8096/System/Info", None, False),
         ("T3", f"Open port 8096 to {JELLYFIN_IP}", "Shell", ["T2"],
          f"Allow {JELLYFIN_IP} to port 8096 on media-vault; leave the discovery port 7359 closed.", None, False),
@@ -91,7 +91,7 @@ async def _finished_job(owner: str, tag: str, *, status: str = "completed") -> s
                 {"j": jid, "k": k, "t": title, "d": deps, "p": prompt, "o": i, "tool": tool, "dv": deliv, "sup": sup,
                  "po": json.dumps([f"Jellyfin reachable at {VAULT_IP}"]) if deliv else None})
         env = {"profile": "root@made-up-pve", "facts": [f"CT {VAULT_ID} media-vault has {VAULT_IP}"],
-               "substitutions": {"JELLYFIN_IP": JELLYFIN_IP, "MEDIA_PASSWORD": SECRET_PW},
+               "substitutions": {"JELLYFIN_IP": JELLYFIN_IP, "MEDIA_PASSWORD": MEDIA_LOGIN_VALUE},
                "system_state": {VAULT_ID: {"kind": "ct", "attrs": {"name": "media-vault", "ip": f"{VAULT_IP}/24"}},
                                 "pve": {"kind": "host", "attrs": {"ip": "10.73.4.2"}}}}
         await db.execute(text("INSERT INTO assist_sessions (job_id, status, metadata) "
@@ -226,7 +226,7 @@ async def test_secrets_are_never_persisted(env):
         stored = (await db.execute(text(
             "SELECT row_to_json(v)::text FROM workflow_template_versions v WHERE template_id = :t"),
             {"t": tid})).scalar_one()
-    assert SECRET_PW not in stored and API_KEY_VALUE not in stored
+    assert MEDIA_LOGIN_VALUE not in stored and API_KEY_VALUE not in stored
     v = await _version(env, tid)
     t2 = next(n for n in v["nodes"] if n["node_key"] == "T2")["prompt_template"]
     assert "sshpass -p '<MEDIA_PASSWORD>'" in t2 and "[REDACTED:" in t2
@@ -236,14 +236,14 @@ async def test_secrets_are_never_persisted(env):
     assert r.status_code == 422 and "secret" in r.text
     # an edited version cannot plant one as a default
     r = await env["c"].post(f"/templates/{tid}/versions", headers=_h(env["alice_key"]), json={
-        "parameters": [{"name": "MEDIA_PASSWORD", "type": "string", "default": SECRET_PW}] + [
+        "parameters": [{"name": "MEDIA_PASSWORD", "type": "string", "default": MEDIA_LOGIN_VALUE}] + [
             p for p in v["parameters"] if p["name"] != "MEDIA_PASSWORD"]})
     assert r.status_code == 201, r.text
     async with async_session() as db:
         stored = (await db.execute(text(
             "SELECT string_agg(row_to_json(v)::text, '') FROM workflow_template_versions v WHERE template_id = :t"),
             {"t": tid})).scalar_one()
-    assert SECRET_PW not in stored
+    assert MEDIA_LOGIN_VALUE not in stored
 
 
 # ── instantiate ────────────────────────────────────────────────────────────
