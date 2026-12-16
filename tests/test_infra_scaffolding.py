@@ -544,15 +544,20 @@ class TestCIWorkflow:
                 f"{name!r} lost its opt-in valve")
 
     def test_has_postgres_service(self, workflow):
-        """Some job should declare a postgres:16 service container."""
+        """Some job should declare a postgres service container running the
+        image docker-compose.yml's scaffold-postgres runs (§17.534; §17.3110:
+        compared to compose, not to a hard-coded major)."""
+        import yaml
+        compose = yaml.safe_load((self._wf_path.parents[2] / "docker-compose.yml").read_text())
+        prod = compose["services"]["scaffold-postgres"]["image"]
         jobs = workflow.get("jobs", {})
         found = False
         for job in jobs.values():
             services = job.get("services", {}) or {}
             for svc in services.values():
                 if isinstance(svc, dict) and "postgres" in str(svc.get("image", "")):
-                    assert "16" in str(svc["image"]), (
-                        f"Postgres service uses wrong version: {svc['image']}"
+                    assert svc["image"] == prod, (
+                        f"Postgres service {svc['image']} is not the compose image {prod}"
                     )
                     found = True
         assert found, "No job declares a postgres service"
