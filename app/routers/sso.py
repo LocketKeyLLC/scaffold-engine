@@ -8,6 +8,7 @@ cookies, so an install that never turns SSO on behaves exactly as before. The me
 from __future__ import annotations
 
 import logging
+import re
 from urllib.parse import quote
 
 from fastapi import APIRouter, HTTPException, Request
@@ -56,7 +57,9 @@ async def oidc_callback(
     """The provider's redirect back: verify everything, open a session, land in the SPA."""
     _require_enabled()
     if error:
-        logger.warning('event="sso_login_refused" stage=provider reason=provider_error error=%s', error[:60])
+        # the provider's error code is attacker-reachable text: keep it to the RFC 6749 alphabet before logging it
+        logger.warning('event="sso_login_refused" stage=provider reason=provider_error error=%s',
+                       re.sub(r"[^A-Za-z0-9_.-]", "?", error[:60]))
         return _refused("provider_error")
     try:
         claims, return_to = await sso.finish_login(code, state, request.cookies.get(sso.STATE_COOKIE))
