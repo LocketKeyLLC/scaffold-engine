@@ -5,8 +5,10 @@ design pipeline (§17.147).
 Takes a confirmed spec + a chosen topology candidate from a persisted
 ``topology_selections`` row, drives an LLM/SPICE iteration loop:
 
-    1. LLM proposes parameter values + an ngspice .cir netlist
-       (.control/.endc form, .meas names matching constraint ids).
+    1. LLM proposes parameter values + the circuit's ngspice cards and,
+       per constraint id, a measurement from the engine's catalogue;
+       the engine writes the analyses, meas lines and prints
+       (§17.3080, ``app.sim.analog_harness``).
     2. Run ngspice via the §17.140 sidecar wrapper. One sim_runs row
        written per iteration — that's the audit-per-attempt invariant
        upheld by ``app.sim.ngspice``.
