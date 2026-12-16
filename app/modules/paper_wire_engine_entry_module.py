@@ -10,6 +10,7 @@ from string import Template
 from typing import Any, Dict, List, Optional, Sequence
 
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request
+from app.modules.audit import AuditedRoute  # §17.3030 — every mutating route is audited
 from fastapi.responses import HTMLResponse
 from fastapi.templating import Jinja2Templates
 from jinja2 import TemplateNotFound
@@ -335,7 +336,7 @@ def _render_dashboard(request: Request, context: Dict[str, Any]) -> HTMLResponse
 
 
 def _make_router() -> APIRouter:
-    router = APIRouter(prefix=ROUTER_PREFIX, tags=["paper"])
+    router = APIRouter(route_class=AuditedRoute, prefix=ROUTER_PREFIX, tags=["paper"])
 
     # §17.2689 -- every route that proposes, asks, backtests (model calls) or sends an order is the operator's
     # (admin); a 'user'-role key reads the view and the dashboard only

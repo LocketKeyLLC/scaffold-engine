@@ -26,6 +26,7 @@ from __future__ import annotations
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from app.modules.audit import AuditedRoute  # §17.3030 — every mutating route is audited
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -37,7 +38,7 @@ from app.modules.mcp_registry import McpServerSpec
 
 # §17.1172 — admin-only, router-wide. Registry writes spawn processes and the
 # call surface reaches the operator's own machines; neither is a user-role act.
-router = APIRouter(prefix="/mcp", tags=["MCP"], dependencies=[Depends(require_admin)])
+router = APIRouter(route_class=AuditedRoute, prefix="/mcp", tags=["MCP"], dependencies=[Depends(require_admin)])
 
 
 class McpServerInput(BaseModel):

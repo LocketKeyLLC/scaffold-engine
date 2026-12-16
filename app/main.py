@@ -35,6 +35,7 @@ from sqlalchemy.exc import DBAPIError
 from app.model_router import close_client
 
 from app.auth import caller_holds_a_key, require_api_key
+from app.modules.audit import AuditedRoute
 from app.authz import require_admin
 from app.config import (
     SWITCHABLE_ROLE_FIELDS,
@@ -839,6 +840,8 @@ app = FastAPI(
     redoc_url=None,
     openapi_url=None,
 )
+# §17.3030 — the routes declared on the app itself are audited like every router's (AuditedRoute)
+app.router.route_class = AuditedRoute
 
 
 # §17.1070 — declare the path-id FORMATS the handlers actually enforce. Every
@@ -1003,6 +1006,7 @@ from app.routers.models import router as models_router
 from app.routers.auth_info import router as auth_info_router
 from app.routers.operator_account import router as operator_account_router
 from app.routers.sso import router as sso_router
+from app.routers.audit import router as audit_router
 from app.routers.meta import router as meta_router
 from app.routers.setup import router as setup_router
 from app.routers.machines import router as machines_router  # §17.1193 — connecting a machine is a setting
@@ -1024,6 +1028,7 @@ app.include_router(models_router)  # §17.813 — model-management JSON API (rol
 app.include_router(auth_info_router)  # §17.815 — GET /auth/whoami (SPA login identity)
 app.include_router(operator_account_router)  # §17.840 — admin account (password unlocks console)
 app.include_router(sso_router)  # §17.3020 — OpenID Connect single sign-on (login, callback, logout)
+app.include_router(audit_router)  # §17.3032 — GET /audit (admin) + GET /me/usage (§17.3034)
 app.include_router(meta_router)  # §17.817 — first-run state (connect-models wizard)
 app.include_router(setup_router)  # §17.1081 — optional capabilities as self-setup walkthroughs
 app.include_router(machines_router)  # §17.1193 — the connection form the walkthrough replaced

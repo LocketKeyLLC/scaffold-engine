@@ -342,3 +342,38 @@ async def test_the_session_works_on_mcp_and_writes_need_csrf(env, monkeypatch):
     sc = sc.get("result", sc) if set(sc) == {"result"} else sc
     listed = {j["id"] for j in (sc or json.loads(result["content"][0]["text"]))["jobs"]}
     assert ids["mine"] in listed and ids["other"] not in listed
+
+
+async def test_login_write_and_logout_are_on_the_audit_log_with_the_session_ref(env):
+    """§17.3031 — the login (a GET callback no mutating route records), a write made with the session, and the logout
+    each land in audit_events; the write carries the session's reference (a hash prefix, never the token)."""
+    from app.modules import audit
+    sub = f"kate-{env['tag']}"
+    identity = sso.derived_identity(fake.ISSUER, sub)
+    b, _ = await _login(env, sub=sub)
+    token = b.cookie(sso.SESSION_COOKIE)
+    csrf = b.cookie(sso.CSRF_COOKIE)
+    try:
+        started = await b.req("POST", "/ideate/start", json={"idea": env["marker"] + " audit"},
+                              headers={sso.CSRF_HEADER: csrf})
+        assert started.status_code == 200, started.text
+        assert (await b.req("POST", "/auth/logout", headers={sso.CSRF_HEADER: csrf})).status_code == 200
+        await audit.drain()
+        async with async_session() as db:
+            rows = [dict(r) for r in (await db.execute(text(
+                "SELECT action, actor, session_ref, target_id, outcome FROM audit_events "
+                "WHERE (actor = :i OR target_id = :s) AND action <> 'auth.success' ORDER BY id"),
+                {"i": identity, "s": sub})).mappings().all()]
+        ref = sso._h(token)[:16]
+        assert [(r["action"], r["outcome"]) for r in rows] == [
+            ("sso.login", "ok"), ("http:POST /ideate/start", "ok"), ("sso.logout", "ok"),
+            ("http:POST /auth/logout", "ok")]
+        assert rows[0]["session_ref"] == ref and rows[0]["actor"] == identity and rows[0]["target_id"] == sub
+        assert rows[1]["session_ref"] == ref and rows[1]["actor"] == identity
+        assert all(token not in str(r) and csrf not in str(r) for r in rows)
+    finally:
+        async with async_session() as db:
+            await db.execute(text("SELECT set_config('scaffold.audit_sweep', 'on', true)"))
+            await db.execute(text("DELETE FROM audit_events WHERE actor = :i OR target_id = :s"),
+                             {"i": identity, "s": sub})
+            await db.commit()

@@ -32,6 +32,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.authz import ROLE_USER, VALID_ROLES, Principal
+from app.modules import audit as _audit
 
 logger = logging.getLogger("scaffold")
 
@@ -142,3 +143,6 @@ async def map_principal(session: AsyncSession, *, service: str, external_id: str
         "mapped_at = now()"
     ), {"service": service, "external_id": external_id, "identity": identity, "role": role})
     await session.commit()
+    await _audit.record("delegate.map", actor=(_audit.caller().identity if _audit.caller() else "operator:keyctl"),
+                        target_type="delegate", target_id=f"{service}/{external_id}",
+                        detail={"service": service, "external_id": external_id, "identity": identity, "role": role})

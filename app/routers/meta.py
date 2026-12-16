@@ -11,13 +11,14 @@ state re-triggered the welcome flow on every new device (audit LOW).
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends
+from app.modules.audit import AuditedRoute  # §17.3030 — every mutating route is audited
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.authz import require_admin
 from app.database import get_db
 
-router = APIRouter(tags=["Meta"])
+router = APIRouter(route_class=AuditedRoute, tags=["Meta"])
 
 _FLAG = "first_run_completed"
 

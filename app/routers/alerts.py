@@ -12,13 +12,14 @@ invite OWUI users to fire critical pages by accident.
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, Query
+from app.modules.audit import AuditedRoute  # §17.3030 — every mutating route is audited
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.authz import require_admin
 from app.database import get_db
 from app.observability import alerts as _alerts
 
-router = APIRouter(tags=["Observability"])
+router = APIRouter(route_class=AuditedRoute, tags=["Observability"])
 
 
 @router.get("/observability/alerts", dependencies=[Depends(require_admin)])

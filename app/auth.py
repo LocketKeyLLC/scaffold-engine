@@ -7,6 +7,7 @@ from fastapi.security import APIKeyHeader
 from app.config import settings
 from app.database import async_session
 from app.authz import ADMIN_PRINCIPAL, Principal, principal_for_key_row
+from app.modules import audit as _audit
 from app.modules import on_behalf_of as _obo
 from app.modules import sso as _sso
 from app.modules.api_keys import resolve_key
@@ -134,7 +135,7 @@ async def principal_for_key(
     return None
 
 
-async def authenticate_request(request: Request, key: str | None) -> bool:
+async def authenticate_request(request: Request, key: str | None, *, probe: bool = False) -> bool:
     """``principal_for_key`` for an HTTP request: on success the caller's Principal is attached to
     ``request.state`` (read by ``authz.get_principal`` and by the MCP tools). Shared by ``require_api_key``,
     ``require_openai_key``, the /mcp guard and §17.2940's ``caller_holds_a_key`` so no gate can drift from another.
@@ -152,8 +153,15 @@ async def authenticate_request(request: Request, key: str | None) -> bool:
             path=request.url.path,
         )
     if principal is None:
+        # §17.3030 — a refused credential is an audit event (aggregated per address); a probe asking "does this
+        # caller hold a key?" (/health) is not a sign-in attempt
+        if not probe:
+            _audit.note_auth_failure(request, "invalid_key" if key is not None else "no_credential")
         return False
     request.state.principal = principal
+    # §17.3030 — the caller for this request's context (cost attribution, quotas) and one auth.success per window
+    _audit.bind_principal(principal)
+    _audit.note_auth_success(request, principal)
     return True
 
 
@@ -199,7 +207,7 @@ async def caller_holds_a_key(request: Request) -> bool:
         return True
     key = request.headers.get("X-API-Key") or None   # §17.3020 — none sent: a signed-in SSO browser still counts
     try:
-        return await authenticate_request(request, key)
+        return await authenticate_request(request, key, probe=True)
     except Exception as exc:  # the liveness body must still answer
         _logger.warning("health_key_check_failed: %s", describe_exc(exc)[:200])
         return False

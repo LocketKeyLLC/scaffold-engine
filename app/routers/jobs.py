@@ -24,6 +24,7 @@ from datetime import datetime, timezone
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from app.modules.audit import AuditedRoute  # §17.3030 — every mutating route is audited
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.responses import StreamingResponse
@@ -73,7 +74,7 @@ from app.schemas import (
 from app.utils.model_validation import _require_valid_models
 from app.utils.ids import UuidPath
 
-router = APIRouter()
+router = APIRouter(route_class=AuditedRoute)
 logger = logging.getLogger("scaffold")
 
 

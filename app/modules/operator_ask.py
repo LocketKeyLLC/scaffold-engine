@@ -117,6 +117,9 @@ async def open_decision_job(db: AsyncSession, *, title: str, decisions: list[dic
     if on_answer and _load_handler(on_answer) is None:
         raise ValueError(f"on_answer {on_answer!r} is not an app.* function marked @answer_handler")
     meta = {"opened_by": "operator_ask", **({"on_answer": on_answer} if on_answer else {})}
+    # §17.3033 — the caller's jobs_per_day + LLM spend quota (429 when over), before the row exists
+    from app.modules.quotas import enforce_new_job
+    await enforce_new_job(db)
     job_id = str((await db.execute(text(
         "INSERT INTO jobs (title, input_text, status, owner, metadata) "
         "VALUES (:t, :i, 'executing', :o, CAST(:m AS jsonb)) RETURNING id"),

@@ -48,6 +48,8 @@ export const PAGES = [
   { id: "settings-traces", path: "/settings/traces", label: "Settings · Traces", icon: "≣", adminOnly: true },
   { id: "settings-alerts", path: "/settings/alerts", label: "Settings · Alerts", icon: "⚑", adminOnly: true },
   { id: "settings-config", path: "/settings/config", label: "Settings · Config", icon: "☰", adminOnly: true },
+  { id: "settings-audit", path: "/settings/audit", label: "Settings · Audit log", icon: "⚖", adminOnly: true },
+  { id: "settings-usage", path: "/settings/usage", label: "Settings · Usage", icon: "◔" },
   { id: "settings-preferences", path: "/settings/preferences", label: "Settings · Preferences", icon: "◐" },
   { id: "setup", path: "/setup", label: "Setup wizard", icon: "✓", adminOnly: true },
 ];
@@ -60,7 +62,7 @@ export const PLACE_OF = {
   systems: "systems",
   knowledge: "knowledge", research: "knowledge", rag: "knowledge", library: "knowledge", schedules: "knowledge",
   settings: "settings", models: "settings", costs: "settings", traces: "settings", alerts: "settings",
-  capabilities: "settings", setup: "settings", config: "settings",
+  capabilities: "settings", setup: "settings", config: "settings", audit: "settings", usage: "settings",
 };
 
 export function placeOf(path) {

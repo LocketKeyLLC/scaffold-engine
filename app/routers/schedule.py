@@ -12,6 +12,7 @@ Routes:
 """
 from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, Query
+from app.modules.audit import AuditedRoute  # §17.3030 — every mutating route is audited
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -26,7 +27,7 @@ from app.schemas import ScheduleCreate, ScheduleResponse
 from app.utils.model_validation import _require_valid_models
 from app.utils.ids import Int32Path
 
-router = APIRouter()
+router = APIRouter(route_class=AuditedRoute)
 
 
 @router.post("/schedule", response_model=ScheduleResponse)

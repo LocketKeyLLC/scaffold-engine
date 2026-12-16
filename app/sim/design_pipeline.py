@@ -397,6 +397,9 @@ async def create_design_job(
 
     # Extraction succeeded — create the job row, link the spec to it.
     title = (extraction.spec or {}).get("design", {}).get("name") or "design"
+    # §17.3033 — the caller's jobs_per_day + LLM spend quota (429 when over), before the row exists
+    from app.modules.quotas import enforce_new_job
+    await enforce_new_job(db)
     job_row = await db.execute(
         text(
             """

@@ -23,6 +23,8 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.modules import audit as _audit
+
 # Raw keys carry a stable, greppable prefix so operators can tell a scoped
 # scaffold key apart from an OpenAI/Anthropic secret at a glance. The entropy
 # is 32 url-safe bytes (~43 chars) — same order as the master key's hex-32.
@@ -77,7 +79,16 @@ async def add_key(
         )
     ).one()
     await session.commit()
+    # §17.3031 — minted by keyctl (no HTTP route): the audit row is the record of who now holds a credential
+    await _audit.record("key.mint", actor=_actor(), target_type="api_key", target_id=int(row.id),
+                        detail={"label": label, "owner": owner, "role": role, "acts_for_users": bool(acts_for_users)})
     return int(row.id), raw
+
+
+def _actor() -> str:
+    """The audit actor of a key operation: the request's caller, else the operator at the keyctl shell."""
+    p = _audit.caller()
+    return p.identity if p is not None else "operator:keyctl"
 
 
 async def list_keys(session: AsyncSession, *, include_revoked: bool = False) -> list[dict[str, Any]]:
@@ -123,7 +134,10 @@ async def revoke_key(
         params,
     )
     await session.commit()
-    return int(result.rowcount or 0)
+    n = int(result.rowcount or 0)
+    await _audit.record("key.revoke", actor=_actor(), outcome="ok" if n else "refused", target_type="api_key",
+                        target_id=key_id if key_id is not None else label, detail={"revoked": n})
+    return n
 
 
 async def resolve_key(session: AsyncSession, raw: str) -> dict[str, Any] | None:

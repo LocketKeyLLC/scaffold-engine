@@ -26,6 +26,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app import model_router, native_chat, openai_schemas as oai
 from app.auth import require_openai_key
+from app.modules.audit import AuditedRoute
 from app.authz import get_principal
 from app.config import settings
 from app.modules import on_behalf_of as _obo
@@ -41,6 +42,8 @@ openai_app = FastAPI(
     redoc_url=None,
     openapi_url=None,
 )
+# §17.3030 — every mutating /v1 request is audited (AuditedRoute)
+openai_app.router.route_class = AuditedRoute
 
 _SSE_HEADERS = {"X-Accel-Buffering": "no", "Cache-Control": "no-cache"}
 

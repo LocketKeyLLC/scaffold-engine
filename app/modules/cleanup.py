@@ -402,6 +402,16 @@ async def _run_once() -> dict:
     except Exception:
         logger.warning("llm_traces_sweep_failed", exc_info=True)
         out["traces"] = {"error": True}
+    # §17.3032 — the audit log's retention (the one DELETE its trigger allows), and the auth-failure counts of
+    # every closed aggregation window.
+    try:
+        from app.modules import audit as _audit
+        _audit.flush_auth_failures()
+        async with async_session() as db:
+            out["audit_events"] = await _audit.sweep(db)
+    except Exception:
+        logger.warning("audit_events_sweep_failed", exc_info=True)
+        out["audit_events"] = {"error": True}
     # §17.2910 — stored Idempotency-Key responses expire after 24 h.
     try:
         from app.modules.idempotency import sweep_idempotency_keys

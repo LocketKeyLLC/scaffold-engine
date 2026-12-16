@@ -23,6 +23,7 @@ from __future__ import annotations
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException
+from app.modules.audit import AuditedRoute  # §17.3030 — every mutating route is audited
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.responses import StreamingResponse
 
@@ -42,7 +43,7 @@ from app.sim.design_pipeline import (
     get_design_state,
 )
 
-router = APIRouter(tags=["Design"], prefix="/design")
+router = APIRouter(route_class=AuditedRoute, tags=["Design"], prefix="/design")
 
 
 @router.post("", response_model=DesignCreateResponse)

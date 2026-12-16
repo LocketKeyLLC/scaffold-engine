@@ -15,6 +15,7 @@ Routes:
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from app.modules.audit import AuditedRoute  # §17.3030 — every mutating route is audited
 
 from app.authz import Principal, get_principal, require_admin_for
 from app.modules.gt_browser import gt_list, gt_search, gt_detail, gt_stats
@@ -22,7 +23,7 @@ from app.modules.gt_extractor import extract_ground_truths, valid_target_file
 from app.schemas import GtInput, GtSearchInput
 from app.utils.model_validation import _require_valid_models
 
-router = APIRouter()
+router = APIRouter(route_class=AuditedRoute)
 
 
 @router.post("/gt")

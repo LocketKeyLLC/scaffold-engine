@@ -32,6 +32,8 @@ from typing import Optional
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.modules import audit as _audit
+
 logger = logging.getLogger("scaffold")
 
 NAME_RE = re.compile(r"^[A-Z][A-Z0-9_]{0,63}$")
@@ -86,6 +88,8 @@ async def set_secret(db: AsyncSession, name: str, value: str, *,
         pass
     await db.commit()
     logger.warning("runner_secret_set name=%s runner=%s for_operator=%s", name, runner, mark)
+    await _audit.record("secret.set", target_type="secret", target_id=name,
+                        detail={"runner": runner, "for_operator": mark})
     return {"name": name, "runner": runner, "hint": hint, "for_operator": mark}
 
 
@@ -117,6 +121,7 @@ async def reveal(db: AsyncSession, name: str) -> Optional[dict]:
         "UPDATE runner_secrets SET revealed_at = NOW(), reveal_count = reveal_count + 1 WHERE name = :n"), {"n": name})
     await db.commit()
     logger.warning("runner_secret_revealed name=%s", name)   # the NAME, never the value
+    await _audit.record("secret.reveal", target_type="secret", target_id=name)
     return {"name": row["name"], "hint": row["hint"] or "", "value": value or ""}
 
 
@@ -138,6 +143,8 @@ async def delete_secret(db: AsyncSession, name: str) -> bool:
     res = await db.execute(text("DELETE FROM runner_secrets WHERE name = :n"), {"n": name})
     await db.commit()
     logger.warning("runner_secret_deleted name=%s rows=%s", name, res.rowcount)
+    await _audit.record("secret.delete", outcome="ok" if res.rowcount else "refused", target_type="secret",
+                        target_id=name)
     return bool(res.rowcount)
 
 
@@ -167,4 +174,10 @@ async def values_for(db: AsyncSession, wanted: list[str]) -> dict[str, str]:
         await db.execute(text("UPDATE runner_secrets SET last_used_at = NOW() WHERE name = ANY(:ns)"),
                          {"ns": list(out)})
         await db.commit()
+    # §17.3031 — read for use (handed to a run): the NAMES read and the job they were read for, never a value
+    from app.utils.cost_tracking import current_job_id
+    await _audit.record("secret.read_for_use", target_type="secret", target_id=",".join(sorted(out))[:200] or None,
+                        outcome="ok" if len(out) == len(set(wanted)) else "refused",
+                        detail={"names": sorted(out), "missing": sorted(set(wanted) - set(out)),
+                                "job_id": current_job_id.get()})
     return out

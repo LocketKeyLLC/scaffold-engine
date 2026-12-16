@@ -16,6 +16,7 @@ from __future__ import annotations
 import logging
 
 from fastapi import APIRouter, Depends, HTTPException
+from app.modules.audit import AuditedRoute  # §17.3030 — every mutating route is audited
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.authz import Principal, get_principal, require_admin
@@ -25,7 +26,7 @@ from app.modules import profiles as _profiles
 
 logger = logging.getLogger("scaffold.profiles")
 
-router = APIRouter(tags=["Config"])
+router = APIRouter(route_class=AuditedRoute, tags=["Config"])
 
 
 @router.get("/config/profile")

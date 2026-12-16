@@ -11,6 +11,7 @@ import logging
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException
+from app.modules.audit import AuditedRoute  # §17.3030 — every mutating route is audited
 from sqlalchemy import text
 
 from app.authz import Principal, assert_visible, get_principal
@@ -19,7 +20,7 @@ from app.schemas import ArtifactListResponse, ArtifactRead
 from app.utils.ids import UuidPath
 
 logger = logging.getLogger("scaffold.routers.artifacts")
-router = APIRouter()
+router = APIRouter(route_class=AuditedRoute)
 
 _ARTIFACT_COLS = (
     "id, job_id, node_id, artifact_type, title, content, file_path, "

@@ -253,6 +253,9 @@ async def _guard_and_create_session(
     params = {"topic": topic, "depth": depth, "domain": domain, "owner": owner}
 
     async with _ra().async_session() as db:
+        # §17.3033 — the caller's research_per_day + LLM spend quota (429 when over), before the session exists
+        from app.modules.quotas import enforce_new_research
+        await enforce_new_research(db)
         try:
             result = await db.execute(insert_sql, params)
             session_id = str(result.scalar_one())

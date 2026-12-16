@@ -30,6 +30,16 @@ otherwise (another identity, or the admin role). Front-door roles are never trus
 ``make sso-users``; a first login is a ``user``. ``make sso-map SUB=<sub> ROLE=admin [IDENTITY=…]``
 is the operator's explicit mapping (it always wins over the optional OIDC_ADMIN_* allow-list and
 applies to live sessions at once); ``make sso-revoke SUB=<sub>`` ends every session of a subject.
+
+§17.3033 — per-principal quotas over the QUOTA_* defaults (0 = unlimited):
+
+    make quotas                                                    # defaults + every override
+    make quota-set WHO=alice JOBS_PER_DAY=20 CONCURRENT=2 USD_DAY=5 USD_MONTH=50 RESEARCH_PER_DAY=10
+    make quota-set WHO=alice USD_DAY=none                          # drop one limit (back to the default)
+    make quota-clear WHO=alice                                     # drop every override of alice
+
+WHO is the principal identity: a key's OWNER tag (or key:<id>), an SSO identity (sso:… or its mapped
+identity), a front-door user (<service>/<user id>), or ``admin``. Every change lands in the audit log.
 """
 from __future__ import annotations
 
@@ -40,6 +50,7 @@ import sys
 from app.database import async_session
 from app.modules import api_keys as ak
 from app.modules import on_behalf_of as obo
+from app.modules import quotas
 from app.modules import sso
 
 
@@ -115,6 +126,60 @@ async def _sso_revoke(subject: str, issuer: str | None) -> int:
     return 0 if n else 1
 
 
+async def _quotas() -> int:
+    print("defaults (QUOTA_*; 0 = unlimited):")
+    for name, v in quotas.defaults().items():
+        print(f"  {name:<20} {v:g}")
+    rows = await quotas.list_overrides()
+    if not rows:
+        print("(no per-principal overrides)")
+        return 0
+    print(f"{'IDENTITY':<34} {'UPDATED':<20} LIMITS")
+    for r in rows:
+        lim = ", ".join(f"{k}={v:g}" for k, v in sorted((r["limits"] or {}).items())) or "(none)"
+        print(f"{r['identity']:<34} {str(r['updated_at'])[:19]:<20} {lim}")
+    return 0
+
+
+_QUOTA_FLAGS = {"concurrent": "concurrent_jobs", "jobs_per_day": "jobs_per_day", "usd_day": "llm_usd_per_day",
+                "usd_month": "llm_usd_per_month", "research_per_day": "research_per_day"}
+
+
+async def _quota_set(identity: str, given: dict[str, str | None]) -> int:
+    limits: dict[str, float | None] = {}
+    for flag, name in _QUOTA_FLAGS.items():
+        raw = given.get(flag)
+        if raw is None:
+            continue
+        if raw.strip().lower() in ("none", "default", "unset"):
+            limits[name] = None
+            continue
+        try:
+            limits[name] = float(raw)
+        except ValueError:
+            print(f"! {flag} must be a number (0 = unlimited) or 'none', got {raw!r}")
+            return 2
+    if not limits:
+        print("! nothing to set: pass at least one limit")
+        return 2
+    try:
+        merged = await quotas.set_override(identity, limits, actor="operator:keyctl")
+    except ValueError as exc:
+        print(f"! {exc}")
+        return 2
+    shown = ", ".join(f"{k}={v:g}" for k, v in sorted(merged.items())) or "(none — back to the defaults)"
+    print(f"✓ quotas for {identity!r}: {shown}")
+    return 0
+
+
+async def _quota_clear(identity: str) -> int:
+    if await quotas.clear_override(identity, actor="operator:keyctl"):
+        print(f"✓ {identity!r} is back on the default quotas")
+        return 0
+    print(f"! no override for {identity!r}")
+    return 1
+
+
 async def _list(include_revoked: bool) -> int:
     async with async_session() as session:
         rows = await ak.list_keys(session, include_revoked=include_revoked)
@@ -185,6 +250,14 @@ def main(argv: list[str] | None = None) -> int:
     p_srev.add_argument("--subject", required=True)
     p_srev.add_argument("--issuer", default=None)
 
+    sub.add_parser("quotas", help="show the default quotas and every per-principal override (§17.3033)")
+    p_qset = sub.add_parser("quota-set", help="set one principal's quota overrides (§17.3033); 'none' drops one")
+    p_qset.add_argument("--identity", required=True)
+    for flag in _QUOTA_FLAGS:
+        p_qset.add_argument(f"--{flag.replace('_', '-')}", dest=flag, default=None)
+    p_qclr = sub.add_parser("quota-clear", help="drop every quota override of a principal (§17.3033)")
+    p_qclr.add_argument("--identity", required=True)
+
     args = parser.parse_args(argv)
 
     if args.cmd == "add":
@@ -199,6 +272,12 @@ def main(argv: list[str] | None = None) -> int:
         return asyncio.run(_sso_map(args.subject, args.role, args.identity, args.issuer))
     if args.cmd == "sso-revoke":
         return asyncio.run(_sso_revoke(args.subject, args.issuer))
+    if args.cmd == "quotas":
+        return asyncio.run(_quotas())
+    if args.cmd == "quota-set":
+        return asyncio.run(_quota_set(args.identity, {f: getattr(args, f) for f in _QUOTA_FLAGS}))
+    if args.cmd == "quota-clear":
+        return asyncio.run(_quota_clear(args.identity))
     if args.cmd == "list":
         return asyncio.run(_list(args.all))
     if args.cmd == "revoke":

@@ -2,12 +2,13 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, Query
+from app.modules.audit import AuditedRoute  # §17.3030 — every mutating route is audited
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.authz import require_admin
 from app.database import get_db
 
-router = APIRouter(tags=["Setup"], dependencies=[Depends(require_admin)])
+router = APIRouter(route_class=AuditedRoute, tags=["Setup"], dependencies=[Depends(require_admin)])
 
 
 @router.get("/systems")

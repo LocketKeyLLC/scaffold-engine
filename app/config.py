@@ -381,6 +381,28 @@ class Settings(BaseSettings):
     oidc_session_idle_minutes: int = Field(default=30, ge=1, le=1440)
     oidc_session_max_hours: int = Field(default=12, ge=1, le=720)
 
+    # §17.3030 — the audit log (``audit_events``): every state-changing request and security event, written through
+    # ``app.modules.audit.record``. Admins read it at ``GET /audit`` (SPA "Audit", ``scaffold audit``).
+    audit_enabled: bool = True
+    #: rows older than this are deleted by the cleanup sweep (the only DELETE the table's trigger allows). 0 = forever.
+    audit_retention_days: int = Field(default=180, ge=0, le=3650)
+    #: one ``auth.success`` row per principal + credential + source address per this many seconds
+    audit_auth_success_window_secs: int = Field(default=3600, ge=0, le=86400)
+    #: failed sign-ins from one address are aggregated: the first in a window is written at once, the rest as one
+    #: row with their count when the window closes
+    audit_auth_failure_window_secs: int = Field(default=60, ge=1, le=3600)
+
+    # §17.3033 — per-principal quotas. Each default applies to every principal without its own override
+    # (``quota_overrides``, ``make quota-set``); 0 = unlimited (the default for every one, so nothing changes until
+    # the operator sets a limit). Refused with 429 naming the limit and when it resets (days and months are UTC).
+    quota_concurrent_jobs: int = Field(default=0, ge=0, le=1000)
+    quota_jobs_per_day: int = Field(default=0, ge=0, le=100000)
+    quota_llm_usd_per_day: float = Field(default=0.0, ge=0.0, le=1_000_000.0)
+    quota_llm_usd_per_month: float = Field(default=0.0, ge=0.0, le=10_000_000.0)
+    quota_research_per_day: int = Field(default=0, ge=0, le=100000)
+    #: admins are not limited unless this is false (an override row for an admin identity applies either way)
+    quota_admin_exempt: bool = True
+
     # Sprint J.2 — native web UI loopback (HTTP-loopback so the SDK gets
     # dogfooded as the second consumer after CLI). Override via env when
     # running the orchestrator on a non-default port or behind a proxy.

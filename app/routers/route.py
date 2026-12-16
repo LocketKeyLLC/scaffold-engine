@@ -15,6 +15,7 @@ from __future__ import annotations
 import logging
 
 from fastapi import APIRouter
+from app.modules.audit import AuditedRoute  # §17.3030 — every mutating route is audited
 from pydantic import BaseModel, Field
 
 from app.modules import command_guide
@@ -22,7 +23,7 @@ from app.schemas import MAX_QUERY_LEN
 
 logger = logging.getLogger("scaffold")
 
-router = APIRouter(tags=["Route"])
+router = APIRouter(route_class=AuditedRoute, tags=["Route"])
 
 
 class RouteInput(BaseModel):

@@ -21,6 +21,7 @@ import logging
 import re
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from app.modules.audit import AuditedRoute  # §17.3030 — every mutating route is audited
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -39,7 +40,7 @@ def endpoint_parts(endpoint) -> tuple[str | None, int | None]:
     return m.group(1), (int(m.group(2)) if m.group(2) else None)
 
 
-router = APIRouter(tags=["Setup"], dependencies=[Depends(require_admin)])
+router = APIRouter(route_class=AuditedRoute, tags=["Setup"], dependencies=[Depends(require_admin)])
 
 _HOST_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,253}$")
 

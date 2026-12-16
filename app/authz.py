@@ -49,6 +49,9 @@ class Principal:
     #: §17.2960 — set when a SERVICE key acts on behalf of one of its front door's users: the service key's own
     #: identity (``key_id`` is then that key's id; ``identity``/``role`` are the user's). None for a direct caller.
     via_service: str | None = None
+    #: §17.3030 — set for an SSO browser session: a short prefix of the session token's SHA-256 (never the token),
+    #: so the audit log can tell one session from another. None for a key.
+    session_ref: str | None = None
 
     @property
     def is_admin(self) -> bool:

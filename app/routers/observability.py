@@ -22,6 +22,7 @@ from __future__ import annotations
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from app.modules.audit import AuditedRoute  # §17.3030 — every mutating route is audited
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -35,7 +36,7 @@ from app.schemas import (
 )
 from app.utils.ids import UuidPath
 
-router = APIRouter(tags=["Observability"])
+router = APIRouter(route_class=AuditedRoute, tags=["Observability"])
 
 
 @router.get("/observability/llm")

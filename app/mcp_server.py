@@ -45,6 +45,7 @@ from sqlalchemy import text
 from app.authz import ADMIN_PRINCIPAL, Principal, can_access
 from app.config import settings
 from app.database import async_session
+from app.modules import audit as _audit
 
 logger = logging.getLogger("scaffold.mcp")
 
@@ -131,11 +132,28 @@ def _request_principal(ctx: Context | None) -> Principal:
     return principal
 
 
+#: §17.3030 — the tools that only read. Every other tool (and any tool added later) changes state and is written to
+#: the audit log by ``_caller``, refused or not.
+MCP_READ_TOOLS: frozenset[str] = frozenset({
+    "job_status", "job_results", "list_jobs", "rag_query", "research_sessions", "model_changes",
+})
+
+
 def _caller(ctx: Context | None, tool: str) -> Principal:
-    """The caller, after checking the tool's level in ``TOOL_ACCESS`` (unknown tool → admin-only)."""
+    """The caller, after checking the tool's level in ``TOOL_ACCESS`` (unknown tool → admin-only).
+
+    §17.3030 — the caller becomes this tool call's context principal (the tool runs in the MCP session's task, not
+    the HTTP request's, so the cost attribution and the quota checks would not see it otherwise), and a tool that
+    changes state is written to the audit log."""
     principal = _request_principal(ctx)
+    _audit.bind_principal(principal)
     if TOOL_ACCESS.get(tool, ACCESS_ADMIN) != ACCESS_USER and not principal.is_admin:
+        if tool not in MCP_READ_TOOLS:
+            _audit.record_soon(f"mcp.tool:{tool}", outcome="denied", principal=principal, route="/mcp",
+                               method="POST", status_code=403)
         raise ToolError(f"Admin privileges required for the {tool} tool")
+    if tool not in MCP_READ_TOOLS:
+        _audit.record_soon(f"mcp.tool:{tool}", principal=principal, route="/mcp", method="POST")
     return principal
 
 
@@ -306,7 +324,13 @@ async def research(
     ingest → iterate) in the background. Returns immediately; use
     `research_sessions` to find the resulting session and its status."""
     principal = _caller(ctx, "research")
+    from app.modules.quotas import QuotaExceeded, enforce_new_research
     from app.modules.research_agent import run_research
+
+    try:
+        await enforce_new_research(None, principal)          # §17.3033 — over quota: say so now
+    except QuotaExceeded as exc:
+        raise ToolError(exc.detail["message"] if isinstance(exc.detail, dict) else str(exc.detail)) from exc
 
     async def _drive() -> None:
         try:
