@@ -32,6 +32,7 @@ import os
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 import uuid
 from pathlib import Path
@@ -56,6 +57,16 @@ AUTH = {"X-API-Key": os.environ.get("SCAFFOLD_API_KEY", "test-key-for-ci")}
 BASE = f"http://127.0.0.1:{ENGINE_PORT}"
 
 
+def _log_path(name: str) -> Path:
+    """Where this module's subprocess logs land: the lane's ITEST_LOG_DIR, else the temp dir."""
+    return Path(os.environ.get("ITEST_LOG_DIR") or tempfile.gettempdir()) / name
+
+
+def _helper_runs() -> int:
+    """How many commands the helper has run so far (its ``RUN:`` log lines)."""
+    return _log_path("itest_helper.log").read_text(errors="replace").count("RUN:")
+
+
 def _port_open(port: int, timeout: float = 1.0) -> bool:
     try:
         socket.create_connection(("127.0.0.1", port), timeout=timeout).close()
@@ -77,7 +88,7 @@ def _wait(pred, *, budget_s: float, what: str) -> None:
 def helper():
     """The helper script, as the operator would run it (minus the installer)."""
     assert not _port_open(HELPER_PORT), f"port {HELPER_PORT} is already taken"
-    log = open(os.environ.get("ITEST_LOG_DIR", "/tmp") + "/itest_helper.log", "wb")
+    log = open(_log_path("itest_helper.log"), "wb")
     proc = subprocess.Popen(
         [sys.executable, str(ROOT / "scripts" / "local_runner_mcp.py"), "--host", "127.0.0.1",
          "--port", str(HELPER_PORT), "--token", TOKEN],
@@ -109,7 +120,7 @@ def engine(helper):
            # the live compose turns these on by default (docker-compose.yml); the code defaults are off
            "ASSIST_UNIFIED_MEMORY_ENABLED": "true", "ASSIST_UMEM_CAPTURE": "true",
            "OTEL_SDK_DISABLED": "true"}
-    log = open(os.environ.get("ITEST_LOG_DIR", "/tmp") + "/itest_engine.log", "wb")
+    log = open(_log_path("itest_engine.log"), "wb")
     proc = subprocess.Popen(
         [sys.executable, "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", str(ENGINE_PORT),
          "--log-level", "warning"],
@@ -296,7 +307,7 @@ async def test_runner_loop_end_to_end(session, helper):
     assert (await _steps(sid))["ADD2"] == "committed"
 
     # ── 5. Verify state runs EVERY batch through the runner and asks for no paste ──
-    helper_log_before = Path(os.environ.get("ITEST_LOG_DIR", "/tmp") + "/itest_helper.log").read_text(errors="replace").count("RUN:")
+    helper_log_before = _helper_runs()
     frames = await _turn(sid, {"command": "verify_state"}, budget_s=600)
     statuses = [d.get("text", "") for e, d in frames if e == "assist_turn_status"]
     assert any("read-only checks through your local runner" in s for s in statuses), statuses[:6]
@@ -304,7 +315,7 @@ async def test_runner_loop_end_to_end(session, helper):
     answers = [d["text"] for e, d in frames if e == "assist_answer" and d.get("kind") == "ask"]
     assert answers and "State check result" in answers[-1], answers[-1][:200]
     assert 'echo "== ' not in answers[-1] and "Paste the output back" not in answers[-1]   # no script handed to the operator
-    ran = Path(os.environ.get("ITEST_LOG_DIR", "/tmp") + "/itest_helper.log").read_text(errors="replace").count("RUN:") - helper_log_before
+    ran = _helper_runs() - helper_log_before
     assert ran >= 8, ran
     async with async_session() as db:
         pend = (await db.execute(text("SELECT metadata ? 'pending_state_check' FROM assist_sessions WHERE id = :s"), {"s": sid})).scalar()
@@ -319,13 +330,13 @@ async def test_runner_loop_end_to_end(session, helper):
         res = await assist_notes.add_step(session_id=sid, request=step["title"], before_node_key="T11", steps=[step], db=db)
         await es._present(db, sid, res["node_key"])
     rk = res["node_key"]
-    helper_log_before = Path(os.environ.get("ITEST_LOG_DIR", "/tmp") + "/itest_helper.log").read_text(errors="replace").count("RUN:")
+    helper_log_before = _helper_runs()
     frames = await _turn(sid, {"command": "guide"})
     assert _done_nodes(frames)[0] == rk
     notes = [d["text"] for e, d in frames if e == "assist_answer" and d.get("kind") == "note"]
     assert any(n.startswith("🔁 Your local runner is connected, so I ran that look-up myself") for n in notes), [n[:80] for n in notes]
     assert any(e == "assist_turn_status" and "running that read-only look-up myself" in d.get("text", "") for e, d in frames)
-    assert Path(os.environ.get("ITEST_LOG_DIR", "/tmp") + "/itest_helper.log").read_text(errors="replace").count("RUN:") >= helper_log_before + 1   # the block is ONE line (`a; b; c | d`) → one RUN
+    assert _helper_runs() >= helper_log_before + 1   # the block is ONE line (`a; b; c | d`) → one RUN
     async with async_session() as db:
         n_rec = (await db.execute(text("SELECT count(*) FROM assist_turns WHERE session_id = :s AND role = 'operator' AND content LIKE '[local-runner] ran the walkthrough%'"), {"s": sid})).scalar()
     assert n_rec >= 1
@@ -347,20 +358,20 @@ async def test_runner_loop_end_to_end(session, helper):
     write = {"command": "sh -c 'ls /tmp && rm -rf /tmp/nope'", "timeout_s": 10}
     # §17.2354 — the ENGINE refuses first: every unsigned read passes `read_only_command` in `call_tool`, so the
     # write never leaves the engine (a structured McpToolError, not a runner answer)
-    runs_before = Path(os.environ.get("ITEST_LOG_DIR", "/tmp") + "/itest_helper.log").read_text(errors="replace").count("RUN:")
+    runs_before = _helper_runs()
     with pytest.raises(mcp_client.McpToolError, match="the engine refused to send a command that is not read-only"):
         await mcp_client.call_tool(spec, "run_readonly", write)
     # …and the RUNNER still refuses on its own (defence in depth): the same command sent past the engine's gate,
     # straight over the session, is answered "refused by the local runner" and runs nothing
     raw = await mcp_client._with_session(spec, lambda s: s.call_tool("run_readonly", write))
     assert "refused by the local runner" in mcp_client._result_to_text(raw), mcp_client._result_to_text(raw)
-    assert Path(os.environ.get("ITEST_LOG_DIR", "/tmp") + "/itest_helper.log").read_text(errors="replace").count("RUN:") == runs_before
+    assert _helper_runs() == runs_before
     tools = await mcp_client.list_tools(spec, use_cache=False)
     assert f"(helper v{es.expected_helper_version()})" in tools[0]["description"]
 
     # ── 8. an ssh failure to a guest is answered FROM THE HOST through the runner, before any model fix (§17.1154) ──
     #      (this box has no `qm`, so the honest verdict is `unknown` — the wiring and the probes are what is proven)
-    helper_log_before = Path(os.environ.get("ITEST_LOG_DIR", "/tmp") + "/itest_helper.log").read_text(errors="replace").count("RUN:")
+    helper_log_before = _helper_runs()
     paste = "root@localhost:~# ssh aedefruscio@192.168.1.127 nvidia-smi\nssh: connect to host 192.168.1.127 port 22: No route to host\nroot@localhost:~#"
     async with httpx.AsyncClient(timeout=300) as client:
         r = await client.post(f"{BASE}/assist/{sid}/fix", headers=AUTH, json={"error": paste, "node_key": "T11", "history": []})
@@ -369,7 +380,7 @@ async def test_runner_loop_end_to_end(session, helper):
     assert body["guidance_meta"].get("deterministic") is True, body.get("guidance_meta")
     assert body["fix"].startswith("## 🔎 Can the host reach VM 110 (ai-vm)?") and "`qm status 110` →" in body["fix"]
     assert body["guidance_meta"]["guest_check"]["class"] in ("unknown", "no_ip")
-    ran = Path(os.environ.get("ITEST_LOG_DIR", "/tmp") + "/itest_helper.log").read_text(errors="replace").count("RUN:") - helper_log_before
+    ran = _helper_runs() - helper_log_before
     assert ran >= 5, ran                                                                      # status, agent, neigh, fdb, ping, port
     async with async_session() as db:
         n_rec = (await db.execute(text("SELECT count(*) FROM assist_turns WHERE session_id = :s AND content LIKE '[local-runner] the engine checked whether VM 110%'"), {"s": sid})).scalar()
