@@ -179,6 +179,9 @@ COPY --chown=root:root tests/labs/                /code/tests/labs/
 # §17.2204 — the golden sets role→model learning (§17.803) scores candidates on (scripts/model_ab.py TASKS). The
 # runtime image had no tests/, so every role's cycle failed "No such file" (first run 2026-12-05 22:08, 8 of 8).
 COPY --chown=root:root tests/fixtures/*_goldens.json /code/tests/fixtures/
+# §17.3132 — the published eval scorecard (§17.3040) and its schema, and nothing else of docs/: GET /scorecard
+# (app/routers/scorecard.py) serves the file after validating it, and answers 404 / 503 when either is absent.
+COPY --chown=root:root docs/scorecard.json docs/scorecard.schema.json /code/docs/
 
 # Pre-create the log mount point with scaffold ownership so a fresh
 # scaffold-logs named volume is created writable for UID 10001. /code

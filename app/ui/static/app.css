@@ -2080,3 +2080,18 @@ a.stage:hover { text-decoration: none; background: var(--bg-elev-2); color: var(
 .keep-line { font-size: var(--fs-sm); }
 .keep-fails { margin: 0; padding-left: 18px; font-size: var(--fs-sm); color: var(--err); }
 .keep-fails:empty { display: none; }
+
+/* §17.3130 / §17.3133 — Settings › About, the rail's engine line, Settings › Scorecard */
+.about-sha { font-family: var(--mono); font-size: var(--fs-sm); }
+.about-skew { margin-top: 12px; padding: 10px 12px; border: 1px solid var(--warn); border-radius: 8px; color: var(--warn); }
+.rail-menu-body .engine-build { display: block; font-size: var(--fs-2xs); }
+.sc-run { display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px; margin: 0 0 18px; font-size: var(--fs-sm); }
+.sc-run dt { color: var(--text-faint); }
+.sc-run dd { margin: 0; overflow-wrap: anywhere; }
+.sc-run dd.sc-warn, .sc-down { color: var(--warn); }
+.sc-h { font-size: var(--fs-md); margin: 18px 0 8px; }
+.sc-table tbody tr { cursor: default; }
+.sc-table tbody tr:hover { background: transparent; }
+.sc-table th.sc-suite, .sc-skipped tbody th { text-transform: none; letter-spacing: 0; font-size: var(--fs-sm); color: var(--text); vertical-align: top; }
+.sc .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.sc-repro { margin-top: 14px; font-size: var(--fs-sm); }
