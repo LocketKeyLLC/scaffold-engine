@@ -165,7 +165,7 @@ jobs:
       # test fails on drift). The operator's host copies are upgraded separately.
       - name: Install ci-tier-0 tools (ast-grep, import-linter, oasdiff)
         run: |
-          pip install ast-grep-cli==0.51.3 import-linter==2.17
+          pip install ast-grep-cli==0.51.4 import-linter==2.17
           # §17.1180f — retry. A bare `curl` here turned main RED on 2026-09-26
           # with `curl: (35) Recv failure: Connection reset by peer` fetching a
           # release tarball; the code was fine and a re-run passed. A gate that
