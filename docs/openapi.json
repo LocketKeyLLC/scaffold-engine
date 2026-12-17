@@ -8049,10 +8049,14 @@
         "operationId": "revoke_key_admin_keys__key_id__revoke_post",
         "parameters": [
           {
+            "description": "integer id (int8)",
             "in": "path",
             "name": "key_id",
             "required": true,
             "schema": {
+              "description": "integer id (int8)",
+              "maximum": 9223372036854775807,
+              "minimum": 1,
               "title": "Key Id",
               "type": "integer"
             }

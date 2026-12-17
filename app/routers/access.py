@@ -27,6 +27,7 @@ from app.modules import quotas
 from app.modules import sso
 from app.modules.audit import AuditedRoute
 from app.routers.audit import UsageOut
+from app.utils.ids import Int64Path
 
 router = APIRouter(route_class=AuditedRoute, prefix="/admin", tags=["Access"],
                    dependencies=[Depends(require_admin)])
@@ -89,7 +90,7 @@ async def create_key(body: ApiKeyCreate, response: Response, db=Depends(get_db))
 
 
 @router.post("/keys/{key_id}/revoke", response_model=RevokeOut)
-async def revoke_key(key_id: int, db=Depends(get_db)) -> dict:
+async def revoke_key(key_id: Int64Path, db=Depends(get_db)) -> dict:
     """Revoke one key at once (its next request is a 401). 404 when no live key has this id."""
     n = await ak.revoke_key(db, key_id=key_id)
     if not n:
