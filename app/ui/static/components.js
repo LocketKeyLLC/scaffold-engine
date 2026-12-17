@@ -1,5 +1,5 @@
 // Reusable UI components shared across views.
-import { el, errText, errWithHint } from "./util.js";
+import { el, errText, errWithHint, copy as copyText } from "./util.js";
 import * as api from "./api.js";
 import { filterRenderable, actionLabel, actionTarget } from "./next_actions.js";
 import { statusLabel } from "./vocab.js";
@@ -376,6 +376,98 @@ export function askChoice(message, options, { title = "Choose one", cancelText =
                               onClick: () => finish(null) });
     const shell = _modalShell(title, body, [el("span", { class: "spacer" }), no], title);
     shell.arm(() => finish(null));
+  });
+}
+
+// §17.3141 — a small form in a dialog (the Access tabs' "New key", "Edit role", "Quota override"), the same
+// §17.1118 contract as askConfirm: role=dialog, focus on the first field, Tab kept inside, Escape cancels, focus
+// back to the opener, cancelled by a view change. Every control has a <label for> (ids are unique per dialog).
+// `fields`: [{ name, label, type: "text"|"number"|"select"|"checkbox", value, options: [[value, label]],
+// placeholder, hint, required }]. `validate(values)` returns an error to show (the dialog stays open) or null.
+// Resolves the values ({name: string|boolean}) or null on Cancel / Escape.
+let _formSeq = 0;
+export function askForm(title, fields, { message = "", confirmText = "Save", cancelText = "Cancel",
+                                         validate = null } = {}) {
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = (v) => { if (done) return; done = true; shell.close(); resolve(v); };
+    const seq = ++_formSeq;
+    const controls = {};
+    const rows = (fields || []).map((f) => {
+      const fid = `askf-${seq}-${f.name}`;
+      const hintId = f.hint ? `${fid}-hint` : null;
+      let node;
+      if (f.type === "select") {
+        node = el("select", { class: "input", id: fid, "aria-describedby": hintId },
+          ...(f.options || []).map(([v, l]) => el("option", { value: v, text: l })));
+        node.value = f.value ?? (f.options && f.options[0] ? f.options[0][0] : "");
+      } else if (f.type === "checkbox") {
+        node = el("input", { type: "checkbox", id: fid, "aria-describedby": hintId });
+        node.checked = !!f.value;
+      } else {
+        node = el("input", { class: "input", id: fid, type: f.type === "number" ? "number" : "text",
+                             placeholder: f.placeholder || "", "aria-describedby": hintId,
+                             required: !!f.required, step: f.type === "number" ? "any" : null,
+                             min: f.type === "number" ? "0" : null, autocomplete: "off" });
+        node.value = f.value == null ? "" : String(f.value);
+        node.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); submit(); } });
+      }
+      controls[f.name] = { node, f };
+      const label = el("label", { for: fid, text: f.label });
+      return el("div", { class: "form-field" + (f.type === "checkbox" ? " form-check" : "") },
+        f.type === "checkbox" ? [node, label] : [label, node],
+        f.hint ? el("div", { class: "dim small", id: hintId, text: f.hint }) : null);
+    });
+    const error = el("p", { class: "form-error", role: "alert", hidden: true });
+    const values = () => Object.fromEntries(Object.entries(controls).map(([k, { node, f }]) =>
+      [k, f.type === "checkbox" ? !!node.checked : String(node.value ?? "")]));
+    function submit() {
+      const v = values();
+      const missing = (fields || []).find((f) => f.required && !String(v[f.name] ?? "").trim());
+      const why = missing ? `${missing.label} is required.` : (validate ? validate(v) : null);
+      if (why) {
+        error.textContent = why;
+        error.hidden = false;
+        try { (missing ? controls[missing.name].node : error).focus(); } catch (e) { console.debug("askForm: focus failed", e); }
+        return;
+      }
+      finish(v);
+    }
+    const ok = el("button", { class: "btn btn-sm btn-primary", type: "button", text: confirmText, onClick: submit });
+    const no = el("button", { class: "btn btn-sm btn-ghost", type: "button", text: cancelText, onClick: () => finish(null) });
+    const body = el("div", { class: "modal-body" }, message ? el("p", { text: message }) : null, ...rows, error);
+    const shell = _modalShell(title, body, [ok, el("span", { class: "spacer" }), no], title);
+    const first = Object.values(controls)[0];
+    shell.arm(() => finish(null), { initialFocus: first ? first.node : undefined });
+  });
+}
+
+// §17.3141 — show a secret ONCE (a freshly minted API key): a read-only box, a Copy button and the plain warning
+// that it will not be shown again. Nothing keeps the value: the box is emptied when the dialog closes, and the
+// caller drops its own reference. Resolves when closed ("I've stored it", Escape).
+export function showSecretOnce(secret, { title = "Copy the new key now", label = "New key",
+                                         message = "", copyFn = null } = {}) {
+  return new Promise((resolve) => {
+    let done = false;
+    const box = el("input", { class: "input modal-input mono", type: "text", readonly: true, "aria-label": label,
+                              autocomplete: "off", spellcheck: "false" });
+    box.value = secret;
+    const finish = () => { if (done) return; done = true; box.value = ""; shell.close(); resolve(); };
+    const copyBtn = el("button", { class: "btn btn-sm", type: "button", text: "Copy",
+                                   "aria-label": `Copy the ${label.toLowerCase()} to the clipboard` });
+    copyBtn.addEventListener("click", async () => {
+      const okCopy = await (copyFn || copyText)(box.value);
+      copyBtn.textContent = okCopy ? "Copied" : "Copy failed — select the text and copy it";
+    });
+    const doneBtn = el("button", { class: "btn btn-sm btn-primary", type: "button", text: "I've stored it",
+                                   onClick: finish });
+    const body = el("div", { class: "modal-body" },
+      message ? el("p", { text: message }) : null,
+      el("p", { class: "secret-once-warn", role: "note",
+                text: "This is the only time it is shown. You won't see it again — copy it now and keep it somewhere safe." }),
+      el("div", { class: "row" }, box, copyBtn));
+    const shell = _modalShell(title, body, [doneBtn], title);
+    shell.arm(finish, { initialFocus: copyBtn });
   });
 }
 

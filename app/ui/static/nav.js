@@ -50,6 +50,9 @@ export const PAGES = [
   { id: "settings-alerts", path: "/settings/alerts", label: "Settings · Alerts", icon: "⚑", adminOnly: true },
   { id: "settings-config", path: "/settings/config", label: "Settings · Config", icon: "☰", adminOnly: true },
   { id: "settings-audit", path: "/settings/audit", label: "Settings · Audit log", icon: "⚖", adminOnly: true },
+  { id: "settings-access-keys", path: "/settings/access/keys", label: "Settings · Access · Keys", icon: "🔑", adminOnly: true },       // §17.3141
+  { id: "settings-access-people", path: "/settings/access/people", label: "Settings · Access · People", icon: "👤", adminOnly: true },
+  { id: "settings-access-quotas", path: "/settings/access/quotas", label: "Settings · Access · Quotas", icon: "◔", adminOnly: true },
   { id: "settings-usage", path: "/settings/usage", label: "Settings · Usage", icon: "◔" },
   { id: "settings-preferences", path: "/settings/preferences", label: "Settings · Preferences", icon: "◐" },
   { id: "setup", path: "/setup", label: "Setup wizard", icon: "✓", adminOnly: true },
@@ -64,7 +67,7 @@ export const PLACE_OF = {
   knowledge: "knowledge", research: "knowledge", rag: "knowledge", library: "knowledge", schedules: "knowledge",
   templates: "knowledge",
   settings: "settings", models: "settings", costs: "settings", traces: "settings", alerts: "settings",
-  capabilities: "settings", setup: "settings", config: "settings", audit: "settings", usage: "settings",
+  capabilities: "settings", setup: "settings", config: "settings", audit: "settings", usage: "settings", access: "settings",
 };
 
 export function placeOf(path) {

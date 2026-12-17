@@ -2080,3 +2080,17 @@ a.stage:hover { text-decoration: none; background: var(--bg-elev-2); color: var(
 .keep-line { font-size: var(--fs-sm); }
 .keep-fails { margin: 0; padding-left: 18px; font-size: var(--fs-sm); color: var(--err); }
 .keep-fails:empty { display: none; }
+
+/* §17.3141 — askForm / showSecretOnce dialogs and the Settings › Access tabs */
+.form-field { display: flex; flex-direction: column; gap: 4px; margin-top: 12px; }
+.form-field .input { margin-top: 0; }
+.form-field.form-check { flex-direction: row; flex-wrap: wrap; align-items: center; gap: 8px; }
+.form-field.form-check .dim { flex-basis: 100%; }
+.form-error { color: var(--err); margin: 10px 0 0; font-size: var(--fs-sm); }
+.secret-once-warn { color: var(--warn); font-weight: var(--fw-semi); }
+.secret-once-warn + .row .input { flex: 1; min-width: 0; margin-top: 0; }
+.access-toolbar { margin: 12px 0; flex-wrap: wrap; }
+.access-toolbar h3 { margin: 0; }
+.access-usage { margin-top: 16px; }
+.access-keys td .btn, .access-people td .btn, .access-quotas td .btn { white-space: nowrap; }
+.access-panel .table { display: block; overflow-x: auto; }
