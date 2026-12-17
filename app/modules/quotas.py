@@ -248,12 +248,15 @@ def enforce_run_start(principal: Optional[Principal] = None) -> None:
         raise QuotaExceeded("concurrent_jobs", cap, float(n), None)
 
 
-# ── operator tools (scripts/keyctl.py → make quota-set / quotas / quota-clear) ──
+# ── operator tools (scripts/keyctl.py → make quota-set / quotas / quota-clear; §17.3140 the same functions back
+#    the console's Settings → Access → Quotas through app/routers/access.py) ──
 async def set_override(identity: str, limits: dict[str, Any], *, actor: str = "operator:keyctl") -> dict:
     """Merge ``limits`` into ``identity``'s override row (a value of None removes that one limit)."""
     identity = (identity or "").strip()
     if not 1 <= len(identity) <= 200:
         raise ValueError("identity is required (a key's owner tag, key:<id>, sso:…, or 'admin')")
+    if not limits:
+        raise ValueError("nothing to set: pass at least one limit")
     unknown = sorted(set(limits) - set(LIMITS))
     if unknown:
         raise ValueError(f"unknown limit(s): {', '.join(unknown)} (known: {', '.join(LIMITS)})")
@@ -283,6 +286,7 @@ async def set_override(identity: str, limits: dict[str, Any], *, actor: str = "o
 
 
 async def clear_override(identity: str, *, actor: str = "operator:keyctl") -> bool:
+    identity = (identity or "").strip()   # §17.3140 — the trim set_override applies (keyctl and the API alike)
     async with async_session() as db:
         res = await db.execute(text("DELETE FROM quota_overrides WHERE identity = :i"), {"i": identity})
         await db.commit()

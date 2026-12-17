@@ -576,7 +576,10 @@ async def list_principals() -> list[dict[str, Any]]:
             "AND s.revoked_at IS NULL AND s.expires_at > now()) AS live_sessions "
             "FROM sso_principals p ORDER BY p.created_at"
         ))).mappings().all()
-    return [dict(r) for r in rows]
+    # §17.3140 — what keyctl printed and the console shows, computed once: the identity a session carries and the
+    # role the operator gave (an unmapped subject is a ``user`` unless the OIDC_ADMIN_* allow-list raises it at login)
+    return [{**dict(r), "acts_as": r["identity"] or derived_identity(r["issuer"], r["subject"]),
+             "mapped": r["mapped_at"] is not None} for r in rows]
 
 
 async def map_principal(*, subject: str, role: str, identity: str | None = None, issuer: str | None = None) -> None:
@@ -606,6 +609,9 @@ async def map_principal(*, subject: str, role: str, identity: str | None = None,
 async def revoke_subject(*, subject: str, issuer: str | None = None) -> int:
     """Revoke every live session of one subject. Returns how many were revoked."""
     issuer = (issuer or _issuer()).strip()
+    subject = (subject or "").strip()
+    if not 1 <= len(subject) <= 255:   # §17.3140 — map_principal's rule, shared by keyctl and the API
+        raise ValueError("subject is required (the 'sub' shown by make sso-users)")
     async with async_session() as db:
         rows = (await db.execute(text(
             "UPDATE sso_sessions SET revoked_at = now() WHERE issuer = :issuer AND subject = :subject "
