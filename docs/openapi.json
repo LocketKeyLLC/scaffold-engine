@@ -16842,6 +16842,41 @@
         "summary": "Delete Schedule"
       }
     },
+    "/scorecard": {
+      "get": {
+        "description": "The published eval scorecard (docs/scorecard.json, schema docs/scorecard.schema.json) baked into this build.\n\nMeasured suites carry each metric's value, 95% interval, n and the previous run's value; not-measured suites\ncarry their reason. docs/SCORECARD.md in the repository holds the commands that reproduce every number.",
+        "operationId": "get_scorecard_scorecard_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Get Scorecard Scorecard Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "description": "No scorecard was baked into this build"
+          },
+          "503": {
+            "description": "The baked-in scorecard is unreadable or does not match its schema"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Get Scorecard",
+        "tags": [
+          "Meta"
+        ]
+      }
+    },
     "/setup/machines": {
       "get": {
         "description": "Everything the connection page shows, in one call: the registered\nrunner, what the engine last learned about it, the values it holds by name,\nand the command prefixes this operator's plan needs.\n\nRead-only. §17.2313 — it calls out once to ask whether the machine answers (`reach`, the Test button's\nprobe, cached `runner_reach_max_age_seconds`, waited on at most `runner_reach.WAIT_S`); everything else is\ncache-only. `POST /setup/machines/probe` is the full check, with the write policy.",
