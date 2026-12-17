@@ -6,10 +6,10 @@ Every number below comes from [scorecard.json](./scorecard.json) (schema v1, [sc
 
 | | |
 |---|---|
-| Measured | 2026-12-16T09:40:29Z (nightly run 20261216T093241Z) |
-| Engine commit | `8ee5cd9681ee65d19797714e324cbaaa27eeeaa1` — supplied at generation; the run recorded none |
-| Eval host | Intel(R) Core(TM) i5-8350U CPU @ 1.70GHz; 8 logical cores; 15 GiB RAM; no local GPU — the generating machine; the run recorded none |
-| Nightly outcome | failed: integration-lane |
+| Measured | 2026-12-17T09:43:02Z (nightly run 20261217T093441Z) |
+| Engine commit | `e98835bbf822520e710633ed920e528439d5cdb2` — recorded by the run |
+| Eval host | Intel(R) Core(TM) i5-8350U CPU @ 1.70GHz; 8 logical cores; 15 GiB RAM; no local GPU — recorded by the run |
+| Nightly outcome | all steps passed |
 | Intervals | 95% — Wilson for proportions, seeded percentile bootstrap (2000 resamples, seed 3040) for means; none below n = 10 |
 
 Model ids ending in `:cloud` run on Ollama Cloud, so the eval host's hardware does not bound their speed or quality.
@@ -18,23 +18,30 @@ Model ids ending in `:cloud` run on Ollama Cloud, so the eval host's hardware do
 
 | Suite | Metric | Value | 95% interval | n | Previous (change) |
 |---|---|---|---|---|---|
-| Retrieval golden (corpus set) | hit@5 | 1.000 | 0.851 – 1.000 | 22 | 1.000 (0.000) 2026-12-15 |
-| Retrieval golden (corpus set) | hit@10 | 1.000 | 0.851 – 1.000 | 22 | 1.000 (0.000) 2026-12-15 |
-| Retrieval golden (corpus set) | MRR (title) | 0.852 | 0.735 – 0.966 | 22 | 0.852 (0.000) 2026-12-15 |
-| Retrieval golden (corpus set) | nDCG@10 (ranking lane) | 0.870 | 0.789 – 0.948 | 22 | 0.870 (0.000) 2026-12-15 |
-| Retrieval golden (corpus set) | context precision | 0.816 | 0.706 – 0.924 | 22 | 0.816 (0.000) 2026-12-15 |
-| Retrieval golden (corpus set) | context recall | 1.000 | 1.000 – 1.000 | 22 | 1.000 (0.000) 2026-12-15 |
+| Retrieval golden (corpus set) | hit@5 | 1.000 | 0.851 – 1.000 | 22 | 1.000 (0.000) 2026-12-16 |
+| Retrieval golden (corpus set) | hit@10 | 1.000 | 0.851 – 1.000 | 22 | 1.000 (0.000) 2026-12-16 |
+| Retrieval golden (corpus set) | MRR (title) | 0.852 | 0.735 – 0.966 | 22 | 0.852 (0.000) 2026-12-16 |
+| Retrieval golden (corpus set) | nDCG@10 (ranking lane) | 0.870 | 0.789 – 0.948 | 22 | 0.870 (0.000) 2026-12-16 |
+| Retrieval golden (corpus set) | context precision | 0.816 | 0.706 – 0.924 | 22 | 0.816 (0.000) 2026-12-16 |
+| Retrieval golden (corpus set) | context recall | 1.000 | 1.000 – 1.000 | 22 | 1.000 (0.000) 2026-12-16 |
 | Retrieval golden (corpus set) | faithfulness | not measured | — | — | the nightly runs score_retrieval.py without --faithfulness |
 | Retrieval golden (corpus set) | citation faithfulness | not measured | — | — | the nightly runs score_retrieval.py without --citation-faithfulness |
-| Routing goldens | accuracy | 1.000 | 0.758 – 1.000 | 12 | 1.000 (0.000) 2026-12-15 |
-| Verifier goldens | accuracy | 1.000 | 0.772 – 1.000 | 13 | 1.000 (0.000) 2026-12-15 |
-| Integration lane | pass rate | 0.973 | 0.946 – 0.987 | 262 | 0.992 (-0.019) 2026-12-15 |
+| Routing goldens | accuracy | 1.000 | 0.758 – 1.000 | 12 | 1.000 (0.000) 2026-12-16 |
+| Verifier goldens | accuracy | 1.000 | 0.772 – 1.000 | 13 | 1.000 (0.000) 2026-12-16 |
+| Integration lane | pass rate | 1.000 | 0.988 – 1.000 | 305 | 1.000 (0.000) 2026-12-16 |
+| Retrieval golden v2 | hit@5 | 0.750 | 0.531 – 0.888 | 20 | 0.750 (0.000) 2026-12-16 |
+| Retrieval golden v2 | hit@10 | 0.800 | 0.584 – 0.919 | 20 | 0.800 (0.000) 2026-12-16 |
+| Retrieval golden v2 | MRR (title) | 0.698 | 0.498 – 0.875 | 20 | 0.698 (0.000) 2026-12-16 |
+| Retrieval golden v2 | nDCG@10 (ranking lane) | 0.741 | 0.583 – 0.887 | 20 | 0.741 (0.000) 2026-12-16 |
+| Retrieval golden v2 | context precision | 0.687 | 0.504 – 0.857 | 20 | 0.687 (0.000) 2026-12-16 |
+| Retrieval golden v2 | context recall | 0.800 | 0.600 – 0.950 | 20 | 0.800 (0.000) 2026-12-16 |
+| Retrieval golden v2 | faithfulness | not measured | — | — | the nightly runs score_retrieval.py without --faithfulness |
+| Retrieval golden v2 | citation faithfulness | not measured | — | — | the nightly runs score_retrieval.py without --citation-faithfulness |
 
 ## Not measured
 
 | Suite | Why |
 |---|---|
-| Retrieval golden v2 | not scheduled: the nightly runs the corpus set (retrieval-golden); this set is scored on demand |
 | Codegen goldens | not scheduled: the nightly runs TASKS="routing verifier"; codegen needs the code sandbox and runs on demand |
 | Extraction goldens | not scheduled: not part of the nightly; run on demand when the extraction model changes |
 | Triage goldens | not scheduled: not part of the nightly; run on demand when the triage model changes |
@@ -49,9 +56,9 @@ Whether hybrid retrieval puts the expected knowledge-base entry in the top resul
 
 - Status: measured
 - Harness: `scripts/score_retrieval.py`; reproduce: `make retrieval-golden`
-- Dataset: `tests/fixtures/golden_set_corpus.json`, version corpus-2.0, 22 items, sha256 `fe84f720ee3fb217` (the file in the working tree at generation; the run recorded none)
-- Models: embedder `nomic-embed-text` (engine default at generation; the run recorded none); reranker `cross-encoder/ms-marco-MiniLM-L-12-v2` (engine default at generation; the run recorded none)
-- Nightly step: exit 0, 39 s
+- Dataset: `tests/fixtures/golden_set_corpus.json`, version corpus-2.0, 22 items, sha256 `fe84f720ee3fb217` (the file as the run read it, recorded at run start)
+- Models: embedder `nomic-embed-text` (recorded by the run); reranker `cross-encoder/ms-marco-MiniLM-L-12-v2` (recorded by the run)
+- Nightly step: exit 0, 38 s
 
 ### Routing goldens
 
@@ -59,9 +66,9 @@ Whether the top-level router model picks the known-correct command intent for an
 
 - Status: measured
 - Harness: `scripts/model_ab.py --task routing`; reproduce: `make goldens`
-- Dataset: `tests/fixtures/routing_goldens.json`, version —, 12 items, sha256 `7283116bc02a9e75` (the file in the working tree at generation; the run recorded none)
+- Dataset: `tests/fixtures/routing_goldens.json`, version —, 12 items, sha256 `7283116bc02a9e75` (the file as the run read it, recorded at run start)
 - Models: general `deepseek-v4.1-flash:cloud` (recorded by the run)
-- Nightly step: exit 0, 31 s
+- Nightly step: exit 0, 33 s
 
 ### Verifier goldens
 
@@ -69,9 +76,9 @@ Whether the verifier model returns the known-correct pass/fail verdict for a (ta
 
 - Status: measured
 - Harness: `scripts/model_ab.py --task verifier`; reproduce: `make goldens`
-- Dataset: `tests/fixtures/verifier_goldens.json`, version —, 13 items, sha256 `125e9a2dcede80c9` (the file in the working tree at generation; the run recorded none)
+- Dataset: `tests/fixtures/verifier_goldens.json`, version —, 13 items, sha256 `125e9a2dcede80c9` (the file as the run read it, recorded at run start)
 - Models: verifier `glm-5.3-flash:cloud` (recorded by the run)
-- Nightly step: exit 0, 31 s
+- Nightly step: exit 0, 33 s
 
 ### Integration lane
 
@@ -79,17 +86,19 @@ The share of the integration tests (real engine, throwaway database, the configu
 
 - Status: measured
 - Harness: `tests/integration`; reproduce: `make test-integration-lane`
-- Dataset: `tests/integration`, version —, 269 items, sha256 `9d9f51e5f6818cc6` (the sorted test ids the run collected)
-- Nightly step: exit 2, 398 s
-- Tests: 255 passed, 2 failed, 5 errors, 7 skipped
+- Dataset: `tests/integration`, version —, 324 items, sha256 `66248cb88653bbf4` (the sorted test ids the run collected)
+- Nightly step: exit 0, 396 s
+- Tests: 305 passed, 0 failed, 0 errors, 19 skipped
 
 ### Retrieval golden v2
 
-Retrieval hit@5 / MRR on the second-generation question set.
+The same retrieval measures on the harder second-generation question set; reported every night with no pass floor, so a known-imperfect set is published rather than gated.
 
-- Status: not measured — not scheduled: the nightly runs the corpus set (retrieval-golden); this set is scored on demand
-- Harness: `scripts/score_retrieval.py --golden tests/fixtures/golden_set.json`; reproduce: `python scripts/score_retrieval.py --golden tests/fixtures/golden_set.json`
-- Dataset: `tests/fixtures/golden_set.json`, version 2.0, 20 items, sha256 `50a4fac42f3c1578` (the file in the working tree at generation; the run recorded none)
+- Status: measured
+- Harness: `scripts/score_retrieval.py --golden tests/fixtures/golden_set.json`; reproduce: `make retrieval-golden-v2`
+- Dataset: `tests/fixtures/golden_set.json`, version 2.0, 20 items, sha256 `50a4fac42f3c1578` (the file as the run read it, recorded at run start)
+- Models: embedder `nomic-embed-text` (recorded by the run); reranker `cross-encoder/ms-marco-MiniLM-L-12-v2` (recorded by the run)
+- Nightly step: exit 0, 34 s
 
 ### Codegen goldens
 
@@ -97,7 +106,7 @@ Whether generated code satisfies structural assertions and passes the sandbox ru
 
 - Status: not measured — not scheduled: the nightly runs TASKS="routing verifier"; codegen needs the code sandbox and runs on demand
 - Harness: `scripts/model_ab.py --task codegen`; reproduce: `make goldens TASKS=codegen`
-- Dataset: `tests/fixtures/codegen_goldens.json`, version —, 8 items, sha256 `b72352a28646b868` (the file in the working tree at generation; the run recorded none)
+- Dataset: `tests/fixtures/codegen_goldens.json`, version —, 8 items, sha256 `b72352a28646b868` (the file as the run read it, recorded at run start)
 
 ### Extraction goldens
 
@@ -105,7 +114,7 @@ Whether the extraction model returns the expected structured entries.
 
 - Status: not measured — not scheduled: not part of the nightly; run on demand when the extraction model changes
 - Harness: `scripts/model_ab.py --task extraction`; reproduce: `make goldens TASKS=extraction`
-- Dataset: `tests/fixtures/extraction_goldens.json`, version extraction-1.0, 6 items, sha256 `1062ede3b6a643f6` (the file in the working tree at generation; the run recorded none)
+- Dataset: `tests/fixtures/extraction_goldens.json`, version extraction-1.0, 6 items, sha256 `1062ede3b6a643f6` (the file as the run read it, recorded at run start)
 
 ### Triage goldens
 
@@ -113,7 +122,7 @@ Whether chat triage classifies a message the known-correct way.
 
 - Status: not measured — not scheduled: not part of the nightly; run on demand when the triage model changes
 - Harness: `scripts/model_ab.py --task triage`; reproduce: `make goldens TASKS=triage`
-- Dataset: `tests/fixtures/triage_goldens.json`, version triage-1.0, 5 items, sha256 `92b523945314d1de` (the file in the working tree at generation; the run recorded none)
+- Dataset: `tests/fixtures/triage_goldens.json`, version triage-1.0, 5 items, sha256 `92b523945314d1de` (the file as the run read it, recorded at run start)
 
 ### Research synthesis
 
@@ -121,7 +130,7 @@ Facet coverage and grounding (faithfulness) of the research summary over fixed c
 
 - Status: not measured — not scheduled: not part of the nightly (LLM-judged grounding; run on demand)
 - Harness: `scripts/score_research.py`; reproduce: `python scripts/score_research.py`
-- Dataset: `tests/fixtures/research_goldens.json`, version research-1.0, 3 items, sha256 `e015703ade7129a9` (the file in the working tree at generation; the run recorded none)
+- Dataset: `tests/fixtures/research_goldens.json`, version research-1.0, 3 items, sha256 `e015703ade7129a9` (the file as the run read it, recorded at run start)
 
 ### E2E hard-question bank
 

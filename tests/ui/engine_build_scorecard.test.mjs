@@ -132,8 +132,11 @@ test("the Scorecard tab renders every measured metric and every not-measured sui
     }
   }
   for (const s of notMeasured) assert.ok(txt.includes(s.title) && txt.includes(s.reason), s.id);
-  // the last measured suite's last metric (not just the first) carries its n
-  const last = measured.at(-1).metrics.at(-1);
+  // the last MEASURED metric of the last measured suite (not just the first) carries its n. §17.3134 — a measured
+  // suite's last metric can itself be not-measured (v2's citation faithfulness: n null, a reason instead), so pick it
+  // by status, not position.
+  const last = measured.at(-1).metrics.filter((m) => m.status === "measured").at(-1);
+  assert.ok(last && Number.isInteger(last.n), "the last measured suite has a measured metric with an n");
   assert.ok(txt.includes(String(last.n)));
   assert.match(txt, /the commit this engine runs/);
   assert.ok(txt.includes(CARD.run.nightly_run));
