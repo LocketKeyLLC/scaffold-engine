@@ -432,7 +432,8 @@ function _maybeSignalUnauthorized(status) {
 let _principal = null;
 
 /** The cached /auth/whoami result ({identity, role, is_admin, key_id,
- *  multi_user}) or null before login. */
+ *  multi_user, engine: {version, commit, dirty} (§17.3060), ui_build — the
+ *  console build the engine serves (§17.3130)}) or null before login. */
 export function principal() {
   return _principal;
 }

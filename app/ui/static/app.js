@@ -11,6 +11,7 @@ import { NAV, placeOf } from "./nav.js";
 import * as notify from "./notify.js";
 import { storage } from "./storage.js";
 import { UI_BUILD, THEME_LABELS, THEME_NAMES, currentTheme, cycleTheme } from "./prefs.js";
+import { engineLine, consoleSkew } from "./engine_build.js";
 
 // §17.1055 — the rail retracts on wide screens (the operator asked for the
 // room: a walkthrough plus a terminal side by side). Per-browser, like theme
@@ -376,7 +377,12 @@ function buildChrome() {
             el("span", { class: "identity-name", text: p.identity }),
             el("span", { class: "identity-role", text: ` (${p.role})` })) : null,
       el("div", { class: "health" }, healthText),
+      // §17.3130 — which engine this console talks to (whoami's engine report); the full story is Settings › About
+      p && engineLine(p.engine)
+        ? el("a", { class: "faint mono engine-build", href: "#/settings/about", title: "Engine version and deployed commit — Settings › About", text: `engine ${engineLine(p.engine)}` })
+        : null,
       el("div", { class: "faint mono ui-build", text: `ui ${UI_BUILD}` }),
+      p && consoleSkew(UI_BUILD, p.ui_build) ? el("div", { class: "faint ui-skew", role: "status", text: consoleSkew(UI_BUILD, p.ui_build) }) : null,
       el("a", { class: "btn btn-ghost btn-sm", href: "#/settings/preferences", text: "Preferences" }),
       el("button", { class: "btn btn-ghost btn-sm", text: "Sign out", onClick: () => api.signOut().then(() => location.reload()) })));
   const onDocClick = (e) => { if (menu.open && !menu.contains(e.target)) menu.open = false; };
@@ -640,6 +646,8 @@ function registerRoutes() {
   router.route("/traces", (p) => go("settings", p, { tab: "traces" }));
   router.route("/audit", (p) => go("settings", p, { tab: "audit" }));      // §17.3032
   router.route("/usage", (p) => go("settings", p, { tab: "usage" }));      // §17.3034
+  router.route("/scorecard", (p) => go("settings", p, { tab: "scorecard" }));   // §17.3133
+  router.route("/about", (p) => go("settings", p, { tab: "about" }));      // §17.3130
   router.route("/alerts", (p) => go("settings", p, { tab: "alerts" }));
   router.route("/setup", (p) => go("setup", p));
   // §17.1114 (ledger U-1) — an unknown route is a visible "Page not found",
