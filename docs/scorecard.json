@@ -1,16 +1,14 @@
 {
   "schema_version": 1,
   "run": {
-    "nightly_run": "20261216T093241Z",
-    "measured_at": "2026-12-16T09:40:29Z",
-    "nightly_ok": false,
-    "failed_steps": [
-      "integration-lane"
-    ],
-    "engine_commit": "8ee5cd9681ee65d19797714e324cbaaa27eeeaa1",
-    "engine_commit_source": "supplied at generation; the run recorded none",
+    "nightly_run": "20261217T093441Z",
+    "measured_at": "2026-12-17T09:43:02Z",
+    "nightly_ok": true,
+    "failed_steps": [],
+    "engine_commit": "e98835bbf822520e710633ed920e528439d5cdb2",
+    "engine_commit_source": "recorded by the run",
     "hardware": "Intel(R) Core(TM) i5-8350U CPU @ 1.70GHz; 8 logical cores; 15 GiB RAM; no local GPU",
-    "hardware_source": "the generating machine; the run recorded none"
+    "hardware_source": "recorded by the run"
   },
   "method": {
     "confidence": 0.95,
@@ -32,21 +30,21 @@
         "version": "corpus-2.0",
         "size": 22,
         "sha256": "fe84f720ee3fb2175d446a003277876fe9880410338685b4dd5635e10b0f74a0",
-        "hash_of": "the file in the working tree at generation; the run recorded none"
+        "hash_of": "the file as the run read it, recorded at run start"
       },
       "models": {
         "embedder": {
           "id": "nomic-embed-text",
-          "source": "engine default at generation; the run recorded none"
+          "source": "recorded by the run"
         },
         "reranker": {
           "id": "cross-encoder/ms-marco-MiniLM-L-12-v2",
-          "source": "engine default at generation; the run recorded none"
+          "source": "recorded by the run"
         }
       },
       "step": {
         "rc": 0,
-        "secs": 39
+        "secs": 38
       },
       "counts": null,
       "metrics": [
@@ -66,8 +64,8 @@
           "reason": null,
           "previous": {
             "value": 1.0,
-            "measured_at": "2026-12-15T09:40:58Z",
-            "run": "20261215T093441Z"
+            "measured_at": "2026-12-16T22:50:46Z",
+            "run": "20261216T223953Z"
           }
         },
         {
@@ -86,8 +84,8 @@
           "reason": null,
           "previous": {
             "value": 1.0,
-            "measured_at": "2026-12-15T09:40:58Z",
-            "run": "20261215T093441Z"
+            "measured_at": "2026-12-16T22:50:46Z",
+            "run": "20261216T223953Z"
           }
         },
         {
@@ -106,8 +104,8 @@
           "reason": null,
           "previous": {
             "value": 0.852,
-            "measured_at": "2026-12-15T09:40:58Z",
-            "run": "20261215T093441Z"
+            "measured_at": "2026-12-16T22:50:46Z",
+            "run": "20261216T223953Z"
           }
         },
         {
@@ -126,8 +124,8 @@
           "reason": null,
           "previous": {
             "value": 0.87,
-            "measured_at": "2026-12-15T09:40:58Z",
-            "run": "20261215T093441Z"
+            "measured_at": "2026-12-16T22:50:46Z",
+            "run": "20261216T223953Z"
           }
         },
         {
@@ -146,8 +144,8 @@
           "reason": null,
           "previous": {
             "value": 0.816,
-            "measured_at": "2026-12-15T09:40:58Z",
-            "run": "20261215T093441Z"
+            "measured_at": "2026-12-16T22:50:46Z",
+            "run": "20261216T223953Z"
           }
         },
         {
@@ -166,8 +164,8 @@
           "reason": null,
           "previous": {
             "value": 1.0,
-            "measured_at": "2026-12-15T09:40:58Z",
-            "run": "20261215T093441Z"
+            "measured_at": "2026-12-16T22:50:46Z",
+            "run": "20261216T223953Z"
           }
         },
         {
@@ -207,7 +205,7 @@
         "version": null,
         "size": 12,
         "sha256": "7283116bc02a9e758ddf38d3cc5842ecb50a226d4433398ec59babb9f33561b6",
-        "hash_of": "the file in the working tree at generation; the run recorded none"
+        "hash_of": "the file as the run read it, recorded at run start"
       },
       "models": {
         "general": {
@@ -217,7 +215,7 @@
       },
       "step": {
         "rc": 0,
-        "secs": 31
+        "secs": 33
       },
       "counts": null,
       "metrics": [
@@ -237,8 +235,8 @@
           "reason": null,
           "previous": {
             "value": 1.0,
-            "measured_at": "2026-12-15T09:40:58Z",
-            "run": "20261215T093441Z"
+            "measured_at": "2026-12-16T22:50:46Z",
+            "run": "20261216T223953Z"
           }
         }
       ]
@@ -256,7 +254,7 @@
         "version": null,
         "size": 13,
         "sha256": "125e9a2dcede80c9c041183933d1eef82d07f9d0b7cc0aeedb7b1a2c380acfda",
-        "hash_of": "the file in the working tree at generation; the run recorded none"
+        "hash_of": "the file as the run read it, recorded at run start"
       },
       "models": {
         "verifier": {
@@ -266,7 +264,7 @@
       },
       "step": {
         "rc": 0,
-        "secs": 31
+        "secs": 33
       },
       "counts": null,
       "metrics": [
@@ -286,8 +284,8 @@
           "reason": null,
           "previous": {
             "value": 1.0,
-            "measured_at": "2026-12-15T09:40:58Z",
-            "run": "20261215T093441Z"
+            "measured_at": "2026-12-16T22:50:46Z",
+            "run": "20261216T223953Z"
           }
         }
       ]
@@ -303,40 +301,40 @@
       "dataset": {
         "name": "tests/integration",
         "version": null,
-        "size": 269,
-        "sha256": "9d9f51e5f6818cc6d78c76e62547c8d71294a2923c6b0d7ccd93536e28e3271f",
+        "size": 324,
+        "sha256": "66248cb88653bbf4773a164a5faecfc7f8bab4f9f76fc7633354eab7fe97b8bc",
         "hash_of": "the sorted test ids the run collected"
       },
       "models": {},
       "step": {
-        "rc": 2,
-        "secs": 398
+        "rc": 0,
+        "secs": 396
       },
       "counts": {
-        "passed": 255,
-        "failed": 2,
-        "errors": 5,
-        "skipped": 7
+        "passed": 305,
+        "failed": 0,
+        "errors": 0,
+        "skipped": 19
       },
       "metrics": [
         {
           "id": "pass_rate",
           "label": "pass rate",
           "status": "measured",
-          "value": 0.973,
-          "n": 262,
+          "value": 1.0,
+          "n": 305,
           "ci": {
-            "low": 0.946,
-            "high": 0.987,
+            "low": 0.988,
+            "high": 1.0,
             "method": "wilson",
             "level": 0.95
           },
           "ci_note": null,
           "reason": null,
           "previous": {
-            "value": 0.992,
-            "measured_at": "2026-12-15T09:40:58Z",
-            "run": "20261215T093441Z"
+            "value": 1.0,
+            "measured_at": "2026-12-16T22:50:46Z",
+            "run": "20261216T223953Z"
           }
         }
       ]
@@ -344,22 +342,177 @@
     {
       "id": "retrieval-golden-v2",
       "title": "Retrieval golden v2",
-      "measures": "Retrieval hit@5 / MRR on the second-generation question set.",
+      "measures": "The same retrieval measures on the harder second-generation question set; reported every night with no pass floor, so a known-imperfect set is published rather than gated.",
       "harness": "scripts/score_retrieval.py --golden tests/fixtures/golden_set.json",
-      "reproduce": "python scripts/score_retrieval.py --golden tests/fixtures/golden_set.json",
-      "status": "not_measured",
-      "reason": "not scheduled: the nightly runs the corpus set (retrieval-golden); this set is scored on demand",
+      "reproduce": "make retrieval-golden-v2",
+      "status": "measured",
+      "reason": null,
       "dataset": {
         "name": "tests/fixtures/golden_set.json",
         "version": "2.0",
         "size": 20,
         "sha256": "50a4fac42f3c1578b19331093a76602504816e81067946893094d20a2d4ce643",
-        "hash_of": "the file in the working tree at generation; the run recorded none"
+        "hash_of": "the file as the run read it, recorded at run start"
       },
-      "models": {},
-      "step": null,
+      "models": {
+        "embedder": {
+          "id": "nomic-embed-text",
+          "source": "recorded by the run"
+        },
+        "reranker": {
+          "id": "cross-encoder/ms-marco-MiniLM-L-12-v2",
+          "source": "recorded by the run"
+        }
+      },
+      "step": {
+        "rc": 0,
+        "secs": 34
+      },
       "counts": null,
-      "metrics": []
+      "metrics": [
+        {
+          "id": "hit_at_5",
+          "label": "hit@5",
+          "status": "measured",
+          "value": 0.75,
+          "n": 20,
+          "ci": {
+            "low": 0.531,
+            "high": 0.888,
+            "method": "wilson",
+            "level": 0.95
+          },
+          "ci_note": null,
+          "reason": null,
+          "previous": {
+            "value": 0.75,
+            "measured_at": "2026-12-16T22:50:46Z",
+            "run": "20261216T223953Z"
+          }
+        },
+        {
+          "id": "hit_at_10",
+          "label": "hit@10",
+          "status": "measured",
+          "value": 0.8,
+          "n": 20,
+          "ci": {
+            "low": 0.584,
+            "high": 0.919,
+            "method": "wilson",
+            "level": 0.95
+          },
+          "ci_note": null,
+          "reason": null,
+          "previous": {
+            "value": 0.8,
+            "measured_at": "2026-12-16T22:50:46Z",
+            "run": "20261216T223953Z"
+          }
+        },
+        {
+          "id": "mrr",
+          "label": "MRR (title)",
+          "status": "measured",
+          "value": 0.698,
+          "n": 20,
+          "ci": {
+            "low": 0.498,
+            "high": 0.875,
+            "method": "bootstrap",
+            "level": 0.95
+          },
+          "ci_note": null,
+          "reason": null,
+          "previous": {
+            "value": 0.698,
+            "measured_at": "2026-12-16T22:50:46Z",
+            "run": "20261216T223953Z"
+          }
+        },
+        {
+          "id": "ndcg_at_10",
+          "label": "nDCG@10 (ranking lane)",
+          "status": "measured",
+          "value": 0.741,
+          "n": 20,
+          "ci": {
+            "low": 0.583,
+            "high": 0.887,
+            "method": "bootstrap",
+            "level": 0.95
+          },
+          "ci_note": null,
+          "reason": null,
+          "previous": {
+            "value": 0.741,
+            "measured_at": "2026-12-16T22:50:46Z",
+            "run": "20261216T223953Z"
+          }
+        },
+        {
+          "id": "context_precision",
+          "label": "context precision",
+          "status": "measured",
+          "value": 0.687,
+          "n": 20,
+          "ci": {
+            "low": 0.504,
+            "high": 0.857,
+            "method": "bootstrap",
+            "level": 0.95
+          },
+          "ci_note": null,
+          "reason": null,
+          "previous": {
+            "value": 0.687,
+            "measured_at": "2026-12-16T22:50:46Z",
+            "run": "20261216T223953Z"
+          }
+        },
+        {
+          "id": "context_recall",
+          "label": "context recall",
+          "status": "measured",
+          "value": 0.8,
+          "n": 20,
+          "ci": {
+            "low": 0.6,
+            "high": 0.95,
+            "method": "bootstrap",
+            "level": 0.95
+          },
+          "ci_note": null,
+          "reason": null,
+          "previous": {
+            "value": 0.8,
+            "measured_at": "2026-12-16T22:50:46Z",
+            "run": "20261216T223953Z"
+          }
+        },
+        {
+          "id": "faithfulness",
+          "label": "faithfulness",
+          "status": "not_measured",
+          "value": null,
+          "n": null,
+          "ci": null,
+          "ci_note": null,
+          "reason": "the nightly runs score_retrieval.py without --faithfulness",
+          "previous": null
+        },
+        {
+          "id": "citation_faithfulness",
+          "label": "citation faithfulness",
+          "status": "not_measured",
+          "value": null,
+          "n": null,
+          "ci": null,
+          "ci_note": null,
+          "reason": "the nightly runs score_retrieval.py without --citation-faithfulness",
+          "previous": null
+        }
+      ]
     },
     {
       "id": "goldens-codegen",
@@ -374,7 +527,7 @@
         "version": null,
         "size": 8,
         "sha256": "b72352a28646b868a56333bb0b995a2f39790e85eff44a06230f8690989e87ae",
-        "hash_of": "the file in the working tree at generation; the run recorded none"
+        "hash_of": "the file as the run read it, recorded at run start"
       },
       "models": {},
       "step": null,
@@ -394,7 +547,7 @@
         "version": "extraction-1.0",
         "size": 6,
         "sha256": "1062ede3b6a643f6c300944ffaff489251b853b65802cbae0e045d6ce32f5103",
-        "hash_of": "the file in the working tree at generation; the run recorded none"
+        "hash_of": "the file as the run read it, recorded at run start"
       },
       "models": {},
       "step": null,
@@ -414,7 +567,7 @@
         "version": "triage-1.0",
         "size": 5,
         "sha256": "92b523945314d1de05bf6a877806fb93a2b8ba4e978b95bc11db4df691f69f59",
-        "hash_of": "the file in the working tree at generation; the run recorded none"
+        "hash_of": "the file as the run read it, recorded at run start"
       },
       "models": {},
       "step": null,
@@ -434,7 +587,7 @@
         "version": "research-1.0",
         "size": 3,
         "sha256": "e015703ade7129a96482712d727638d2c62d73eef38859a9b411399760ae1c7d",
-        "hash_of": "the file in the working tree at generation; the run recorded none"
+        "hash_of": "the file as the run read it, recorded at run start"
       },
       "models": {},
       "step": null,
