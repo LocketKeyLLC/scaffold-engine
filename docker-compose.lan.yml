@@ -31,7 +31,7 @@ services:
       NTFY_PORT: ${NTFY_PORT:-8095}
     volumes:
       # lan.json (the name service), access.json (written here by Settings › Network), gate.json (the firewall)
-      - ${SCAFFOLD_LAN_STATE_DIR:-${HOME}/.cache/scaffold-ops/lan}:/var/lib/scaffold-lan
+      - ${SCAFFOLD_LAN_STATE_DIR:-~/.cache/scaffold-ops/lan}:/var/lib/scaffold-lan
   scaffold-ntfy:
     environment:
       # §17.3160 — the address the phone's ntfy app subscribes to follows the name too
