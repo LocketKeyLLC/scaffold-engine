@@ -171,6 +171,17 @@ def test_check_refuses_a_tag_the_repo_does_not_back(tmp_path, tag, version, log)
     assert e.value.code == 1
 
 
+def test_check_refuses_a_release_the_security_policy_does_not_support(tmp_path):
+    # §17.3153 — v1.8.0's tag push was blocked because SECURITY.md still named v1.6.x; the check now says so first
+    root = _repo(tmp_path, "2.0.0", _LOG)
+    (root / "SECURITY.md").write_text("| main | ✅ |\n| v1.9.x | ✅ |\n| < v1.9 | ❌ |\n")
+    with pytest.raises(SystemExit) as e:
+        release.check("v2.0.0", root)
+    assert e.value.code == 1
+    (root / "SECURITY.md").write_text("| main | ✅ |\n| v2.0.x | ✅ |\n| < v2.0 | ❌ |\n")
+    assert release.check("v2.0.0", root) == "2.0.0"
+
+
 def test_the_repo_itself_can_be_released_at_its_current_version():
     v = release.pyproject_version()
     assert release.check(f"v{v}") == v
