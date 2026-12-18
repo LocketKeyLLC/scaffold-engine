@@ -21,9 +21,11 @@ export const TABS = [
   ["audit", "Audit", true],         // §17.3032 — the audit log (GET /audit is admin-only)
   ["access", "Access", true],       // §17.3141 — keys, people (SSO + front-door users), quotas (GET/POST /admin/*)
   ["usage", "Usage", false],        // §17.3034 — your own quotas (GET /me/usage)
+  ["scorecard", "Scorecard", false], // §17.3133 — the published eval scorecard (GET /scorecard)
+  ["about", "About", false],        // §17.3130 — engine version, deployed commit, console build
   ["preferences", "Preferences", false],
 ];
-export const TAB_ALIASES = { model: "models", roles: "models", connections: "models", health: "status", services: "status", cost: "costs", trace: "traces", alert: "alerts", settings: "config", prefs: "preferences", theme: "preferences", log: "audit", quota: "usage", quotas: "usage", keys: "access", people: "access", sso: "access", delegates: "access" };
+export const TAB_ALIASES = { model: "models", roles: "models", connections: "models", health: "status", services: "status", cost: "costs", trace: "traces", alert: "alerts", settings: "config", prefs: "preferences", theme: "preferences", log: "audit", quota: "usage", quotas: "usage", evals: "scorecard", eval: "scorecard", quality: "scorecard", version: "about", build: "about", commit: "about" , keys: "access", people: "access", sso: "access", delegates: "access" };
 
 export function visibleTabs(isAdmin) {
   return TABS.filter(([, , admin]) => !admin || isAdmin).map(([k, l]) => [k, l]);
@@ -47,6 +49,8 @@ const LOADERS = {
   audit: () => import("./audit.js"),
   access: () => import("./access.js"),
   usage: () => import("./usage.js"),
+  scorecard: () => import("./scorecard.js"),
+  about: () => import("./about.js"),
   preferences: () => import("./preferences.js"),
 };
 
