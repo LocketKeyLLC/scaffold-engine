@@ -119,7 +119,9 @@ def test_rerunning_on_needs_no_password_and_changes_nothing(rig):
 def test_an_old_setup_is_detected_and_its_devices_carry_over(rig):
     tmp, repo, env, units, home = rig
     (repo / ".env").write_text("COMPOSE_FILE=docker-compose.yml:docker-compose.lan.yml:docker-compose.lan-ui.yml\n"
-                               "SCAFFOLD_LAN_ADDRESS=10.44.0.45\nSCAFFOLD_LAN_ALLOW=10.44.0.25,10.44.0.26\n")
+                               "SCAFFOLD_LAN_ADDRESS=10.44.0.45\nSCAFFOLD_LAN_ALLOW=10.44.0.25,10.44.0.26\n"
+                               "ALERT_CLICK_BASE_URL=http://10.44.0.45:8000\nNTFY_BASE_URL=http://10.44.0.45:8095\n"
+                               "SCAFFOLD_LAN_URL=https://engine.made-up.test\n")
     (units / "scaffold-lan-gate.service").write_text(
         f"ExecStart=/bin/bash {repo}/scripts/scaffold_lan_gate.sh {repo}/.env\n")         # the pre-§17.3160 unit
     r = _sh(repo, env, "needs-switch")
@@ -131,6 +133,11 @@ def test_an_old_setup_is_detected_and_its_devices_carry_over(rig):
     assert _env_line(repo, "COMPOSE_FILE") == [
         "COMPOSE_FILE=docker-compose.yml:docker-compose.lan.yml:docker-compose.lan-ui.yml"]
     assert _sh(repo, env, "needs-switch").returncode == 1                   # switched: nothing more to say
+    # the URLs that carried the old address now follow the name; a URL by name is the operator's and stays
+    assert _env_line(repo, "ALERT_CLICK_BASE_URL") == [] and _env_line(repo, "NTFY_BASE_URL") == []
+    text = (repo / ".env").read_text()
+    assert "# §17.3164 replaced by the name (follows this computer's address): ALERT_CLICK_BASE_URL=http://10.44.0.45:8000" in text
+    assert _env_line(repo, "SCAFFOLD_LAN_URL") == ["SCAFFOLD_LAN_URL=https://engine.made-up.test"]
 
 
 def test_off_needs_no_password_and_closes_access(rig):

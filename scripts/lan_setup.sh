@@ -133,6 +133,26 @@ root_step() {   # root-install|root-uninstall — the ONE privileged command
     $SUDO "${cmd[@]}"
 }
 
+# §17.3164 — an older setup handed out URLs with this computer's address in them (ALERT_CLICK_BASE_URL for alert
+# links, NTFY_BASE_URL for the phone's subscription, SCAFFOLD_LAN_URL): an explicit setting wins over the name, so a
+# stale address would keep winning after every DHCP move. One that names a NUMBER address is commented out (kept,
+# readable, with why); a name or any other host is left alone.
+retire_address_urls() {
+    local key v host tmp
+    for key in SCAFFOLD_LAN_URL ALERT_CLICK_BASE_URL NTFY_BASE_URL; do
+        v="$(env_value "$key")"
+        host="$(sed -n 's#^[a-z]*://\([0-9.]*\)\(:[0-9]*\)\{0,1\}\(/.*\)\{0,1\}$#\1#p' <<< "$v")"
+        [[ "$host" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || continue
+        tmp="$(mktemp "$ENV_FILE.XXXXXX")" || return 0
+        awk -v k="$key" 'BEGIN{re="^[[:space:]]*(export[[:space:]]+)?" k "="}
+            $0 ~ re {print "# §17.3164 replaced by the name (follows this computer'"'"'s address): " $0; next} {print}' \
+            "$ENV_FILE" > "$tmp"
+        chmod --reference="$ENV_FILE" "$tmp" 2>/dev/null || chmod 600 "$tmp"
+        mv -f "$tmp" "$ENV_FILE"
+        ok "$key named an address ($host) that changes with the router — it follows the name now"
+    done
+}
+
 cmd_on() {
     [[ -e "$ENV_FILE" ]] || die "$ENV_FILE does not exist — install the engine first (scripts/install.sh)"
     command -v python3 >/dev/null 2>&1 || die "python3 is needed (it checks the allowed-devices list)"
@@ -163,6 +183,7 @@ cmd_on() {
     legacy="$(env_value SCAFFOLD_LAN_ALLOW | tr -s ' \t' ',')"
     python3 -I "$REPO/app/modules/lan_access.py" init "$STATE_DIR/access.json" "$net" "$legacy" "lan_setup.sh ($(id -un))" \
         | sed 's/^/  ✓ allowed devices /'
+    retire_address_urls
     if ! overlay_on; then
         set_env COMPOSE_FILE "$(compose_files_with +)"
         ok "the engine will listen on your network ($LAN_OVERLAY added to COMPOSE_FILE in .env)"
