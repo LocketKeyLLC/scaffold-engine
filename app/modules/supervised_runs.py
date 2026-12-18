@@ -8683,8 +8683,9 @@ def frame_run(node: dict, runbook: str, spec, policy: dict, env: Optional[dict] 
     # §17.1306 — a sample value written to disk is a config that is wrong on purpose.
     refused = refused + placeholder_values_in_files(cmds, files, env)
     refused = refused + invented_email_in_files(cmds, files, env, node)       # §17.1307
+    from app.modules import lan_presence as _lan_presence           # §17.3165 — the host's address TODAY (lan.json)
     refused = refused + unsourced_addresses_in_files(cmds, files, env, node, upstream,   # §17.1312
-                                                     [engine_address, os.environ.get("SCAFFOLD_LAN_ADDRESS")])
+                                                     [engine_address, _lan_presence.current_address()])
     # §17.1357 — judged against the units of the guest each line addresses
     refused = refused + unsourced_service_name(cmds, files, env, node, upstream, units,
                                               units_by_guest)  # §17.1327, §17.1357

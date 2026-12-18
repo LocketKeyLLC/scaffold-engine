@@ -69,4 +69,4 @@ def test_any_other_address_is_still_a_guess():
 
 def test_frame_run_passes_the_engines_address():
     src = inspect.getsource(sr.frame_run)
-    assert '[engine_address, os.environ.get("SCAFFOLD_LAN_ADDRESS")]' in src
+    assert '[engine_address, _lan_presence.current_address()]' in src

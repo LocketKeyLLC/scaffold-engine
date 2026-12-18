@@ -4463,8 +4463,9 @@ async def _pause_for_decision(job_id: str, _depth: int = 0) -> dict | None:
             if develop.machines_doc(spec):                      # §17.1598 — and where the Proxmox host is
                 facts = f"{facts}\n\n{develop.machines_doc(spec)}"
             # §17.1598 — the addresses the engine measured: never probed, never refused
+            from app.modules import lan_presence as _lan_presence   # §17.3165 — the host's address today
             _held_addrs = ([str(getattr(s, "address", "") or "") for s in _services or []]
-                           + [develop.host_address(spec), _eaddr, os.environ.get("SCAFFOLD_LAN_ADDRESS")]
+                           + [develop.host_address(spec), _eaddr, _lan_presence.current_address()]
                            + [a for v in ((_inv or {}).get("addresses") or {}).values() for a in v])
             _addr_probes: dict = {}
             _served = develop.served_entries(workspace)                # §17.1546 — what the browser actually gets

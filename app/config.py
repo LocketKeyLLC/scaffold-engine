@@ -2551,6 +2551,11 @@ class Settings(BaseSettings):
     needs_you_grace_seconds: int = Field(default=90, ge=0, le=3600)
     needs_you_remind_hours: int = Field(default=24, ge=0, le=720)
     alert_click_base_url: str = Field(default="")
+    # §17.3165 — when the host's address changes (lan.json from the scaffold-lan-name service), one informational
+    # alert says the engine moved and that scaffold.local followed it; the same sweep moves an older
+    # SCAFFOLD_LAN_ALLOW into the console-managed access list once.
+    lan_moved_alerts_enabled: bool = Field(default=True)
+    lan_moved_interval_seconds: int = Field(default=30, ge=10, le=3600)
     # §17.2313 — does the engine actually reach its runner (app/modules/runner_reach.py)? Every surface that
     # says "Connected" reads one cached probe, re-asked when older than `runner_reach_max_age_seconds`; a sweep
     # every `runner_reach_interval_seconds` pushes one alert when the runner starts refusing the engine (a

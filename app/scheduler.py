@@ -92,7 +92,7 @@ def _register_observability_jobs() -> None:
     # periodics in app/queue.py), the in-memory APScheduler copies stay off:
     # two schedulers ticking the same coroutine would double every eval.
     if settings.queue_enabled:
-        logger.info('event="observability_jobs_delegated_to_queue" jobs=threshold_eval,calibration_watchdog,model_role_learning,needs_you,keep_checking,runner_reach')
+        logger.info('event="observability_jobs_delegated_to_queue" jobs=threshold_eval,calibration_watchdog,model_role_learning,needs_you,keep_checking,runner_reach,lan_moved')
         return
 
     if settings.alert_eval_enabled:
@@ -152,6 +152,19 @@ def _register_observability_jobs() -> None:
         )
         logger.info('event="runner_reach_registered" interval_s=%d grace_s=%d',
                     settings.runner_reach_interval_seconds, settings.runner_reach_grace_seconds)
+
+    # §17.3165 — the engine moved on the home network: one notification (app/queue.py carries the twin)
+    if settings.lan_moved_alerts_enabled:
+        from app.modules import lan_presence as _lan_presence
+        _scheduler.add_job(
+            _lan_presence.tick,
+            trigger=IntervalTrigger(seconds=settings.lan_moved_interval_seconds),
+            id="x26_lan_moved",
+            jobstore="memory",
+            replace_existing=True,
+            misfire_grace_time=settings.scheduler_misfire_grace_time,
+        )
+        logger.info('event="lan_moved_registered" interval_s=%d', settings.lan_moved_interval_seconds)
 
     if settings.calibration_watchdog_enabled:
         from app.observability import calibration_watchdog as _watchdog

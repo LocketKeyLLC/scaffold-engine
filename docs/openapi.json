@@ -1,6 +1,34 @@
 {
   "components": {
     "schemas": {
+      "AccessIn": {
+        "properties": {
+          "any_home_device": {
+            "default": false,
+            "description": "allow every device on this computer's home network (the engine's key is still required)",
+            "title": "Any Home Device",
+            "type": "boolean"
+          },
+          "devices": {
+            "items": {
+              "$ref": "#/components/schemas/DeviceIn"
+            },
+            "maxItems": 64,
+            "title": "Devices",
+            "type": "array"
+          },
+          "enabled": {
+            "description": "false: no device on the network may use the engine",
+            "title": "Enabled",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "enabled"
+        ],
+        "title": "AccessIn",
+        "type": "object"
+      },
       "AccountSetup": {
         "properties": {
           "display_name": {
@@ -2427,6 +2455,28 @@
           "created_at"
         ],
         "title": "DesignStateRead",
+        "type": "object"
+      },
+      "DeviceIn": {
+        "properties": {
+          "address": {
+            "description": "an IPv4 address on your home network, e.g. 192.0.2.25",
+            "maxLength": 18,
+            "title": "Address",
+            "type": "string"
+          },
+          "label": {
+            "default": "",
+            "description": "what the device is, e.g. 'Dana's phone'",
+            "maxLength": 64,
+            "title": "Label",
+            "type": "string"
+          }
+        },
+        "required": [
+          "address"
+        ],
+        "title": "DeviceIn",
         "type": "object"
       },
       "DeviceSizingRead": {
@@ -7458,6 +7508,18 @@
           "parameter_names"
         ],
         "title": "TemplateVersionSummary",
+        "type": "object"
+      },
+      "ThisDeviceIn": {
+        "properties": {
+          "label": {
+            "default": "",
+            "maxLength": 64,
+            "title": "Label",
+            "type": "string"
+          }
+        },
+        "title": "ThisDeviceIn",
         "type": "object"
       },
       "TopologyCandidateRead": {
@@ -15675,6 +15737,162 @@
         "summary": "Undo Model Change",
         "tags": [
           "Models"
+        ]
+      }
+    },
+    "/network": {
+      "get": {
+        "description": "Where the engine is reachable on the home network, what guards it, who may connect, and what is wrong.",
+        "operationId": "network_status_network_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Network Status Network Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Network Status",
+        "tags": [
+          "Network"
+        ]
+      }
+    },
+    "/network/access": {
+      "put": {
+        "description": "Replace who may connect: on/off, any device at home, and the listed devices. Applied within seconds.",
+        "operationId": "set_access_network_access_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AccessIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Set Access Network Access Put",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Set Access",
+        "tags": [
+          "Network"
+        ]
+      }
+    },
+    "/network/access/this-device": {
+      "post": {
+        "description": "Allow the device this request came from (its address as the engine sees it).",
+        "operationId": "allow_this_device_network_access_this_device_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ThisDeviceIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Allow This Device Network Access This Device Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Allow This Device",
+        "tags": [
+          "Network"
+        ]
+      }
+    },
+    "/network/republish": {
+      "post": {
+        "description": "Ask the name service to announce the engine's name again (it acts within 15 seconds).",
+        "operationId": "republish_network_republish_post",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Republish Network Republish Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Republish",
+        "tags": [
+          "Network"
         ]
       }
     },
