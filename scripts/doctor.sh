@@ -411,6 +411,17 @@ except Exception:
     fi
 fi
 
+# §17.3192 — Phoenix (the tracing UI, profile observability): does it ask for a sign-in, and can the engine send its
+# traces? .env read as text by scripts/phoenix_auth.py; no secret is printed.
+if docker ps --format '{{.Names}}' | grep -qx scaffold-phoenix; then
+    PHX_STATUS="$(SCAFFOLD_ENV_FILE="$ENV_FILE" python3 "$REPO_ROOT/scripts/phoenix_auth.py" status 2>/dev/null || true)"
+    case "$PHX_STATUS" in
+        *"PROTECTED —"*) pass "Phoenix: ${PHX_STATUS#phoenix_auth: }" ;;
+        "")              warn "Phoenix: could not read its sign-in state (python3 scripts/phoenix_auth.py status)" ;;
+        *)               warn "Phoenix: ${PHX_STATUS#phoenix_auth: }" ;;
+    esac
+fi
+
 # ---- 8. Schema migrations -------------------------------------------
 hdr "Schema migrations"
 explain "Reports the highest applied migration. The runner auto-applies new files in db/migrations/ at lifespan startup; opt out with SCAFFOLD_RUN_MIGRATIONS_ON_STARTUP=false. Lagging here means startup didn't complete the migration phase."

@@ -4,7 +4,7 @@
 // only the global picker, and its rows deep-link into the hub.
 import * as api from "../api.js";
 import { el, mount, shortId, timeAgo } from "../util.js";
-import { emptyState, errorPanel, loading, statusBadge } from "../components.js";
+import { emptyState, errorPanel, loading, showSecretOnce, statusBadge, toast } from "../components.js";
 
 const KINDS = ["", "generate", "chat", "tool_call", "embed"];
 
@@ -91,11 +91,59 @@ export function renderJobTraces(container, jobId) {
   };
 }
 
+// ── §17.3191 — is the tracing UI (Phoenix) protected? (Settings › Traces, admin) ──
+/** The protection card's tone and headline from GET /admin/tracing. */
+export function tracingView(st) {
+  if (!st || !st.exporting || !st.phoenix) return { tone: "", headline: "Tracing UI" };
+  if (!st.reachable) return { tone: "warn", headline: "Phoenix (tracing UI): not reachable" };
+  if (!st.protected) return { tone: "err", headline: "Phoenix (tracing UI) is open to anyone who can reach it" };
+  if (!st.key_set || st.key_accepted === false) return { tone: "warn", headline: "Phoenix is protected, but new traces are not arriving" };
+  return { tone: "ok", headline: "Phoenix (tracing UI) is protected" };
+}
+
+function renderTracingStatus(box) {
+  let alive = true;
+  async function load() {
+    mount(box, loading("Checking the tracing UI…"));
+    try {
+      const st = await api.get("/admin/tracing");
+      if (!alive) return;
+      const v = tracingView(st);
+      const showSignIn = st.phoenix && st.protected;
+      mount(box, el("div", { class: `card card-pad traces-protection${v.tone ? ` tone-${v.tone}` : ""}`, role: "status" },
+        el("h3", { text: v.headline }),
+        el("p", { text: st.summary }),
+        showSignIn ? el("p", { class: "dim small", text: `Sign in at ${st.sign_in_url} on the engine's own computer, as ${st.admin_email}.` }) : null,
+        showSignIn && st.password_available ? el("button", { class: "btn btn-sm", type: "button", text: "Show the Phoenix password",
+          onClick: () => reveal() }) : null));
+    } catch (e) {
+      if (alive) mount(box, errorPanel(e, load));
+    }
+  }
+  async function reveal() {
+    let res;
+    try {
+      res = await api.post("/admin/tracing/phoenix-password", {});
+    } catch (e) {
+      toast(`Could not show the password: ${e.message || e}`, "err");
+      return;
+    }
+    const pw = res.password;
+    res.password = undefined;
+    await showSecretOnce(pw, { title: "Phoenix sign-in", label: "Phoenix password", copyFn: null,
+      message: `Sign in to Phoenix as ${res.email} with this password. Showing it is noted in the audit log; it is not stored in this browser.` });
+  }
+  load();
+  return () => { alive = false; };
+}
+
 // ── Global picker (#/traces) ─────────────────────────────────────────
 export default function traces(container, params, opts = {}) {
   const embedded = !!(opts && opts.embedded);
   let disposed = false;
   const tracesBox = el("div", {});
+  const protectionBox = el("div", {});
+  const stopProtection = embedded ? renderTracingStatus(protectionBox) : null;
 
   async function pickJob() {
     mount(tracesBox, loading("Loading recent jobs…"));
@@ -140,11 +188,13 @@ export default function traces(container, params, opts = {}) {
         })
       )
     ),
+    protectionBox,
     tracesBox
   );
   pickJob();
 
   return () => {
     disposed = true;
+    if (stopProtection) stopProtection();
   };
 }

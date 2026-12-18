@@ -131,3 +131,85 @@ dl_ctxhash_var() {
     local v="${1^^}"
     printf 'SCAFFOLD_CTXHASH_%s' "${v//-/_}"
 }
+
+# §17.3190 — Phoenix (the tracing UI) protected without anyone typing a secret. `make deploy` calls
+# dl_phoenix_auth_before before its `up -d` (scripts/phoenix_auth.py secrets: PHOENIX_SECRET + PHOENIX_ADMIN_PASSWORD
+# go into .env when missing, so the recreate brings Phoenix back with its sign-in on) and dl_phoenix_auth_after after
+# it (phoenix_auth.py key: when no PHOENIX_API_KEY is saved, mint one and save it, then recreate the orchestrator so
+# its span exporter sends it). If minting fails right after THIS run turned the sign-in on, the .env backup goes back
+# and Phoenix and the orchestrator are recreated as they were — never left protected with an engine that cannot send
+# — and later deploys stop retrying until `make phoenix-auth` (the marker file below). Skipped when scaffold-phoenix
+# is not active, or PHOENIX_AUTH_AUTO=false. No secret is printed: phoenix_auth.py reports names only.
+DL_PHOENIX_BACKUP=""
+DL_PHOENIX_FAILED_MARK="$DL_REPO/.backups/env/phoenix_auth.failed"
+
+dl_phoenix_auto_off() {
+    local v
+    v="$(dl_env_value PHOENIX_AUTH_AUTO)"
+    [[ "${v,,}" =~ ^(false|0|no|off)$ ]]
+}
+
+dl_phoenix_auth_before() {
+    DL_PHOENIX_BACKUP=""
+    dl_active scaffold-phoenix || return 0
+    if dl_phoenix_auto_off; then
+        echo "  Phoenix sign-in: the automatic step is off (PHOENIX_AUTH_AUTO=false)"
+        return 0
+    fi
+    if [[ -e "$DL_PHOENIX_FAILED_MARK" ]]; then
+        echo "  ⚠ Phoenix sign-in: an earlier deploy could not finish it, so it is not retried here — run make phoenix-auth"
+        return 0
+    fi
+    local out
+    if ! out="$(python3 "$DL_REPO/scripts/phoenix_auth.py" secrets)"; then
+        echo "  ⚠ Phoenix sign-in: could not prepare it (above); Phoenix stays as it was"
+        return 0
+    fi
+    printf '  %s\n' "$out"
+    if [[ "$out" =~ \(backup\ (.+)\)$ ]]; then
+        DL_PHOENIX_BACKUP="${BASH_REMATCH[1]}"
+    fi
+}
+
+# dl_phoenix_auth_after PROFILE_ARGS... — after `up -d`
+dl_phoenix_auth_after() {
+    dl_active scaffold-phoenix || return 0
+    dl_phoenix_auto_off && return 0
+    [[ -e "$DL_PHOENIX_FAILED_MARK" && -z "$DL_PHOENIX_BACKUP" ]] && return 0
+    local out rc=0
+    out="$(python3 "$DL_REPO/scripts/phoenix_auth.py" key --wait "${PHOENIX_AUTH_WAIT_S:-120}" 2>&1)" || rc=$?
+    printf '  %s\n' "$out"
+    if [[ $rc -eq 0 ]]; then
+        rm -f -- "$DL_PHOENIX_FAILED_MARK"
+        if [[ "$out" == *minted* ]]; then
+            echo "  Phoenix sign-in: on; recreating the orchestrator so it sends its new key"
+            (cd "$DL_REPO" && dl_compose "$@" up -d --no-build scaffold-orchestrator)
+        fi
+        return 0
+    fi
+    mkdir -p "$(dirname "$DL_PHOENIX_FAILED_MARK")"
+    date -u +%Y-%m-%dT%H:%M:%SZ > "$DL_PHOENIX_FAILED_MARK"
+    if [[ -n "$DL_PHOENIX_BACKUP" ]]; then
+        echo "  ⚠ Phoenix sign-in could not be finished (above): putting .env back so Phoenix runs as it did before"
+        python3 "$DL_REPO/scripts/phoenix_auth.py" restore "$DL_PHOENIX_BACKUP"
+        (cd "$DL_REPO" && dl_compose "$@" up -d --no-build scaffold-phoenix scaffold-orchestrator)
+    else
+        echo "  ⚠ Phoenix's sign-in is on but the engine has no key to send its traces — fix the cause above, then run make phoenix-auth"
+    fi
+    return 0
+}
+
+# `make phoenix-auth`: the same two steps now, forced (clears the "earlier deploy failed" marker).
+dl_phoenix_auth_now() {
+    rm -f -- "$DL_PHOENIX_FAILED_MARK"
+    if ! dl_active scaffold-phoenix; then
+        python3 "$DL_REPO/scripts/phoenix_auth.py" secrets
+        echo "Phoenix is not running here (compose profile observability). Its sign-in is ready for when it starts;"
+        echo "make deploy then mints the engine's key by itself."
+        return 0
+    fi
+    dl_phoenix_auth_before
+    (cd "$DL_REPO" && dl_compose "${DL_PROFILE_ARGS[@]}" up -d --no-build scaffold-phoenix scaffold-orchestrator)
+    dl_phoenix_auth_after "${DL_PROFILE_ARGS[@]}"
+    python3 "$DL_REPO/scripts/phoenix_auth.py" status
+}

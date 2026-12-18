@@ -11,7 +11,8 @@
 #   2. resolves the version (default: the latest release), downloads that release's bundle + SHA256SUMS, verifies the
 #      bundle's sha256 (and, when cosign is installed, the keyless signature on SHA256SUMS), and unpacks it into --dir
 #   3. creates the external network and volumes the compose file expects (ai-network, the Postgres + Milvus volumes)
-#   4. writes .env ONCE, mode 0600, with freshly generated secrets (API key, secret key, DB password, OWUI keys)
+#   4. writes .env ONCE, mode 0600, with freshly generated secrets (API key, secret key, DB password, OWUI keys, and
+#      §17.3190 Phoenix's sign-in secret + admin password, so the tracing UI is protected from its first start)
 #   5. seeds searxng/settings.yml, pulls the pinned images, checks that Ollama answers FROM the engine's network
 #      (or proceeds --cloud-only), and starts the stack
 #   6. runs the post-install checks (containers healthy, /health with and without the key, the engine reports the
@@ -218,6 +219,10 @@ write_env() {
         printf 'POSTGRES_PASSWORD=%s\n' "$(rand_hex 24)"
         printf 'WEBUI_SECRET_KEY=%s\n' "$(rand_hex 32)"
         printf 'OPENWEBUI_PIPELINES_KEY=%s\n' "$(rand_hex 24)"
+        printf '# §17.3190 — Phoenix (the tracing UI, compose profile observability) starts protected: its sign-in secret\n'
+        printf '# and admin password (the console shows it: Settings › Traces); make deploy mints the engine key itself\n'
+        printf 'PHOENIX_SECRET=%s\n' "$(rand_hex 32)"
+        printf 'PHOENIX_ADMIN_PASSWORD=%s\n' "$(rand_hex 16)"
         printf 'COMPOSE_PROJECT_NAME=scaffold-engine\n'
         printf 'COMPOSE_PROFILES=%s\n' "$profiles"
         printf '# where the containers reach Ollama (the ai-network gateway when Ollama runs on this host)\n'
