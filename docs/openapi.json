@@ -59,6 +59,168 @@
         "title": "AdvanceInput",
         "type": "object"
       },
+      "ApiKeyCreate": {
+        "properties": {
+          "label": {
+            "description": "a human label, e.g. 'alice laptop'",
+            "maxLength": 200,
+            "title": "Label",
+            "type": "string"
+          },
+          "owner": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "the user identity; keys with the same owner are one user",
+            "title": "Owner"
+          },
+          "role": {
+            "default": "user",
+            "enum": [
+              "user",
+              "admin"
+            ],
+            "title": "Role",
+            "type": "string"
+          },
+          "service": {
+            "default": false,
+            "description": "a service key: honour X-Scaffold-On-Behalf-Of (a front door)",
+            "title": "Service",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "label"
+        ],
+        "title": "ApiKeyCreate",
+        "type": "object"
+      },
+      "ApiKeyMinted": {
+        "properties": {
+          "acts_for_users": {
+            "default": false,
+            "title": "Acts For Users",
+            "type": "boolean"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "owner": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owner"
+          },
+          "raw_key": {
+            "title": "Raw Key",
+            "type": "string"
+          },
+          "revoked_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revoked At"
+          },
+          "role": {
+            "title": "Role",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "label",
+          "role",
+          "created_at",
+          "raw_key"
+        ],
+        "title": "ApiKeyMinted",
+        "type": "object"
+      },
+      "ApiKeyOut": {
+        "properties": {
+          "acts_for_users": {
+            "default": false,
+            "title": "Acts For Users",
+            "type": "boolean"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "owner": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owner"
+          },
+          "revoked_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revoked At"
+          },
+          "role": {
+            "title": "Role",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "label",
+          "role",
+          "created_at"
+        ],
+        "title": "ApiKeyOut",
+        "type": "object"
+      },
       "ApproveInput": {
         "description": "§17.1036 — body for POST /jobs/{id}/approve (job_id is the path param).\nThe operator's approval at the gate, owned by the SERVER as a detached,\nidempotent chain: research → plan → (assist session | execute). A client\nthat disconnects mid-way changes nothing; the chain finishes and the\nclient polls GET /jobs/{id}/approve.",
         "properties": {
@@ -1911,6 +2073,124 @@
           "provider"
         ],
         "title": "DefaultProviderInput",
+        "type": "object"
+      },
+      "DelegateMap": {
+        "properties": {
+          "external_id": {
+            "description": "the front door's user id",
+            "maxLength": 128,
+            "title": "External Id",
+            "type": "string"
+          },
+          "identity": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "act as this identity (blank = derived)",
+            "title": "Identity"
+          },
+          "role": {
+            "default": "user",
+            "enum": [
+              "user",
+              "admin"
+            ],
+            "title": "Role",
+            "type": "string"
+          },
+          "service": {
+            "description": "the service key's owner tag (or key:<id>)",
+            "maxLength": 200,
+            "title": "Service",
+            "type": "string"
+          }
+        },
+        "required": [
+          "service",
+          "external_id"
+        ],
+        "title": "DelegateMap",
+        "type": "object"
+      },
+      "DelegateOut": {
+        "properties": {
+          "acts_as": {
+            "title": "Acts As",
+            "type": "string"
+          },
+          "created_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created At"
+          },
+          "external_id": {
+            "title": "External Id",
+            "type": "string"
+          },
+          "first_key_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "First Key Id"
+          },
+          "identity": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Identity"
+          },
+          "mapped_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mapped At"
+          },
+          "role": {
+            "title": "Role",
+            "type": "string"
+          },
+          "service": {
+            "title": "Service",
+            "type": "string"
+          }
+        },
+        "required": [
+          "service",
+          "external_id",
+          "acts_as",
+          "role"
+        ],
+        "title": "DelegateOut",
         "type": "object"
       },
       "DeleteResponse": {
@@ -4826,6 +5106,33 @@
         "title": "PromptUpdateResponse",
         "type": "object"
       },
+      "QuotaClear": {
+        "properties": {
+          "identity": {
+            "maxLength": 200,
+            "title": "Identity",
+            "type": "string"
+          }
+        },
+        "required": [
+          "identity"
+        ],
+        "title": "QuotaClear",
+        "type": "object"
+      },
+      "QuotaClearOut": {
+        "properties": {
+          "cleared": {
+            "title": "Cleared",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "cleared"
+        ],
+        "title": "QuotaClearOut",
+        "type": "object"
+      },
       "QuotaLimit": {
         "properties": {
           "limit": {
@@ -4868,6 +5175,134 @@
           "period"
         ],
         "title": "QuotaLimit",
+        "type": "object"
+      },
+      "QuotaLimitInfo": {
+        "properties": {
+          "period": {
+            "title": "Period",
+            "type": "string"
+          },
+          "unit": {
+            "title": "Unit",
+            "type": "string"
+          }
+        },
+        "required": [
+          "unit",
+          "period"
+        ],
+        "title": "QuotaLimitInfo",
+        "type": "object"
+      },
+      "QuotaOverrideOut": {
+        "properties": {
+          "identity": {
+            "title": "Identity",
+            "type": "string"
+          },
+          "limits": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "title": "Limits",
+            "type": "object"
+          },
+          "updated_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Updated At"
+          },
+          "updated_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Updated By"
+          }
+        },
+        "required": [
+          "identity",
+          "limits"
+        ],
+        "title": "QuotaOverrideOut",
+        "type": "object"
+      },
+      "QuotaSet": {
+        "properties": {
+          "identity": {
+            "maxLength": 200,
+            "title": "Identity",
+            "type": "string"
+          },
+          "limits": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "title": "Limits",
+            "type": "object"
+          }
+        },
+        "required": [
+          "identity",
+          "limits"
+        ],
+        "title": "QuotaSet",
+        "type": "object"
+      },
+      "QuotasOut": {
+        "properties": {
+          "admin_exempt": {
+            "title": "Admin Exempt",
+            "type": "boolean"
+          },
+          "defaults": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "title": "Defaults",
+            "type": "object"
+          },
+          "limits": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/QuotaLimitInfo"
+            },
+            "title": "Limits",
+            "type": "object"
+          },
+          "overrides": {
+            "items": {
+              "$ref": "#/components/schemas/QuotaOverrideOut"
+            },
+            "title": "Overrides",
+            "type": "array"
+          }
+        },
+        "required": [
+          "defaults",
+          "limits",
+          "admin_exempt",
+          "overrides"
+        ],
+        "title": "QuotasOut",
         "type": "object"
       },
       "RagInput": {
@@ -5277,6 +5712,19 @@
         "title": "ReviseInput",
         "type": "object"
       },
+      "RevokeOut": {
+        "properties": {
+          "revoked": {
+            "title": "Revoked",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "revoked"
+        ],
+        "title": "RevokeOut",
+        "type": "object"
+      },
       "RoleModelInput": {
         "properties": {
           "model": {
@@ -5667,6 +6115,203 @@
           "created_at"
         ],
         "title": "SpecRead",
+        "type": "object"
+      },
+      "SsoMap": {
+        "properties": {
+          "identity": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "act as this identity (blank = derived)",
+            "title": "Identity"
+          },
+          "issuer": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "default: the configured OIDC_ISSUER",
+            "title": "Issuer"
+          },
+          "role": {
+            "default": "user",
+            "enum": [
+              "user",
+              "admin"
+            ],
+            "title": "Role",
+            "type": "string"
+          },
+          "subject": {
+            "maxLength": 255,
+            "title": "Subject",
+            "type": "string"
+          }
+        },
+        "required": [
+          "subject"
+        ],
+        "title": "SsoMap",
+        "type": "object"
+      },
+      "SsoRevoke": {
+        "properties": {
+          "issuer": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Issuer"
+          },
+          "subject": {
+            "maxLength": 255,
+            "title": "Subject",
+            "type": "string"
+          }
+        },
+        "required": [
+          "subject"
+        ],
+        "title": "SsoRevoke",
+        "type": "object"
+      },
+      "SsoSubjectOut": {
+        "properties": {
+          "acts_as": {
+            "title": "Acts As",
+            "type": "string"
+          },
+          "created_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created At"
+          },
+          "display_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Display Name"
+          },
+          "identity": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Identity"
+          },
+          "issuer": {
+            "title": "Issuer",
+            "type": "string"
+          },
+          "last_login_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Login At"
+          },
+          "live_sessions": {
+            "default": 0,
+            "title": "Live Sessions",
+            "type": "integer"
+          },
+          "mapped": {
+            "title": "Mapped",
+            "type": "boolean"
+          },
+          "mapped_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mapped At"
+          },
+          "role": {
+            "title": "Role",
+            "type": "string"
+          },
+          "subject": {
+            "title": "Subject",
+            "type": "string"
+          }
+        },
+        "required": [
+          "issuer",
+          "subject",
+          "acts_as",
+          "role",
+          "mapped"
+        ],
+        "title": "SsoSubjectOut",
+        "type": "object"
+      },
+      "SsoSubjects": {
+        "properties": {
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "issuer": {
+            "title": "Issuer",
+            "type": "string"
+          },
+          "subjects": {
+            "items": {
+              "$ref": "#/components/schemas/SsoSubjectOut"
+            },
+            "title": "Subjects",
+            "type": "array"
+          }
+        },
+        "required": [
+          "enabled",
+          "issuer",
+          "subjects"
+        ],
+        "title": "SsoSubjects",
         "type": "object"
       },
       "StatusCounts": {
@@ -7222,6 +7867,540 @@
   },
   "openapi": "3.1.0",
   "paths": {
+    "/admin/delegates": {
+      "get": {
+        "description": "Every front-door user a service key has acted for, or the operator mapped.",
+        "operationId": "list_delegates_admin_delegates_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/DelegateOut"
+                  },
+                  "title": "Response List Delegates Admin Delegates Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "List Delegates",
+        "tags": [
+          "Access"
+        ]
+      }
+    },
+    "/admin/delegates/map": {
+      "post": {
+        "description": "Give a front-door user an identity and a role (``make key-delegate-map``).",
+        "operationId": "map_delegate_admin_delegates_map_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DelegateMap"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DelegateOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Map Delegate",
+        "tags": [
+          "Access"
+        ]
+      }
+    },
+    "/admin/keys": {
+      "get": {
+        "description": "Scoped API keys (never their hashes). ``include_revoked`` adds revoked ones.",
+        "operationId": "list_keys_admin_keys_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "include_revoked",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Include Revoked",
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/ApiKeyOut"
+                  },
+                  "title": "Response List Keys Admin Keys Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "List Keys",
+        "tags": [
+          "Access"
+        ]
+      },
+      "post": {
+        "description": "Mint a scoped key. The raw key is returned ONCE, in this response; store it now.",
+        "operationId": "create_key_admin_keys_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApiKeyCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiKeyMinted"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Create Key",
+        "tags": [
+          "Access"
+        ]
+      }
+    },
+    "/admin/keys/{key_id}/revoke": {
+      "post": {
+        "description": "Revoke one key at once (its next request is a 401). 404 when no live key has this id.",
+        "operationId": "revoke_key_admin_keys__key_id__revoke_post",
+        "parameters": [
+          {
+            "description": "integer id (int8)",
+            "in": "path",
+            "name": "key_id",
+            "required": true,
+            "schema": {
+              "description": "integer id (int8)",
+              "maximum": 9223372036854775807,
+              "minimum": 1,
+              "title": "Key Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RevokeOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Revoke Key",
+        "tags": [
+          "Access"
+        ]
+      }
+    },
+    "/admin/quotas": {
+      "get": {
+        "description": "The default quotas and every per-principal override.",
+        "operationId": "list_quotas_admin_quotas_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QuotasOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "List Quotas",
+        "tags": [
+          "Access"
+        ]
+      }
+    },
+    "/admin/quotas/clear": {
+      "post": {
+        "description": "Put one principal back on the defaults. 404 when it had no override.",
+        "operationId": "clear_quota_admin_quotas_clear_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/QuotaClear"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QuotaClearOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Clear Quota",
+        "tags": [
+          "Access"
+        ]
+      }
+    },
+    "/admin/quotas/set": {
+      "post": {
+        "description": "Merge limits into one principal's override (null drops one limit).",
+        "operationId": "set_quota_admin_quotas_set_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/QuotaSet"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QuotaOverrideOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Set Quota",
+        "tags": [
+          "Access"
+        ]
+      }
+    },
+    "/admin/quotas/usage": {
+      "get": {
+        "description": "One principal's limits and usage (``GET /me/usage`` for someone else). ``role`` matters only for an admin\nwith no override row (exempt while QUOTA_ADMIN_EXEMPT is on).",
+        "operationId": "principal_usage_admin_quotas_usage_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "identity",
+            "required": true,
+            "schema": {
+              "maxLength": 200,
+              "minLength": 1,
+              "title": "Identity",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "role",
+            "required": false,
+            "schema": {
+              "default": "user",
+              "enum": [
+                "user",
+                "admin"
+              ],
+              "title": "Role",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UsageOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Principal Usage",
+        "tags": [
+          "Access"
+        ]
+      }
+    },
+    "/admin/sso/subjects": {
+      "get": {
+        "description": "Every SSO subject that has signed in or been mapped, with its live session count.",
+        "operationId": "list_sso_subjects_admin_sso_subjects_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SsoSubjects"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "List Sso Subjects",
+        "tags": [
+          "Access"
+        ]
+      }
+    },
+    "/admin/sso/subjects/map": {
+      "post": {
+        "description": "Give an SSO subject a role (and optionally an identity); live sessions take it at once.",
+        "operationId": "map_sso_subject_admin_sso_subjects_map_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SsoMap"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SsoSubjectOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Map Sso Subject",
+        "tags": [
+          "Access"
+        ]
+      }
+    },
+    "/admin/sso/subjects/revoke": {
+      "post": {
+        "description": "End every live session of one subject (they must sign in again). 0 when none was live.",
+        "operationId": "revoke_sso_subject_admin_sso_subjects_revoke_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SsoRevoke"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RevokeOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Revoke Sso Subject",
+        "tags": [
+          "Access"
+        ]
+      }
+    },
     "/artifacts/{artifact_id}": {
       "get": {
         "description": "Fetch a single artifact, including its full content.",

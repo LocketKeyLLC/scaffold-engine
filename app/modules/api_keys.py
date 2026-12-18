@@ -13,6 +13,8 @@ other. The master ``scaffold_api_key`` is validated separately in
 Used by:
   * ``app/auth.py``     — ``verify_key`` on the request hot path (multi-user on).
   * ``scripts/keyctl.py`` — ``make key-add`` / ``key-list`` / ``key-revoke`` CLI.
+  * ``app/routers/access.py`` — §17.3140 the console's Settings → Access → Keys (admin-only HTTP API). The CLI and
+    the API call the SAME functions here, so their validation, rows and audit events cannot drift.
 """
 from __future__ import annotations
 
@@ -29,6 +31,10 @@ from app.modules import audit as _audit
 # scaffold key apart from an OpenAI/Anthropic secret at a glance. The entropy
 # is 32 url-safe bytes (~43 chars) — same order as the master key's hex-32.
 _KEY_PREFIX = "sk-scaffold-"
+
+#: §17.3140 — longest label / owner tag accepted (keyctl and the HTTP API share ``validate_mint``)
+MAX_LABEL = 200
+MAX_OWNER = 200
 
 
 def hash_key(raw: str) -> str:
@@ -62,8 +68,7 @@ async def add_key(
     ``acts_for_users`` (§17.2960) mints a SERVICE key: its ``X-Scaffold-On-Behalf-Of`` header is honoured, so a
     front door (the OWUI pipelines) acts as each of its users (app/modules/on_behalf_of.py).
     """
-    if role not in ("admin", "user"):
-        raise ValueError(f"role must be 'admin' or 'user', got {role!r}")
+    label, owner = validate_mint(label=label, owner=owner, role=role)
     raw = generate_raw_key()
     row = (
         await session.execute(
@@ -83,6 +88,20 @@ async def add_key(
     await _audit.record("key.mint", actor=_actor(), target_type="api_key", target_id=int(row.id),
                         detail={"label": label, "owner": owner, "role": role, "acts_for_users": bool(acts_for_users)})
     return int(row.id), raw
+
+
+def validate_mint(*, label: str | None, owner: str | None, role: str) -> tuple[str, str | None]:
+    """§17.3140 — the one validation of a key to mint (keyctl and ``POST /admin/keys``): returns the trimmed
+    ``(label, owner)`` (a blank owner is None) or raises ValueError naming what is wrong."""
+    if role not in ("admin", "user"):
+        raise ValueError(f"role must be 'admin' or 'user', got {role!r}")
+    label = (label or "").strip()
+    if not 1 <= len(label) <= MAX_LABEL:
+        raise ValueError(f"label is required (1–{MAX_LABEL} characters), e.g. 'alice laptop'")
+    owner = (owner or "").strip() or None
+    if owner is not None and len(owner) > MAX_OWNER:
+        raise ValueError(f"owner must be at most {MAX_OWNER} characters")
+    return label, owner
 
 
 def _actor() -> str:

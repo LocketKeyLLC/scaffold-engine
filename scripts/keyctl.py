@@ -40,6 +40,10 @@ applies to live sessions at once); ``make sso-revoke SUB=<sub>`` ends every sess
 
 WHO is the principal identity: a key's OWNER tag (or key:<id>), an SSO identity (sso:… or its mapped
 identity), a front-door user (<service>/<user id>), or ``admin``. Every change lands in the audit log.
+
+§17.3140 — the console's Settings → Access (app/routers/access.py) does all of this over HTTP. Both call the SAME
+module functions (api_keys / on_behalf_of / sso / quotas), which hold the validation and write the audit events;
+this file only parses arguments and prints.
 """
 from __future__ import annotations
 
@@ -55,6 +59,11 @@ from app.modules import sso
 
 
 async def _add(label: str, owner: str | None, role: str, service: bool = False) -> int:
+    try:
+        label, owner = ak.validate_mint(label=label, owner=owner, role=role)
+    except ValueError as exc:
+        print(f"! {exc}")
+        return 2
     async with async_session() as session:
         key_id, raw = await ak.add_key(session, label=label, owner=owner, role=role, acts_for_users=service)
     print(
@@ -82,14 +91,17 @@ async def _delegates() -> int:
         return 0
     print(f"{'SERVICE':<16} {'USER ID':<38} {'ACTS AS':<30} {'ROLE':<6} FIRST SEEN")
     for r in rows:
-        acts_as = r["identity"] or obo.derived_identity(r["service"], r["external_id"])
-        print(f"{r['service']:<16} {r['external_id']:<38} {acts_as:<30} {r['role']:<6} {str(r['created_at'])[:19]}")
+        print(f"{r['service']:<16} {r['external_id']:<38} {r['acts_as']:<30} {r['role']:<6} {str(r['created_at'])[:19]}")
     return 0
 
 
 async def _delegate_map(service: str, user: str, role: str, identity: str | None) -> int:
-    async with async_session() as session:
-        await obo.map_principal(session, service=service, external_id=user, identity=identity, role=role)
+    try:
+        async with async_session() as session:
+            await obo.map_principal(session, service=service, external_id=user, identity=identity, role=role)
+    except ValueError as exc:
+        print(f"! {exc}")
+        return 2
     acts_as = identity or obo.derived_identity(service, user)
     print(f"✓ {service} user {user!r} now acts as {acts_as!r} with role {role}")
     return 0
@@ -102,9 +114,8 @@ async def _sso_users() -> int:
         return 0
     print(f"{'SUBJECT':<38} {'NAME':<24} {'ACTS AS':<34} {'ROLE':<14} {'SESSIONS':>8}  LAST LOGIN")
     for r in rows:
-        acts_as = r["identity"] or sso.derived_identity(r["issuer"], r["subject"])
-        role = r["role"] if r["mapped_at"] else "user (unmapped; allow-list may raise it)"
-        print(f"{r['subject']:<38} {(r['display_name'] or ''):<24} {acts_as:<34} {role:<14} "
+        role = r["role"] if r["mapped"] else "user (unmapped; allow-list may raise it)"
+        print(f"{r['subject']:<38} {(r['display_name'] or ''):<24} {r['acts_as']:<34} {role:<14} "
               f"{r['live_sessions']:>8}  {str(r['last_login_at'] or '')[:19]}")
     return 0
 
@@ -121,7 +132,11 @@ async def _sso_map(subject: str, role: str, identity: str | None, issuer: str | 
 
 
 async def _sso_revoke(subject: str, issuer: str | None) -> int:
-    n = await sso.revoke_subject(subject=subject, issuer=issuer)
+    try:
+        n = await sso.revoke_subject(subject=subject, issuer=issuer)
+    except ValueError as exc:
+        print(f"! {exc}")
+        return 2
     print(f"✓ revoked {n} live session(s) of SSO subject {subject!r}" if n else f"! no live session for {subject!r}")
     return 0 if n else 1
 
@@ -159,9 +174,6 @@ async def _quota_set(identity: str, given: dict[str, str | None]) -> int:
         except ValueError:
             print(f"! {flag} must be a number (0 = unlimited) or 'none', got {raw!r}")
             return 2
-    if not limits:
-        print("! nothing to set: pass at least one limit")
-        return 2
     try:
         merged = await quotas.set_override(identity, limits, actor="operator:keyctl")
     except ValueError as exc:

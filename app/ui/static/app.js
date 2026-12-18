@@ -639,6 +639,7 @@ function registerRoutes() {
   router.route("/templates/:templateId/:version", (p) => go("knowledge", p, { tab: "templates" }));
   router.route("/settings", (p) => go("settings", p));
   router.route("/settings/:tab", (p) => go("settings", p));
+  router.route("/settings/:tab/:sub", (p) => go("settings", p));          // §17.3141 — #/settings/access/keys
   router.route("/models", (p) => go("settings", p, { tab: "models" }));
   router.route("/capabilities", (p) => go("settings", p, { tab: "capabilities" }));
   router.route("/machines", (p) => go("settings", p, { tab: "machines" }));   // §17.1193
@@ -646,6 +647,8 @@ function registerRoutes() {
   router.route("/traces", (p) => go("settings", p, { tab: "traces" }));
   router.route("/audit", (p) => go("settings", p, { tab: "audit" }));      // §17.3032
   router.route("/usage", (p) => go("settings", p, { tab: "usage" }));      // §17.3034
+  router.route("/access", (p) => go("settings", p, { tab: "access" }));    // §17.3141
+  router.route("/access/:sub", (p) => go("settings", p, { tab: "access" }));
   router.route("/scorecard", (p) => go("settings", p, { tab: "scorecard" }));   // §17.3133
   router.route("/about", (p) => go("settings", p, { tab: "about" }));      // §17.3130
   router.route("/alerts", (p) => go("settings", p, { tab: "alerts" }));
