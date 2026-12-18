@@ -64,6 +64,7 @@ What it covers (audit I1; layout per §17.214):
   3. ai-network subnet pin 172.18.0.0/16 (auto when missing; manual when wrong)
   4. Named-volume ownership (auto via chown_named_volumes.sh)
   5. The OOM watcher units are active (manual: prints the install)
+  6. Sharing on the home network: an older setup prints the one command that switches it
 
 Run on a fresh host BEFORE scripts/bootstrap.sh.
 USAGE
@@ -226,6 +227,17 @@ else
     sudo systemctl daemon-reload && sudo systemctl enable --now $unit"
         fi
     done
+fi
+
+# ── 6. Home network (§17.3164) ────────────────────────────────────────
+# Only when the engine is shared on the home network. An older setup (tied to one address: a DHCP move broke it) is
+# switched by ONE command that asks for the password once; nothing else here needs it.
+hdr "6. Home network (phones and other devices)"
+if lan_msg="$(bash "$REPO_ROOT/scripts/lan_setup.sh" needs-switch 2>/dev/null)"; then
+    warn "the engine is shared on your network the older way"
+    need_manual "$lan_msg"
+else
+    bash "$REPO_ROOT/scripts/lan_setup.sh" status 2>/dev/null || true
 fi
 
 # ── Summary ───────────────────────────────────────────────────────────

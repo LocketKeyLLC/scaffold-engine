@@ -46,6 +46,14 @@ SEEDED_BY_INSTALL: dict[str, str] = {
     "./searxng": "install.sh writes searxng/settings.yml with a fresh secret_key (as bootstrap.sh does)",
 }
 
+#: §17.3164 — what install.sh needs to share the engine on the home network (its "use it from your phone?" question):
+#: the overlays, the setup, the firewall gate + its units, the name service and the access-list validator they share
+NETWORK_KIT: tuple[str, ...] = (
+    "docker-compose.lan.yml", "docker-compose.lan-ui.yml", "scripts/lan_setup.sh", "scripts/scaffold_lan_gate.sh",
+    "scripts/scaffold_lan_name.sh", "scripts/scaffold-lan-gate.service", "scripts/scaffold-lan-gate-apply.service",
+    "scripts/scaffold-lan-gate.path", "app/modules/lan_access.py",
+)
+
 _SEMVER = re.compile(r"v(\d+\.\d+\.\d+)(?:-[0-9A-Za-z.-]+)?")
 _DIGEST_REF = re.compile(r"[a-z0-9][a-z0-9._/-]*@sha256:[0-9a-f]{64}")
 _IGNORED_BUNDLE_PARTS = {"__pycache__", "valves.json"}
@@ -231,6 +239,9 @@ def write_bundle(compose_file: Path, tag: str, out: Path, root: Path = ROOT) -> 
         _add(tf, "docker-compose.yml", compose_file.read_bytes())
         for f in bundle_files(compose, root):
             _add(tf, str(f.relative_to(root.resolve() if f.is_absolute() else root)), f.read_bytes())
+        for rel in NETWORK_KIT:
+            if rel not in names:
+                _add(tf, rel, (root / rel).read_bytes(), 0o755 if rel.endswith(".sh") else 0o644)
     return names
 
 

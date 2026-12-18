@@ -18,7 +18,7 @@ API_URL   ?= http://localhost:8000
 # §17.854 (audit H7) — completed the phony list: coverage/backup/restore/rebaseline/ci-smoke/
 # test-ui/lint-migrations/check-env-example/check-version/clean-pyc/bench-check-rag-* were real
 # targets missing here, so a same-named file at repo root would make them silently no-op.
-.PHONY: audit-gate _ensure_dev _ensure_dev_image test-db test-db-reset test-integration test-integration-lane test-runner-loop test test-pipelines test-all test-cli test-sdk agent eval bench bench-rag bench-embed bench-check bench-check-rag bench-check-rag-embed bench-check-rag-search bench-check-rag-rerank bench-check-embed bench-check-pipeline coverage backup restore rebaseline ci-smoke test-ui lint-migrations check-env-example check-pipe-exit check-version build build-dev deploy deploy-smoke phoenix-key logs logs-follow logs-errors logs-jobs logs-research logs-since restart dev-up migrate clean clean-pyc status status-raw health ci help bootstrap bootstrap-host bootstrap-host-check doctor doctor-explain apply-preset model-portability init sync-valves sync-api-key signin-link costs reindex openapi-snapshot openapi-check sync-schemas check-schemas sync-sse-events check-sse-events sync-next-actions check-next-actions sync-run-outcome check-run-outcome check-rerank-drift check-tuned-picks ci-tier-0 lock ci-tier-2 retrieval-golden retrieval-golden-v2 nightly-evalsscorecard scorecard-check hooks-install idea resume explain whatnow confirm retry skip node-logs config audit key-add key-list key-revoke key-delegates key-delegate-map sso-users sso-map sso-revoke quotas quota-set quota-clear
+.PHONY: audit-gate _ensure_dev _ensure_dev_image test-db test-db-reset test-integration test-integration-lane test-runner-loop test test-pipelines test-all test-cli test-sdk agent eval bench bench-rag bench-embed bench-check bench-check-rag bench-check-rag-embed bench-check-rag-search bench-check-rag-rerank bench-check-embed bench-check-pipeline coverage backup restore rebaseline ci-smoke test-ui lint-migrations check-env-example check-pipe-exit check-version build build-dev deploy deploy-smoke phoenix-key logs logs-follow logs-errors logs-jobs logs-research logs-since restart dev-up migrate clean clean-pyc status status-raw health ci help bootstrap bootstrap-host bootstrap-host-check network-on network-off network-uninstall network-status lan-name-install lan-name-uninstall doctor doctor-explain apply-preset model-portability init sync-valves sync-api-key signin-link costs reindex openapi-snapshot openapi-check sync-schemas check-schemas sync-sse-events check-sse-events sync-next-actions check-next-actions sync-run-outcome check-run-outcome check-rerank-drift check-tuned-picks ci-tier-0 lock ci-tier-2 retrieval-golden retrieval-golden-v2 nightly-evalsscorecard scorecard-check hooks-install idea resume explain whatnow confirm retry skip node-logs config audit key-add key-list key-revoke key-delegates key-delegate-map sso-users sso-map sso-revoke quotas quota-set quota-clear
 
 ## ──────────────────────────────────────────────
 ## Testing
@@ -86,7 +86,7 @@ _TEST_MOUNTS = -v $(CURDIR)/app:/code/app:ro -v $(CURDIR)/tests:/code/tests:ro -
 	-v $(CURDIR)/docs:/code/docs:ro -v $(CURDIR)/pyproject.toml:/code/pyproject.toml:ro -v $(CURDIR)/presets:/code/presets:ro \
 	-v $(CURDIR)/rules:/code/rules:ro -v $(CURDIR)/sgconfig.yml:/code/sgconfig.yml:ro -v $(CURDIR)/.env.example:/code/.env.example:ro \
 	-v $(CURDIR)/.github:/code/.github:ro \
-	-v $(CURDIR)/docker-compose.yml:/code/docker-compose.yml:ro -v $(CURDIR)/docker-compose.lan.yml:/code/docker-compose.lan.yml:ro \
+	-v $(CURDIR)/docker-compose.yml:/code/docker-compose.yml:ro -v $(CURDIR)/docker-compose.lan.yml:/code/docker-compose.lan.yml:ro -v $(CURDIR)/docker-compose.lan-ui.yml:/code/docker-compose.lan-ui.yml:ro \
 	-v $(CURDIR)/Makefile:/code/Makefile:ro \
 	-v $(CURDIR)/docker:/code/docker:ro -v $(CURDIR)/Dockerfile:/code/Dockerfile:ro -v $(CURDIR)/pyrightconfig.json:/code/pyrightconfig.json:ro \
 	-v $(CURDIR)/requirements.txt:/code/requirements.txt:ro -v $(CURDIR)/requirements-dev.txt:/code/requirements-dev.txt:ro \
@@ -382,6 +382,24 @@ bootstrap-host: ## Audit I1: host-level setup audit (repo at ~/scaffold-engine, 
 
 bootstrap-host-check: ## Same as bootstrap-host, but read-only — no changes applied.
 	@bash scripts/bootstrap-host.sh check
+
+network-on: ## §17.3164 — let your phone and other devices at home use the engine (asks for your password ONCE, says why first)
+	@bash scripts/lan_setup.sh on
+
+network-off: ## §17.3164 — stop sharing the engine on your network (no password)
+	@bash scripts/lan_setup.sh off
+
+network-uninstall: ## §17.3164 — stop sharing and remove the firewall protection (one password prompt)
+	@bash scripts/lan_setup.sh uninstall
+
+network-status: ## §17.3164 — is the engine shared on your network, and is scaffold.local pointing here?
+	@bash scripts/lan_setup.sh status
+
+lan-name-install: ## §17.3163 — start the scaffold-lan-name user service (scaffold.local follows this computer's address; no sudo)
+	@bash scripts/scaffold_lan_name.sh install
+
+lan-name-uninstall: ## §17.3163 — stop and remove the scaffold-lan-name user service
+	@bash scripts/scaffold_lan_name.sh uninstall
 
 backup: ## §17.822 (C11) — full-state backup: pg_dump + Milvus toon_v2 export + manifest → .backups/<ts>/
 	@bash scripts/backup.sh

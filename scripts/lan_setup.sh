@@ -237,6 +237,8 @@ root_install() {   # USER REPO STATE_DIR
     local user="$1" repo="$2" state="$3" home gid
     [[ $(id -u) -eq 0 || -n "${SCAFFOLD_LAN_SETUP_TEST:-}" ]] || die "root-install must run as root"
     home="$(getent passwd "$user" | cut -d: -f6)"
+    # tests run unprivileged with a scratch HOME (SCAFFOLD_LAN_SETUP_TEST is never set by the real path)
+    [[ -n "${SCAFFOLD_LAN_SETUP_TEST:-}" && -n "${SCAFFOLD_TEST_HOME:-}" ]] && home="$SCAFFOLD_TEST_HOME"
     gid="$(id -g "$user" 2>/dev/null)"
     [[ -n "$home" && -n "$gid" ]] || die "no such user: $user"
     [[ "$repo" == /* && -f "$repo/scripts/scaffold_lan_gate.sh" && -f "$repo/app/modules/lan_access.py" ]] \

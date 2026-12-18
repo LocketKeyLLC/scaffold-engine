@@ -149,7 +149,7 @@ def test_a_name_collision_is_reported_not_hidden(rig):
 
 def test_without_avahi_the_address_is_still_recorded(rig):
     tmp, env, state = rig
-    (tmp / "bin/avahi-publish").unlink()
+    env["SCAFFOLD_LAN_AVAHI_PUBLISH"] = "avahi-publish-not-installed-here"
     _sh(env, "tick")
     lan = _lan(state)
     assert lan["address"] == "192.168.7.42" and lan["publisher"]["available"] is False

@@ -351,6 +351,7 @@ jobs:
             -v "$PWD/.env.example:/code/.env.example:ro" \
             -v "$PWD/docker-compose.yml:/code/docker-compose.yml:ro" \
             -v "$PWD/docker-compose.lan.yml:/code/docker-compose.lan.yml:ro" \
+            -v "$PWD/docker-compose.lan-ui.yml:/code/docker-compose.lan-ui.yml:ro" \
             -v "$PWD/Makefile:/code/Makefile:ro" \
             -v "$PWD/docker:/code/docker:ro" \
             -v "$PWD/Dockerfile:/code/Dockerfile:ro" \

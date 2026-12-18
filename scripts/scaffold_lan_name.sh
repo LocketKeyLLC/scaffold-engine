@@ -39,6 +39,7 @@ STATE_DIR="${STATE_DIR:-$HOME/.cache/scaffold-ops/lan}"
 NAME="$(env_value SCAFFOLD_LAN_NAME)"
 NAME="${NAME:-scaffold.local}"
 INTERVAL="${SCAFFOLD_LAN_NAME_INTERVAL:-15}"
+PUBLISH="${SCAFFOLD_LAN_AVAHI_PUBLISH:-avahi-publish}"   # the publisher command (a test names a missing one)
 LAN_JSON="$STATE_DIR/lan.json"
 PIDFILE="$STATE_DIR/.publisher"
 REQUEST="$STATE_DIR/republish.request"
@@ -91,9 +92,9 @@ start_publisher() {   # ADDRESS
     stop_publisher
     : > "$STATE_DIR/avahi.log"
     if command -v setsid >/dev/null 2>&1; then
-        setsid avahi-publish -a -R "$NAME" "$1" >> "$STATE_DIR/avahi.log" 2>&1 < /dev/null &
+        setsid "$PUBLISH" -a -R "$NAME" "$1" >> "$STATE_DIR/avahi.log" 2>&1 < /dev/null &
     else
-        avahi-publish -a -R "$NAME" "$1" >> "$STATE_DIR/avahi.log" 2>&1 < /dev/null &
+        "$PUBLISH" -a -R "$NAME" "$1" >> "$STATE_DIR/avahi.log" 2>&1 < /dev/null &
     fi
     local pid=$!
     printf '%s %s\n' "$pid" "$1" > "$PIDFILE"
@@ -144,7 +145,7 @@ tick() {
         changed="${changed:-$now}"
     fi
     PUB_ERROR=""
-    command -v avahi-publish >/dev/null 2>&1 && available=1
+    command -v "$PUBLISH" >/dev/null 2>&1 && available=1
     if [[ $available == 1 && $connected == 1 ]]; then
         current="$(publisher_alive)" || current=""
         if [[ "$current" != "$addr" || -e "$REQUEST" ]]; then

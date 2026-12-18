@@ -21,7 +21,7 @@ SCRIPTS = ("lan_setup.sh", "scaffold_lan_gate.sh", "scaffold_lan_name.sh", "scaf
 
 _LOGGER = '#!/bin/bash\necho "$(basename "$0") $*" >> "$CALLS"\n'
 _STUBS = {
-    "sudo": _LOGGER + 'SCAFFOLD_LAN_SETUP_TEST=1 exec "$@"\n',
+    "sudo": _LOGGER + 'SCAFFOLD_LAN_SETUP_TEST=1 SCAFFOLD_TEST_HOME="$HOME" exec "$@"\n',
     "systemctl": _LOGGER + '[ "$2" = is-active ] && echo active\nexit 0\n',
     "install": _LOGGER + 'for a; do last="$a"; done; mkdir -p "$last"\n',
     "chown": _LOGGER, "chmod": None, "iptables": _LOGGER + "exit 1\n", "docker": _LOGGER,
