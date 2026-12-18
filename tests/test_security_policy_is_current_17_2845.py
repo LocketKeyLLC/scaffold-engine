@@ -31,12 +31,21 @@ def _latest_tag_minor() -> tuple[int, int] | None:
     return max(tags)[:2] if tags else None
 
 
+def _pyproject_minor() -> tuple[int, int] | None:
+    m = re.search(r'^version\s*=\s*"(\d+)\.(\d+)\.\d+', (ROOT / "pyproject.toml").read_text(), re.M) \
+        if (ROOT / "pyproject.toml").exists() else None
+    return (int(m.group(1)), int(m.group(2))) if m else None
+
+
 def test_the_supported_row_is_the_latest_release_line():
     latest = _latest_tag_minor()
     if latest is None:
         pytest.skip("host-only: no git tags in this checkout")
+    # §17.3153 — the line being released (pyproject ahead of the last tag) is the one the policy must name BEFORE the
+    # tag: the pre-push gate runs this when the tag is pushed, so a row naming only the old tag blocked the release.
+    expected = max(latest, _pyproject_minor() or latest)
     rows = _supported_minors(POLICY.read_text())
-    assert rows == [latest], f"SECURITY.md supports {rows}; the latest tag is v{latest[0]}.{latest[1]}.x"
+    assert rows == [expected], f"SECURITY.md supports {rows}; the release line is v{expected[0]}.{expected[1]}.x"
 
 
 def test_the_row_parser_reads_the_table():
