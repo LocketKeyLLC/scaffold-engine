@@ -19,12 +19,13 @@ export const TABS = [
   ["alerts", "Alerts", true],
   ["config", "Config", true],
   ["audit", "Audit", true],         // §17.3032 — the audit log (GET /audit is admin-only)
+  ["access", "Access", true],       // §17.3141 — keys, people (SSO + front-door users), quotas (GET/POST /admin/*)
   ["usage", "Usage", false],        // §17.3034 — your own quotas (GET /me/usage)
   ["scorecard", "Scorecard", false], // §17.3133 — the published eval scorecard (GET /scorecard)
   ["about", "About", false],        // §17.3130 — engine version, deployed commit, console build
   ["preferences", "Preferences", false],
 ];
-export const TAB_ALIASES = { model: "models", roles: "models", connections: "models", health: "status", services: "status", cost: "costs", trace: "traces", alert: "alerts", settings: "config", prefs: "preferences", theme: "preferences", log: "audit", quota: "usage", quotas: "usage", evals: "scorecard", eval: "scorecard", quality: "scorecard", version: "about", build: "about", commit: "about" };
+export const TAB_ALIASES = { model: "models", roles: "models", connections: "models", health: "status", services: "status", cost: "costs", trace: "traces", alert: "alerts", settings: "config", prefs: "preferences", theme: "preferences", log: "audit", quota: "usage", quotas: "usage", evals: "scorecard", eval: "scorecard", quality: "scorecard", version: "about", build: "about", commit: "about" , keys: "access", people: "access", sso: "access", delegates: "access" };
 
 export function visibleTabs(isAdmin) {
   return TABS.filter(([, , admin]) => !admin || isAdmin).map(([k, l]) => [k, l]);
@@ -46,6 +47,7 @@ const LOADERS = {
   alerts: () => import("./alerts.js"),
   config: () => import("./config.js"),
   audit: () => import("./audit.js"),
+  access: () => import("./access.js"),
   usage: () => import("./usage.js"),
   scorecard: () => import("./scorecard.js"),
   about: () => import("./about.js"),
@@ -69,7 +71,10 @@ export default function settings(container, params) {
   );
   LOADERS[tab]().then((mod) => {
     if (disposed) return;
-    childDispose = mod.default(outlet, params || {}, { embedded: true });
+    // §17.3141 — #/settings/keys (an alias of a sub-tab) opens that sub-tab of Access
+    const raw = params && params.tab;
+    const sub = (params && params.sub) || (TAB_ALIASES[raw] === tab && raw !== tab ? raw : undefined);
+    childDispose = mod.default(outlet, { ...(params || {}), sub }, { embedded: true });
   }).catch((e) => {
     console.error(`[ui] failed to load settings tab "${tab}":`, e);
     if (!disposed) mount(outlet, errorPanel(e));

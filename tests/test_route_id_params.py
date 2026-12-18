@@ -24,6 +24,7 @@ NON_UUID_ID_PARAMS = {
     "recipe_id",     # setup recipe slug
     "proposal_id",   # model_role_proposals.id — bigint → Int64Path
     "schedule_id",   # scheduled_jobs.id — integer → Int32Path
+    "key_id",        # api_keys.id — bigserial → Int64Path (§17.3140 /admin/keys/{key_id}/revoke)
 }
 UUID_OK = {"UuidPath", "uuid.UUID", "UUID"}
 INT_OK = {"Int32Path", "Int64Path"}

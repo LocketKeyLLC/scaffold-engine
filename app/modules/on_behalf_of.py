@@ -118,12 +118,13 @@ async def delegate(session: AsyncSession, key_row: dict, raw: str, *, method: st
 
 
 async def list_principals(session: AsyncSession) -> list[dict[str, Any]]:
-    """Every front-door user seen or mapped (for ``make key-delegates``)."""
+    """Every front-door user seen or mapped (``make key-delegates`` and ``GET /admin/delegates``), each with
+    ``acts_as``: the identity its requests carry (the mapped one, else the derived ``<service>/<user id>``)."""
     rows = (await session.execute(text(
         "SELECT service, external_id, identity, role, first_key_id, created_at, mapped_at "
         "FROM on_behalf_of_principals ORDER BY service, created_at"
     ))).mappings().all()
-    return [dict(r) for r in rows]
+    return [{**dict(r), "acts_as": r["identity"] or derived_identity(r["service"], r["external_id"])} for r in rows]
 
 
 async def map_principal(session: AsyncSession, *, service: str, external_id: str, identity: str | None,
