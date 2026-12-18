@@ -13,6 +13,20 @@ const row = (title, body, ...controls) => el("div", { class: "pref-row" },
     body == null ? null : el("div", { class: "dim pref-body", text: body })),
   el("div", { class: "row row-wrap pref-controls" }, ...controls));
 
+/** §17.3168 — where devices at home reach the engine: the name, with this computer's address today as the fallback. */
+export function lanRow(lan) {
+  if (!lan || !lan.shared) {
+    return row("On your network", "Only this computer can use the engine. To use it from your phone, see Settings › Network.");
+  }
+  const url = lan.url || "";
+  const body = `Reachable on your network at ${url}${lan.address ? ` (currently ${lan.address})` : ""}.`
+    + (lan.name_ok ? "" : ` The name is not working right now: use ${lan.address_url || "this computer's address"} — details in Settings › Network.`);
+  const copyBtn = (text, what) => el("button", { class: "btn btn-sm btn-ghost", type: "button", text: "⧉ Copy", "aria-label": `Copy ${what}`,
+    onClick: async () => toast((await copy(text)) ? `Copied ${text}` : "The browser refused the clipboard.", "ok") });
+  return row("On your network", body, url ? copyBtn(url, "the engine's address by name") : null,
+    lan.address_url ? copyBtn(lan.address_url, "the engine's address today") : null);
+}
+
 /** The About card for a whoami body (exported for the node lane). */
 export function aboutCard(who, uiBuild = UI_BUILD) {
   const eng = (who && who.engine) || {};
@@ -30,6 +44,7 @@ export function aboutCard(who, uiBuild = UI_BUILD) {
         ? (eng.dirty ? "Built from a checkout with local changes on top of this commit." : "The commit this engine was built from.")
         : "The image was built without a commit stamp (scripts/deploy.sh and make build pass it).",
       ...commitControls),
+    lanRow(who && who.lan),
     row("Console build",
       who && who.ui_build && who.ui_build !== UNKNOWN
         ? `This tab: ui ${uiBuild}. The engine serves: ui ${who.ui_build}.`
