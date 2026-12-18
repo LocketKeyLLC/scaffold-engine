@@ -154,11 +154,36 @@ def write(path: str, doc: dict, *, mode: int = 0o664) -> dict:
     return clean
 
 
+def initial(*, home_network: str | None, devices: list[str], by: str, now: str) -> dict:
+    """The first access list: the listed devices (a migrated ``SCAFFOLD_LAN_ALLOW``), else ``home_network`` (a fresh
+    "yes, let my devices use it": any device at home, the API key still required)."""
+    devs = [{"address": a, "label": "allowed before the Network page existed (from .env)", "added_at": now,
+             "added_by": by} for a in devices if a]
+    return validate({"version": VERSION, "enabled": True, "home_network": None if devs else home_network,
+                     "devices": devs, "updated_at": now, "updated_by": by})
+
+
 def _main(argv: list[str]) -> int:
     """``rules FILE`` prints ``enabled=0|1`` then one allowed source per line; exit 2 (and the reason on stderr) when
-    the file is invalid. ``check FILE`` prints nothing on success."""
+    the file is invalid. ``check FILE`` prints nothing on success. ``init FILE HOME_NETWORK DEVICES BY`` writes the
+    first list (DEVICES comma-separated; HOME_NETWORK may be empty) only when FILE does not exist yet."""
+    if argv[:1] == ["init"] and len(argv) == 5:
+        if os.path.exists(argv[1]):
+            print("kept: the access list already exists")
+            return 0
+        import datetime
+        now = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
+        try:
+            doc = initial(home_network=argv[2] or None, devices=[a.strip() for a in argv[3].split(",") if a.strip()],
+                          by=argv[4], now=now)
+            write(argv[1], doc)
+        except (AccessError, OSError) as exc:
+            print(f"cannot write the access list: {exc}", file=sys.stderr)
+            return 2
+        print("written: " + (", ".join(allowed_sources(doc)) or "no device"))
+        return 0
     if len(argv) != 2 or argv[0] not in ("rules", "check"):
-        print("usage: lan_access.py rules|check FILE", file=sys.stderr)
+        print("usage: lan_access.py rules|check FILE  |  init FILE HOME_NETWORK DEVICES BY", file=sys.stderr)
         return 64
     try:
         doc = load(argv[1])
