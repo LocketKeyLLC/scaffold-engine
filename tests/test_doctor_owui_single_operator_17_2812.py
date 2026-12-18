@@ -28,8 +28,9 @@ def _block() -> str:
     return m.group(0)
 
 
-def _run(users: str, signup: str, multi: str, service: str = "") -> str:
-    """``service``: what the api_keys lookup of the pipelines' key answers (t / f / "" = no row or no read)."""
+def _run(users: str, signup: str, multi: str, service: str = "", effective: str = "") -> str:
+    """``service``: what the api_keys lookup of the pipelines' key answers (t / f / "" = no row or no read).
+    ``signup``: the container's ENABLE_SIGNUP env; ``effective``: what OWUI itself reports (§17.3151; "" = no read)."""
     key_hash = "ab" * 32 if service else ""
     fake = f'''
 pass(){{ echo "PASS $*"; }}; warn(){{ echo "WARN $*"; }}; info(){{ echo "INFO $*"; }}
@@ -38,6 +39,7 @@ docker() {{
     "ps --format") printf 'open-webui\\nscaffold-orchestrator\\n' ;;
     "exec open-webui")
       if [[ "$3" == printenv ]]; then [[ -n "{signup}" ]] && echo "{signup}" || return 1
+      elif [[ "$*" == *enable_signup* ]]; then echo "{effective}"
       else [[ "{users}" == ERR ]] && echo "" || echo "{users}"; fi ;;
     "exec scaffold-orchestrator") echo "{multi}" ;;
     "exec open-webui-pipelines") echo "{key_hash}" ;;
@@ -91,3 +93,24 @@ def test_a_service_key_makes_each_owui_account_its_own_user():
 def test_without_a_working_service_key_more_accounts_still_warn(users, multi, service):
     out = _run(users, "false", multi, service=service)
     assert "WARN Open WebUI has 3 accounts" in out and "service key —" not in out, out
+
+
+# §17.3151 — the EFFECTIVE value wins: OWUI keeps a saved ui.enable_signup over the env var (2026-12-18 live: env
+# false, sign-up still open)
+
+
+def test_a_saved_open_signup_warns_even_when_the_env_says_false():
+    out = _run("1", "false", "false", effective="true")
+    assert "WARN" in out and "sign-up is not disabled (ENABLE_SIGNUP=true)" in out, out
+    assert "Admin Panel" in out
+
+
+def test_a_saved_closed_signup_passes_even_when_the_env_is_unset():
+    out = _run("1", "", "false", effective="false")
+    assert "WARN" not in out, out
+    assert "PASS Open WebUI has 1 account" in out
+
+
+def test_with_no_effective_read_the_env_var_still_decides():
+    assert "WARN" not in _run("1", "false", "false", effective="")
+    assert "sign-up is not disabled" in _run("1", "true", "false", effective="")
