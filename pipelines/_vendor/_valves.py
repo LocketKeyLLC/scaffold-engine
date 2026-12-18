@@ -29,6 +29,10 @@ import contextvars as _contextvars
 import json
 import os
 import threading as _threading
+import time as _time
+import urllib.error as _urlerror
+import urllib.parse as _urlparse
+import urllib.request as _urlrequest
 
 ENV_MAP = {
     "api_key": "SCAFFOLD_API_KEY",
@@ -133,13 +137,15 @@ def resolved(valves, name: str) -> str:
 # it, i.e. as the service key itself); a gate test refuses any other thread start under pipelines/.
 # ---------------------------------------------------------------------------
 ON_BEHALF_OF_HEADER = "X-Scaffold-On-Behalf-Of"
+#: §17.3182 — the OWUI user's display name ("Name <email>", percent-encoded): the engine shows it in its console's
+#: People list so the operator can tell accounts apart. Display only — the engine never decides anything from it.
+ON_BEHALF_OF_NAME_HEADER = "X-Scaffold-On-Behalf-Of-Name"
 
 _ACTING_FOR: _contextvars.ContextVar = _contextvars.ContextVar("scaffold_on_behalf_of", default=None)
+_ACTING_NAME: _contextvars.ContextVar = _contextvars.ContextVar("scaffold_on_behalf_of_name", default=None)
 
 
-def owui_user_id(body=None, user=None):
-    """The OWUI user's id from ``__user__`` or ``body["user"]`` (stripped), else None. The role claim is not read:
-    the engine decides the role (a user is never made admin by what OWUI says)."""
+def _owui_user(body=None, user=None):
     candidates = [user]
     if isinstance(body, dict):
         candidates.append(body.get("user"))
@@ -147,16 +153,49 @@ def owui_user_id(body=None, user=None):
         if isinstance(src, dict):
             uid = src.get("id")
             if isinstance(uid, str) and uid.strip():
-                return uid.strip()
+                return src
     return None
 
 
+def owui_user_id(body=None, user=None):
+    """The OWUI user's id from ``__user__`` or ``body["user"]`` (stripped), else None. The role claim is not read:
+    the engine decides the role (a user is never made admin by what OWUI says)."""
+    src = _owui_user(body, user)
+    return src["id"].strip() if src else None
+
+
+def owui_user_name(body=None, user=None):
+    """§17.3182 — "Name <email>" (or whichever of the two OWUI sent) for the user, percent-encoded so a name in any
+    language fits an HTTP header; None when OWUI sent neither."""
+    src = _owui_user(body, user) or {}
+    name = src.get("name") if isinstance(src.get("name"), str) else ""
+    email = src.get("email") if isinstance(src.get("email"), str) else ""
+    name, email = name.strip(), email.strip()
+    label = f"{name} <{email}>" if name and email and name != email else (name or email)
+    if not label:
+        return None
+    return _urlparse.quote(label[:200], safe=" <>@.-_")
+
+
+def _bind(uid, name):
+    return _ACTING_FOR.set(uid), _ACTING_NAME.set(name if uid else None)
+
+
+def _unbind(tokens):
+    _ACTING_NAME.reset(tokens[1])
+    _ACTING_FOR.reset(tokens[0])
+
+
 def engine_headers(api_key: str) -> dict:
-    """THE header set for an engine call: the key, plus the OWUI user the call is for (when one is bound)."""
+    """THE header set for an engine call: the key, plus the OWUI user the call is for (when one is bound) and, for
+    the engine console, that user's display name."""
     headers = {"X-API-Key": api_key}
     uid = _ACTING_FOR.get()
     if uid:
         headers[ON_BEHALF_OF_HEADER] = uid
+        name = _ACTING_NAME.get()
+        if name:
+            headers[ON_BEHALF_OF_NAME_HEADER] = name
     return headers
 
 
@@ -164,33 +203,106 @@ def engine_headers(api_key: str) -> dict:
 def acting_for(body=None, user=None):
     """For a pipe that returns its reply: every engine call inside the block carries the OWUI user. Binds even when
     there is no user (None), so no earlier binding leaks into this call."""
-    token = _ACTING_FOR.set(owui_user_id(body, user))
+    tokens = _bind(owui_user_id(body, user), owui_user_name(body, user))
     try:
         yield
     finally:
-        _ACTING_FOR.reset(token)
+        _unbind(tokens)
 
 
 def stream_for(body, user, gen):
     """For a pipe that streams its reply: re-bind the OWUI user around every resume of ``gen`` — the pipelines
     server may resume it on another worker thread, where a binding made at call time is not visible."""
-    uid = owui_user_id(body, user)
+    uid, name = owui_user_id(body, user), owui_user_name(body, user)
     try:
         while True:
-            token = _ACTING_FOR.set(uid)
+            tokens = _bind(uid, name)
             try:
                 item = next(gen)
             except StopIteration:
                 return
             finally:
-                _ACTING_FOR.reset(token)
+                _unbind(tokens)
             yield item
     finally:
-        token = _ACTING_FOR.set(uid)
+        tokens = _bind(uid, name)
         try:
             gen.close()   # a client disconnect reaches the pipe's own cleanup, still as this user
         finally:
-            _ACTING_FOR.reset(token)
+            _unbind(tokens)
+
+
+# ---------------------------------------------------------------------------
+# §17.3180 — the engine-managed per-user key. When the operator turns on per-person Open WebUI workspaces in the
+# engine console, the engine mints a service key and the pipelines COLLECT it here — nobody pastes a key into a
+# valve. The pipelines authenticate with their own server key (PIPELINES_API_KEY, which compose sets from
+# OPENWEBUI_PIPELINES_KEY), never with the engine's master key. The answer is cached FRONTDOOR_TTL_S; a 401 from the
+# engine (the key was replaced or switched off) drops the cache so the next call collects again at once.
+# Fail closed: when nothing can be collected the pipelines use the key they had before (valve, else
+# SCAFFOLD_API_KEY), and the engine itself refuses that key for an Open WebUI user while per-person workspaces are on.
+# The key lives only in this process's memory: never in valves.json (the pipelines server's valves API is
+# unauthenticated, so anything on the network could read it there) and it is never printed.
+# ---------------------------------------------------------------------------
+FRONTDOOR_PATH = "/frontdoor/owui/credential"
+FRONTDOOR_TTL_S = 30.0
+#: after a failed collection, try again this soon (the last key is kept meanwhile)
+FRONTDOOR_RETRY_S = 5.0
+_FD_LOCK = _threading.Lock()
+_FD = {"at": float("-inf"), "key": ""}
+
+
+def _fetch_credential(url: str, token: str, timeout: float = 3.0) -> dict:
+    """GET the credential route; the decoded answer, or {} when the engine offers none (404: an engine without the
+    route, or without a pipelines key; 401: the two pipelines keys differ). Raises on a network error or a 5xx."""
+    req = _urlrequest.Request(url, headers={"Authorization": f"Bearer {token}", "Accept": "application/json"})
+    try:
+        with _urlrequest.urlopen(req, timeout=timeout) as resp:  # noqa: S310 — the configured engine URL (http/s)
+            data = json.loads(resp.read().decode() or "{}")
+    except _urlerror.HTTPError as exc:
+        if exc.code in (401, 403, 404):
+            return {}
+        raise
+    return data if isinstance(data, dict) else {}
+
+
+def frontdoor_key(base: str) -> str:
+    """The engine-managed per-user key while per-person workspaces are on, else "" (use your own key)."""
+    token = os.getenv("PIPELINES_API_KEY", "").strip()
+    base = (base or "").rstrip("/")
+    if not token or not base.startswith(("http://", "https://")):
+        return ""
+    now = _time.monotonic()
+    with _FD_LOCK:
+        if now - _FD["at"] < FRONTDOOR_TTL_S:
+            return _FD["key"]
+        try:
+            data = _fetch_credential(base + FRONTDOOR_PATH, token)
+        except Exception as exc:     # engine unreachable / 5xx: keep what we had, retry soon
+            _FD["at"] = now - FRONTDOOR_TTL_S + FRONTDOOR_RETRY_S
+            print(f"[scaffold] could not collect the Open WebUI key from the engine ({type(exc).__name__}); "  # noqa: T201
+                  "retrying shortly", flush=True)
+            return _FD["key"]
+        key = data.get("key") if data.get("mode") == "per_user" else ""
+        if not isinstance(key, str):
+            key = ""
+        if bool(key) != bool(_FD["key"]):
+            state = ("ON: using the engine-managed key" if key else "OFF: using this pipeline's own key")
+            print(f"[scaffold] Open WebUI per-person workspaces are {state}", flush=True)  # noqa: T201
+        _FD["at"], _FD["key"] = now, key
+        return key
+
+
+def note_unauthorized() -> None:
+    """The engine answered 401: the collected key may have been replaced or switched off — collect again on the next
+    call instead of waiting out the cache."""
+    with _FD_LOCK:
+        _FD["at"] = float("-inf")
+
+
+def engine_key(valves) -> str:
+    """The key every engine call sends: the engine-managed per-user key when the engine hands one out, else the
+    valve, else SCAFFOLD_API_KEY (as before)."""
+    return frontdoor_key(base_url(valves)) or resolved(valves, "api_key")
 
 
 def context_thread(target, *, args=(), kwargs=None, daemon=True):
@@ -200,7 +312,7 @@ def context_thread(target, *, args=(), kwargs=None, daemon=True):
 
 
 def auth_headers(valves) -> dict:
-    return engine_headers(resolved(valves, "api_key"))
+    return engine_headers(engine_key(valves))
 
 
 def base_url(valves) -> str:

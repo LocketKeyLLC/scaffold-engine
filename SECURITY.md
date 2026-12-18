@@ -36,6 +36,10 @@ by default; every route requires the API key (or a signed-in console credential)
   OIDC routes answer 404 unless `OIDC_ENABLED=true` and fully configured; logout revokes a session only when the
   request carries that session's `X-CSRF-Token`.
 - `GET /setup/runner/local_runner_mcp.py` — the runner helper a target machine fetches with plain `curl`.
+- `/frontdoor/owui/credential` — not key-less but outside the `X-API-Key` gate: the Open WebUI pipelines collect the
+  engine-managed per-user key here with their OWN key (`OPENWEBUI_PIPELINES_KEY`, as `Authorization: Bearer`,
+  compared in constant time; a wrong one is an `auth.failure` audit event). Answers 404 when no such key is
+  configured, and only `{"mode": "shared"}` while per-person Open WebUI workspaces are off (§17.3180).
 
 ### Who can do what, per surface
 
@@ -44,6 +48,10 @@ Every keyed surface resolves its caller through the same check (`app/auth.py` `p
 owner with the key's role (`admin` or `user`); a service key (`SERVICE=1`) that sends `X-Scaffold-On-Behalf-Of`
 acts as that front-door user (role `user` unless the operator mapped it, §17.2960). A `user` principal sees and
 changes only rows it owns (jobs, sessions, decisions, research); admin-only operations answer 403 (§17.810).
+§17.3181 — while per-person Open WebUI workspaces are on (console: Settings › Access › Open WebUI), the
+engine-managed Open WebUI service key is accepted even with `MULTI_USER_ENABLED=false`, and a request that names a
+front-door user with any key that may not act for users (the master key included) is refused with 403 instead of
+being served as that key: the pipelines falling back to the master key can never make an Open WebUI user the admin.
 
 | Surface | Credential | Principal | Ownership and admin-only operations |
 |---|---|---|---|

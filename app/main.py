@@ -36,6 +36,7 @@ from app.model_router import close_client
 
 from app.auth import caller_holds_a_key, require_api_key
 from app.modules.audit import AuditedRoute
+from app.modules import quotas as _quotas  # §17.3186 — the 429 handler below
 from app.authz import require_admin
 from app.config import (
     SWITCHABLE_ROLE_FIELDS,
@@ -980,6 +981,15 @@ async def _recursion_error_handler(request: Request, exc: RecursionError):
         },
     )
 
+
+# §17.3186 — a quota refusal: the usual {"detail": {...}} body (the console and the SDK read detail.*) plus the plain
+# message at the top level, which is where every Open WebUI pipeline reads an error's text first
+# (``r.json().get("message") or r.json().get("detail")``) — before, a person over a limit saw a Python dict.
+@app.exception_handler(_quotas.QuotaExceeded)
+async def _quota_exceeded_handler(request: Request, exc: _quotas.QuotaExceeded):
+    return JSONResponse(status_code=exc.status_code, headers=exc.headers,
+                        content=_quotas.response_body(exc))
+
 app.include_router(status_router)
 app.include_router(assist_router)
 app.include_router(observability_router)
@@ -1013,6 +1023,7 @@ from app.routers.operator_account import router as operator_account_router
 from app.routers.sso import router as sso_router
 from app.routers.audit import router as audit_router
 from app.routers.access import router as access_router
+from app.routers.frontdoor import router as frontdoor_router
 from app.routers.templates import router as templates_router
 from app.routers.scorecard import router as scorecard_router
 from app.routers.meta import router as meta_router
@@ -1038,6 +1049,7 @@ app.include_router(operator_account_router)  # §17.840 — admin account (passw
 app.include_router(sso_router)  # §17.3020 — OpenID Connect single sign-on (login, callback, logout)
 app.include_router(audit_router)  # §17.3032 — GET /audit (admin) + GET /me/usage (§17.3034)
 app.include_router(access_router)  # §17.3140 — keys, delegates, SSO subjects, quotas (admin; Settings → Access)
+app.include_router(frontdoor_router)  # §17.3180 — the Open WebUI pipelines collect their per-user key (own token)
 app.include_router(templates_router)  # §17.3050 — workflow templates (save a run, version, diff, run again)
 app.include_router(scorecard_router)  # §17.3131 — GET /scorecard (the published eval scorecard, read-only)
 app.include_router(meta_router)  # §17.817 — first-run state (connect-models wizard)

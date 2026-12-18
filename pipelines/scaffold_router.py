@@ -1204,7 +1204,10 @@ class Pipeline:
         key (``make key-add ... SERVICE=1``); with the master key or an ordinary
         key the header is ignored and the OWUI front door stays single-operator
         (§17.2812 — `make doctor` warns on more than one OWUI account)."""
-        key = self.valves.api_key or os.getenv("SCAFFOLD_API_KEY", "")
+        # §17.3180 — the engine-managed per-user key first, when the operator turned per-person workspaces on in the
+        # engine console (collected from the engine with this server's own key; nothing to paste)
+        key = (_valves.frontdoor_key(self.valves.orchestrator_url)
+               or self.valves.api_key or os.getenv("SCAFFOLD_API_KEY", ""))
         return _valves.engine_headers(key)
 
     @staticmethod
@@ -1221,6 +1224,7 @@ class Pipeline:
         most likely cause is one of the two values being stale; this surfaces
         that hypothesis directly to the user without leaking either key.
         """
+        _valves.note_unauthorized()   # §17.3180 — a 401: the collected Open WebUI key may be replaced; re-collect
         if not getattr(self, "_api_key_drift_detected", False):
             return ""
         return (

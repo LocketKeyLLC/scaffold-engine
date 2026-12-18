@@ -58,6 +58,23 @@ export function mapRequest(p, v) {
   return ["/admin/delegates/map", { service: p.service, external_id: p.external_id, role, identity }];
 }
 
+/** §17.3186 — the quotas' everyone row: its limits are the defaults for every non-admin without their own. */
+export const EVERYONE = "*";
+
+/** What happens at a limit, in the words the person who hits it will read. */
+export const QUOTA_HIT_TEXT = "When someone reaches a limit, the engine does not start the new job or research run; " +
+  "they see a message saying what they used, when it resets (midnight UTC for daily limits, the 1st of the month for " +
+  "monthly ones) and to ask you for more. Work already running is never stopped. Model spend counts only models with " +
+  "a price set, so the job and research counts are the limits that always apply.";
+
+/** The line under the Defaults heading: where the numbers come from and whether admins are limited. */
+export function defaultsText(q) {
+  const changed = Object.keys(q.everyone || {}).length > 0;
+  const src = changed ? "You changed some of these for everyone (Change defaults; blank returns one to the built-in value)."
+                      : "These are the engine's built-in defaults (Change defaults to set your own).";
+  return `${src} 0 means no limit. ${q.admin_exempt ? "Admins are never limited unless you give one their own limits below." : "Admins are limited too."}`;
+}
+
 export const QUOTA_NAMES = ["concurrent_jobs", "jobs_per_day", "llm_usd_per_day", "llm_usd_per_month", "research_per_day"];
 
 /** A limit value as words: 0 = no limit; money as dollars. */
@@ -271,7 +288,8 @@ function renderQuotas(box, alive) {
       const q = await api.get("/admin/quotas");
       if (!alive()) return;
       const defaults = el("div", { class: "grid grid-3" },
-        ...QUOTA_NAMES.map((n) => statTile(QUOTA_LABELS[n] || n, limitText(n, q.defaults[n]), { title: "default (QUOTA_* setting)" })));
+        ...QUOTA_NAMES.map((n) => statTile(QUOTA_LABELS[n] || n, limitText(n, q.defaults[n]), {
+          title: (q.everyone || {})[n] != null ? `set for everyone here (built-in: ${limitText(n, (q.builtin_defaults || {})[n])})` : "built-in default" })));
       const overrides = q.overrides || [];
       const table = overrides.length
         ? el("table", { class: "table access-quotas" },
@@ -286,10 +304,13 @@ function renderQuotas(box, alive) {
                 el("button", { class: "btn btn-sm", type: "button", text: "Usage", "aria-label": `Show the usage of ${o.identity}`, onClick: () => showUsage(o.identity) }),
                 el("button", { class: "btn btn-sm btn-danger", type: "button", text: "Clear", "aria-label": `Put ${o.identity} back on the defaults`, onClick: () => clear(o.identity) }))))))
         : emptyState({ small: true, icon: "◔", title: "No overrides", body: "Everyone has the defaults above." });
+      const everyone = q.everyone || {};
       mount(box,
-        el("h3", { text: "Defaults" }),
-        el("p", { class: "dim small", text: `Set by the QUOTA_* settings (0 = no limit). ${q.admin_exempt ? "Admins with no override are not limited." : "Admins are limited too."}` }),
+        el("div", { class: "row access-toolbar" }, el("h3", { text: "Defaults for everyone who is not an admin" }), el("span", { class: "spacer" }),
+          el("button", { class: "btn btn-sm", type: "button", text: "Change defaults", onClick: () => edit(EVERYONE, everyone) })),
+        el("p", { class: "dim small", text: defaultsText(q) }),
         defaults,
+        el("p", { class: "dim small access-quota-hit", text: QUOTA_HIT_TEXT }),
         el("div", { class: "row access-toolbar" }, el("h3", { text: "Per-person overrides" }), el("span", { class: "spacer" }),
           el("button", { class: "btn btn-sm btn-primary", type: "button", text: "Add override", onClick: () => edit("", {}) })),
         table,
@@ -300,14 +321,16 @@ function renderQuotas(box, alive) {
   }
 
   async function edit(identity, existing) {
+    const forEveryone = identity === EVERYONE;
     const fields = [
       ...(identity ? [] : [{ name: "identity", label: "Who (identity)", required: true, placeholder: "alice",
         hint: "A key's owner (or key:<id>), an SSO identity (sso:…), a front-door user (<service>/<user id>) — the 'Acts as' column under People." }]),
       ...QUOTA_NAMES.map((n) => ({ name: n, label: QUOTA_LABELS[n] || n, type: "number", value: existing[n] ?? "",
         placeholder: "default" })),
     ];
-    const v = await askForm(identity ? `Quotas for ${identity}` : "Add a quota override", fields, {
-      message: "A number sets the limit (0 = no limit); blank keeps the default.", confirmText: "Save",
+    const v = await askForm(forEveryone ? "Defaults for everyone who is not an admin" : identity ? `Quotas for ${identity}` : "Add a quota override", fields, {
+      message: forEveryone ? "A number sets the limit for everyone without their own (0 = no limit); blank goes back to the built-in default."
+                           : "A number sets the limit (0 = no limit); blank keeps the default.", confirmText: "Save",
       validate: (vals) => quotaLimits(vals, existing).error || null,
     });
     if (!v || !alive()) return;
@@ -315,7 +338,7 @@ function renderQuotas(box, alive) {
     const { limits } = quotaLimits(v, existing);
     try {
       await api.post("/admin/quotas/set", { identity: who, limits });
-      toast(`Quotas for ${who} saved.`, "ok");
+      toast(forEveryone ? "The defaults for everyone are saved." : `Quotas for ${who} saved.`, "ok");
     } catch (e) {
       fail("Could not save the quotas", e);
     }

@@ -14,7 +14,13 @@ override (``quota_overrides``, set with ``make quota-set``):
   before the one ``INSERT INTO research_sessions``).
 
 Over a limit is a 429 naming the limit, its value, the usage and when it resets (``Retry-After`` too). An admin is
-exempt while ``quota_admin_exempt`` is on unless an override row names them. No caller in context (a scheduler tick,
+exempt while ``quota_admin_exempt`` is on unless an override row names them.
+
+§17.3186 — the defaults are conservative for every non-admin identity (app/config.py says why each number), and the
+override row ``EVERYONE`` (``*``) changes them for everyone from the console without editing .env: a principal's
+limits are the settings, then the ``*`` row, then its own row. The 429's ``message`` is plain language for the person
+who hit it (what they used, when it resets, who can raise it); the exception handler in app/main.py also puts it at
+the top level of the body, where the Open WebUI pipelines read an error's text. No caller in context (a scheduler tick,
 a crash-resume) is the engine's own work and is not limited. Override rows are cached in-process for
 ``OVERRIDE_TTL_S`` (refreshed from the async checks and from ``authenticate_request``), so the synchronous
 concurrency check reads no DB.
@@ -47,23 +53,20 @@ LIMITS: dict[str, tuple[str, str, str]] = {
 }
 _FLOAT_LIMITS = frozenset({"llm_usd_per_day", "llm_usd_per_month"})
 
+#: §17.3186 — the override row that changes the defaults for everyone (no identity can be "*")
+EVERYONE = "*"
+
 OVERRIDE_TTL_S = 30.0
 _overrides: dict[str, dict[str, float]] = {}
 _overrides_at: float = 0.0
 
 
 class QuotaExceeded(HTTPException):
-    """429 with a body naming the limit, its value, the usage and when it resets."""
+    """429 with a body naming the limit, its value, the usage and when it resets; ``message`` is plain language."""
 
     def __init__(self, limit: str, value: float, used: float, resets_at: Optional[datetime]) -> None:
-        _, unit, period = LIMITS[limit]
         when = resets_at.isoformat() if resets_at else None
-        if period == "concurrent":
-            msg = (f"Quota exceeded: {limit} — you have {int(used)} job runs going and the limit is {int(value)}. "
-                   f"Start this one when one of them finishes (or cancel one).")
-        else:
-            shown = f"${used:.2f} of ${value:.2f}" if limit in _FLOAT_LIMITS else f"{int(used)} of {int(value)} {unit}"
-            msg = f"Quota exceeded: {limit} — {shown} used this {period}. It resets at {when} (UTC)."
+        msg = plain_message(limit, value, used, resets_at)
         headers = {}
         if resets_at is not None:
             headers["Retry-After"] = str(max(1, int((resets_at - _now()).total_seconds())))
@@ -72,6 +75,48 @@ class QuotaExceeded(HTTPException):
             "message": msg,
         })
         self.limit = limit
+
+
+#: §17.3186 — what each counted limit is, in the words its refusal uses
+_WHAT = {
+    "jobs_per_day": "new jobs for today",
+    "research_per_day": "research runs for today",
+    "llm_usd_per_day": "AI model budget for today",
+    "llm_usd_per_month": "AI model budget for this month",
+}
+_ASK = "If you need more, ask the person who runs this engine to raise your limit."
+
+
+def _in_words(delta: timedelta) -> str:
+    mins = max(1, int(delta.total_seconds() // 60))
+    if mins < 60:
+        return f"{mins} minute{'s' if mins != 1 else ''}"
+    hours = round(mins / 60)
+    if hours < 48:
+        return f"{hours} hour{'s' if hours != 1 else ''}"
+    return f"{round(hours / 24)} days"
+
+
+def plain_message(limit: str, value: float, used: float, resets_at: Optional[datetime],
+                  now: Optional[datetime] = None) -> str:
+    """§17.3186 — the refusal as the person who hit it reads it: what they used, what the limit is, when it frees up
+    and who can raise it. No setting names or status codes, and never the words a model provider's rate limit uses
+    ("quota exceeded", "rate limit", "429"): the pipelines turn those into "the AI provider is busy", which this is
+    not."""
+    if limit == "concurrent_jobs":
+        n = int(used)
+        return (f"You already have {n} job{'s' if n != 1 else ''} running, and your limit is {int(value)} at a time. "
+                f"This one can start when one of them finishes, or cancel one to start this now. {_ASK}")
+    what = _WHAT.get(limit, limit)
+    if limit in _FLOAT_LIMITS:
+        shown = f"You have used ${used:.2f} of your ${value:.2f} {what}"
+    else:
+        shown = f"You have used {int(used)} of your {int(value)} {what}"
+    if resets_at is None:
+        return f"{shown}. {_ASK}"
+    left = resets_at - (now or _now())
+    return (f"{shown}. It resets at {resets_at.strftime('%H:%M')} UTC on {resets_at.strftime('%d %b')} "
+            f"(in about {_in_words(left)}). {_ASK}")
 
 
 def _now() -> datetime:
@@ -130,12 +175,12 @@ async def refresh_overrides(*, force: bool = False) -> None:
 
 
 def limits_for(principal: Principal) -> dict[str, float]:
-    """The principal's effective limits (0 = unlimited): the defaults, then their override row; an admin with no
-    override row is unlimited while ``quota_admin_exempt`` is on."""
+    """The principal's effective limits (0 = unlimited): the defaults (the settings, then the ``*`` row), then their
+    own override row; an admin with no override row is unlimited while ``quota_admin_exempt`` is on."""
     own = _overrides.get(principal.identity)
     if principal.is_admin and settings.quota_admin_exempt and own is None:
         return {name: 0.0 for name in LIMITS}
-    out = {name: float(getattr(settings, field, 0) or 0) for name, (field, _, _) in LIMITS.items()}
+    out = defaults()
     if own:
         out.update(own)
     return out
@@ -226,6 +271,12 @@ async def enforce_new_research(db=None, principal: Optional[Principal] = None) -
         await _enforce(own, names, "research", principal)
 
 
+def response_body(exc: "QuotaExceeded") -> dict:
+    """§17.3186 — the 429's JSON body: ``detail`` as before, plus the plain ``message`` at the top level."""
+    detail = exc.detail if isinstance(exc.detail, dict) else {"message": str(exc.detail)}
+    return {"detail": detail, "message": detail.get("message")}
+
+
 def refusal_payload(exc: "QuotaExceeded") -> dict:
     """An SSE ``error`` payload for a quota refusal met inside a stream (the 429 could not be the response)."""
     detail = exc.detail if isinstance(exc.detail, dict) else {"message": str(exc.detail)}
@@ -254,7 +305,7 @@ async def set_override(identity: str, limits: dict[str, Any], *, actor: str = "o
     """Merge ``limits`` into ``identity``'s override row (a value of None removes that one limit)."""
     identity = (identity or "").strip()
     if not 1 <= len(identity) <= 200:
-        raise ValueError("identity is required (a key's owner tag, key:<id>, sso:…, or 'admin')")
+        raise ValueError("identity is required (a key's owner tag, key:<id>, sso:…, 'admin', or * for everyone)")
     if not limits:
         raise ValueError("nothing to set: pass at least one limit")
     unknown = sorted(set(limits) - set(LIMITS))
@@ -305,5 +356,13 @@ async def list_overrides() -> list[dict]:
     return [dict(r) for r in rows]
 
 
-def defaults() -> dict[str, float]:
+def configured_defaults() -> dict[str, float]:
+    """The QUOTA_* settings alone (the built-in defaults, or .env)."""
     return {name: float(getattr(settings, field, 0) or 0) for name, (field, _, _) in LIMITS.items()}
+
+
+def defaults() -> dict[str, float]:
+    """§17.3186 — the defaults in force for a non-admin without an own row: the settings, then the ``*`` row."""
+    out = configured_defaults()
+    out.update(_overrides.get(EVERYONE) or {})
+    return out

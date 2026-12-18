@@ -101,6 +101,8 @@ def validate_mint(*, label: str | None, owner: str | None, role: str) -> tuple[s
     owner = (owner or "").strip() or None
     if owner is not None and len(owner) > MAX_OWNER:
         raise ValueError(f"owner must be at most {MAX_OWNER} characters")
+    if owner == "*":   # §17.3186 — "*" is the quotas' everyone row, never a person
+        raise ValueError("owner '*' is reserved (it means everyone in Quotas)")
     return label, owner
 
 
@@ -117,7 +119,7 @@ async def list_keys(session: AsyncSession, *, include_revoked: bool = False) -> 
         await session.execute(
             text(
                 f"""
-                SELECT id, label, owner, role, acts_for_users, created_at, revoked_at
+                SELECT id, label, owner, role, acts_for_users, managed, created_at, revoked_at
                   FROM api_keys
                   {where}
               ORDER BY id
@@ -173,7 +175,7 @@ async def resolve_key(session: AsyncSession, raw: str) -> dict[str, Any] | None:
         await session.execute(
             text(
                 """
-                SELECT id, owner, role, acts_for_users
+                SELECT id, owner, role, acts_for_users, managed
                   FROM api_keys
                  WHERE key_hash = :key_hash AND revoked_at IS NULL
                  LIMIT 1

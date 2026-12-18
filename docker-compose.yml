@@ -436,6 +436,13 @@ services:
       # §17.3070 — the Phoenix SYSTEM key (`make phoenix-key`) the span exporter sends when scaffold-phoenix runs
       # with auth on (PHOENIX_SECRET set). Blank = no header.
       PHOENIX_API_KEY: "${PHOENIX_API_KEY:-}"
+      # §17.3190 — Phoenix's admin password, read ONLY to show it once to an admin who asks in the console
+      # (Settings › Traces); never logged. install.sh / `make deploy` generate it. Blank = not set.
+      PHOENIX_ADMIN_PASSWORD: "${PHOENIX_ADMIN_PASSWORD:-}"
+      # §17.3180 — the Open WebUI pipelines server's own key: the one credential the pipelines may use to collect
+      # the engine-managed per-user key (GET /frontdoor/owui/credential) once per-person workspaces are turned on in
+      # the console. Blank (no Open WebUI) = that route stays closed.
+      OPENWEBUI_PIPELINES_KEY: "${OPENWEBUI_PIPELINES_KEY:-}"
       # §17.348 — Tunable MODEL_* roles use ${VAR:-default} so operator
       # overrides in .env (and the scaffold model set CLI from §17.347)
       # actually take effect. Pre-§17.348 these were hardcoded literals
