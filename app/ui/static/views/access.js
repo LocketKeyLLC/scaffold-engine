@@ -2,7 +2,11 @@
 //   Keys    — scoped API keys (GET/POST /admin/keys, POST /admin/keys/{id}/revoke). A new key is shown ONCE.
 //   People  — single sign-on subjects and front-door (Open WebUI) users in one table: their role, the identity
 //             they act as, live sessions; edit the role/identity, sign an SSO subject out everywhere.
-//   Quotas  — the QUOTA_* defaults (read-only) and per-principal overrides (set / clear), with a principal's usage.
+//   Quotas  — the defaults for everyone who is not an admin (§17.3186: built in, changeable here for everyone) and
+//             per-principal overrides (set / clear), with a principal's usage.
+//   Open WebUI — §17.3180: one switch gives each Open WebUI user their own private workspace (the engine mints the key
+//             and the pipelines collect it themselves), "This is me" keeps the operator's admin view, and an off
+//             switch restores the shared behaviour (GET /admin/frontdoor/owui, POST …/on, …/off).
 // Every call is the same module function keyctl runs (app/routers/access.py), so the console and `make key-*`
 // cannot disagree; every change lands in the audit log.
 import * as api from "../api.js";
@@ -11,9 +15,10 @@ import { askConfirm, askForm, emptyState, errorPanel, loading, showSecretOnce, s
 import { hubTabs } from "./knowledge.js";
 import { LABELS as QUOTA_LABELS, pressure, usageText } from "./usage.js";
 
-export const SUBTABS = [["keys", "Keys"], ["people", "People"], ["quotas", "Quotas"]];
+export const SUBTABS = [["keys", "Keys"], ["people", "People"], ["quotas", "Quotas"], ["owui", "Open WebUI"]];
 export const SUB_ALIASES = { key: "keys", "api-keys": "keys", users: "people", sso: "people", delegates: "people",
-                             quota: "quotas", overrides: "quotas" };
+                             quota: "quotas", overrides: "quotas", "open-webui": "owui", openwebui: "owui",
+                             frontdoor: "owui", workspaces: "owui" };
 export const ROLE_OPTIONS = [["user", "user — sees only its own work"], ["admin", "admin — sees and manages everything"]];
 
 export function resolveSub(raw) {
@@ -37,9 +42,10 @@ export function peopleRows(ssoSubjects = [], delegates = []) {
     sessions: Number(s.live_sessions || 0), seen: s.last_login_at || s.created_at, issuer: s.issuer, subject: s.subject,
   }));
   const fd = delegates.map((d) => ({
-    kind: "delegate", key: `fd:${d.service}|${d.external_id}`, name: d.external_id, id: d.external_id,
-    via: `Front door (${d.service})`, acts_as: d.acts_as, identity: d.identity || "", role: d.role,
-    mapped: !!d.mapped_at, sessions: null, seen: d.created_at, service: d.service, external_id: d.external_id,
+    kind: "delegate", key: `fd:${d.service}|${d.external_id}`, name: d.display_name || d.external_id, id: d.external_id,
+    via: d.service === "owui" ? "Open WebUI" : `Front door (${d.service})`, acts_as: d.acts_as, identity: d.identity || "",
+    role: d.role, mapped: !!d.mapped_at, sessions: null, seen: d.last_seen_at || d.created_at, service: d.service,
+    external_id: d.external_id,
   }));
   return [...sso, ...fd];
 }
@@ -74,6 +80,38 @@ export function defaultsText(q) {
                       : "These are the engine's built-in defaults (Change defaults to set your own).";
   return `${src} 0 means no limit. ${q.admin_exempt ? "Admins are never limited unless you give one their own limits below." : "Admins are limited too."}`;
 }
+
+/** §17.3183 — is this front-door person already the signed-in admin ("This is me" done)? */
+export function isMe(p, me) {
+  return p.kind === "delegate" && !!me && p.role === "admin" && p.acts_as === me;
+}
+
+/** §17.3180 — the Open WebUI switch's state as the console shows it: a headline, a tone and the actions on offer. */
+export function owuiView(st) {
+  if (!st || !st.on) {
+    return { tone: "", headline: "One shared workspace",
+      body: "Everyone who signs in to Open WebUI uses the engine as you, the admin: they can see and change every job, setting and research run.",
+      actions: [["on", "Give each Open WebUI user their own private workspace"]] };
+  }
+  const broken = !st.pipelines_token_configured || !st.key_readable;
+  const waiting = !broken && !st.collected_at;
+  return {
+    tone: broken ? "err" : waiting ? "warn" : "ok",
+    headline: broken ? "Private workspaces are on, but Open WebUI cannot connect"
+      : waiting ? "Private workspaces are on: waiting for Open WebUI to pick up its key"
+      : "Each Open WebUI user has their own private workspace",
+    body: st.summary || "",
+    actions: [["rotate", "Replace the connection key"], ["off", "Go back to one shared workspace"]],
+  };
+}
+
+/** What each Open WebUI user sees once private workspaces are on (shown before and after switching). */
+export const OWUI_EXPLAIN = [
+  "Each person who signs in to Open WebUI becomes their own engine user. They see only the jobs, research and chats they started — not yours and not each other's.",
+  "They cannot change engine settings, models or other people's work. Their usage counts against the limits under Quotas.",
+  "You keep your admin view in Open WebUI once you press This is me on your own account below (it appears after you send one message there).",
+  "Nothing to paste: the engine makes the connection key and Open WebUI collects it within about 30 seconds. Going back to one shared workspace undoes it; everyone keeps the same workspace if you switch on again.",
+];
 
 export const QUOTA_NAMES = ["concurrent_jobs", "jobs_per_day", "llm_usd_per_day", "llm_usd_per_month", "research_per_day"];
 
@@ -112,7 +150,7 @@ export default function access(container, params, opts = {}) {
     hubTabs(SUBTABS, sub, (k) => `#/settings/access/${k}`),
     panel);
   const alive = () => !disposed;
-  const RENDER = { keys: renderKeys, people: renderPeople, quotas: renderQuotas };
+  const RENDER = { keys: renderKeys, people: renderPeople, quotas: renderQuotas, owui: renderOwui };
   RENDER[sub](panel, alive);
   return () => { disposed = true; };
 }
@@ -157,7 +195,8 @@ function renderKeys(box, alive) {
       el("td", { text: k.label }),
       el("td", { text: k.owner || "" }, k.owner ? null : el("span", { class: "faint", text: `key:${k.id}` })),
       el("td", {}, el("span", { class: `badge plain${k.role === "admin" ? " st-blocked" : ""}`, text: k.role })),
-      el("td", { text: k.acts_for_users ? "service (acts for its front door's users)" : "personal" }),
+      el("td", { text: k.managed === "owui-frontdoor" ? "Open WebUI (managed by the engine: Access › Open WebUI)"
+        : k.acts_for_users ? "service (acts for its front door's users)" : "personal" }),
       el("td", { title: fmtDate(k.created_at), text: timeAgo(k.created_at) }),
       el("td", {}, live ? el("span", { class: "badge st-completed", text: "live" })
                         : el("span", { class: "badge st-cancelled", text: "revoked", title: fmtDate(k.revoked_at) })),
@@ -240,6 +279,8 @@ function renderPeople(box, alive) {
       el("td", { title: fmtDate(p.seen), text: p.seen ? timeAgo(p.seen) : "" }),
       el("td", { class: "row" },
         el("button", { class: "btn btn-sm", type: "button", text: "Edit", "aria-label": `Edit the role of ${p.name}`, onClick: () => edit(p) }),
+        p.kind === "delegate" && !isMe(p, me()) ? el("button", { class: "btn btn-sm", type: "button", text: "This is me",
+          "aria-label": `${p.name} is my own account: act as me, with my admin view`, onClick: () => thisIsMe(p, alive, load) }) : null,
         p.kind === "sso" ? el("button", { class: "btn btn-sm btn-danger", type: "button", text: "Sign out everywhere",
           "aria-label": `Sign ${p.name} out of every session`, disabled: !p.sessions, onClick: () => signOut(p) }) : null));
   }
@@ -271,6 +312,95 @@ function renderPeople(box, alive) {
       toast(`${r.revoked} session(s) ended.`, "ok");
     } catch (e) {
       fail("Could not sign them out", e);
+    }
+    if (alive()) load();
+  }
+
+  load();
+}
+
+function me() {
+  const pr = api.principal();
+  return pr && pr.is_admin !== false ? pr.identity || "admin" : null;
+}
+
+/** §17.3183 — "This is me": this front-door account acts as the signed-in admin (their identity, the admin role). */
+async function thisIsMe(p, alive, reload) {
+  const yes = await askConfirm(`${p.name} becomes you: in Open WebUI it will act as ${me() || "you"}, with your admin view and your jobs. Only do this for your own account.`,
+    { title: "Is this your own account?", confirmText: "This is me" });
+  if (!yes || !alive()) return;
+  try {
+    await api.post("/admin/delegates/this-is-me", { service: p.service, external_id: p.external_id });
+    toast(`${p.name} now acts as you.`, "ok");
+  } catch (e) {
+    fail("Could not map the account", e);
+  }
+  if (alive()) reload();
+}
+
+// ── Open WebUI (§17.3180) ─────────────────────────────────────────────────
+function renderOwui(box, alive) {
+  async function load() {
+    mount(box, loading("Loading…"));
+    try {
+      const [st, delegates] = await Promise.all([api.get("/admin/frontdoor/owui"), api.get("/admin/delegates")]);
+      if (!alive()) return;
+      const v = owuiView(st);
+      const people = peopleRows([], (delegates || []).filter((d) => d.service === st.service));
+      const buttons = v.actions.map(([act, label]) => el("button", {
+        class: `btn btn-sm${act === "on" ? " btn-primary" : act === "off" ? " btn-danger" : ""}`, type: "button", text: label,
+        onClick: () => (act === "off" ? turnOff() : turnOn(act === "rotate")) }));
+      const card = el("div", { class: `card access-owui${v.tone ? ` tone-${v.tone}` : ""}`, role: "status" },
+        el("h3", { text: v.headline }),
+        el("p", { text: v.body }),
+        st.on && st.collected_at ? el("p", { class: "dim small", text: `Open WebUI last picked up its key ${timeAgo(st.collected_at)}.` }) : null,
+        el("div", { class: "row access-toolbar" }, ...buttons));
+      const table = people.length
+        ? el("table", { class: "table access-people" },
+            el("thead", {}, el("tr", {}, ...["Name", "Acts as", "Role", "Last seen", ""].map((h) => el("th", { text: h })))),
+            el("tbody", {}, ...people.map((p) => el("tr", { "data-key": p.key },
+              el("td", {}, el("div", { text: p.name }), p.name !== p.id ? el("div", { class: "faint mono", text: p.id }) : null),
+              el("td", { class: "mono", text: p.acts_as }),
+              el("td", {}, el("span", { class: `badge plain${p.role === "admin" ? " st-blocked" : ""}`, text: isMe(p, me()) ? "admin (you)" : p.role })),
+              el("td", { title: fmtDate(p.seen), text: p.seen ? timeAgo(p.seen) : "" }),
+              el("td", {}, isMe(p, me()) ? null : el("button", { class: "btn btn-sm", type: "button", text: "This is me",
+                "aria-label": `${p.name} is my own account`, onClick: () => thisIsMe(p, alive, load) }))))))
+        : emptyState({ small: true, icon: "👤", title: "No Open WebUI users yet",
+            body: st.on ? "People appear here after they send their first message in Open WebUI." : "People appear here once private workspaces are on and they send a message in Open WebUI." });
+      mount(box, card,
+        el("h3", { text: "What each person sees" }),
+        el("ul", { class: "access-owui-explain" }, ...OWUI_EXPLAIN.map((t) => el("li", { text: t }))),
+        el("h3", { text: "Open WebUI users" }), table,
+        el("p", { class: "dim small", text: "Limits for each person: Quotas. Every change here is in the audit log." }));
+    } catch (e) {
+      if (alive()) mount(box, errorPanel(e, load));
+    }
+  }
+
+  async function turnOn(rotate) {
+    const yes = await askConfirm(rotate
+      ? "The engine makes a new connection key and Open WebUI collects it within about 30 seconds. A reply that is being written at that moment may need to be sent again."
+      : "Each Open WebUI user gets their own private workspace. Open WebUI collects its new key by itself within about 30 seconds; nothing to paste. Afterwards, press This is me on your own account to keep your admin view.",
+    { title: rotate ? "Replace the connection key?" : "Give everyone their own workspace?", confirmText: rotate ? "Replace the key" : "Turn on" });
+    if (!yes || !alive()) return;
+    try {
+      await api.post("/admin/frontdoor/owui/on", {});
+      toast(rotate ? "New key made; Open WebUI picks it up within 30 seconds." : "Private workspaces are on.", "ok");
+    } catch (e) {
+      fail("Could not turn private workspaces on", e);
+    }
+    if (alive()) load();
+  }
+
+  async function turnOff() {
+    const yes = await askConfirm("Everyone who signs in to Open WebUI will use the engine as you again and see everything. Their workspaces are kept, so switching on again gives them back.",
+      { title: "Go back to one shared workspace?", confirmText: "Go back", danger: true });
+    if (!yes || !alive()) return;
+    try {
+      await api.post("/admin/frontdoor/owui/off", {});
+      toast("Open WebUI is one shared workspace again.", "ok");
+    } catch (e) {
+      fail("Could not switch back", e);
     }
     if (alive()) load();
   }
