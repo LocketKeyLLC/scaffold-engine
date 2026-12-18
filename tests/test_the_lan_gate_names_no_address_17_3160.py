@@ -76,7 +76,7 @@ def rig(tmp_path):
 
 def _run(env, envfile, access=None):
     argv = ["bash", str(GATE), str(envfile)] + ([str(access)] if access else [])
-    return subprocess.run(argv, env=env, capture_output=True, text=True)
+    return subprocess.run(argv, env=env, capture_output=True, text=True)  # noqa: S603, S607 — the repo script under test, fixed argv
 
 
 def _rules(tmp, chain="SCAFFOLD-LAN"):
@@ -352,7 +352,7 @@ def test_a_value_iptables_cannot_take_fails_before_any_rule_is_touched(rig):
 
 
 def test_bash_n():
-    assert subprocess.run(["bash", "-n", str(GATE)]).returncode == 0
+    assert subprocess.run(["bash", "-n", str(GATE)]).returncode == 0  # noqa: S603, S607 — the repo script under test, fixed argv
 
 
 # ── the units ─────────────────────────────────────────────────────────────────

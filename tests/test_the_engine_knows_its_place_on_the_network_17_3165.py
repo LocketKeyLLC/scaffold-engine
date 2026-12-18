@@ -48,7 +48,7 @@ def host(tmp_path, monkeypatch):
     def tick(address: str | None = None) -> dict:
         if address:
             (tmp_path / "ipstate").write_text(address)
-        r = subprocess.run(["bash", str(ROOT / "scripts/scaffold_lan_name.sh"), "tick"], env=env,
+        r = subprocess.run(["bash", str(ROOT / "scripts/scaffold_lan_name.sh"), "tick"], env=env,  # noqa: S603, S607 — the repo script under test, fixed argv
                            capture_output=True, text=True, timeout=60)
         assert r.returncode == 0, r.stderr
         return json.loads((state / "lan.json").read_text())

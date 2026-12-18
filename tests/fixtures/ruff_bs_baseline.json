@@ -639,8 +639,6 @@
   "tests/test_the_engine_imports_mapped_folders.py::S603": 2,
   "tests/test_the_engine_imports_mapped_folders.py::S607": 1,
   "tests/test_the_engine_makes_the_key_it_cannot_find.py::S108": 2,
-  "tests/test_the_engine_on_the_lan_for_the_panel_only.py::S603": 2,
-  "tests/test_the_engine_on_the_lan_for_the_panel_only.py::S607": 2,
   "tests/test_the_engine_reads_qbittorrent.py::S603": 3,
   "tests/test_the_engine_reads_qbittorrent.py::S607": 1,
   "tests/test_the_engine_splits_a_step_it_cannot_carry.py::S108": 1,

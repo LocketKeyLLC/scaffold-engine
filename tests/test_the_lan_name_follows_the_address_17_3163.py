@@ -75,7 +75,7 @@ def rig(tmp_path):
 
 
 def _sh(env, *args):
-    return subprocess.run(["bash", str(SCRIPT), *args], env=env, capture_output=True, text=True, timeout=60)
+    return subprocess.run(["bash", str(SCRIPT), *args], env=env, capture_output=True, text=True, timeout=60)  # noqa: S603, S607 — the repo script under test, fixed argv
 
 
 def _lan(state):
@@ -212,4 +212,4 @@ def test_a_name_that_is_not_local_is_refused(rig):
 
 
 def test_bash_n():
-    assert subprocess.run(["bash", "-n", str(SCRIPT)]).returncode == 0
+    assert subprocess.run(["bash", "-n", str(SCRIPT)]).returncode == 0  # noqa: S603, S607 — the repo script under test, fixed argv

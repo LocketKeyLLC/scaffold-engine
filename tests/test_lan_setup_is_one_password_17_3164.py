@@ -67,7 +67,7 @@ def rig(tmp_path):
 
 
 def _sh(repo, env, *args):
-    return subprocess.run(["bash", str(repo / "scripts/lan_setup.sh"), *args], env=env, capture_output=True,
+    return subprocess.run(["bash", str(repo / "scripts/lan_setup.sh"), *args], env=env, capture_output=True,  # noqa: S603, S607 — the repo script under test, fixed argv
                           text=True, timeout=120, stdin=subprocess.DEVNULL)
 
 
@@ -162,7 +162,7 @@ def test_uninstall_removes_the_units_with_one_more_password(rig):
 def test_the_root_half_refuses_what_it_should_not_touch(rig):
     tmp, repo, env, units, home = rig
     env["SCAFFOLD_LAN_SETUP_TEST"] = "1"
-    user = subprocess.run(["id", "-un"], capture_output=True, text=True).stdout.strip()
+    user = subprocess.run(["id", "-un"], capture_output=True, text=True).stdout.strip()  # noqa: S603, S607 — the repo script under test, fixed argv
     r = _sh(repo, env, "root-install", user, str(repo), "/etc/scaffold")
     assert r.returncode != 0 and "must be inside" in r.stderr
     r = _sh(repo, env, "root-install", user, str(tmp), str(home / ".cache/x"))
@@ -180,7 +180,7 @@ def test_without_a_password_nothing_is_half_done(rig):
 
 
 def test_bash_n():
-    assert subprocess.run(["bash", "-n", str(ROOT / "scripts/lan_setup.sh")]).returncode == 0
+    assert subprocess.run(["bash", "-n", str(ROOT / "scripts/lan_setup.sh")]).returncode == 0  # noqa: S603, S607 — the repo script under test, fixed argv
 
 
 @pytest.mark.parametrize("addr,expect", [("10.44.0.42", "10.44.0.42"),     # still this computer's: stay on it
