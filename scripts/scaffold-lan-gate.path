@@ -1,0 +1,14 @@
+# §17.3162 — watch the access list the console writes; re-apply the LAN gate when it changes, with no sudo.
+#
+# The engine writes access.json atomically (a temp file renamed over it); systemd watches the directory too, so the
+# rename triggers scaffold-lan-gate-apply.service. Installed by `bash scripts/lan_setup.sh on`.
+
+[Unit]
+Description=Scaffold Engine LAN gate: watch the access list
+
+[Path]
+PathChanged=/home/youruser/.cache/scaffold-ops/lan/access.json
+Unit=scaffold-lan-gate-apply.service
+
+[Install]
+WantedBy=multi-user.target

@@ -1,34 +1,31 @@
-# §17.1418 — the allow-list for the engine's LAN binding (docker-compose.lan.yml).
+# §17.1418 / §17.3160 — the firewall rules for the engine's LAN port (scripts/scaffold_lan_gate.sh).
 #
-# Runs BEFORE docker.service so the DROP rule exists before any container
-# publishes the port: the engine is never reachable from the whole LAN, not
-# even for the seconds after a reboot.
+# Runs BEFORE docker.service so the DROP rule exists before any container publishes the port: the engine is never
+# reachable from the whole LAN, not even for the seconds after a reboot.
 #
-# §17.2180b — and docker.service REQUIRES it: with WantedBy= a gate that failed
-# at boot (a SCAFFOLD_LAN_ALLOW list iptables refused) let Docker start with the
-# port open to the whole LAN. RequiredBy= + Before= means a failed gate keeps
-# Docker down (closed), and `systemctl status scaffold-lan-gate` says why.
-# Re-run `systemctl enable` after updating the installed unit: it moves the
-# link from docker.service.wants/ to docker.service.requires/.
+# §17.2180b — and docker.service REQUIRES it: with WantedBy= a gate that failed at boot let Docker start with the port
+# open to the whole LAN. RequiredBy= + Before= means a failed gate keeps Docker down (closed), and
+# `systemctl status scaffold-lan-gate` says why. (§17.3160: an invalid access file at boot closes the gate -- no
+# device allowed -- and lets Docker start, so the engine keeps working on this computer.)
 #
-# Install (replace /home/youruser with your checkout's home):
-#   sed "s#/home/youruser#$HOME#g" scripts/scaffold-lan-gate.service \
-#     | sudo tee /etc/systemd/system/scaffold-lan-gate.service >/dev/null
-#   sudo systemctl daemon-reload
-#   sudo systemctl disable scaffold-lan-gate 2>/dev/null; sudo systemctl enable --now scaffold-lan-gate
+# §17.3162 — installed, with scaffold-lan-gate-apply.service and scaffold-lan-gate.path (which re-apply the rules
+# whenever the console changes who is allowed), by ONE command that fills in your user and checkout:
+#   bash scripts/lan_setup.sh on        (asks for your password once, and says what it installs first)
+# The placeholders: /home/youruser/scaffold-engine is the checkout, /home/youruser/.cache/scaffold-ops/lan the state
+# directory (access.json, lan.json, gate.json).
 #
 # Verify:
-#   sudo iptables -S DOCKER-USER
+#   systemctl status scaffold-lan-gate scaffold-lan-gate.path; sudo iptables -S SCAFFOLD-LAN
 
 [Unit]
-Description=Scaffold Engine LAN gate (only the allowed client reaches the engine's LAN port)
-Documentation=https://github.com/LocketKeyLLC/scaffold-engine/blob/main/OVERVIEW.md
+Description=Scaffold Engine LAN gate (only the devices you allow reach the engine)
+Documentation=https://github.com/LocketKeyLLC/scaffold-engine/blob/main/USER_GUIDE.md
 Before=docker.service
 
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=/bin/bash /home/youruser/scaffold-engine/scripts/scaffold_lan_gate.sh /home/youruser/scaffold-engine/.env
+ExecStart=/bin/bash /home/youruser/scaffold-engine/scripts/scaffold_lan_gate.sh /home/youruser/scaffold-engine/.env /home/youruser/.cache/scaffold-ops/lan/access.json
 
 [Install]
 RequiredBy=docker.service

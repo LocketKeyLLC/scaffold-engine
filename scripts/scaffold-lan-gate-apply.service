@@ -1,0 +1,15 @@
+# §17.3162 — re-apply the LAN gate when the console changes who may reach the engine.
+#
+# Started by scaffold-lan-gate.path when /home/youruser/.cache/scaffold-ops/lan/access.json changes. The SAME script
+# as scaffold-lan-gate.service (that one is RemainAfterExit=yes, so starting it again would do nothing). An invalid
+# file leaves the rules already in place and this unit fails: `systemctl status scaffold-lan-gate-apply` and the
+# console (Settings › Network, "Protection") say why. Installed by `bash scripts/lan_setup.sh on`.
+
+[Unit]
+Description=Scaffold Engine LAN gate: apply a changed access list
+Documentation=https://github.com/LocketKeyLLC/scaffold-engine/blob/main/USER_GUIDE.md
+After=scaffold-lan-gate.service
+
+[Service]
+Type=oneshot
+ExecStart=/bin/bash /home/youruser/scaffold-engine/scripts/scaffold_lan_gate.sh /home/youruser/scaffold-engine/.env /home/youruser/.cache/scaffold-ops/lan/access.json

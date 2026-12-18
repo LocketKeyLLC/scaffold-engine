@@ -6264,7 +6264,7 @@ def engine_shipped_units() -> frozenset:
     Live (job 0fb4ea7f VS2, 2026-10-18): `systemctl is-active scaffold-lan-gate` was refused as "not a unit anything
     the engine holds names" on the server the engine deployed, where deploy_on_guest.sh installed that unit."""
     root = Path(__file__).resolve().parents[2] / "scripts"
-    return frozenset(f.name.rsplit(".", 1)[0] for f in root.glob("*") if f.suffix in (".service", ".timer", ".socket"))
+    return frozenset(f.name.rsplit(".", 1)[0] for f in root.glob("*") if f.suffix in (".service", ".timer", ".socket", ".path"))
 
 
 #: §17.1488 — units a package ships under another name than its own
