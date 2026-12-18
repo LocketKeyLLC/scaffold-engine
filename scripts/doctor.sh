@@ -325,7 +325,22 @@ try:
     print(sqlite3.connect("file:/app/backend/data/webui.db?mode=ro", uri=True).execute("select count(*) from user").fetchone()[0])
 except Exception:
     print("")' 2>/dev/null || true)"
-    OWUI_SIGNUP="$(docker exec open-webui printenv ENABLE_SIGNUP 2>/dev/null || true)"
+    # §17.3151 — the EFFECTIVE value: Open WebUI keeps a saved ui.enable_signup in its own config table and that wins
+    # over ENABLE_SIGNUP (2026-12-18: env false, sign-up still open). Read what OWUI itself reports (/api/config),
+    # else its stored value, and only then the env var. Read-only.
+    OWUI_SIGNUP="$(docker exec open-webui python3 -c 'import json, sqlite3, urllib.request
+v = None
+try:
+    v = json.load(urllib.request.urlopen("http://127.0.0.1:8080/api/config", timeout=5))["features"]["enable_signup"]
+except Exception:
+    try:
+        row = sqlite3.connect("file:/app/backend/data/webui.db?mode=ro", uri=True).execute(
+            "select value from config where key = ?", ("ui.enable_signup",)).fetchone()
+        v = json.loads(row[0]) if row else None
+    except Exception:
+        v = None
+print("" if v is None else str(bool(v)).lower())  # enable_signup' 2>/dev/null || true)"
+    [[ -z "$OWUI_SIGNUP" ]] && OWUI_SIGNUP="$(docker exec open-webui printenv ENABLE_SIGNUP 2>/dev/null || true)"
     MULTI_USER="$(docker exec scaffold-orchestrator printenv MULTI_USER_ENABLED 2>/dev/null || true)"
     # §17.2960 — the pipelines send each OWUI user's id (X-Scaffold-On-Behalf-Of); the engine acts as that user
     # only when the pipelines' key is a live SERVICE key (api_keys.acts_for_users). Read-only: the key's SHA-256
@@ -362,7 +377,7 @@ print(hashlib.sha256(k.encode()).hexdigest() if k else "")' 2>/dev/null || true)
             info "Open WebUI sign-up is open — an approved account becomes a user-role engine principal of its own (never admin unless mapped)"
         fi
     elif [[ "${OWUI_SIGNUP,,}" != "false" ]]; then
-        warn "Open WebUI sign-up is not disabled (ENABLE_SIGNUP=${OWUI_SIGNUP:-<unset, OWUI default on>}) — new accounts start pending, but one an admin approves acts with the engine's admin key. Set ENABLE_SIGNUP=false on the open-webui service."
+        warn "Open WebUI sign-up is not disabled (ENABLE_SIGNUP=${OWUI_SIGNUP:-<unset, OWUI default on>}) — new accounts start pending, but one an admin approves acts with the engine's admin key. Turn it off in Open WebUI › Admin Panel › Settings › General (a saved value there wins over the ENABLE_SIGNUP env var, which compose now sets false)."
     fi
 fi
 

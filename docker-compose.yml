@@ -103,6 +103,10 @@ services:
       - USE_OLLAMA_DOCKER=false
       - WEBUI_SECRET_KEY=${WEBUI_SECRET_KEY:-}  # §17.824 — soft default (see OPENAI_API_KEYS note below)
       - DEFAULT_MODELS=scaffold_router
+      # §17.3151 — no self sign-up: an approved Open WebUI account chats through the pipelines, which act with the
+      # engine key (§17.2812), so accounts are made by an admin. `make doctor` warned on this. OWUI_ENABLE_SIGNUP=true
+      # re-opens it.
+      - ENABLE_SIGNUP=${OWUI_ENABLE_SIGNUP:-false}
     # §17.536 — env_file removed (least-privilege). Loading the whole .env
     # injected POSTGRES_PASSWORD / SCAFFOLD_API_KEY / MODEL_* / timeouts OWUI
     # never reads. The only secrets it uses (WEBUI_SECRET_KEY and the pipelines
