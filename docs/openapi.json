@@ -122,6 +122,17 @@
             "title": "Label",
             "type": "string"
           },
+          "managed": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Managed"
+          },
           "owner": {
             "anyOf": [
               {
@@ -183,6 +194,17 @@
           "label": {
             "title": "Label",
             "type": "string"
+          },
+          "managed": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Managed"
           },
           "owner": {
             "anyOf": [
@@ -2137,6 +2159,17 @@
             ],
             "title": "Created At"
           },
+          "display_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Display Name"
+          },
           "external_id": {
             "title": "External Id",
             "type": "string"
@@ -2162,6 +2195,18 @@
               }
             ],
             "title": "Identity"
+          },
+          "last_seen_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Seen At"
           },
           "mapped_at": {
             "anyOf": [
@@ -2915,6 +2960,122 @@
           "status"
         ],
         "title": "ExecutionResult",
+        "type": "object"
+      },
+      "FrontdoorCredential": {
+        "properties": {
+          "key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Key"
+          },
+          "mode": {
+            "title": "Mode",
+            "type": "string"
+          }
+        },
+        "required": [
+          "mode"
+        ],
+        "title": "FrontdoorCredential",
+        "type": "object"
+      },
+      "FrontdoorStatus": {
+        "properties": {
+          "admins": {
+            "title": "Admins",
+            "type": "integer"
+          },
+          "collected_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Collected At"
+          },
+          "key_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Key Id"
+          },
+          "key_readable": {
+            "default": false,
+            "title": "Key Readable",
+            "type": "boolean"
+          },
+          "mode": {
+            "enum": [
+              "shared",
+              "per_user"
+            ],
+            "title": "Mode",
+            "type": "string"
+          },
+          "on": {
+            "title": "On",
+            "type": "boolean"
+          },
+          "people": {
+            "title": "People",
+            "type": "integer"
+          },
+          "pipelines_token_configured": {
+            "title": "Pipelines Token Configured",
+            "type": "boolean"
+          },
+          "recheck_seconds": {
+            "title": "Recheck Seconds",
+            "type": "integer"
+          },
+          "service": {
+            "title": "Service",
+            "type": "string"
+          },
+          "since": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Since"
+          },
+          "summary": {
+            "title": "Summary",
+            "type": "string"
+          }
+        },
+        "required": [
+          "mode",
+          "on",
+          "pipelines_token_configured",
+          "recheck_seconds",
+          "people",
+          "admins",
+          "service",
+          "summary"
+        ],
+        "title": "FrontdoorStatus",
         "type": "object"
       },
       "GtInput": {
@@ -5274,11 +5435,25 @@
             "title": "Admin Exempt",
             "type": "boolean"
           },
+          "builtin_defaults": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "title": "Builtin Defaults",
+            "type": "object"
+          },
           "defaults": {
             "additionalProperties": {
               "type": "number"
             },
             "title": "Defaults",
+            "type": "object"
+          },
+          "everyone": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "title": "Everyone",
             "type": "object"
           },
           "limits": {
@@ -7460,6 +7635,26 @@
         "title": "TemplateVersionSummary",
         "type": "object"
       },
+      "ThisIsMe": {
+        "properties": {
+          "external_id": {
+            "maxLength": 128,
+            "title": "External Id",
+            "type": "string"
+          },
+          "service": {
+            "maxLength": 200,
+            "title": "Service",
+            "type": "string"
+          }
+        },
+        "required": [
+          "service",
+          "external_id"
+        ],
+        "title": "ThisIsMe",
+        "type": "object"
+      },
       "TopologyCandidateRead": {
         "description": "One LLM-proposed topology, with citations into the RAG\nretrieval set. ``citations`` are entry_ids the wrapper has already\nvalidated against the retrieval set — a response carrying this\ntype is guaranteed not to contain hallucinated citations.",
         "properties": {
@@ -7945,6 +8140,134 @@
         ]
       }
     },
+    "/admin/delegates/this-is-me": {
+      "post": {
+        "description": "§17.3183 — \"This is me\": this front-door account is the calling admin. It acts as the caller's own identity\nwith the admin role, so the operator keeps their admin view (and their own jobs) in Open WebUI.",
+        "operationId": "this_is_me_admin_delegates_this_is_me_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ThisIsMe"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DelegateOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "This Is Me",
+        "tags": [
+          "Access"
+        ]
+      }
+    },
+    "/admin/frontdoor/owui": {
+      "get": {
+        "description": "Whether each Open WebUI user has their own workspace, and whether Open WebUI has picked up its key.",
+        "operationId": "frontdoor_status_admin_frontdoor_owui_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FrontdoorStatus"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Frontdoor Status",
+        "tags": [
+          "Access"
+        ]
+      }
+    },
+    "/admin/frontdoor/owui/off": {
+      "post": {
+        "description": "Go back to one shared workspace: the managed key is revoked and Open WebUI uses its previous key again.",
+        "operationId": "frontdoor_off_admin_frontdoor_owui_off_post",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FrontdoorStatus"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Frontdoor Off",
+        "tags": [
+          "Access"
+        ]
+      }
+    },
+    "/admin/frontdoor/owui/on": {
+      "post": {
+        "description": "Give each Open WebUI user their own private workspace: the engine mints its Open WebUI key and the pipelines\ncollect it themselves. While on, pressing it again replaces the key (the old one stops at once).",
+        "operationId": "frontdoor_on_admin_frontdoor_owui_on_post",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FrontdoorStatus"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Frontdoor On",
+        "tags": [
+          "Access"
+        ]
+      }
+    },
     "/admin/keys": {
       "get": {
         "description": "Scoped API keys (never their hashes). ``include_revoked`` adds revoked ones.",
@@ -8097,7 +8420,7 @@
     },
     "/admin/quotas": {
       "get": {
-        "description": "The default quotas and every per-principal override.",
+        "description": "The default quotas and every per-principal override. §17.3186 — ``identity: \"*\"`` in /quotas/set changes the\ndefaults for everyone; it is reported as ``everyone``, not as a person.",
         "operationId": "list_quotas_admin_quotas_get",
         "responses": {
           "200": {
@@ -12266,6 +12589,33 @@
         "summary": "Execute All Endpoint",
         "tags": [
           "Step 15"
+        ]
+      }
+    },
+    "/frontdoor/owui/credential": {
+      "get": {
+        "description": "The key the Open WebUI pipelines send: the engine-managed per-user key while per-person workspaces are on.\nAuthenticated with the pipelines server's own key (``Authorization: Bearer``), not an engine API key.",
+        "operationId": "owui_credential_frontdoor_owui_credential_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FrontdoorCredential"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Owui Credential",
+        "tags": [
+          "Access"
         ]
       }
     },
