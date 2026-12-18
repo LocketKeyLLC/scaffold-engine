@@ -6,7 +6,7 @@ Day-to-day development is tracked at sprint granularity in the commit log (`fix(
 
 ## [Unreleased]
 
-## [1.8.0] — 2026-12-16
+## [1.8.0] — 2026-12-18
 
 ### Upgrade notes — read before deploying
 
@@ -51,6 +51,12 @@ Day-to-day development is tracked at sprint granularity in the commit log (`fix(
   an install bundle, `install.sh`, and signed checksums. `scripts/install.sh` is the one-line install.
 - **The engine knows which build it is.** `/health` (with a key) and `/auth/whoami` report `engine.version` and
   `engine.commit`; `make deploy`'s smoke test fails when the running engine is not the deployed commit.
+- **Everything is usable from the engine's own console** (§17.3130–3150). Settings › About (version, deployed commit,
+  a stale-tab notice), Settings › Scorecard (`GET /scorecard`, the published evals with intervals and trends), and
+  Settings › Access — Keys (mint once-shown keys, service keys, revoke), People (SSO subjects and Open WebUI users with
+  role/identity mapping and session revoke) and Quotas (defaults and per-user overrides) — on admin-only, audited
+  `/admin/*` endpoints that share keyctl's functions.
+- The nightly also scores the harder retrieval set (golden v2) and the scorecard publishes it (§17.3053).
 
 ### Fixed
 
@@ -63,6 +69,10 @@ Day-to-day development is tracked at sprint granularity in the commit log (`fix(
   reads `OLLAMA_BASE_URL` like the orchestrator; the ai-network pin is `SCAFFOLD_NETWORK_SUBNET` /
   `SCAFFOLD_NETWORK_GATEWAY`.
 - MCP client sessions close at shutdown (§17.3046).
+- Open WebUI self sign-up is off by default (`OWUI_ENABLE_SIGNUP` re-opens it); `make doctor` reads the value Open
+  WebUI actually uses, since a saved setting wins over the env var (§17.3151).
+- The Postgres migration verifier treats an owner-default ACL as no ACL (§17.3112); `make scorecard` works with older
+  jsonschema (§17.3121).
 
 ## [1.7.0] — 2026-09-10
 
