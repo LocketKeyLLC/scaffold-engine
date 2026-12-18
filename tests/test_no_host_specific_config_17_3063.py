@@ -47,6 +47,7 @@ ALLOW: dict[tuple[str, str], str] = {
     ("scripts/deploy_on_guest.sh", "172.18.0.0/16"): _DEFAULT_NET,
     ("scripts/install.sh", "172.18.0.1"): _DEFAULT_NET,
     ("scripts/install.sh", "172.18.0.0/16"): _DEFAULT_NET,
+    ("scripts/scaffold_lan_gate.sh", "172.18.0.0/16"): _DEFAULT_NET,   # §17.3160 — the bridge that RETURNs at boot
     ("scripts/doctor.sh", "172.18.0.1"): _DEFAULT_NET,
     ("scripts/init.sh", "172.18.0.1"): _DEFAULT_NET + " — the Ollama and vLLM URL prompts' defaults",
 }
