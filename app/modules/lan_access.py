@@ -20,9 +20,11 @@ Shape (version 1)::
 """
 from __future__ import annotations
 
+import errno
 import ipaddress
 import json
 import os
+import stat
 import sys
 import tempfile
 from typing import Any
@@ -110,8 +112,18 @@ def validate(doc: Any) -> dict:
 
 def load(path: str) -> dict:
     """Read and validate ``path``. :class:`AccessError` for a file that is unreadable, too large or invalid."""
+    # §17.3164b — the gate reads this as ROOT from a folder the engine's container may write: never follow a link
+    # (to a root-only file) and never block on a FIFO; only a regular file is an access list
     try:
-        with open(path, "rb") as fh:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise AccessError("the access file is a link, not a file") from exc
+        raise AccessError(f"the access file cannot be read: {exc.strerror or exc}") from exc
+    try:
+        with os.fdopen(fd, "rb") as fh:
+            if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
+                raise AccessError("the access file is not a regular file")
             raw = fh.read(MAX_BYTES + 1)
     except OSError as exc:
         raise AccessError(f"the access file cannot be read: {exc.strerror or exc}") from exc

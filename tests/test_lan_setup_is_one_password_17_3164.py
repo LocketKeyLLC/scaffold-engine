@@ -27,7 +27,7 @@ _STUBS = {
     "chown": _LOGGER, "chmod": None, "iptables": _LOGGER + "exit 1\n", "docker": _LOGGER,
     "loginctl": _LOGGER + '[ "$1" = show-user ] && echo yes\nexit 0\n',
     "ip": '#!/bin/bash\ncase "$*" in\n  "-4 route get 1.1.1.1") echo "1.1.1.1 via 10.44.0.1 dev eth9 src 10.44.0.42";;\n'
-          '  "-4 -o addr show dev eth9") echo "2: eth9    inet 10.44.0.42/24 brd 10.44.0.255 scope global eth9";;\nesac\n',
+          '  "-4 -o addr show dev eth9"|"-4 -o addr show") echo "2: eth9    inet 10.44.0.42/24 brd 10.44.0.255 scope global eth9";;\nesac\n',
     "avahi-publish": '#!/bin/bash\necho "$$" >> "$CALLS.pids"\nexec -a avahi-publish sleep 300\n',
 }
 
@@ -181,3 +181,34 @@ def test_without_a_password_nothing_is_half_done(rig):
 
 def test_bash_n():
     assert subprocess.run(["bash", "-n", str(ROOT / "scripts/lan_setup.sh")]).returncode == 0
+
+
+@pytest.mark.parametrize("addr,expect", [("10.44.0.42", "10.44.0.42"),     # still this computer's: stay on it
+                                         ("10.44.0.45", "127.0.0.1"),      # DHCP moved on: this computer only
+                                         ("", "127.0.0.1")])
+def test_until_switched_the_port_never_binds_every_address(rig, addr, expect):
+    # §17.3164b — `git pull && make deploy` before `on`: the overlay now publishes on 0.0.0.0, and the older gate
+    # guards one address only, so deploy.sh binds where the older gate guards (or loopback) until the switch
+    tmp, repo, env, units, home = rig
+    (repo / ".env").write_text("COMPOSE_FILE=docker-compose.yml:docker-compose.lan.yml\n"
+                               + (f"SCAFFOLD_LAN_ADDRESS={addr}\n" if addr else ""))
+    (units / "scaffold-lan-gate.service").write_text(
+        f"ExecStart=/bin/bash {repo}/scripts/scaffold_lan_gate.sh {repo}/.env\n")
+    assert _sh(repo, env, "safe-bind").stdout.strip() == expect
+    assert _sh(repo, env, "on", "--yes", "--no-restart").returncode == 0
+    assert _sh(repo, env, "safe-bind").stdout.strip() == ""                 # switched: 0.0.0.0, the gate decides
+
+
+def test_safe_bind_leaves_an_explicit_bind_and_an_overlay_off_alone(rig):
+    tmp, repo, env, units, home = rig
+    (repo / ".env").write_text("COMPOSE_FILE=docker-compose.yml\nSCAFFOLD_LAN_ADDRESS=10.44.0.42\n")
+    assert _sh(repo, env, "safe-bind").stdout.strip() == ""
+    (repo / ".env").write_text("COMPOSE_FILE=docker-compose.yml:docker-compose.lan.yml\nSCAFFOLD_LAN_BIND=10.44.0.42\n")
+    assert _sh(repo, env, "safe-bind").stdout.strip() == ""
+
+
+def test_deploy_exports_the_safe_bind_before_compose_up():
+    text = (ROOT / "scripts/deploy.sh").read_text()
+    i_bind = text.index('lan_setup.sh" safe-bind')
+    assert 'export SCAFFOLD_LAN_BIND="$lan_bind"' in text
+    assert i_bind < text.index('dl_compose "${P[@]}" up -d --no-build\n')

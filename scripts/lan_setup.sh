@@ -6,6 +6,7 @@
 #   bash scripts/lan_setup.sh off [--no-restart]          stop sharing (no password): only this computer reaches it
 #   bash scripts/lan_setup.sh uninstall [--yes]           off, and remove the firewall pieces (one password prompt)
 #   bash scripts/lan_setup.sh status                      what is set up, in plain words
+#   bash scripts/lan_setup.sh safe-bind                   print the address the LAN port must bind to until `on` has run
 #   bash scripts/lan_setup.sh needs-switch                exit 0 and say so when an older setup should be switched
 #                                                       (scripts/deploy.sh and bootstrap-host.sh print it)
 # (install.sh asks "Let your phone and other devices at home use the engine?" and runs `on` for a yes.)
@@ -238,6 +239,23 @@ print("  • name service: " + ("publishing" if p.get("running") else "NOT publi
     fi
 }
 
+cmd_safe_bind() {   # until the address-free protection is installed, publish only where the older gate guards
+    # §17.3164b — the overlay publishes on 0.0.0.0 (any address); the older gate matched ONE destination address, so a
+    # `git pull && make deploy` before `on` would have opened the port to every device on the network. Until `on` has
+    # run, the port stays on the older setup's address (when this computer still has it), else on this computer only.
+    # Prints nothing when no override is needed (protection installed, overlay off, or SCAFFOLD_LAN_BIND chosen).
+    overlay_on || return 0
+    [[ -n "$(env_value SCAFFOLD_LAN_BIND)" ]] && return 0
+    protection_installed && return 0
+    local addr
+    addr="$(env_value SCAFFOLD_LAN_ADDRESS)"
+    if [[ -n "$addr" ]] && ip -4 -o addr show 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | grep -qxF "$addr"; then
+        echo "$addr"
+    else
+        echo 127.0.0.1
+    fi
+}
+
 cmd_needs_switch() {   # exit 0 (and say why) when an older setup is in use
     overlay_on || [[ -n "$(env_value SCAFFOLD_LAN_ADDRESS)" ]] || return 1
     protection_installed && return 1
@@ -320,5 +338,6 @@ case "$sub" in
     uninstall) cmd_uninstall ;;
     status) cmd_status ;;
     needs-switch) cmd_needs_switch ;;
+    safe-bind) cmd_safe_bind ;;
     *) sed -n '2,13p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 64 ;;
 esac

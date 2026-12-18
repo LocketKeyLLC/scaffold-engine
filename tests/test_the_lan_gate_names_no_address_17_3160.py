@@ -224,6 +224,26 @@ def test_a_bad_file_leaves_the_previous_rules_in_place(rig, bad):
     assert g["ok"] is False and "previous rules stay" in g["error"]
 
 
+@pytest.mark.parametrize("target", ["secret.json", "missing.json"])
+def test_a_link_in_place_of_the_file_is_refused_not_followed(rig, target):
+    # §17.3164b — the gate reads the list as root from a folder the engine's container can write: a link to a
+    # root-only file (or a dangling one) is an invalid list, never read through and never "no list" (the .env fallback)
+    tmp, env, state = rig
+    f = tmp / ".env"
+    f.write_text("SCAFFOLD_LAN_ALLOW=192.168.7.99\n")
+    acc = _access(state, devices=[{"address": "192.168.7.25"}])
+    assert _run(env, f, acc).returncode == 0
+    before = _rules(tmp)
+    (tmp / "secret.json").write_text('{"version": 1, "enabled": true, "devices": [{"address": "192.168.7.66"}]}')
+    acc.unlink()
+    acc.symlink_to(tmp / target)
+    r = _run(env, f, acc)
+    assert r.returncode != 0 and "not a valid access list" in r.stderr
+    assert _rules(tmp) == before
+    assert verdict(_rules(tmp), src="192.168.7.66", dport=8000) == "DROP"
+    assert verdict(_rules(tmp), src="192.168.7.99", dport=8000) == "DROP"
+
+
 def test_a_bad_file_at_boot_closes_the_gate_and_lets_docker_start(rig):
     tmp, env, state = rig
     f = tmp / ".env"

@@ -80,7 +80,7 @@ ALLOW=()
 ENABLED=1
 SOURCE=""
 CLOSE_REASON=""
-if [ -e "$ACCESS" ]; then
+if [ -e "$ACCESS" ] || [ -L "$ACCESS" ]; then   # a dangling link is an invalid list, not "no list"
     SOURCE="access.json"
     if ! out="$(python3 -I "$VALIDATOR" rules "$ACCESS" 2>&1)"; then
         reason="${out##*invalid access file: }"
