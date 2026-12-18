@@ -24,8 +24,10 @@ on:
   push:
     branches: [main]
     paths-ignore: ['**.md']
+  # §17.3154 — every PR runs, docs-only included: the main ruleset requires these checks, and a workflow skipped by a
+  # path filter leaves its required checks Pending forever (the docs-only #1419 got "no checks reported"). Public
+  # repo, cloud runners: the run is free. Pushes to main keep the docs-only skip (nothing requires them).
   pull_request:
-    paths-ignore: ['**.md']
   workflow_dispatch:
 
 # §17.399 — cancel superseded runs. This job is a ~20-min full-suite build
