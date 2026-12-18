@@ -83,6 +83,11 @@ def check(tag: str, root: Path = ROOT) -> str:
         _die(f"tag {tag} names {version} but pyproject.toml says {have or '?'} — bump the version (make check-version)")
     if not changelog_section(version, root):
         _die(f"CHANGELOG.md has no '## [{version}]' section (or it is empty) — write the release notes first")
+    # §17.3153 — the security policy must name this release line as the supported one
+    minor = ".".join(version.split(".")[:2])
+    policy = root / "SECURITY.md"
+    if policy.exists() and f"| v{minor}.x | ✅ |" not in policy.read_text(encoding="utf-8"):
+        _die(f"SECURITY.md does not list v{minor}.x as the supported line — update its Supported versions table")
     return version
 
 

@@ -7,10 +7,10 @@ Only the latest tagged release line and the current `main` branch receive securi
 | Version | Supported |
 |---|---|
 | main | ✅ |
-| v1.6.x | ✅ |
-| < v1.6 | ❌ |
+| v1.8.x | ✅ |
+| < v1.8 | ❌ |
 
-(`tests/test_security_policy_is_current_17_2845.py` fails when the supported row falls behind the latest tag.)
+(`tests/test_security_policy_is_current_17_2845.py` fails when the supported row falls behind the latest tag or the version being released, and `scripts/release.py check` refuses a tag this row does not name.)
 
 ## Reporting a vulnerability
 
