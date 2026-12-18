@@ -92,10 +92,17 @@ console offers "Sign in with <provider>" (any standards-compliant provider: Auth
 
 Surfaces an operator can choose to publish beyond loopback:
 
-- **LAN overlay** (`docker-compose.lan.yml`, and `docker-compose.lan-ui.yml` for Open WebUI): binds the engine
-  (and optionally the chat UI) on one LAN address. Docker-published ports bypass ufw, so access is limited to the
-  `SCAFFOLD_LAN_ALLOW` clients by the `DOCKER-USER` rules `scripts/scaffold_lan_gate.sh` installs — install the gate
-  before enabling the overlay. The exemptions above apply on that address too.
+- **LAN overlay** (`docker-compose.lan.yml`, and `docker-compose.lan-ui.yml` for Open WebUI): publishes the engine
+  (and optionally the chat UI) on the host's network interfaces (`SCAFFOLD_LAN_BIND`, default `0.0.0.0`; §17.3160 —
+  no single address, so a DHCP change cannot break the bind). Docker-published ports bypass ufw, so access is
+  limited by the `DOCKER-USER` rules `scripts/scaffold_lan_gate.sh` installs (root, before `docker.service`): they
+  match the published PORT of a Docker-DNATed connection, RETURN Docker's own bridges and the allowed devices, and
+  DROP everyone else. Who is allowed comes from `access.json` (Settings › Network, admin-only and audited; the
+  legacy `SCAFFOLD_LAN_ALLOW` is migrated into it), validated strictly by `app/modules/lan_access.py` before the
+  engine writes it AND before root builds a rule from it (private IPv4 only, at most a /16, no unknown keys; an
+  invalid file keeps the previous rules, or closes the gate at boot). `scaffold-lan-gate.path` re-applies on change.
+  `scripts/lan_setup.sh on` installs all of it with one explained password prompt. The exemptions above apply on
+  that port too.
 - **ntfy alert receiver** (`scaffold-ntfy`, compose profile `alerts`): published on the LAN (default
   `0.0.0.0:8095`) so a phone can subscribe. It has no login; the topic name is the only access control, so use a
   long random topic. Bind it narrower with `NTFY_BIND` when the phone does not need the whole LAN.

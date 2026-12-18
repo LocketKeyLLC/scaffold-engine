@@ -137,7 +137,8 @@ cmd_on() {
     [[ -e "$ENV_FILE" ]] || die "$ENV_FILE does not exist — install the engine first (scripts/install.sh)"
     command -v python3 >/dev/null 2>&1 || die "python3 is needed (it checks the allowed-devices list)"
     say "Sharing the engine with your devices at home"
-    if protection_installed; then
+    # the privileged step also runs when avahi is missing and apt can add it (Settings › Network sends people here)
+    if protection_installed && { command -v avahi-publish >/dev/null 2>&1 || ! command -v apt-get >/dev/null 2>&1; }; then
         ok "firewall protection already installed"
     else
         explain_password
