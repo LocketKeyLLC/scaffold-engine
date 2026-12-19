@@ -34,6 +34,7 @@ from typing import Any, Optional
 
 from fastapi import HTTPException, status
 from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
@@ -91,9 +92,17 @@ def is_managed(row: dict | None) -> bool:
     return bool(row) and row.get("managed") == MANAGED and bool(row.get("acts_for_users"))
 
 
+_refusal_logged_at = 0.0
+
+
 def refused() -> HTTPException:
     """The 403 a front-door request gets while on without the managed key: a plain-words ``detail`` (the pipelines
     show an error's ``detail`` text in the chat)."""
+    global _refusal_logged_at
+    if time.monotonic() - _refusal_logged_at > 60:     # at most once a minute: it is a state, not an event per call
+        _refusal_logged_at = time.monotonic()
+        logger.warning('event="frontdoor_fallback_refused" reason="per-person Open WebUI workspaces are on and a '
+                       'front-door request came without the managed key (the pipelines could not collect it)"')
     return HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=REFUSAL)
 
 
@@ -182,14 +191,19 @@ async def turn_on(db: AsyncSession) -> dict:
         raise ValueError("the engine has no secret to protect the key with (SCAFFOLD_SECRET_KEY and SCAFFOLD_API_KEY "
                          "are both empty)") from exc
     old = await _live(db)
-    if old is not None:
-        await db.execute(text("UPDATE api_keys SET revoked_at = now() WHERE managed = :m AND revoked_at IS NULL"),
-                         {"m": MANAGED})
-    row = (await db.execute(text(
-        "INSERT INTO api_keys (key_hash, label, owner, role, acts_for_users, managed, secret_enc) "
-        "VALUES (:h, :label, :owner, 'user', true, :m, :enc) RETURNING id"),
-        {"h": ak.hash_key(raw), "label": LABEL, "owner": SERVICE, "m": MANAGED, "enc": enc})).one()
-    await db.commit()
+    try:
+        if old is not None:
+            await db.execute(text("UPDATE api_keys SET revoked_at = now() WHERE managed = :m AND revoked_at IS NULL"),
+                             {"m": MANAGED})
+        row = (await db.execute(text(
+            "INSERT INTO api_keys (key_hash, label, owner, role, acts_for_users, managed, secret_enc) "
+            "VALUES (:h, :label, :owner, 'user', true, :m, :enc) RETURNING id"),
+            {"h": ak.hash_key(raw), "label": LABEL, "owner": SERVICE, "m": MANAGED, "enc": enc})).one()
+        await db.commit()
+    except IntegrityError:   # a second click raced this one: one live managed key at a time (the unique index)
+        await db.rollback()
+        raise ValueError("another change to Open WebUI was being made at the same moment; refresh and try again") \
+            from None
     del raw
     _set_on(True)
     action = "frontdoor.rotate" if old is not None else "frontdoor.on"
