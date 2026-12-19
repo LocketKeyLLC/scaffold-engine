@@ -240,8 +240,8 @@ def stream_for(body, user, gen):
 # engine (the key was replaced or switched off) drops the cache so the next call collects again at once.
 # Fail closed: when nothing can be collected the pipelines use the key they had before (valve, else
 # SCAFFOLD_API_KEY), and the engine itself refuses that key for an Open WebUI user while per-person workspaces are on.
-# The key lives only in this process's memory: never in valves.json (the pipelines server's valves API is
-# unauthenticated, so anything on the network could read it there) and it is never printed.
+# The key lives only in this process's memory: never in valves.json (a plain file on disk that every Open WebUI
+# admin can read through the valves API) and it is never printed.
 # ---------------------------------------------------------------------------
 FRONTDOOR_PATH = "/frontdoor/owui/credential"
 FRONTDOOR_TTL_S = 30.0

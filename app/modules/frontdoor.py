@@ -9,9 +9,9 @@ the operator's own OWUI account back to admin (``make key-delegate-map``). Now o
   app/utils/secrets.py) — the one key the engine can hand out again. Every other key still keeps only its hash.
 * **The pipelines collect it** from ``GET /frontdoor/owui/credential`` (app/routers/frontdoor.py), authenticated with
   the pipelines server's OWN key (OPENWEBUI_PIPELINES_KEY, which compose already gives the pipelines container as
-  PIPELINES_API_KEY). Nothing is pasted, nothing is written to valves.json — the pipelines server's valves API is
-  unauthenticated, so a key stored there could be read by anything on the network — and a wiped valves.json cannot
-  lose it. The pipelines re-check every 30 s (pipelines/_vendor/_valves.py ``frontdoor_key``).
+  PIPELINES_API_KEY). Nothing is pasted, nothing is written to valves.json — a plain file on disk that every Open
+  WebUI admin can read through the valves API (which itself needs the pipelines key since §17.3200) — and a wiped
+  valves.json cannot lose it. The pipelines re-check every 30 s (pipelines/_vendor/_valves.py ``frontdoor_key``).
 * **Fail closed.** While per-user workspaces are on, a request that names an OWUI user (``X-Scaffold-On-Behalf-Of``)
   but carries any key that may not act for users — the master key the pipelines fall back to when they could not
   collect the managed one — is REFUSED (403, plain words), never served as the admin (app/auth.py). The managed key
