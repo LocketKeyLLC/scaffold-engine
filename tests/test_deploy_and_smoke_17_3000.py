@@ -645,7 +645,8 @@ def test_deploy_protects_phoenix_mints_the_key_and_recreates_the_orchestrator_pr
         assert value not in r.stdout + r.stderr, "a secret reached the deploy output"
     assert (rig.root / ".env").stat().st_mode & 0o777 == 0o600
     backups = _env_backups(rig)
-    assert len(backups) == 2 and backups[0].read_bytes() == before
+    # two backups can share a second; their names then sort by the random suffix, so look for the pre-image by content
+    assert len(backups) == 2 and before in [b.read_bytes() for b in backups]
     assert all(b.stat().st_mode & 0o777 == 0o600 for b in backups)
     # the secrets were in .env BEFORE the stack's recreate (so Phoenix came back protected), the key after
     out = r.stdout
