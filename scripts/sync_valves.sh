@@ -2,9 +2,10 @@
 # Scaffold Engine — wipe baked-in API keys from valves.json (Sprint G.3)
 #
 # After this script runs, every pipelines/<name>/valves.json has an empty
-# api_key field. Pipelines fall through to $SCAFFOLD_API_KEY (env) at boot.
-# Combined with SCAFFOLD_VALVES_ENV_OVERRIDE=true in .env, this makes .env
-# the single visible source of truth — no more 5-place key sync.
+# api_key field — also a key the operator typed by hand. §17.3230: the
+# pipelines then use the key they collect from the engine itself (never the
+# master key, which they no longer hold). `make deploy` already removes a saved
+# MASTER key by itself (scripts/pipelines_valves_scrub.py); this wipes any key.
 #
 # Idempotent: re-running on already-empty valves is a no-op.
 #
@@ -52,6 +53,6 @@ done
 echo
 printf '%sDone.%s wiped=%d, already-empty=%d\n' "$C_INFO" "$C_RST" "$WIPED" "$NOOP"
 echo
-echo "Pipelines now resolve api_key from \$SCAFFOLD_API_KEY (env)."
+echo "The pipelines now use the key they collect from the engine (§17.3230)."
 echo "  - Verify:  make doctor"
-echo "  - Apply :  make restart   (or: docker compose up -d)"
+echo "  - Apply :  docker compose up -d --force-recreate pipelines"

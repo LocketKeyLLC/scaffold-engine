@@ -70,6 +70,7 @@ globalThis.fetch = (url, init = {}) => {
   if (u.pathname === "/admin/frontdoor/owui" && method === "GET") return json(200, FD);
   if (u.pathname === "/admin/frontdoor/owui/on") { FD = FD_ON; return json(200, FD); }
   if (u.pathname === "/admin/frontdoor/owui/off") { FD = FD_OFF; return json(200, FD); }
+  if (u.pathname === "/admin/frontdoor/owui/shared/rotate") { FD = { ...FD, shared_key_id: 31, shared_key_collected_at: null }; return json(200, FD); }
   if (u.pathname === "/admin/sso/subjects/map") return json(200, { ...SSO.subjects[0], role: body.role, mapped: true });
   if (u.pathname === "/admin/sso/subjects/revoke") return json(200, { revoked: 2 });
   if (u.pathname === "/admin/delegates/map") return json(200, DELEGATES[0]);
@@ -369,6 +370,41 @@ test("Open WebUI tab: one switch turns private workspaces on, explains what peop
     dispose();
   } finally {
     globalThis.fetch = prevFetch;
+    FD = FD_OFF;
+  }
+});
+
+test("§17.3230 owuiView: shared mode says Open WebUI has its own key (never the master key) and offers to replace it", () => {
+  const none = acc.owuiView({ ...FD_OFF, shared_key_id: null });
+  assert.deepEqual(none.actions.map(([a]) => a), ["on"], "nothing to replace before Open WebUI collected a key");
+  assert.match(none.key, /with its next message/);
+  assert.match(none.key, /never holds your master key/);
+  const held = acc.owuiView({ ...FD_OFF, shared_key_id: 30, shared_key_readable: true, shared_key_collected_at: "2026-12-19T10:00:00+00:00" });
+  assert.deepEqual(held.actions.map(([a]) => a), ["on", "shared-rotate"]);
+  assert.match(held.key, /its own key, never your master key\. Last picked up/);
+  const notYet = acc.owuiView({ ...FD_OFF, shared_key_id: 30, shared_key_readable: true });
+  assert.match(notYet.key, /Not picked up since the engine last started/);
+  assert.match(acc.owuiView({ ...FD_OFF, pipelines_token_configured: false }).key, /make deploy/);
+  assert.match(acc.owuiView({ ...FD_OFF, shared_key_id: 30, shared_key_readable: false }).key, /replace Open WebUI's key by itself/);
+  assert.equal(acc.owuiView(FD_ON).key, undefined, "per-person workspaces: the shared line is not shown");
+  assert.equal(acc.owuiSharedKeyText(FD_ON), "");
+});
+
+test("§17.3230 Open WebUI tab: Replace Open WebUI's key asks first, then rotates the shared key", async () => {
+  FD = { ...FD_OFF, shared_key_id: 30, shared_key_readable: true, shared_key_collected_at: "2026-12-19T10:00:00+00:00" };
+  try {
+    const { c, dispose } = await mountView("owui");
+    assert.match(c.querySelector("[data-owui-shared-key]").textContent, /never your master key/);
+    byText(c, /^Replace Open WebUI's key$/).click();
+    await tick();
+    assert.match(dialog().textContent, /old one stops working at once/);
+    assert.match(dialog().textContent, /nothing to paste/);
+    byText(dialog(), /^Replace the key$/).click();
+    await tick();
+    assert.equal(posts("/admin/frontdoor/owui/shared/rotate").length, 1);
+    assert.match(c.querySelector("[data-owui-shared-key]").textContent, /Not picked up since the engine last started/);
+    dispose();
+  } finally {
     FD = FD_OFF;
   }
 });

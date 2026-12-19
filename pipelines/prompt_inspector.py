@@ -35,7 +35,8 @@ del _iu, _pl, _si_spec, _si_mod
 # pipelines/_vendor/_valves.py (a subdirectory: the loader only scans top-level
 # pipelines/*.py). It never rewrites valves.json from code defaults — the old
 # inlined copy did, on every start, wiping values set in the OWUI valve UI —
-# and resolves api_key / orchestrator_url at call time (valve, else env).
+# and resolves orchestrator_url at call time (valve, else env); the engine key is collected from the engine
+# (§17.3230: a hand-typed api_key valve overrides it while shared; never the environment).
 # ---------------------------------------------------------------------------
 import os as _vp_os
 import importlib.util as _vp_iu
@@ -61,21 +62,11 @@ class Pipeline:
         _valves.bootstrap_valves(_PIPELINES_DIR, "prompt_inspector")
         self.valves = self.Valves()
         _valves.apply_int_env_fallbacks(_PIPELINES_DIR, "prompt_inspector", self.valves)   # in memory only
-        self._api_key_drift_detected = _valves.api_key_drift(_PIPELINES_DIR, "prompt_inspector")
 
     def _drift_hint(self) -> str:
-        """Markdown line appended to user-visible 401 responses so the
-        valves.json / SCAFFOLD_API_KEY env mismatch surfaces in the OWUI
-        UI rather than only in the container logs."""
-        _valves.note_unauthorized()   # §17.3180 — a 401: the collected Open WebUI key may be replaced; re-collect
-        if not getattr(self, "_api_key_drift_detected", False):
-            return ""
-        return (
-            "\n\n⚠️ This pipeline detected that `api_key` in `valves.json` "
-            "differs from `SCAFFOLD_API_KEY` in the environment. The 401 "
-            "above is likely caused by one of those values being stale. "
-            "Reconcile both sides and reload the pipeline."
-        )
+        """§17.3230 — what a 401 adds in the chat: plain words (no key), and the collected key is dropped so the next
+        call collects again at once (pipelines/_vendor/_valves.py ``unauthorized_hint``)."""
+        return _valves.unauthorized_hint()
 
     async def on_startup(self):
         pass

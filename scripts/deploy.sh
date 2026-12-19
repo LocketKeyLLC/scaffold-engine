@@ -16,6 +16,9 @@
 #   8. runs scripts/deploy_smoke.sh and exits with its status
 #   §17.3190 — around step 7, when scaffold-phoenix runs: Phoenix's sign-in is switched on (secrets generated into .env,
 #   the engine's Phoenix key minted and saved; rolled back if it cannot finish). PHOENIX_AUTH_AUTO=false skips it.
+#   §17.3232 — before step 7, when the pipelines run: a valves.json that still holds the engine's master key (saved by
+#   older installs) has it blanked, with a backup (scripts/pipelines_valves_scrub.py; the pipelines collect their own
+#   key now), and the pipelines container is recreated so no copy stays in its memory.
 #
 # §17.3060 — ENGINE_COMMIT / ENGINE_VERSION are exported before the build (scripts/engine_version.sh), so the image
 # carries the commit it was built from and the smoke test proves the running engine is this checkout.
@@ -166,8 +169,25 @@ if dl_active scaffold-phoenix; then
     say "Phoenix sign-in"
     dl_phoenix_auth_before
 fi
+# §17.3232 — the pipelines no longer hold the master key: blank a saved copy before they are (re)started
+SCRUBBED=0
+if dl_active pipelines; then
+    say "Open WebUI pipelines: no master key in their saved valves"
+    scrub_out="$(python3 "$REPO/scripts/pipelines_valves_scrub.py" --repo "$REPO")" || {
+        echo "  ⚠ could not clear every valves file (see above); make doctor names it" >&2; }
+    if [[ -n "$scrub_out" ]]; then
+        printf '%s\n' "$scrub_out"
+        SCRUBBED=1
+    else
+        echo "  none holds it"
+    fi
+fi
 say "up: every service of profiles ${DL_PROFILES[*]:-(default)} (recreates what changed)"
 dl_compose "${P[@]}" up -d --no-build
+if [[ $SCRUBBED -eq 1 ]]; then
+    say "Open WebUI pipelines: restart so the cleared valves are read again"
+    dl_compose "${P[@]}" up -d --no-build --force-recreate pipelines
+fi
 if dl_active scaffold-phoenix; then
     dl_phoenix_auth_after "${P[@]}"
 fi

@@ -467,10 +467,10 @@ hooks-install: ## §17.393 — Activate repo git hooks (sets core.hooksPath=.git
 	@git config core.hooksPath .githooks
 	@printf '\033[1;32m✓ git hooks activated\033[0m (core.hooksPath=.githooks). Pre-push now runs `make ci-tier-0`. Bypass a one-off with `git push --no-verify`.\n'
 
-sync-valves: ## Wipe baked-in api_key from pipelines/*/valves.json (.env becomes single source)
+sync-valves: ## Wipe every saved api_key from pipelines/*/valves.json (the pipelines collect their own engine key, §17.3230)
 	@bash scripts/sync_valves.sh
 
-sync-api-key: ## Strict-sync SCAFFOLD_API_KEY across .env + valves.json + ~/.bashrc (use: make sync-api-key [KEY=sk-...])
+sync-api-key: ## Strict-sync SCAFFOLD_API_KEY across .env + ~/.bashrc (never the pipelines' valves; use: make sync-api-key [KEY=sk-...])
 	@bash scripts/sync_api_key.sh $(KEY)
 
 signin-link: ## §17.840 — print the one-click operator sign-in link for /ui (reads SCAFFOLD_API_KEY from .env)

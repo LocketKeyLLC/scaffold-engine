@@ -89,9 +89,12 @@ export function isMe(p, me) {
 /** §17.3180 — the Open WebUI switch's state as the console shows it: a headline, a tone and the actions on offer. */
 export function owuiView(st) {
   if (!st || !st.on) {
+    // §17.3230 — Open WebUI connects with its own engine key (never your master key); it can be replaced on its own
+    const actions = [["on", "Give each Open WebUI user their own private workspace"]];
+    if (st && st.shared_key_id != null) actions.push(["shared-rotate", "Replace Open WebUI's key"]);
     return { tone: "", headline: "One shared workspace",
       body: "Everyone who signs in to Open WebUI uses the engine as you, the admin: they can see and change every job, setting and research run.",
-      actions: [["on", "Give each Open WebUI user their own private workspace"]] };
+      key: owuiSharedKeyText(st), actions };
   }
   const broken = !st.pipelines_token_configured || !st.key_readable;
   const waiting = !broken && !st.collected_at;
@@ -103,6 +106,16 @@ export function owuiView(st) {
     body: st.summary || "",
     actions: [["rotate", "Replace the connection key"], ["off", "Go back to one shared workspace"]],
   };
+}
+
+/** §17.3230 — one plain line about Open WebUI's own key while it is one shared workspace ("" when on or unknown). */
+export function owuiSharedKeyText(st) {
+  if (!st || st.on) return "";
+  if (!st.pipelines_token_configured) return "Open WebUI cannot collect its key from the engine yet. Run make deploy once.";
+  if (st.shared_key_id == null) return "Open WebUI collects its own key from the engine with its next message. It never holds your master key.";
+  if (!st.shared_key_readable) return "The engine will replace Open WebUI's key by itself with Open WebUI's next message.";
+  const when = st.shared_key_collected_at ? `Last picked up ${timeAgo(st.shared_key_collected_at)}.` : "Not picked up since the engine last started; Open WebUI does that with its next message.";
+  return `Open WebUI connects with its own key, never your master key. ${when}`;
 }
 
 /** What each Open WebUI user sees once private workspaces are on (shown before and after switching). */
@@ -196,6 +209,7 @@ function renderKeys(box, alive) {
       el("td", { text: k.owner || "" }, k.owner ? null : el("span", { class: "faint", text: `key:${k.id}` })),
       el("td", {}, el("span", { class: `badge plain${k.role === "admin" ? " st-blocked" : ""}`, text: k.role })),
       el("td", { text: k.managed === "owui-frontdoor" ? "Open WebUI (managed by the engine: Access › Open WebUI)"
+        : k.managed === "owui-shared" ? "Open WebUI's own key, one shared workspace (managed by the engine: Access › Open WebUI)"
         : k.acts_for_users ? "service (acts for its front door's users)" : "personal" }),
       el("td", { title: fmtDate(k.created_at), text: timeAgo(k.created_at) }),
       el("td", {}, live ? el("span", { class: "badge st-completed", text: "live" })
@@ -349,11 +363,12 @@ function renderOwui(box, alive) {
       const people = peopleRows([], (delegates || []).filter((d) => d.service === st.service));
       const buttons = v.actions.map(([act, label]) => el("button", {
         class: `btn btn-sm${act === "on" ? " btn-primary" : act === "off" ? " btn-danger" : ""}`, type: "button", text: label,
-        onClick: () => (act === "off" ? turnOff() : turnOn(act === "rotate")) }));
+        onClick: () => (act === "off" ? turnOff() : act === "shared-rotate" ? rotateShared() : turnOn(act === "rotate")) }));
       const card = el("div", { class: `card access-owui${v.tone ? ` tone-${v.tone}` : ""}`, role: "status" },
         el("h3", { text: v.headline }),
         el("p", { text: v.body }),
         st.on && st.collected_at ? el("p", { class: "dim small", text: `Open WebUI last picked up its key ${timeAgo(st.collected_at)}.` }) : null,
+        v.key ? el("p", { class: "dim small", "data-owui-shared-key": "", text: v.key }) : null,
         el("div", { class: "row access-toolbar" }, ...buttons));
       const table = people.length
         ? el("table", { class: "table access-people" },
@@ -388,6 +403,19 @@ function renderOwui(box, alive) {
       toast(rotate ? "New key made; Open WebUI picks it up within 30 seconds." : "Private workspaces are on.", "ok");
     } catch (e) {
       fail("Could not turn private workspaces on", e);
+    }
+    if (alive()) load();
+  }
+
+  async function rotateShared() {
+    const yes = await askConfirm("The engine makes a new key for Open WebUI and the old one stops working at once. Open WebUI picks up the new one by itself with its next message; nothing to paste. A reply that is being written at that moment may need to be sent again.",
+      { title: "Replace Open WebUI's key?", confirmText: "Replace the key" });
+    if (!yes || !alive()) return;
+    try {
+      await api.post("/admin/frontdoor/owui/shared/rotate", {});
+      toast("New key made; Open WebUI picks it up with its next message.", "ok");
+    } catch (e) {
+      fail("Could not replace Open WebUI's key", e);
     }
     if (alive()) load();
   }

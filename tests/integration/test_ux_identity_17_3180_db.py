@@ -45,7 +45,8 @@ def _app() -> FastAPI:
 async def _cleanup(tag: str) -> None:
     await audit.drain()
     async with async_session() as db:
-        await db.execute(text("DELETE FROM api_keys WHERE managed = 'owui-frontdoor' OR label LIKE :l"),
+        await db.execute(text("DELETE FROM api_keys WHERE managed IN ('owui-frontdoor', 'owui-shared') "
+                              "OR label LIKE :l"),
                          {"l": f"ux-3180-{tag}%"})
         await db.execute(text("DELETE FROM on_behalf_of_principals WHERE service = 'owui' AND external_id LIKE :t"),
                          {"t": f"%{tag}%"})
@@ -92,8 +93,9 @@ async def test_one_switch_gives_each_owui_user_their_own_workspace_and_fails_clo
 
     st = (await c.get("/admin/frontdoor/owui", headers=ADMIN)).json()
     assert st["mode"] == "shared" and st["on"] is False and "Shared" in st["summary"]
-    # shared: the pipelines are told to keep their own key, and the master key acting for a user is the admin, as before
-    assert (await _collect(c)).json() == {"mode": "shared"}
+    # shared: the pipelines get their own engine key (§17.3230), and the master key acting for a user is the admin
+    shared = (await _collect(c)).json()
+    assert shared["mode"] == "shared" and shared["key"].startswith("sk-scaffold-") and shared["key"] != MASTER
     who = (await c.get("/auth/whoami", headers=_as(MASTER, a))).json()
     assert who["identity"] == "admin" and who["is_admin"] is True
 
@@ -145,7 +147,8 @@ async def test_one_switch_gives_each_owui_user_their_own_workspace_and_fails_clo
     # off: the previous behaviour — shared, the master key is the admin again; the users keep their rows
     off = (await c.post("/admin/frontdoor/owui/off", headers=ADMIN)).json()
     assert off["mode"] == "shared" and off["people"] >= 2
-    assert (await _collect(c)).json() == {"mode": "shared"}
+    back = (await _collect(c)).json()
+    assert back["mode"] == "shared" and back["key"] not in (raw2, shared["key"])   # a new shared key (§17.3230)
     assert (await c.get("/auth/whoami", headers=_as(raw2, b))).status_code == 401
     assert (await c.get("/auth/whoami", headers=_as(MASTER, b))).json()["identity"] == "admin"
 
@@ -156,8 +159,9 @@ async def test_one_switch_gives_each_owui_user_their_own_workspace_and_fails_clo
             "SELECT action, actor, detail FROM audit_events WHERE action LIKE 'frontdoor.%' ORDER BY id"))).all()
         texts = [str(r[0]) + json.dumps(r[2] if not isinstance(r[2], str) else json.loads(r[2])) for r in rows]
         all_audit = " ".join(str(r) for r in (await db.execute(text("SELECT detail FROM audit_events"))).all())
-    assert [r[0] for r in rows] == ["frontdoor.on", "frontdoor.rotate", "frontdoor.off"], texts
-    assert all(r[1] == "admin" for r in rows)
+    assert [r[0] for r in rows] == ["frontdoor.shared_mint", "frontdoor.on", "frontdoor.rotate", "frontdoor.off",
+                                    "frontdoor.shared_mint"], texts
+    assert all(r[1] == "admin" for r in rows if r[0] != "frontdoor.shared_mint")   # the pipelines collected those
     assert raw not in all_audit and raw2 not in all_audit
     assert raw not in caplog.text and raw2 not in caplog.text, "a managed key reached the log"
 

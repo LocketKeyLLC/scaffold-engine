@@ -3098,6 +3098,46 @@
             "title": "Service",
             "type": "string"
           },
+          "shared_key_collected_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Shared Key Collected At"
+          },
+          "shared_key_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Shared Key Id"
+          },
+          "shared_key_readable": {
+            "default": false,
+            "title": "Shared Key Readable",
+            "type": "boolean"
+          },
+          "shared_key_since": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Shared Key Since"
+          },
           "since": {
             "anyOf": [
               {
@@ -8372,7 +8412,7 @@
     },
     "/admin/frontdoor/owui/off": {
       "post": {
-        "description": "Go back to one shared workspace: the managed key is revoked and Open WebUI uses its previous key again.",
+        "description": "Go back to one shared workspace: the per-user key is revoked and Open WebUI collects its own shared key.",
         "operationId": "frontdoor_off_admin_frontdoor_owui_off_post",
         "responses": {
           "200": {
@@ -8419,6 +8459,33 @@
           }
         ],
         "summary": "Frontdoor On",
+        "tags": [
+          "Access"
+        ]
+      }
+    },
+    "/admin/frontdoor/owui/shared/rotate": {
+      "post": {
+        "description": "§17.3230 — replace Open WebUI's own key (one shared workspace): the old key stops at once and Open WebUI\ncollects the new one with its next message.",
+        "operationId": "frontdoor_shared_rotate_admin_frontdoor_owui_shared_rotate_post",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FrontdoorStatus"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Frontdoor Shared Rotate",
         "tags": [
           "Access"
         ]
@@ -12804,7 +12871,7 @@
     },
     "/frontdoor/owui/credential": {
       "get": {
-        "description": "The key the Open WebUI pipelines send: the engine-managed per-user key while per-person workspaces are on.\nAuthenticated with the pipelines server's own key (``Authorization: Bearer``), not an engine API key.",
+        "description": "The key the Open WebUI pipelines send: their own engine-managed key (shared mode) or the per-user key while\nper-person workspaces are on. Authenticated with the pipelines server's own key (``Authorization: Bearer``), not an\nengine API key.",
         "operationId": "owui_credential_frontdoor_owui_credential_get",
         "responses": {
           "200": {

@@ -125,18 +125,20 @@ async def principal_for_key(
     #
     # §17.810 — resolve to the key's Principal (identity from its owner tag, role
     # from the row). A missing/revoked key yields None → 401.
-    # §17.3181 — with multi-user off, the one scoped key still accepted is the engine-managed Open WebUI key, while
-    # the operator has per-person workspaces on (app/modules/frontdoor.py); the lookup runs only then.
-    if key and (settings.multi_user_enabled or await _frontdoor.per_user_on()):
+    # §17.3181 — with multi-user off, the scoped keys still accepted are the engine-managed Open WebUI keys
+    # (app/modules/frontdoor.py): the per-user key while per-person workspaces are on and, §17.3230, the pipelines' own
+    # shared key while they are off. The lookup runs only while one of them is live.
+    if key and (settings.multi_user_enabled or await _frontdoor.managed_live()):
         try:
             async with async_session() as session:
                 row = await resolve_key(session, key)
-                if row is not None and not settings.multi_user_enabled and not _frontdoor.is_managed(row):
+                if row is not None and not settings.multi_user_enabled and not _frontdoor.accepted_without_multi_user(row):
                     row = None
                 if row is not None:
                     if on_behalf_of is None:
                         return principal_for_key_row(row)
-                    if row.get("acts_for_users"):
+                    # §17.3230 — the shared Open WebUI key never acts for a user, whatever its row says
+                    if row.get("acts_for_users") and row.get("managed") != _frontdoor.SHARED:
                         return await _obo.delegate(session, row, on_behalf_of, method=method, path=path,
                                                    name=on_behalf_of_name)
                     if await _frontdoor.per_user_on():

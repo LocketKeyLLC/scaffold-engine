@@ -150,22 +150,26 @@ services:
     # parameterized for hosts whose operator UID isn't 1000.
     user: "${PIPELINES_UID:-1000}:${PIPELINES_GID:-1000}"
     environment:
-      - PIPELINES_API_KEY=${OPENWEBUI_PIPELINES_KEY:-}  # §17.824 — soft default (owui-profile-only var; doctor guards it)
+      # §17.824 — soft default (owui-profile-only var; doctor guards it). §17.3180/§17.3230 — also the ONE credential
+      # the pipelines hold for the engine: with it they collect their own engine-managed key from
+      # GET /frontdoor/owui/credential (a revocable key, never the master key).
+      - PIPELINES_API_KEY=${OPENWEBUI_PIPELINES_KEY:-}
+      # §17.3230 — NO SCAFFOLD_API_KEY here (a test refuses it): the engine's master key used to be the pipelines'
+      # env fallback, so a compromise of this container (or of any Open WebUI admin reading valves) was full engine
+      # admin. The pipelines now collect their own key from the engine; master-key rotation never touches them.
       # Forwarded to pipeline _apply_env_fallbacks so a wiped valves.json
-      # can recover api_key/url/ollama from env. Without these the 4 non-
-      # router pipelines silently use baked-in defaults after rotation.
-      - SCAFFOLD_API_KEY=${SCAFFOLD_API_KEY:?SCAFFOLD_API_KEY is required}
+      # can recover url/ollama from env.
       - SCAFFOLD_ORCHESTRATOR_URL=${SCAFFOLD_ORCHESTRATOR_URL:-http://scaffold-orchestrator:8000}
       - SCAFFOLD_OLLAMA_URL=${SCAFFOLD_OLLAMA_URL:-http://172.18.0.1:11434}
       # When true, .env beats valves.json for managed string fields
-      # (api_key, orchestrator_url, ollama_url) — eliminates rotation
+      # (orchestrator_url, ollama_url) — eliminates rotation
       # drift. Default false preserves OWUI valve UI as source of truth.
       - SCAFFOLD_VALVES_ENV_OVERRIDE=${SCAFFOLD_VALVES_ENV_OVERRIDE:-false}
     # §17.536 — env_file removed (least-privilege). The values the pipeline
-    # env-fallbacks read (SCAFFOLD_API_KEY, SCAFFOLD_ORCHESTRATOR_URL,
-    # SCAFFOLD_OLLAMA_URL) plus PIPELINES_API_KEY are all set explicitly above
-    # via ${VAR}; the wholesale .env (POSTGRES_PASSWORD, MODEL_*, WEBUI_SECRET_KEY
-    # …) was injected but never consumed here.
+    # env-fallbacks read (SCAFFOLD_ORCHESTRATOR_URL, SCAFFOLD_OLLAMA_URL) plus
+    # PIPELINES_API_KEY are all set explicitly above via ${VAR}; the wholesale
+    # .env (SCAFFOLD_API_KEY, POSTGRES_PASSWORD, MODEL_*, WEBUI_SECRET_KEY …) is
+    # never given to this container.
     # §17.3200 — upstream authenticates only some routes (valves, valves/update, filter inlet/outlet and
     # chat/completions answered anyone on ai-network). scripts/pipelines_launch.py serves the UNCHANGED upstream app
     # behind a Bearer gate on EVERY route but `GET /` (the healthcheck below), after start.sh's setup mode; it refuses
@@ -447,8 +451,8 @@ services:
       # (Settings › Traces); never logged. install.sh / `make deploy` generate it. Blank = not set.
       PHOENIX_ADMIN_PASSWORD: "${PHOENIX_ADMIN_PASSWORD:-}"
       # §17.3180 — the Open WebUI pipelines server's own key: the one credential the pipelines may use to collect
-      # the engine-managed per-user key (GET /frontdoor/owui/credential) once per-person workspaces are turned on in
-      # the console. Blank (no Open WebUI) = that route stays closed.
+      # their engine-managed key (GET /frontdoor/owui/credential): their own shared key (§17.3230) or, once per-person
+      # workspaces are turned on in the console, the per-user key. Blank (no Open WebUI) = that route stays closed.
       OPENWEBUI_PIPELINES_KEY: "${OPENWEBUI_PIPELINES_KEY:-}"
       # §17.348 — Tunable MODEL_* roles use ${VAR:-default} so operator
       # overrides in .env (and the scaffold model set CLI from §17.347)

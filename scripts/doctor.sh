@@ -77,7 +77,7 @@ printf '%s│%s   5. Ollama (host)                 (CPU model registry reachable
     "$C_INFO" "$C_RST"
 printf '%s│%s   6. OpenAI provider               (cloud key configured if used)\n' \
     "$C_INFO" "$C_RST"
-printf '%s│%s   7. API key sync                  (.env ↔ container env ↔ bashrc ↔ valves.json)\n' \
+printf '%s│%s   7. API key sync                  (.env ↔ orchestrator container env)\n' \
     "$C_INFO" "$C_RST"
 printf '%s│%s   8. Auth posture                  (gate enabled / SCAFFOLD_AUTH_DISABLED honored / OWUI single-operator)\n' \
     "$C_INFO" "$C_RST"
@@ -85,7 +85,7 @@ printf '%s│%s   9. Schema migrations             (highest applied vs db/migrat
     "$C_INFO" "$C_RST"
 printf '%s│%s  10. Cold-backup mount guard       (no /mnt/adamssd in compose/.env/volumes — §17.213)\n' \
     "$C_INFO" "$C_RST"
-printf '%s│%s  11. API key 6-surface sync        (read-side: .env + 5x valves.json + bashrc + 2 containers)\n' \
+printf '%s│%s  11. API key 3-place sync          (.env + bashrc + orchestrator; the pipelines hold NO master key)\n' \
     "$C_INFO" "$C_RST"
 printf '%s│%s  12. MODEL_RERANKER default drift  (Dockerfile ARG ↔ app/config.py ↔ .env.example — §17.245)\n' \
     "$C_INFO" "$C_RST"
@@ -100,7 +100,7 @@ printf '%s└──%s pass --explain to see what each section verifies inline.\n
 
 # ---- 1. .env file ----------------------------------------------------
 hdr ".env"
-explain "Verifies the required runtime secrets exist (the two OWUI secrets only with the owui profile, §17.824) and that .env beats valves.json on key rotation."
+explain "Verifies the required runtime secrets exist (the two OWUI secrets only with the owui profile, §17.824)."
 
 # §17.824 — resolved here (was section 2) because the required-secrets set
 # depends on it: the OWUI keys are owui-profile-only since the compose
@@ -125,11 +125,8 @@ else
     if [[ ",${_compose_profiles}," != *",owui,"* ]]; then
         info "owui profile off — WEBUI_SECRET_KEY / OPENWEBUI_PIPELINES_KEY not required"
     fi
-    if grep -qE "^SCAFFOLD_VALVES_ENV_OVERRIDE=(true|1|yes|on)" "$ENV_FILE"; then
-        pass "SCAFFOLD_VALVES_ENV_OVERRIDE=true (env wins over valves.json)"
-    else
-        warn "SCAFFOLD_VALVES_ENV_OVERRIDE not enabled — valves.json beats .env on rotation"
-    fi
+    # §17.3230 — the engine key is no longer a valve/env pair (the pipelines collect their own key), so
+    # SCAFFOLD_VALVES_ENV_OVERRIDE only decides orchestrator_url / ollama_url now; nothing to warn about.
 fi
 
 # ---- 2. Docker network + volumes ------------------------------------
@@ -283,7 +280,7 @@ fi
 
 # ---- 7. API-key sync between .env and orchestrator container --------
 hdr "API key sync"
-explain "SCAFFOLD_API_KEY lives in up to 5 places that must stay aligned (.env, valves.json per pipeline, ~/.bashrc, the orchestrator container env, the OWUI pipelines container env — the last two pipeline surfaces exist only with the owui profile, §17.821). This check verifies the orchestrator container is running with the same value as .env. Drift here is the #1 cause of mysterious 401s."
+explain "SCAFFOLD_API_KEY lives in 3 places that must stay aligned (.env, ~/.bashrc, the orchestrator container env). Since §17.3230 the Open WebUI pipelines hold NO copy (they collect their own engine key; section 11 proves it). This check verifies the orchestrator container is running with the same value as .env."
 
 if [[ -f "$ENV_FILE" ]] && docker ps --format '{{.Names}}' | grep -qx scaffold-orchestrator; then
     ENV_KEY="$(grep -E '^SCAFFOLD_API_KEY=' "$ENV_FILE" | head -1 | cut -d= -f2-)"
@@ -345,18 +342,14 @@ print("" if v is None else str(bool(v)).lower())  # enable_signup' 2>/dev/null |
     [[ -z "$OWUI_SIGNUP" ]] && OWUI_SIGNUP="$(docker exec open-webui printenv ENABLE_SIGNUP 2>/dev/null || true)"
     MULTI_USER="$(docker exec scaffold-orchestrator printenv MULTI_USER_ENABLED 2>/dev/null || true)"
     # §17.2960 — the pipelines send each OWUI user's id (X-Scaffold-On-Behalf-Of); the engine acts as that user
-    # only when the pipelines' key is a live SERVICE key (api_keys.acts_for_users). Read-only: the key's SHA-256
-    # (as the router resolves it: valve, else env; env first under SCAFFOLD_VALVES_ENV_OVERRIDE), then one SELECT.
-    OWUI_KEY_HASH="$(docker exec open-webui-pipelines python3 -c 'import hashlib, json, os
+    # only when the pipelines' key is a live SERVICE key (api_keys.acts_for_users). Read-only: a hand-typed valve
+    # key's SHA-256 (§17.3230: the only key the pipelines may hold besides the one they collect), then one SELECT.
+    OWUI_KEY_HASH="$(docker exec open-webui-pipelines python3 -c 'import hashlib, json
 try:
     k = json.load(open("/app/pipelines/scaffold_router/valves.json")).get("api_key") or ""
 except Exception:
     k = ""
-env = os.getenv("SCAFFOLD_API_KEY", "")
-if env and os.getenv("SCAFFOLD_VALVES_ENV_OVERRIDE", "").strip().lower() in ("1", "true", "yes", "on"):
-    k = env
-k = k or env
-print(hashlib.sha256(k.encode()).hexdigest() if k else "")' 2>/dev/null || true)"
+print(hashlib.sha256(k.strip().encode()).hexdigest() if k.strip() else "")' 2>/dev/null || true)"
     OWUI_SERVICE_KEY=""
     if [[ "$OWUI_KEY_HASH" =~ ^[0-9a-f]{64}$ ]]; then
         OWUI_SERVICE_KEY="$(docker exec scaffold-postgres psql -U "${POSTGRES_USER:-scaffold}" -d scaffold_engine -tAc \
@@ -514,77 +507,26 @@ else
         "$C_ERR" "$C_RST"
 fi
 
-# ---- 10. API-key 6-surface read-side sync (§17.35 follow-up) ---------
-# `make sync-api-key` is the write path; this is the read-side guard
-# that catches drift after a one-off manual edit, a partial sync, or
-# a container that wasn't restarted post-rotation. Loud-fails on any
-# of the six surfaces disagreeing with .env.
-hdr "API key 6-surface sync (read-side)"
-explain "Reads SCAFFOLD_API_KEY from every place it must agree on: .env, every pipelines/*/valves.json, ~/.bashrc, the scaffold-orchestrator container env, and (owui profile only, §17.821) the open-webui-pipelines container env. Section 7 above only covers .env↔orchestrator; this section covers the full §17.35 surface so a stale valves.json or unsourced bashrc shows up here, not as a mysterious 401 mid-job."
+# ---- 10. API-key 3-place read-side sync (§17.35 follow-up; §17.3233) --
+# `make sync-api-key` is the write path; this is the read-side guard that
+# catches drift after a one-off manual edit, a partial sync, or a container
+# that wasn't restarted post-rotation. §17.3230 — the Open WebUI pipelines are
+# NOT one of the places any more: they collect their own engine key, and this
+# section FAILS when they still hold the master key (container env or a
+# valves.json), compared by SHA-256 — no key or fingerprint is printed.
+hdr "API key 3-place sync (read-side)"
+explain "Reads SCAFFOLD_API_KEY from every place it must agree on: .env, ~/.bashrc and the scaffold-orchestrator container env. Then proves the Open WebUI pipelines hold NO copy of it (§17.3230): their container env has no SCAFFOLD_API_KEY, no pipelines/*/valves.json holds it, and the engine holds the pipelines' own key (scripts/pipelines_key_check.sh). Nothing secret is printed."
 
 if [[ ! -f "$ENV_FILE" ]]; then
-    warn ".env missing — cannot establish reference value for 6-surface sync"
+    warn ".env missing — cannot establish reference value for the key sync"
 else
     REF_KEY="$(grep -E '^SCAFFOLD_API_KEY=' "$ENV_FILE" | head -1 | cut -d= -f2-)"
     if [[ -z "$REF_KEY" ]]; then
-        warn "SCAFFOLD_API_KEY empty in .env — cannot reference-check downstream surfaces"
+        warn "SCAFFOLD_API_KEY empty in .env — cannot reference-check downstream places"
     else
-        # Render a short fingerprint for log readability (full key never printed)
-        ref_fp="${REF_KEY:0:11}…${REF_KEY: -4}"
-        info "reference (.env): $ref_fp"
         SYNC_MISMATCH=0
 
-        # (a) pipelines/*/valves.json — every Pipeline valves file. We
-        # only check files that declare an `api_key` field; vendor
-        # subdirs like pipelines/_next_actions and pipelines/_sse_events
-        # ship `{}` valves.json (no Pipeline class, no api_key surface)
-        # and aren't part of the 5-place sync invariant.
-        shopt -s nullglob
-        for valves in "$REPO_ROOT"/pipelines/*/valves.json; do
-            name="$(basename "$(dirname "$valves")")"
-            # §17.251 — symmetric with §17.250's sync-side guard: skip
-            # `_*`-prefixed subdirs (the vendor-helper naming convention
-            # per §17.212). The pre-§17.251 `has_key=ABSENT` branch
-            # below silently skipped only when valves.json was `{}`;
-            # a leftover dir whose `valves.json` got a populated
-            # api_key by manual edit (post-§17.250 sync-api-key would
-            # also skip it, so this is the only way) would slip
-            # through as a "matching" surface — extra agreeing noise.
-            # Explicit prefix-skip surfaces the convention.
-            if [[ "$name" == _* ]]; then
-                info "pipelines/$name/valves.json skipped (vendor-helper dir per §17.251)"
-                continue
-            fi
-            # has_key returns "PRESENT" or "ABSENT"; vkey is "" when absent.
-            read -r has_key vkey < <(python3 -c '
-import json, sys
-try:
-    data = json.load(open(sys.argv[1]))
-except Exception:
-    print("ABSENT", "")
-    sys.exit(0)
-if "api_key" in data:
-    print("PRESENT", data.get("api_key", ""))
-else:
-    print("ABSENT", "")
-' "$valves" 2>/dev/null)
-            if [[ "$has_key" != "PRESENT" ]]; then
-                # Vendor / non-Pipeline valves — silently skip.
-                continue
-            fi
-            if [[ -z "$vkey" ]]; then
-                fail "pipelines/$name/valves.json — api_key empty (run: make sync-api-key)"
-                SYNC_MISMATCH=$((SYNC_MISMATCH+1))
-            elif [[ "$vkey" != "$REF_KEY" ]]; then
-                fail "pipelines/$name/valves.json — api_key drift (${vkey:0:11}…${vkey: -4} ≠ $ref_fp)"
-                SYNC_MISMATCH=$((SYNC_MISMATCH+1))
-            else
-                pass "pipelines/$name/valves.json matches .env"
-            fi
-        done
-        shopt -u nullglob
-
-        # (b) ~/.bashrc — operator-shell surface. We grep verbatim;
+        # (a) ~/.bashrc — operator-shell surface. We grep verbatim;
         # `source ~/.bashrc` is the operator's responsibility, but the
         # written value must match so a fresh shell picks the right key.
         BASHRC="${HOME:-/root}/.bashrc"   # §17.1618b — a systemd unit has no HOME
@@ -596,24 +538,22 @@ else:
                 fail "~/.bashrc — no 'export SCAFFOLD_API_KEY=' line (run: make sync-api-key)"
                 SYNC_MISMATCH=$((SYNC_MISMATCH+1))
             elif [[ "$bkey" != "$REF_KEY" ]]; then
-                fail "~/.bashrc — api_key drift (${bkey:0:11}…${bkey: -4} ≠ $ref_fp)"
+                fail "~/.bashrc — SCAFFOLD_API_KEY differs from .env (run: make sync-api-key)"
                 SYNC_MISMATCH=$((SYNC_MISMATCH+1))
             else
                 pass "~/.bashrc matches .env"
             fi
         fi
 
-        # (c) scaffold-orchestrator container env. Section 7 above also
-        # checks this; repeating here keeps the 6-surface report
-        # self-contained and lets `make doctor | grep -A1 '6-surface'`
-        # show the full picture in one block.
+        # (b) scaffold-orchestrator container env. Section 7 above also
+        # checks this; repeating here keeps the report self-contained.
         if docker ps --format '{{.Names}}' | grep -qx scaffold-orchestrator; then
             okey="$(docker exec scaffold-orchestrator printenv SCAFFOLD_API_KEY 2>/dev/null || true)"
             if [[ -z "$okey" ]]; then
                 fail "scaffold-orchestrator container — SCAFFOLD_API_KEY unset"
                 SYNC_MISMATCH=$((SYNC_MISMATCH+1))
             elif [[ "$okey" != "$REF_KEY" ]]; then
-                fail "scaffold-orchestrator container — api_key drift (${okey:0:11}…${okey: -4} ≠ $ref_fp; restart compose)"
+                fail "scaffold-orchestrator container — SCAFFOLD_API_KEY differs from .env (restart compose)"
                 SYNC_MISMATCH=$((SYNC_MISMATCH+1))
             else
                 pass "scaffold-orchestrator container matches .env"
@@ -622,33 +562,28 @@ else:
             warn "scaffold-orchestrator container not running — env unverifiable"
         fi
 
-        # (d) open-webui-pipelines container env. OWUI pipelines read
-        # the key when they call the orchestrator over the bridge; drift
-        # here surfaces as 401s on /ideate, /research, /gt, /optimize.
-        if docker ps --format '{{.Names}}' | grep -qx open-webui-pipelines; then
-            pkey="$(docker exec open-webui-pipelines printenv SCAFFOLD_API_KEY 2>/dev/null || true)"
-            if [[ -z "$pkey" ]]; then
-                fail "open-webui-pipelines container — SCAFFOLD_API_KEY unset"
-                SYNC_MISMATCH=$((SYNC_MISMATCH+1))
-            elif [[ "$pkey" != "$REF_KEY" ]]; then
-                fail "open-webui-pipelines container — api_key drift (${pkey:0:11}…${pkey: -4} ≠ $ref_fp; restart compose)"
-                SYNC_MISMATCH=$((SYNC_MISMATCH+1))
-            else
-                pass "open-webui-pipelines container matches .env"
-            fi
-        elif [[ ",${_compose_profiles}," == *",owui,"* ]]; then
-            warn "open-webui-pipelines container not running — env unverifiable"
-        else
-            info "open-webui-pipelines not running (owui profile off) — container env check skipped"
-        fi
-
         if [[ $SYNC_MISMATCH -eq 0 ]]; then
-            pass "all 6 surfaces agree on SCAFFOLD_API_KEY ($ref_fp)"
+            pass "all 3 places agree on SCAFFOLD_API_KEY"
         else
-            printf '  %s┃%s %sDRIFT:%s %d surface(s) disagree with .env. Fix: %smake sync-api-key%s (no arg → propagate .env value).\n' \
+            printf '  %s┃%s %sDRIFT:%s %d place(s) disagree with .env. Fix: %smake sync-api-key%s (no arg → propagate .env value).\n' \
                 "$C_ERR" "$C_RST" "$C_ERR" "$C_RST" "$SYNC_MISMATCH" "$C_INFO" "$C_RST"
         fi
     fi
+fi
+
+# (c) §17.3233 — the Open WebUI pipelines hold NO master key, and the engine holds their own key (read-only)
+if docker ps --format '{{.Names}}' | grep -qx open-webui-pipelines; then
+    while IFS= read -r line; do
+        case "$line" in
+            "PASS  "*) pass "${line#PASS  }" ;;
+            "FAIL  "*) fail "${line#FAIL  }" ;;
+            "INFO  "*) info "${line#INFO  }" ;;
+        esac
+    done < <(SCAFFOLD_ENV_FILE="$ENV_FILE" bash "$REPO_ROOT/scripts/pipelines_key_check.sh" 2>&1)
+elif [[ ",${_compose_profiles}," == *",owui,"* ]]; then
+    warn "open-webui-pipelines container not running — the pipelines' key is unverifiable"
+else
+    info "open-webui-pipelines not running (owui profile off) — pipelines key check skipped"
 fi
 
 # ---- 12. MODEL_RERANKER default drift (§17.245) ----------------------

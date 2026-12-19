@@ -180,6 +180,13 @@ class FrontdoorStatus(BaseModel):
     service: str
     #: the state in one plain sentence (the console and `make doctor` show it)
     summary: str
+    #: §17.3230 — the pipelines' own engine-managed key while shared (never the master key); null = not made yet (it
+    #: is made when Open WebUI first collects it)
+    shared_key_id: Optional[int] = None
+    shared_key_since: Optional[datetime] = None
+    shared_key_readable: bool = False
+    #: when the pipelines last collected the current shared key (this engine process); null = not yet
+    shared_key_collected_at: Optional[datetime] = None
 
 
 @router.get("/frontdoor/owui", response_model=FrontdoorStatus)
@@ -200,8 +207,18 @@ async def frontdoor_on(db=Depends(get_db)) -> dict:
 
 @router.post("/frontdoor/owui/off", response_model=FrontdoorStatus)
 async def frontdoor_off(db=Depends(get_db)) -> dict:
-    """Go back to one shared workspace: the managed key is revoked and Open WebUI uses its previous key again."""
+    """Go back to one shared workspace: the per-user key is revoked and Open WebUI collects its own shared key."""
     return await frontdoor.turn_off(db)
+
+
+@router.post("/frontdoor/owui/shared/rotate", response_model=FrontdoorStatus)
+async def frontdoor_shared_rotate(db=Depends(get_db)) -> dict:
+    """§17.3230 — replace Open WebUI's own key (one shared workspace): the old key stops at once and Open WebUI
+    collects the new one with its next message."""
+    try:
+        return await frontdoor.rotate_shared(db)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from None
 
 
 # ── single sign-on subjects (§17.3020) ─────────────────────────────────────

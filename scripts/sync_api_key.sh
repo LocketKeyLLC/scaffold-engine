@@ -1,22 +1,22 @@
 #!/usr/bin/env bash
-# Scaffold Engine — strict sync of SCAFFOLD_API_KEY across all 5 places.
-# Sprint X.8 (Tier 2 audit row #8). Distinct intent from sync_valves.sh:
-#   sync_valves.sh   — WIPES api_key in valves.json so pipelines fall
-#                      through to $SCAFFOLD_API_KEY (G.3 design).
-#   sync_api_key.sh  — POPULATES the same key in all 5 places. Use when
-#                      you don't want env-fallback (e.g. SCAFFOLD_VALVES_
-#                      ENV_OVERRIDE off) or when rotating a leaked key.
+# Scaffold Engine — strict sync of SCAFFOLD_API_KEY across its 3 places.
+# Sprint X.8 (Tier 2 audit row #8). Use it to propagate the key from .env, or
+# to rotate a leaked key (make sync-api-key KEY=sk-scaffold-...).
 #
-# Five places kept aligned (per OVERVIEW conventions, "API key sync"):
+# Three places kept aligned (per OVERVIEW conventions, "API key sync"):
 #   1. .env                        SCAFFOLD_API_KEY=...
-#   2. pipelines/*/valves.json     api_key field (5 files)
-#   3. ~/.bashrc                   export SCAFFOLD_API_KEY=...
-#   4. scaffold-orchestrator env   inherited from .env on restart
-#   5. open-webui-pipelines env    inherited from .env on restart
+#   2. ~/.bashrc                   export SCAFFOLD_API_KEY=...
+#   3. scaffold-orchestrator env   inherited from .env on restart
 #
-# (4) and (5) update automatically on the next `docker compose restart` —
-# the script prints the reminder rather than restarting (destructive,
-# affects the live stack, requires explicit user intent).
+# §17.3232 — the Open WebUI pipelines are NOT a place any more: they collect
+# their own engine-managed key from the engine (§17.3230), so a rotation never
+# touches them. This script never writes the key into pipelines/*/valves.json;
+# it BLANKS a saved api_key there that equals the old or the new key (with a
+# backup, scripts/pipelines_valves_scrub.py) — older installs saved it there.
+#
+# (3) updates on the next `docker compose restart` — the script prints the
+# reminder rather than restarting (destructive, affects the live stack,
+# requires explicit user intent).
 #
 # Usage:
 #   make sync-api-key                          # verify + propagate from .env
@@ -151,58 +151,19 @@ if [[ "$SOURCE" == "argument" ]]; then
     fi
 fi
 
-# ── 3. pipelines/*/valves.json ─────────────────────────────────────────────
-shopt -s nullglob
-for valves in "$REPO_ROOT"/pipelines/*/valves.json; do
-    name="$(basename "$(dirname "$valves")")"
-    # §17.250 — skip `_*`-prefixed subdirs. The OWUI pipelines loader
-    # treats `_*` as the vendor-helper naming convention (per §17.212,
-    # `pipelines/_vendor/*.py` is where shared modules live; top-level
-    # subdirs prefixed with `_` are loader-leftover state from before
-    # §17.212 and should NOT receive a writable api_key. The §17.249
-    # cleanup removed the two existing such dirs; this guard prevents
-    # them from being re-written if they reappear (e.g. an operator
-    # manually creates one, or an old image revives the loader state).
-    if [[ "$name" == _* ]]; then
-        printf '  %s↷%s pipelines/%s/valves.json — skipped (vendor-helper dir; §17.250)\n' \
-            "$C_DIM" "$C_RST" "$name"
-        continue
-    fi
-    result="$(KEY="$KEY" python3 - "$valves" <<'PY'
-import json, os, sys
-path = sys.argv[1]
-key = os.environ["KEY"]
-with open(path) as f:
-    data = json.load(f)
-existing = data.get("api_key", "")
-if existing == key:
-    print("NOOP")
-else:
-    data["api_key"] = key
-    tmp = path + ".tmp"
-    # §17.2180 — the replacement keeps the original's mode (it holds the key)
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w") as f:
-        json.dump(data, f, indent=2)
-        f.write("\n")
-    os.chmod(tmp, os.stat(path).st_mode & 0o7777)
-    os.replace(tmp, path)
-    print("CHANGED")
-PY
-)"
-    case "$result" in
-        CHANGED)
-            printf '  %s✓%s pipelines/%s/valves.json — updated\n' \
-                "$C_OK" "$C_RST" "$name"
-            CHANGED=$((CHANGED+1))
-            ;;
-        NOOP)
-            printf '  %s-%s pipelines/%s/valves.json — already up to date\n' \
-                "$C_DIM" "$C_RST" "$name"
-            NOOP=$((NOOP+1))
-            ;;
-    esac
-done
+# ── 3. pipelines/*/valves.json: never the master key (§17.3232) ─────────────
+# The pipelines collect their own key; a saved copy of the old or the new master key is blanked (backed up first).
+# The keys reach the helper through its environment, never its argv, and it prints no key.
+scrub_out="$(SCAFFOLD_API_KEY="$KEY" SCAFFOLD_PREVIOUS_API_KEY="${old_key:-}" \
+    python3 "$(dirname "${BASH_SOURCE[0]}")/pipelines_valves_scrub.py" --repo "$REPO_ROOT" --env-file /dev/null)" || true
+if [[ -n "$scrub_out" ]]; then
+    printf '%s\n' "$scrub_out"
+    CHANGED=$((CHANGED+1))
+else
+    printf '  %s-%s pipelines/*/valves.json — hold no master key (the pipelines collect their own key)\n' \
+        "$C_DIM" "$C_RST"
+    NOOP=$((NOOP+1))
+fi
 
 # ── 4. ~/.bashrc ───────────────────────────────────────────────────────────
 EXPORT_LINE="export SCAFFOLD_API_KEY=$KEY"
@@ -249,8 +210,8 @@ echo
 
 if [[ "$CHANGED" -gt 0 ]]; then
     printf '%sNext steps:%s\n' "$C_WARN" "$C_RST"
-    echo "  1. Restart containers so env-vars (4) + (5) refresh from .env:"
-    echo "       docker compose restart scaffold-orchestrator open-webui-pipelines"
+    echo "  1. Restart the orchestrator so its env (3) refreshes from .env (the pipelines need nothing):"
+    echo "       docker compose up -d scaffold-orchestrator"
     echo "  2. (this shell) source $BASHRC_PATH    # to refresh \$SCAFFOLD_API_KEY"
     echo "  3. Verify with:  make doctor"
 fi

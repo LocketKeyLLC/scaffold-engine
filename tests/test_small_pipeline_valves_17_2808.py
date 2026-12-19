@@ -8,6 +8,10 @@ UI-set request_timeout / per_page / orchestrator_url / api_key was lost on every
 restart. Each pipeline is loaded from a scratch copy of pipelines/ (so the real
 valves.json files are never touched), constructed, then given the server's own
 merge (``Valves(**{**model_dump(), **valves_json})``, open-webui-pipelines main.py).
+
+§17.3230 — the engine key is no longer an env fallback: SCAFFOLD_API_KEY (the engine's master key) set in the
+environment must NEVER reach the engine from a pipeline; an empty saved key sends no key unless the pipelines collected
+their own from the engine (tests/test_pipelines_frontdoor_key_17_3180.py).
 """
 from __future__ import annotations
 
@@ -69,8 +73,8 @@ def test_operator_values_survive_a_restart(tmp_path, env, pid):
         assert pipe.valves.request_timeout == 900
     if pid == "gt_browser":
         assert pipe.valves.per_page == 7
-    # an empty saved key still reaches the engine — with the env key, resolved at call time
-    assert mod._valves.auth_headers(pipe.valves) == {"X-API-Key": "env-key-made-up"}
+    # §17.3230 — an empty saved key never falls back to the env master key (nothing collected here: no key at all)
+    assert mod._valves.auth_headers(pipe.valves) == {"X-API-Key": ""}
     assert mod._valves.base_url(pipe.valves) == "http://engine.lab.test:8000"
 
 
@@ -80,9 +84,8 @@ def test_a_saved_api_key_is_never_replaced(tmp_path, env, pid, monkeypatch):
     pipe = _server_start(mod, vj)
     assert json.loads(vj.read_text())["api_key"] == "operator-key-made-up"
     assert mod._valves.auth_headers(pipe.valves)["X-API-Key"] == "operator-key-made-up"
-    assert pipe._api_key_drift_detected is True
-    monkeypatch.setenv("SCAFFOLD_VALVES_ENV_OVERRIDE", "true")      # env wins only when asked
-    assert mod._valves.auth_headers(pipe.valves)["X-API-Key"] == "env-key-made-up"
+    monkeypatch.setenv("SCAFFOLD_VALVES_ENV_OVERRIDE", "true")      # §17.3230 — not even then does the env key win
+    assert mod._valves.auth_headers(pipe.valves)["X-API-Key"] == "operator-key-made-up"
 
 
 @pytest.mark.parametrize("pid", ("execution_handler", "gt_browser"))
@@ -98,14 +101,14 @@ def test_missing_valves_json_is_seeded_from_the_template_only(tmp_path, env):
     pipe = _server_start(mod, vj)
     tmpl = json.loads((vj.parent / "valves.template.json").read_text())
     assert json.loads(vj.read_text()) == tmpl                     # no env key written to disk
-    assert mod._valves.auth_headers(pipe.valves)["X-API-Key"] == "env-key-made-up"
+    assert mod._valves.auth_headers(pipe.valves)["X-API-Key"] == ""   # §17.3230 — and none sent from the env
 
 
 def test_the_request_carries_the_resolved_key(tmp_path, env):
-    """Production path: execution_handler's /exec status call sends the env key
-    for an empty saved key, to the operator's orchestrator_url."""
+    """Production path: execution_handler's /exec status call sends the operator's hand-typed key (never the env
+    master key, §17.3230) to the operator's orchestrator_url."""
     mod, vj = _load(tmp_path, "execution_handler",
-                    {"api_key": "", "orchestrator_url": "http://engine.lab.test:8000"})
+                    {"api_key": "operator-key-made-up", "orchestrator_url": "http://engine.lab.test:8000"})
     pipe = _server_start(mod, vj)
     resp = MagicMock(status_code=200)
     resp.json.return_value = {"job_id": "j", "job_status": "running", "nodes": []}
@@ -113,4 +116,4 @@ def test_the_request_carries_the_resolved_key(tmp_path, env):
     pipe._status(["/exec", "status", "11111111-2222-4333-8444-555555555555"])
     args, kwargs = mod._HTTP_SESSION.get.call_args
     assert args[0].startswith("http://engine.lab.test:8000/exec/status/")
-    assert kwargs["headers"] == {"X-API-Key": "env-key-made-up"}
+    assert kwargs["headers"] == {"X-API-Key": "operator-key-made-up"}

@@ -15,6 +15,8 @@
 #   * open-webui /api/version equals the tag compose pins (owui profile)
 #   * the pipelines server refuses a valves read without (or with a wrong) key and answers with OPENWEBUI_PIPELINES_KEY
 #     (owui profile; scripts/pipelines_auth_check.sh, §17.3202)
+#   * the pipelines hold no master key (container env, valves.json) and collect a working key of their own from inside
+#     their container (owui profile; scripts/pipelines_key_check.sh --collect, §17.3233)
 #   * phoenix (observability profile): no "Failed to export spans … 401" in the orchestrator log since --since, and
 #     a test span POSTed to /v1/traces gets a 2xx — the 2026-12-15 auth-on image roll 401'd every span silently;
 #     the span carries PHOENIX_API_KEY (.env) as a Bearer header when one is set (§17.3073), as the exporter does
@@ -178,6 +180,15 @@ if dl_active pipelines; then
             "FAIL  "*) fail "${line#FAIL  }" ;;
         esac
     done < <(SCAFFOLD_ENV_FILE="${SCAFFOLD_ENV_FILE:-$REPO/.env}" bash "$REPO/scripts/pipelines_auth_check.sh" 2>&1)
+    # §17.3233 — and they reach the engine with their own key, never the master key
+    while IFS= read -r line; do
+        case "$line" in
+            "PASS  "*) pass "${line#PASS  }" ;;
+            "FAIL  "*) fail "${line#FAIL  }" ;;
+            "INFO  "*) skip "${line#INFO  }" ;;
+        esac
+    done < <(SCAFFOLD_ENV_FILE="${SCAFFOLD_ENV_FILE:-$REPO/.env}" PIPELINES_CN="$(dl_field pipelines 2)" API_URL="$API_URL" \
+             bash "$REPO/scripts/pipelines_key_check.sh" --collect 2>&1)
 else
     skip "pipelines: owui profile not running"
 fi
