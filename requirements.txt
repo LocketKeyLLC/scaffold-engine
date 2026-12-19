@@ -28,7 +28,7 @@ truststore==0.10.5
 json_repair==0.64.10
 pydantic==2.14.4
 pydantic-settings==2.16.4
-pymilvus==3.0.4
+pymilvus==3.0.5
 redis==8.2.0
 requests==2.34.2
 # sentence-transformers 5.x is softly-breaking vs 4.x; we only use
