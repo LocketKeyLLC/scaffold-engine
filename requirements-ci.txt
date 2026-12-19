@@ -21,7 +21,7 @@ httpx2==2.18.1
 httpcore2==2.18.1
 PyJWT==2.15.1
 truststore==0.10.5
-pymilvus==3.0.4
+pymilvus==3.0.5
 setuptools==84.2.1  # §17.585
 json_repair==0.64.10
 requests==2.34.2
