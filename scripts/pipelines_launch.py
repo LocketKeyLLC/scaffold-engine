@@ -125,13 +125,13 @@ def main_() -> int:
     env = os.environ
     check_key(env.get("PIPELINES_API_KEY"))
     print("pipelines: PIPELINES_API_KEY present; every route but GET / requires it", flush=True)
-    rc = subprocess.call(["bash", "start.sh", "--mode", "setup"])  # nosec B603 B607 — the image's own script
+    rc = subprocess.call(["/bin/bash", "start.sh", "--mode", "setup"])  # noqa: S603 — the image's own script, fixed argv
     if rc != 0:
         print(f"pipelines: start.sh --mode setup exited {rc}", file=sys.stderr, flush=True)
         return rc
     import uvicorn  # the image's uvicorn
 
-    uvicorn.run(gated_app(env), host=env.get("HOST") or "0.0.0.0",  # nosec B104 — bridge-only; compose publishes loopback
+    uvicorn.run(gated_app(env), host=env.get("HOST") or "0.0.0.0",  # noqa: S104 — bridge; compose publishes loopback only
                 port=int(env.get("PORT") or "9099"), forwarded_allow_ips="*",
                 loop=env.get("UVICORN_LOOP") or "auto")
     return 0

@@ -23,6 +23,7 @@ import sys
 import threading
 import time
 from contextlib import asynccontextmanager
+from typing import Annotated
 
 import pytest
 import yaml
@@ -72,7 +73,7 @@ def _upstream_shaped_app() -> FastAPI:
     app = FastAPI(lifespan=lifespan)
     app.state.started = False
 
-    def current_user(cred: HTTPAuthorizationCredentials = Depends(HTTPBearer())) -> str:  # upstream's auth.py shape
+    def current_user(cred: Annotated[HTTPAuthorizationCredentials, Depends(HTTPBearer())]) -> str:  # upstream shape
         if cred.credentials != KEY:
             raise HTTPException(401, "Invalid API key")
         return KEY
@@ -261,7 +262,7 @@ def test_the_launcher_stops_when_setup_fails(monkeypatch):
     monkeypatch.setattr(pl.subprocess, "call", lambda argv, **k: calls.append(argv) or 3)
     monkeypatch.setenv("PIPELINES_API_KEY", KEY)
     assert pl.main_() == 3
-    assert calls == [["bash", "start.sh", "--mode", "setup"]]  # upstream's own setup step, then (on 0) uvicorn
+    assert calls == [["/bin/bash", "start.sh", "--mode", "setup"]]  # upstream's own setup step, then (on 0) uvicorn
 
 
 # ── compose wiring ──────────────────────────────────────────────────────────
