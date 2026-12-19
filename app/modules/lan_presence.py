@@ -367,11 +367,26 @@ def summary() -> dict:
 
 # ── the one notification when the host moves ───────────────────────────────
 
-def moved_message(p: dict) -> tuple[str, str]:
+def stale_handouts(handouts: list[dict], address: str) -> list[dict]:
+    """§17.3220 — the machines the engine gave its numeric address to that no longer hold the current one."""
+    return [h for h in handouts or [] if str(h.get("address") or "") != address]
+
+
+def moved_message(p: dict, handouts: Optional[list[dict]] = None) -> tuple[str, str]:
     url = engine_url() or f"http://{p['name']}:{ENGINE_PORT}"
-    return ("The engine moved on your network",
-            f"The engine moved to {p['address']} (it was {p['previous_address']}); {url} follows it automatically "
-            f"— nothing to do.")
+    stale = stale_handouts(handouts or [], p["address"])
+    if not stale:
+        return ("The engine moved on your network",
+                f"The engine moved to {p['address']} (it was {p['previous_address']}); {url} follows it automatically "
+                f"— nothing to do.")
+    # §17.3220 — a machine that could not learn the name was given the numeric address (labelled temporary, recorded
+    # as a session fact by machine_truth): the one notice names each of them, with the address they still hold.
+    names = ", ".join(f"{h['machine']} (job {str(h.get('job_id') or '')[:8]}, still at {h['address']})"
+                      for h in stale[:10]) + (f" and {len(stale) - 10} more" if len(stale) > 10 else "")
+    return ("The engine moved: re-point machines that use its old address",
+            f"The engine moved to {p['address']} (it was {p['previous_address']}); {url} follows it automatically, "
+            f"but these machines could not learn that name and were given the numeric address: {names}. Re-point them "
+            f"to http://{p['address']}:{ENGINE_PORT}.")
 
 
 async def tick(now: Optional[datetime] = None) -> dict:
@@ -385,10 +400,13 @@ async def tick(now: Optional[datetime] = None) -> dict:
     if not (p["present"] and p["address"] and p["previous_address"] and age is not None and 0 <= age <= MOVED_FRESH_S):
         return {"moved": False, "migrated": migrated}
     from app.observability import alerts
-    title, message = moved_message(p)
-    res = await alerts.emit(kind="lan.address_changed", severity="info", message=message,
+    from app.modules import machine_truth
+    stale = stale_handouts(await machine_truth.numeric_handouts(), p["address"])     # §17.3220
+    title, message = moved_message(p, stale)
+    res = await alerts.emit(kind="lan.address_changed", severity="warning" if stale else "info", message=message,
                             payload={"title": title, "href": UI_ROUTE, "address": p["address"],
-                                     "previous_address": p["previous_address"]},
+                                     "previous_address": p["previous_address"],
+                                     "machines_on_old_address": [h["machine"] for h in stale]},
                             dedup_key=f"lan.address_changed:{p['address']}:{p['changed_at']}",
                             cooldown_seconds=7 * 24 * 3600)
     return {"moved": True, "emitted": bool(res.get("emitted")), "migrated": migrated}

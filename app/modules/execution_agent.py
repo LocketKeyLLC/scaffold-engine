@@ -4201,7 +4201,9 @@ async def _pause_for_decision(job_id: str, _depth: int = 0) -> dict | None:
             _eaddr = await machine_truth.engine_address(spec)
             _gid = machine_truth.subject_guest(run_node, _inv)      # §17.1316 — by id, or by name against the inventory
             if _gid:
-                _truth = await machine_truth.read_guest_truth(spec, _gid, _inv, _plan_rows)
+                # §17.3220 — and, when the step reaches the engine by its LAN name, whether the guest resolves it
+                _truth = await machine_truth.read_guest_truth(spec, _gid, _inv, _plan_rows,
+                                                              engine_name=machine_truth.engine_name_needed(run_node))
             if _truth is not None:
                 _reading.absorb(getattr(_truth, "reads", {}) or {},
                                 prefix=f"guest {getattr(_truth, 'gid', '?')} · ")
@@ -4458,8 +4460,9 @@ async def _pause_for_decision(job_id: str, _depth: int = 0) -> dict | None:
                 logger.warning("develop_credentials_marked job=%s node=%s names=%s paths=%s", job_id, _nk_dev, _marked, _marked_paths)
             kit_text = (develop.kit_doc(host, kit) + "\n\n" + develop.credentials_doc(creds, _services)).strip()
             facts = _st_dev.table(_services, _reading)
-            if develop.engine_doc(run_node):                    # §17.1418 — the engine's own address
-                facts = f"{facts}\n\n{develop.engine_doc(run_node)}"
+            _edoc = develop.engine_doc(run_node, _truth, _plan_rows)   # §17.1418 — the engine's own address; §17.3220 measured
+            if _edoc:
+                facts = f"{facts}\n\n{_edoc}"
             if develop.machines_doc(spec):                      # §17.1598 — and where the Proxmox host is
                 facts = f"{facts}\n\n{develop.machines_doc(spec)}"
             # §17.1598 — the addresses the engine measured: never probed, never refused
