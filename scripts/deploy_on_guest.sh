@@ -8,7 +8,7 @@
 #   OLLAMA_COMPOSE_DIR   a compose project that runs Ollama in this guest (e.g. /opt/ollama): it joins ai-network so
 #                        the engine reaches it at 172.18.0.1:11434 exactly as on a host-installed Ollama
 #   OLLAMA_CONTAINER     the container to `ollama pull` the local models into (default: ollama)
-#   SCAFFOLD_LAN_UI      1 → also publish Open WebUI on SCAFFOLD_LAN_ADDRESS:3000 (docker-compose.lan-ui.yml)
+#   SCAFFOLD_LAN_UI      1 → also publish Open WebUI on port 3000 (docker-compose.lan-ui.yml)
 #
 # Secrets (API key, Postgres password, WebUI/pipelines keys) are generated HERE by bootstrap.sh and never printed.
 # Idempotent: a second run keeps the .env secrets and re-applies the settings.
@@ -91,15 +91,18 @@ while IFS= read -r line; do
     setkv "$k" "$v"
 done < "$SETTINGS"
 files="docker-compose.yml"
-if [ -n "$(get SCAFFOLD_LAN_ADDRESS)" ]; then files="$files:docker-compose.lan.yml"; fi
+# §17.3160 — the overlay is address-free now: an allow-list (or the older address setting) turns it on
+if [ -n "$(get SCAFFOLD_LAN_ALLOW)$(get SCAFFOLD_LAN_ADDRESS)" ]; then files="$files:docker-compose.lan.yml"; fi
 if [ "$(get SCAFFOLD_LAN_UI)" = "1" ]; then files="$files:docker-compose.lan-ui.yml"; setkv SCAFFOLD_LAN_UI 1; fi
 setkv COMPOSE_FILE "$files"
 echo "COMPOSE_FILE=$files"
 
 echo "== 4. LAN gate (before the ports are published)"
-if [ -n "$(get SCAFFOLD_LAN_ADDRESS)" ]; then
+if [ -n "$(get SCAFFOLD_LAN_ALLOW)$(get SCAFFOLD_LAN_ADDRESS)" ]; then
     UNIT_DIR=${SCAFFOLD_SYSTEMD_DIR:-/etc/systemd/system}
-    sed "s#/home/youruser/scaffold-engine#$REPO#g" scripts/scaffold-lan-gate.service > "$UNIT_DIR/scaffold-lan-gate.service"
+    # §17.3160 — the guest has no console-managed list: no access.json at this path, so the gate reads .env's list
+    sed "s#/home/youruser/.cache/scaffold-ops/lan#$REPO/.lan#g; s#/home/youruser/scaffold-engine#$REPO#g" \
+        scripts/scaffold-lan-gate.service > "$UNIT_DIR/scaffold-lan-gate.service"
     systemctl daemon-reload
     systemctl enable scaffold-lan-gate >/dev/null 2>&1 || true
     bash scripts/scaffold_lan_gate.sh "$REPO/.env"

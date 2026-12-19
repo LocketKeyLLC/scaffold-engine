@@ -129,6 +129,16 @@ async def runner_reach(timestamp: int) -> dict:
     return {"ran": "runner_reach", "ts": timestamp}
 
 
+# §17.3165 — the twin of scheduler.py's x26_lan_moved job.
+@app.periodic(cron=cron_from_seconds(settings.lan_moved_interval_seconds))
+@app.task(name="scaffold.lan_moved", queue="maintenance", retry=1, lock="lan_moved")
+async def lan_moved(timestamp: int) -> dict:
+    if not settings.lan_moved_alerts_enabled:
+        return {"skipped": "lan_moved_alerts_enabled=false", "ts": timestamp}
+    from app.modules import lan_presence as _lan_presence
+    return {"ran": "lan_moved", "ts": timestamp, **(await _lan_presence.tick())}
+
+
 async def _succeeded_within(task_name: str, seconds: int) -> float | None:
     """Seconds since this task last SUCCEEDED, when that is inside ``seconds``
     — read from procrastinate's own events table, so it survives worker

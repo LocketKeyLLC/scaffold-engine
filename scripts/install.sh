@@ -14,7 +14,10 @@
 #   4. writes .env ONCE, mode 0600, with freshly generated secrets (API key, secret key, DB password, OWUI keys)
 #   5. seeds searxng/settings.yml, pulls the pinned images, checks that Ollama answers FROM the engine's network
 #      (or proceeds --cloud-only), and starts the stack
-#   6. runs the post-install checks (containers healthy, /health with and without the key, the engine reports the
+#   6. asks ONE question -- "Let your phone and other devices at home use the engine?" -- and for a yes runs
+#      scripts/lan_setup.sh on: it says what it installs and why, asks for your password once (the firewall rules that
+#      let only your devices in), starts the scaffold.local name service, and needs nothing else (§17.3164)
+#   7. runs the post-install checks (containers healthy, /health with and without the key, the engine reports the
 #      release it was installed as) and prints the console URL and how to read the API key
 #
 # It never sources .env (bash would strip the quotes off JSON values, and a shell copy would then win over the file
@@ -28,6 +31,9 @@
 #                                the console (Models); local embedding/RAG needs an Ollama later
 #   --yes                        never prompt
 #   --no-start                   stop after writing the files (no pull, no up, no checks)
+#   --network yes|no             answer the "use it from your phone and other devices at home?" question up front
+#                                (default: ask; with --yes and no --network: no, since sharing needs your password)
+#   --uninstall-network          stop sharing the engine on your network and remove the firewall pieces, then exit
 # Environment (all optional): SCAFFOLD_INSTALL_REPO (owner/name), SCAFFOLD_INSTALL_BASE_URL (release download base),
 #   OLLAMA_BASE_URL (where containers reach Ollama; default the ai-network gateway, port 11434),
 #   SCAFFOLD_NETWORK_SUBNET / SCAFFOLD_NETWORK_GATEWAY (the ai-network pin, default 172.18.0.0/16 / 172.18.0.1),
@@ -88,6 +94,39 @@ rand_hex() {  # rand_hex BYTES
 # export can never win over the file
 dc() {
     (cd "$DIR" && env -u SCAFFOLD_API_KEY -u POSTGRES_PASSWORD -u SCAFFOLD_SECRET_KEY docker compose "$@")
+}
+
+ask_yes_default_yes() {  # QUESTION — Enter means yes; false under --yes or with no terminal
+    [[ $YES -eq 1 ]] && return 1
+    [[ -r /dev/tty ]] || return 1
+    local reply
+    printf '? %s [Y/n] ' "$1" > /dev/tty
+    read -r reply < /dev/tty || return 1
+    [[ -z "$reply" || "$reply" == y || "$reply" == Y || "$reply" == yes ]]
+}
+
+# §17.3164 — the home-network question. A yes runs the setup the release bundle carries (scripts/lan_setup.sh): it
+# explains, asks for the password ONCE, and is safe to re-run. The engine starts afterwards with the overlay on.
+setup_network() {
+    local want="$NETWORK"
+    if [[ -z "$want" ]]; then
+        echo
+        echo "  The engine can be used from your phone, tablet or another computer at home (it stays protected:"
+        echo "  only devices you allow get in, and they still need the engine's key)."
+        if ask_yes_default_yes "Let your phone and other devices at home use the engine?"; then want=yes; else want=no; fi
+    fi
+    if [[ "$want" != yes ]]; then
+        ok "the engine stays on this computer only (turn sharing on later: bash $DIR/scripts/lan_setup.sh on)"
+        return 0
+    fi
+    [[ -f "$DIR/scripts/lan_setup.sh" ]] || { warn "this release has no network setup (scripts/lan_setup.sh)"; return 0; }
+    local flags=(on --no-restart)
+    [[ $YES -eq 1 ]] && flags+=(--yes)
+    if SCAFFOLD_ENV_FILE="$DIR/.env" bash "$DIR/scripts/lan_setup.sh" "${flags[@]}"; then
+        NETWORK_ON=1
+    else
+        warn "sharing on your network was not set up; the engine works on this computer. Retry: bash $DIR/scripts/lan_setup.sh on"
+    fi
 }
 
 ask_yes() {  # ask_yes QUESTION — false under --yes or with no terminal
@@ -349,6 +388,7 @@ jget() {
 
 main() {
     VERSION=latest DIR="${HOME}/scaffold-engine" OWUI=0 CLOUD_ONLY=0 YES=0 START=1 GATEWAY="" OLLAMA_UP=0
+    NETWORK="" NETWORK_ON=0 UNINSTALL_NETWORK=0
     while [[ $# -gt 0 ]]; do
         case "$1" in
             --version) VERSION="${2:?--version needs a value}"; shift 2 ;;
@@ -359,11 +399,20 @@ main() {
             --cloud-only) CLOUD_ONLY=1; shift ;;
             --yes|-y) YES=1; shift ;;
             --no-start) START=0; shift ;;
+            --network) NETWORK="${2:?--network needs yes or no}"; shift 2 ;;
+            --network=*) NETWORK="${1#*=}"; shift ;;
+            --uninstall-network) UNINSTALL_NETWORK=1; shift ;;
             -h|--help) usage; exit 0 ;;
             *) die "unknown option: $1 (see --help)" ;;
         esac
     done
     [[ "$(uname -s)" == Linux ]] || die "this installer is for Linux hosts"
+    case "$NETWORK" in ""|yes|no) ;; *) die "--network takes yes or no" ;; esac
+    if [[ $UNINSTALL_NETWORK -eq 1 ]]; then
+        [[ -f "$DIR/scripts/lan_setup.sh" ]] || die "no network setup in $DIR (scripts/lan_setup.sh)"
+        SCAFFOLD_ENV_FILE="$DIR/.env" exec bash "$DIR/scripts/lan_setup.sh" uninstall
+    fi
+    [[ $YES -eq 1 && -z "$NETWORK" ]] && NETWORK=no
 
     check_prereqs
     resolve_version
@@ -380,6 +429,8 @@ main() {
         say "files written to $DIR (--no-start): start with  cd $DIR && docker compose up -d"
         return 0
     fi
+    say "your devices at home"
+    setup_network
     say "pull images"
     dc pull --quiet
     check_ollama
@@ -389,6 +440,10 @@ main() {
     health_checks || rc=$?
     echo
     printf 'Console:  %s/ui/\n' "$ENGINE_URL"
+    if [[ $NETWORK_ON -eq 1 ]]; then
+        printf 'Phone:    http://%s:8000/ui/   (on your home network; the console'"'"'s Settings › Network page has a QR code)\n' \
+            "$(env_get SCAFFOLD_LAN_NAME "$DIR/.env" | grep . || echo scaffold.local)"
+    fi
     printf 'API key:  grep ^SCAFFOLD_API_KEY= %s/.env | cut -d= -f2-     (paste it into the console sign-in)\n' "$DIR"
     printf 'Logs:     cd %s && docker compose logs -f scaffold-orchestrator\n' "$DIR"
     [[ $CLOUD_ONLY -eq 1 && $OLLAMA_UP -eq 0 ]] && printf 'Models:   no Ollama — add a cloud connection in the console (Models) before the first job\n'

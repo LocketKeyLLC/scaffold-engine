@@ -326,3 +326,75 @@ def test_too_little_ram_is_refused(rig, tmp_path):
     (tmp_path / "meminfo").write_text("MemTotal:        4000000 kB\n")
     r = rig.run("--version", TAG, "--yes")
     assert r.returncode == 1 and "GiB RAM; the stack needs 8 GiB" in r.stderr
+
+
+# ── §17.3164 — "use it from your phone?" ─────────────────────────────────────
+
+_NET_STUBS = {
+    "sudo": '#!/bin/bash\necho "sudo $*" >> "$NET_CALLS"\nSCAFFOLD_LAN_SETUP_TEST=1 SCAFFOLD_TEST_HOME="$HOME" exec "$@"\n',
+    "systemctl": '#!/bin/bash\necho "systemctl $*" >> "$NET_CALLS"\n[ "$2" = is-active ] && echo active\nexit 0\n',
+    "install": '#!/bin/bash\nfor a; do last="$a"; done; mkdir -p "$last"\n',
+    "chown": '#!/bin/bash\nexit 0\n',
+    "loginctl": '#!/bin/bash\n[ "$1" = show-user ] && echo yes\nexit 0\n',
+    "ip": '#!/bin/bash\ncase "$*" in\n  "-4 route get 1.1.1.1") echo "1.1.1.1 via 10.44.0.1 dev eth9 src 10.44.0.42";;\n'
+          '  "-4 -o addr show dev eth9") echo "2: eth9    inet 10.44.0.42/24 scope global eth9";;\nesac\n',
+}
+
+
+def _net_rig(rig, tmp_path):
+    bindir = tmp_path / "bin"
+    for name, body in _NET_STUBS.items():
+        (bindir / name).write_text(body)
+        (bindir / name).chmod(0o755)
+    units = tmp_path / "units"
+    units.mkdir(exist_ok=True)
+    return {"NET_CALLS": str(tmp_path / "net_calls"), "SCAFFOLD_SYSTEMD_DIR": str(units),
+            "XDG_CONFIG_HOME": str(tmp_path / ".config")}
+
+
+def test_the_bundle_carries_the_network_kit(rig):
+    import tarfile
+    bundle = next((rig.dir.parent / "served" / TAG).glob("*.tar.gz"))
+    with tarfile.open(bundle) as tf:
+        members = {m.name.split("/", 1)[1]: m for m in tf.getmembers()}
+    for rel in release.NETWORK_KIT:
+        assert rel in members, rel
+    assert members["scripts/lan_setup.sh"].mode & 0o111 and members["scripts/scaffold_lan_gate.sh"].mode & 0o111
+
+
+def test_network_yes_shares_the_engine_with_one_password_prompt(rig, tmp_path):
+    env = _net_rig(rig, tmp_path)
+    r = rig.run("--version", TAG, "--yes", "--network", "yes", **env)
+    assert r.returncode == 0, r.stdout + r.stderr
+    calls = (tmp_path / "net_calls").read_text().splitlines()
+    assert len([c for c in calls if c.startswith("sudo ")]) == 1
+    text = (rig.dir / ".env").read_text()
+    assert "COMPOSE_FILE=docker-compose.yml:docker-compose.lan.yml" in text, r.stdout + r.stderr
+    assert (tmp_path / "units" / "scaffold-lan-gate.path").exists()
+    assert "Phone:    http://scaffold.local:8000/ui/" in r.stdout and "Settings › Network" in r.stdout
+    # the stack came up once, AFTER the overlay was on (no separate restart)
+    verbs = [c["argv"][1] for c in rig.calls("docker") if c["argv"][0] == "compose" and c["argv"][1] != "version"]
+    assert verbs == ["pull", "up"]
+
+
+def test_yes_without_network_keeps_the_engine_on_this_computer_and_asks_for_nothing(rig, tmp_path):
+    env = _net_rig(rig, tmp_path)
+    r = rig.run("--version", TAG, "--yes", **env)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert not (tmp_path / "net_calls").exists()
+    assert "COMPOSE_FILE" not in (rig.dir / ".env").read_text() and "Phone:" not in r.stdout
+    assert "bash " + str(rig.dir) + "/scripts/lan_setup.sh on" in r.stdout
+
+
+def test_uninstall_network_runs_the_setup_off_path(rig, tmp_path):
+    env = _net_rig(rig, tmp_path)
+    assert rig.run("--version", TAG, "--yes", "--network", "yes", **env).returncode == 0
+    r = rig.run("--uninstall-network", **env)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "COMPOSE_FILE=docker-compose.yml\n" in (rig.dir / ".env").read_text()
+    assert not list((tmp_path / "units").iterdir())
+
+
+def test_network_takes_only_yes_or_no(rig):
+    r = rig.run("--network", "maybe")
+    assert r.returncode != 0 and "--network takes yes or no" in r.stderr

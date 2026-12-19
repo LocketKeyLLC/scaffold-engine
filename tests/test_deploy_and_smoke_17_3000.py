@@ -20,7 +20,7 @@ import yaml
 
 REPO = pathlib.Path(__file__).resolve().parents[1]
 SCRIPTS = ("deploy.sh", "deploy_smoke.sh", "deploy_lib.sh", "deploy_helper.py", "engine_key.sh",
-           "assist_inflight_check.sh", "predeploy_dump.sh", "engine_version.sh")
+           "assist_inflight_check.sh", "predeploy_dump.sh", "engine_version.sh", "lan_setup.sh", "scaffold_lan_name.sh")
 KEY = "made-up-deploy-smoke-key-7f3a"
 #: §17.3060 — the commit the rig's engine reports; the scratch repo is not a checkout, so it is told this one
 COMMIT = "0123456789abcdef0123456789abcdef01234567"
@@ -556,3 +556,59 @@ def test_deploy_passes_the_engine_commit_to_the_image_build(rig):
     for b in builds:
         assert b["env"].get("ENGINE_COMMIT") == COMMIT and b["env"].get("ENGINE_VERSION") == "v9.9.9-made-up", b
     assert f"commit {COMMIT}; version v9.9.9-made-up" in r.stdout
+
+
+# ── §17.3163/3164 — the engine on the home network ───────────────────────────
+
+_LAN_STUBS = {
+    "ip": '#!/bin/bash\ncase "$*" in\n  "-4 route get 1.1.1.1") echo "1.1.1.1 via 10.44.0.1 dev eth9 src 10.44.0.42";;\n'
+          '  "-4 -o addr show dev eth9") echo "2: eth9    inet 10.44.0.42/24 scope global eth9";;\nesac\n',
+    "systemctl": '#!/bin/bash\n[ "$2" = is-active ] && { echo active; exit 0; }\nexit 0\n',
+}
+
+
+def _lan_rig(rig, resolved: str):
+    bindir = rig.root.parent / "bin"
+    for name, body in {**_LAN_STUBS, "avahi-resolve":
+                       f'#!/bin/bash\nprintf "%s\\t%s\\n" "$3" "{resolved}"\n'}.items():
+        (bindir / name).write_text(body)
+        (bindir / name).chmod(0o755)
+    state = rig.root.parent / ".cache/scaffold-ops/lan"
+    state.mkdir(parents=True, exist_ok=True)
+    from datetime import datetime, timezone
+    (state / "lan.json").write_text(json.dumps({"name": "scaffold.local", "address": "10.44.0.42",
+                                                "updated_at": datetime.now(timezone.utc).isoformat()}))
+    env = (rig.root / ".env").read_text()
+    (rig.root / ".env").write_text(env + "COMPOSE_FILE=docker-compose.yml:docker-compose.lan.yml\n")
+
+
+def test_the_smoke_checks_the_network_name_when_the_engine_is_shared(rig):
+    _lan_rig(rig, "10.44.0.42")
+    r = rig.run("deploy_smoke.sh")
+    assert "PASS  network name: scaffold.local resolves to 10.44.0.42" in r.stdout, r.stdout
+
+
+def test_a_stale_network_name_fails_the_smoke(rig):
+    _lan_rig(rig, "10.44.0.45")
+    r = rig.run("deploy_smoke.sh")
+    assert r.returncode == 1
+    assert any("network name: scaffold.local resolves to 10.44.0.45, but this computer is at 10.44.0.42" in ln
+               for ln in _lines(r.stdout, "FAIL")), r.stdout
+
+
+def test_the_smoke_skips_the_name_when_the_engine_is_not_shared(rig):
+    r = rig.run("deploy_smoke.sh")
+    assert "----  network name: the engine is not shared on the home network" in r.stdout
+
+
+def test_deploy_names_an_older_network_setup_and_the_one_command(rig, tmp_path):
+    env = (rig.root / ".env").read_text()
+    (rig.root / ".env").write_text(env + "COMPOSE_FILE=docker-compose.yml:docker-compose.lan.yml\n"
+                                         "SCAFFOLD_LAN_ADDRESS=10.44.0.45\n")
+    units = tmp_path / "units"
+    units.mkdir()
+    r = rig.run("deploy.sh", SKIP_SMOKE="1", SCAFFOLD_SYSTEMD_DIR=str(units))
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "tied to one address, 10.44.0.45" in r.stdout
+    assert f"bash {rig.root}/scripts/lan_setup.sh on" in r.stdout
+    assert (tmp_path / ".cache/scaffold-ops/lan").is_dir()          # made before compose could make it root-owned

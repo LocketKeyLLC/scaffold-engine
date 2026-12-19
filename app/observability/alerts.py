@@ -164,7 +164,10 @@ def _webhook_request(record: dict[str, Any], alert_id: str | None) -> dict[str, 
             "Tags": ",".join(t for t in (_NTFY_TAGS.get(sev), str(record["kind"]).split(".")[0]) if t)
             .encode("latin-1", "replace").decode("latin-1"),
         }
-        base = (settings.alert_click_base_url or "").rstrip("/")
+        # §17.3165 — unset: the engine's own URL by name (http://scaffold.local:8000 with the LAN overlay on), which
+        # does not go stale when the host's address changes; an explicit setting still wins
+        from app.modules import lan_presence
+        base = (settings.alert_click_base_url or lan_presence.engine_url() or "").rstrip("/")
         if base and payload.get("href"):
             headers["Click"] = (base + str(payload["href"])).encode("latin-1", "replace").decode("latin-1")
         return {"content": str(record.get("message") or "").encode("utf-8"), "headers": headers}

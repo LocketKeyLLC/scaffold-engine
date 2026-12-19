@@ -1,25 +1,38 @@
-# §17.1418 — publish the engine on ONE LAN address, for ONE allowed client.
+# §17.1418 / §17.3160 — let devices on your home network use the engine (phones, a home-lab panel, other computers).
 #
-# The engine stays loopback-only by default (§17.93). A machine the engine
-# drives sometimes has to reach it (the home-lab control panel proxies the
-# engine's own /health and API), so this overlay adds a second binding on the
-# host's LAN address. It is OFF unless your .env names it:
+# The engine stays loopback-only by default (§17.93). `bash scripts/lan_setup.sh on` (install.sh asks for you) turns
+# this overlay on and installs what guards it; you never edit this file or .env for it:
 #
 #   COMPOSE_FILE=docker-compose.yml:docker-compose.lan.yml
-#   SCAFFOLD_LAN_ADDRESS=192.0.2.43       # this host's LAN address
-#   SCAFFOLD_LAN_ALLOW=192.0.2.25         # the ONE client allowed in
 #
-# ufw cannot filter a Docker-published port (Docker's DNAT bypasses it), so
-# the allow-list is a DOCKER-USER rule: install scripts/scaffold-lan-gate.service
-# FIRST (it runs before docker.service, so the port is never open at boot),
-# then turn this overlay on. Every route but /health, /metrics, /ui/* assets, GET /research/pdf, the sign-in
-# routes and / (SECURITY.md lists them; §17.2845 — this said /web/*, retired at §17.857)
-# still requires the API key.
+# §17.3160 — ADDRESS-FREE. The port is published on ${SCAFFOLD_LAN_BIND:-0.0.0.0}, not on one host address: a DHCP
+# move (.43 → .45 → .42 on the laptop) used to make the bind fail ("cannot assign requested address") and the engine
+# never started. Who may connect is decided by the firewall gate (scripts/scaffold_lan_gate.sh, installed before
+# docker.service; it matches the port, not an address) from the list you keep in the console (Settings › Network,
+# written to access.json in SCAFFOLD_LAN_STATE_DIR). Every route but /health, /metrics, /ui/* assets, GET
+# /research/pdf, the sign-in routes and / (SECURITY.md lists them) still requires the API key.
+#
+# Devices reach it by NAME: http://${SCAFFOLD_LAN_NAME:-scaffold.local}:8000, kept pointing at this computer by the
+# scaffold-lan-name user service (scripts/scaffold_lan_name.sh), which writes lan.json into the same state folder;
+# the engine reads it (mounted below) for the URLs it hands out and Settings › Network. Every setting here has a
+# default, so nothing needs to be in .env. SCAFFOLD_LAN_ADDRESS (the pre-§17.3160 setting) is accepted and ignored for
+# publishing; a stale one breaks nothing.
 services:
   scaffold-orchestrator:
-    ports:
-      - "${SCAFFOLD_LAN_ADDRESS:?set SCAFFOLD_LAN_ADDRESS in .env}:8000:8000"
+    ports: !override
+      # replaces the base file's 127.0.0.1:8000 binding (0.0.0.0 includes loopback; both at once cannot bind)
+      - "${SCAFFOLD_LAN_BIND:-0.0.0.0}:8000:8000"
     environment:
-      # what the engine tells a machine-side developer about itself (§17.1418)
-      SCAFFOLD_LAN_URL: http://${SCAFFOLD_LAN_ADDRESS}:8000
-      SCAFFOLD_LAN_ALLOW: ${SCAFFOLD_LAN_ALLOW:?set SCAFFOLD_LAN_ALLOW in .env}
+      # what the engine hands out (install lines, alert links, the About page): the NAME, never an address
+      SCAFFOLD_LAN_URL: ${SCAFFOLD_LAN_URL:-http://${SCAFFOLD_LAN_NAME:-scaffold.local}:8000}
+      SCAFFOLD_LAN_NAME: ${SCAFFOLD_LAN_NAME:-scaffold.local}
+      SCAFFOLD_LAN_ALLOW: ${SCAFFOLD_LAN_ALLOW:-}
+      SCAFFOLD_LAN_STATE_DIR: /var/lib/scaffold-lan
+      NTFY_PORT: ${NTFY_PORT:-8095}
+    volumes:
+      # lan.json (the name service), access.json (written here by Settings › Network), gate.json (the firewall)
+      - ${SCAFFOLD_LAN_STATE_DIR:-~/.cache/scaffold-ops/lan}:/var/lib/scaffold-lan
+  scaffold-ntfy:
+    environment:
+      # §17.3160 — the address the phone's ntfy app subscribes to follows the name too
+      NTFY_BASE_URL: ${NTFY_BASE_URL:-http://${SCAFFOLD_LAN_NAME:-scaffold.local}:${NTFY_PORT:-8095}}

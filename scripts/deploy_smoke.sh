@@ -18,6 +18,7 @@
 #     the span carries PHOENIX_API_KEY (.env) as a Bearer header when one is set (§17.3073), as the exporter does
 #   * ntfy /v1/health is healthy (alerts profile)
 #   * each sidecar (every built service but the orchestrator) answers its /health from inside its container
+#   * with the LAN overlay on: scaffold.local resolves to this computer's address and its service runs (§17.3163)
 #   * no ERROR/CRITICAL line (or Traceback) in the orchestrator log since --since
 #
 # URLs: API_URL (default http://127.0.0.1:8000), OWUI_URL (http://127.0.0.1:3000), PHOENIX_URL
@@ -235,6 +236,20 @@ for row in "${DL_ROWS[@]}"; do
         fail "sidecar $cn: $url not ok"
     fi
 done
+
+# ── 8b. the engine's name on the home network (§17.3163) ──────────────────────────────────────────────────────────
+# Only with the LAN overlay on: the name service runs, lan.json is fresh, and scaffold.local resolves to this
+# computer's current default-route address (scripts/scaffold_lan_name.sh check — the same check `make doctor` runs).
+if [[ ":$(dl_env_value COMPOSE_FILE):" == *":docker-compose.lan.yml:"* ]]; then
+    while IFS= read -r line; do
+        case "$line" in
+            "PASS  "*) pass "network name: ${line#PASS  }" ;;
+            "FAIL  "*) fail "network name: ${line#FAIL  }" ;;
+        esac
+    done < <(SCAFFOLD_ENV_FILE="${SCAFFOLD_ENV_FILE:-$REPO/.env}" bash "$REPO/scripts/scaffold_lan_name.sh" check 2>&1)
+else
+    skip "network name: the engine is not shared on the home network (docker-compose.lan.yml off)"
+fi
 
 # ── 9. no new ERROR lines ─────────────────────────────────────────────────────────────────────────────────────────
 errs="$(grep -E '"level": ?"(error|critical)"|^Traceback ' <<< "$ORCH_LOG")"

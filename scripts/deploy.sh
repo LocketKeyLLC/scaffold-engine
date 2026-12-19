@@ -138,6 +138,27 @@ if [[ ${#FIRST[@]} -gt 0 ]]; then
     say "up: ${FIRST[*]}"
     dl_compose "${P[@]}" up -d --no-build "${FIRST[@]}"
 fi
+# §17.3164 — the engine on the home network: the shared state folder must exist BEFORE compose bind-mounts it (else
+# Docker creates it root-owned and the name service cannot write there), and an older setup is named, with the one
+# command that switches it (the deploy goes on either way: the engine keeps working on this computer).
+if [[ ":$(dl_env_value COMPOSE_FILE):" == *":docker-compose.lan.yml:"* ]]; then
+    lan_state="$(dl_env_value SCAFFOLD_LAN_STATE_DIR)"
+    mkdir -p "${lan_state:-$HOME/.cache/scaffold-ops/lan}" 2>/dev/null || true
+fi
+if lan_msg="$(bash "$REPO/scripts/lan_setup.sh" needs-switch 2>/dev/null)"; then
+    say "your network setup can be switched to the new way"
+    printf '%s\n' "$lan_msg" | sed 's/^/  /'
+fi
+# §17.3164b — and until it is switched, the port stays where the older protection guards it (never every address)
+lan_bind="$(bash "$REPO/scripts/lan_setup.sh" safe-bind 2>/dev/null)"
+if [[ -n "$lan_bind" ]]; then
+    export SCAFFOLD_LAN_BIND="$lan_bind"
+    if [[ "$lan_bind" == 127.0.0.1 ]]; then
+        say "the engine stays on this computer only until the switch above (the older protection guards no current address)"
+    else
+        say "the engine stays on $lan_bind until the switch above (where the older protection guards it)"
+    fi
+fi
 say "up: every service of profiles ${DL_PROFILES[*]:-(default)} (recreates what changed)"
 dl_compose "${P[@]}" up -d --no-build
 

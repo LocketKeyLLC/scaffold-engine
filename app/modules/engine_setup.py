@@ -279,8 +279,11 @@ def runner_repair_block(diag: dict, *, engine_ip: Optional[str] = None) -> str:
     if cls == "ok":
         return ""
     if cls == "port_filtered":
-        # the engine's own address when known, else the target's /24 (the token still guards the port)
-        src = engine_ip or (".".join(str(host).split(".")[:3]) + ".0/24" if str(host).count(".") == 3 else "0.0.0.0/0")
+        # §17.3167 — the engine's HOME NETWORK when known (it survives the engine's next DHCP move; an address went
+        # stale at every move), else its address, else the target's /24 (the token + TLS pin still guard the port).
+        # Only an address or a CIDR: `pvesh --source` takes no name (a learned engine URL can be scaffold.local).
+        src = engine_ip if _is_ipv4_source(engine_ip) else (
+            ".".join(str(host).split(".")[:3]) + ".0/24" if str(host).count(".") == 3 else "0.0.0.0/0")
         cmd = ("pve-firewall status; ss -tlnp | grep {port}\n"
                "pvesh create /nodes/$(hostname)/firewall/rules --type in --action ACCEPT --proto tcp --dport {port} "
                "--source {src} --enable 1 --comment 'scaffold local runner'\n"
@@ -327,6 +330,15 @@ def runner_repair_block(diag: dict, *, engine_ip: Optional[str] = None) -> str:
     cmd = f"systemctl status local-runner-mcp --no-pager; journalctl -u local-runner-mcp -n 20 --no-pager; ss -tlnp | grep {port}"
     return (f"**What I checked from the engine host:** {diag.get('detail') or 'the connection failed'}\n\n"
             f"On the target:\n\n```bash\n{cmd}\n```\n\nPaste what it printed here and I re-check the connection right away.")
+
+
+def _is_ipv4_source(value: Optional[str]) -> bool:
+    """An IPv4 address or network, as a firewall ``--source`` takes it."""
+    import ipaddress
+    try:
+        return ipaddress.ip_network(str(value or ""), strict=False).version == 4
+    except ValueError:
+        return False
 
 
 async def probe_local_runner(db) -> dict:
@@ -380,11 +392,13 @@ async def probe_local_runner(db) -> dict:
         }
     except Exception as exc:
         logger.warning("runner_probe_plan_grants_failed err=%r", exc)
-    engine_ip = None
-    try:
-        engine_ip = await _engine_ip_from_sessions(db)
-    except Exception:
-        engine_ip = None
+    from app.modules import lan_presence
+    engine_ip = lan_presence.runner_source() or None      # §17.3167 — the home network, from the host's lan.json
+    if not engine_ip:
+        try:
+            engine_ip = await _engine_ip_from_sessions(db)
+        except Exception:
+            engine_ip = None
     return {"ok": diag["class"] == "ok", "class": diag["class"], "detail": diag["detail"],
             "checks": diag.get("checks") or {}, "repair": runner_repair_block(diag, engine_ip=engine_ip)}
 
@@ -1365,6 +1379,12 @@ def fetch_runner(url: Optional[str] = None) -> str:
     hdr = " -H 'Accept: application/vnd.github.raw'" if "api.github.com/" in url else ""
     import shlex as _shlex
     line = f"curl -fsSL{hdr} {_shlex.quote(url)} -o /tmp/local_runner_mcp.py"
+    alt = _address_twin(url)
+    if alt:
+        # §17.3167 — the URL is by NAME (scaffold.local), which a host with no mDNS resolver (a stock Proxmox/Debian
+        # host) cannot look up: the same file from the engine's address today. The sha256 pin below holds for both.
+        line = (f"(curl -fsSL {_shlex.quote(url)} -o /tmp/local_runner_mcp.py || curl -fsSL {_shlex.quote(alt)} "
+                f"-o /tmp/local_runner_mcp.py)")
     v = expected_helper_version()
     digest = expected_helper_sha256()
     if digest and url != RUNNER_SCRIPT_FALLBACK_URL:
@@ -1378,6 +1398,23 @@ def fetch_runner(url: Optional[str] = None) -> str:
                  f"downloaded runner is not helper {v} (an older or cached copy) -- nothing installed; paste this "
                  f"line again in a few minutes'; false))")
     return line
+
+
+def _address_twin(url: str) -> str:
+    """``url`` with its ``.local`` host replaced by the engine's address today, when the host is the engine's own
+    name and that address is known; else ''."""
+    from urllib.parse import urlparse
+    from app.modules import lan_presence
+    try:
+        u = urlparse(url)
+        host = (u.hostname or "").lower()
+        port = u.port
+    except ValueError:
+        return ""
+    addr = lan_presence.current_address()
+    if not host.endswith(".local") or host != lan_presence.lan_name() or not addr:
+        return ""
+    return u._replace(netloc=f"{addr}:{port}" if port else addr).geturl()
 
 
 def _url_is_local(url: str) -> bool:
@@ -1431,8 +1468,11 @@ def _trusted_engine_hosts() -> set[str]:
     """§17.2438 — the hosts a LEARNED engine URL may name: the configured LAN URL's host, `SCAFFOLD_LAN_ADDRESS`, and
     the comma-separated `SCAFFOLD_TRUSTED_HOSTS`. Empty: no learned URL is trusted (fail closed)."""
     from urllib.parse import urlparse
+    from app.modules import lan_presence
     hosts = {(urlparse(configured_engine_url()).hostname or "").lower(),
-             os.environ.get("SCAFFOLD_LAN_ADDRESS", "").strip().lower()}
+             os.environ.get("SCAFFOLD_LAN_ADDRESS", "").strip().lower(),
+             # §17.3165 — the name the engine hands out and its address today (from the host's lan.json)
+             lan_presence.lan_name() if lan_presence.shared() else "", lan_presence.current_address()}
     hosts |= {h.strip().lower() for h in os.environ.get("SCAFFOLD_TRUSTED_HOSTS", "").split(",")}
     return {h for h in hosts if h}
 
