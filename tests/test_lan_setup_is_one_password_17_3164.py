@@ -21,7 +21,9 @@ SCRIPTS = ("lan_setup.sh", "scaffold_lan_gate.sh", "scaffold_lan_name.sh", "scaf
 
 _LOGGER = '#!/bin/bash\necho "$(basename "$0") $*" >> "$CALLS"\n'
 _STUBS = {
-    "sudo": _LOGGER + 'SCAFFOLD_LAN_SETUP_TEST=1 SCAFFOLD_TEST_HOME="$HOME" exec "$@"\n',
+    # `sudo -n true` is the no-terminal probe (§17.3164c), not a password prompt: answered, never logged
+    "sudo": '#!/bin/bash\n[ "$1" = -n ] && { [ -n "$SUDO_CACHED" ]; exit; }\n' + _LOGGER.split("\n", 1)[1]
+            + 'SCAFFOLD_LAN_SETUP_TEST=1 SCAFFOLD_TEST_HOME="$HOME" exec "$@"\n',
     "systemctl": _LOGGER + '[ "$2" = is-active ] && echo active\nexit 0\n',
     "install": _LOGGER + 'for a; do last="$a"; done; mkdir -p "$last"\n',
     "chown": _LOGGER, "chmod": None, "iptables": _LOGGER + "exit 1\n", "docker": _LOGGER,
@@ -54,7 +56,7 @@ def rig(tmp_path):
     env = {**{k: v for k, v in os.environ.items() if not k.startswith("SCAFFOLD_")},
            "PATH": f"{b}:{os.environ['PATH']}", "HOME": str(home), "XDG_CONFIG_HOME": str(home / ".config"),
            "SCAFFOLD_SYSTEMD_DIR": str(units), "SCAFFOLD_SUDO": "sudo", "CALLS": str(tmp_path / "calls"),
-           "SCAFFOLD_LAN_NAME_SETTLE": "0.2"}
+           "SCAFFOLD_LAN_NAME_SETTLE": "0.2", "SUDO_CACHED": "1"}
     (repo / ".env").write_text("SCAFFOLD_API_KEY=made-up\nCOMPOSE_FILE=docker-compose.yml\n")
     (repo / ".env").chmod(0o600)
     yield tmp_path, repo, env, units, home
@@ -172,7 +174,8 @@ def test_the_root_half_refuses_what_it_should_not_touch(rig):
 
 def test_without_a_password_nothing_is_half_done(rig):
     tmp, repo, env, units, home = rig
-    (tmp / "bin/sudo").write_text(_LOGGER + "exit 1\n")                      # the user cancelled the prompt
+    (tmp / "bin/sudo").write_text('#!/bin/bash\n[ "$1" = -n ] && exit 0\n' + _LOGGER.split("\n", 1)[1]
+                                  + "exit 1\n")                                # the user cancelled the prompt
     r = _sh(repo, env, "on", "--yes")
     assert r.returncode != 0 and "nothing else was changed" in r.stderr
     assert _env_line(repo, "COMPOSE_FILE") == ["COMPOSE_FILE=docker-compose.yml"]
@@ -212,3 +215,33 @@ def test_deploy_exports_the_safe_bind_before_compose_up():
     i_bind = text.index('lan_setup.sh" safe-bind')
     assert 'export SCAFFOLD_LAN_BIND="$lan_bind"' in text
     assert i_bind < text.index('dl_compose "${P[@]}" up -d --no-build\n')
+
+
+def _no_tty(env):
+    # setsid detaches the controlling terminal, so /dev/tty cannot be opened (as under Claude Code's `!` or cron)
+    return {**env, "SUDO_CACHED": ""}
+
+
+def _sh_detached(repo, env, *args):
+    return subprocess.run(["setsid", "bash", str(repo / "scripts/lan_setup.sh"), *args], env=env,  # noqa: S603, S607 — the repo script under test, fixed argv
+                          capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
+
+
+def test_without_a_terminal_it_says_to_open_one_and_changes_nothing(rig):
+    # §17.3164c — live 2026-12-19: run from Claude Code's `!` prompt it printed "/dev/tty: No such device or address"
+    tmp, repo, env, units, home = rig
+    before = (repo / ".env").read_text()
+    r = _sh_detached(repo, _no_tty(env), "on", "--no-restart")
+    assert r.returncode == 1
+    assert "no terminal here to ask for it" in r.stdout and "Open a Terminal window" in r.stdout
+    assert f"cd {repo} && bash scripts/lan_setup.sh on --no-restart" in r.stdout
+    assert "/dev/tty" not in r.stdout + r.stderr
+    assert (repo / ".env").read_text() == before and not list(units.iterdir())
+    assert "lan_setup.sh root-install" not in "".join(_calls(tmp, "sudo"))
+
+
+def test_without_a_terminal_but_sudo_already_authorised_it_proceeds(rig):
+    tmp, repo, env, units, home = rig
+    r = _sh_detached(repo, env, "on", "--yes", "--no-restart")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert (units / "scaffold-lan-gate.path").exists()

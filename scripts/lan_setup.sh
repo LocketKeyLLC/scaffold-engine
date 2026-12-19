@@ -127,6 +127,24 @@ EOF
     echo
 }
 
+# §17.3164c — `-r /dev/tty` is true even with no controlling terminal (Claude Code's `!` prompt, cron, a desktop
+# launcher): opening it is the real test. Without one, neither our question nor sudo's password prompt can be asked.
+has_tty() { { : < /dev/tty; } 2>/dev/null; }
+
+need_terminal_for_password() {   # say it plainly and stop, before anything is changed
+    [[ $(id -u) -eq 0 || -z "$SUDO" ]] && return 0
+    has_tty && return 0
+    $SUDO -n true 2>/dev/null && return 0           # sudo will not need to ask (already authorised)
+    say ""
+    say "This step needs your password, and there is no terminal here to ask for it."
+    say "Open a Terminal window and run:"
+    say ""
+    say "    cd $REPO && bash scripts/lan_setup.sh $*"
+    say ""
+    say "Nothing changed."
+    exit 1
+}
+
 root_step() {   # root-install|root-uninstall — the ONE privileged command
     local cmd=(bash "$REPO/scripts/lan_setup.sh" "$1" "$(id -un)" "$REPO" "$STATE_DIR")
     if [[ $(id -u) -eq 0 ]]; then "${cmd[@]}"; return; fi
@@ -163,7 +181,8 @@ cmd_on() {
         ok "firewall protection already installed"
     else
         explain_password
-        if [[ "${YES:-0}" != 1 && -r /dev/tty ]]; then
+        need_terminal_for_password "${ORIG_ARGS[@]}"
+        if [[ "${YES:-0}" != 1 ]] && has_tty; then
             printf 'Continue? [Y/n] ' > /dev/tty
             local reply=""
             read -r reply < /dev/tty || reply=n
@@ -215,6 +234,9 @@ d = la.load(sys.argv[1]); d["enabled"] = False; la.write(sys.argv[1], d)' "$STAT
 }
 
 cmd_uninstall() {
+    if [[ -f "$UNIT_DIR/scaffold-lan-gate.service" || -f "$UNIT_DIR/scaffold-lan-gate.path" ]]; then
+        need_terminal_for_password "${ORIG_ARGS[@]}"
+    fi
     cmd_off
     if [[ -f "$UNIT_DIR/scaffold-lan-gate.service" || -f "$UNIT_DIR/scaffold-lan-gate.path" ]]; then
         say "Removing the firewall protection (needs your password once)…"
@@ -332,6 +354,7 @@ for a in "$@"; do
         *) die "unknown option: $a" ;;
     esac
 done
+ORIG_ARGS=("$sub" "$@")   # for the "open a Terminal and run" line (§17.3164c)
 case "$sub" in
     on) cmd_on ;;
     off) cmd_off ;;
