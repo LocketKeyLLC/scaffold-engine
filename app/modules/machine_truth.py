@@ -84,6 +84,9 @@ class GuestTruth:
     units: Optional[list[str]] = None     # §17.1327 — the service units the guest HAS (`systemctl list-unit-files`)
     tools: Optional[dict] = None          # §17.1690 — {tool: present} from `which` inside the guest
     dns_hint: str = ""                    # §17.1313 — a sibling guest's `nameserver:` line, for the fix step
+    engine_name: str = ""                 # §17.3220 — the engine's LAN name, read here only when the step reaches it
+    engine_name_resolves: Optional[bool] = None   # §17.3220 — `getent hosts <engine name>` inside the guest answered
+    has_apt: Optional[bool] = None        # §17.3220 — `which apt-get` inside the guest (read only when the name fails)
     reads: dict[str, str] = field(default_factory=dict)   # evidence, by read
 
     def to_dict(self) -> dict:
@@ -232,6 +235,32 @@ def resolved(out: str) -> bool:
     return bool(_GETENT_ADDR_RE.search(str(out or "")))
 
 
+#: §17.3220 — `which apt-get` printed its path (`/usr/bin/apt-get`); a guest without it prints nothing
+_APT_GET_PATH_RE = re.compile(r"^\s*/\S*/apt-get\s*$", re.M)
+#: §17.3220 — a LAN name the engine will put on a guest's command line: a plain `.local` hostname, nothing else
+_LOCAL_NAME_RE = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,62}\.)+local")
+
+
+def engine_name_needed(node: Optional[dict]) -> str:
+    """§17.3220 — the engine's LAN name (``scaffold.local``) when THIS step reaches the engine by it, else ''.
+
+    The engine hands out its URL by name (§17.3165, it follows the host's DHCP address). A step reaches it when
+    `develop.engine_doc` applies, or when its own words name the engine's name or URL. '' when the engine is not shared
+    on the LAN, or its URL is not by an mDNS name (an address or a DNS name needs no mDNS resolver)."""
+    from urllib.parse import urlparse
+    from app.modules import develop, lan_presence
+    url, name = lan_presence.engine_url(), lan_presence.lan_name()
+    try:
+        host = (urlparse(url).hostname or "").lower()
+    except ValueError:
+        return ""
+    if not url or host != name or not _LOCAL_NAME_RE.fullmatch(name):
+        return ""
+    if develop.reaches_engine(node) or name in develop._text(node).lower():
+        return name
+    return ""
+
+
 def agent_answers(agent_ping: Optional[tuple[Optional[bool], str]]) -> Optional[bool]:
     """Did `qm agent N ping` answer? None when it was not read. ONE judgment: the in-guest reads are gated on it,
     and §17.2057's live log shows why -- they were gated on the runner having run the ping (`agent_ping[0]`), which
@@ -262,7 +291,9 @@ def truth_from_texts(gid: str, *, inventory: Optional[dict], qm_config: str = ""
                      plan: Optional[list[dict]] = None, dns: Optional[tuple[Optional[bool], str]] = None,
                      guest_uptime: Optional[float] = None,
                      sibling_config: str = "", units_text: str = "",
-                     tools_read: Optional[tuple[Optional[bool], str]] = None) -> GuestTruth:
+                     tools_read: Optional[tuple[Optional[bool], str]] = None,
+                     engine_name: str = "", engine_name_read: Optional[tuple[Optional[bool], str]] = None,
+                     apt_read: Optional[tuple[Optional[bool], str]] = None) -> GuestTruth:
     """The pure half: build the truth from texts the reads returned. Tested on
     the live fixtures; ``read_guest_truth`` only fetches the texts."""
     from app.modules.runbook_preconditions import key_known_for
@@ -336,6 +367,21 @@ def truth_from_texts(gid: str, *, inventory: Optional[dict], qm_config: str = ""
                 t.resolves = None
                 t.reads["getent hosts"] = (f"(printed nothing, but the guest had been up only "
                                            f"{guest_uptime:.0f}s — not read as a verdict)")
+    # §17.3220 — does the guest resolve the ENGINE's name (`scaffold.local`, mDNS)? A stock Debian container or VM
+    # has no mDNS resolver (avahi-daemon + libnss-mdns), so the name the engine hands out does not resolve there.
+    # Same young-guest rule as the DNS read: a guest seconds old has not started its resolver yet.
+    if engine_name and engine_name_read is not None and engine_name_read[0] is not None:
+        ok, out = engine_name_read
+        t.engine_name = engine_name
+        t.engine_name_resolves = bool(ok) and resolved(out)
+        t.reads[f"getent hosts {engine_name}"] = ((out or "").strip() or "(printed nothing)")[:200]
+        if t.engine_name_resolves is False and guest_uptime is not None and guest_uptime < YOUNG_GUEST_S:
+            t.engine_name_resolves = None
+            t.reads[f"getent hosts {engine_name}"] = (f"(printed nothing, but the guest had been up only "
+                                                      f"{guest_uptime:.0f}s — not read as a verdict)")
+        if t.engine_name_resolves is False and apt_read is not None and apt_read[0] is not None:
+            t.has_apt = bool(_APT_GET_PATH_RE.search(apt_read[1] or ""))
+            t.reads["which apt-get"] = ((apt_read[1] or "").strip() or "(printed nothing)")[:120]
     if sibling_config:
         m = re.search(r"^nameserver:\s*(.+)$", sibling_config, re.M)
         if m:
@@ -383,9 +429,14 @@ def uptime_s(text: str) -> Optional[float]:
     return float(m.group(1)) if m else None
 
 
-async def read_guest_truth(spec, gid: str, inventory: Optional[dict], plan: Optional[list[dict]] = None) -> GuestTruth:
+async def read_guest_truth(spec, gid: str, inventory: Optional[dict], plan: Optional[list[dict]] = None,
+                           engine_name: str = "") -> GuestTruth:
     """Measure guest ``gid`` once: the inventory (already read this pause) plus
-    four reads. Every read is fail-soft; a field that could not be read is None."""
+    four reads. Every read is fail-soft; a field that could not be read is None.
+
+    §17.3220 — ``engine_name`` (from `engine_name_needed`, only when the step reaches the engine): one more read
+    through the same in-guest channel as the DNS read, `getent hosts <name>`, and -- only when it fails -- `which
+    apt-get`, so the remedy (install the mDNS resolver) is proposed only where it can work."""
     qm_config = neigh = tx = ""
     agent_ping: Optional[tuple[Optional[bool], str]] = None
     kind = "ct" if gid in ((inventory or {}).get("cts") or {}) else ("vm" if gid in ((inventory or {}).get("vms") or {}) else None)
@@ -421,6 +472,23 @@ async def read_guest_truth(spec, gid: str, inventory: Optional[dict], plan: Opti
             _cmd = f"qm guest exec {gid} -- cat /proc/uptime"                      # §17.1336
             _ok, _up = await _probe(spec, _cmd)
             guest_uptime = uptime_s(unwrap_guest_exec(_cmd, _up)) if _ok else None
+    engine_name_read: Optional[tuple[Optional[bool], str]] = None
+    apt_read: Optional[tuple[Optional[bool], str]] = None
+    engine_name = engine_name if _LOCAL_NAME_RE.fullmatch(str(engine_name or "")) else ""   # fail closed: a name only
+    _in_guest = ("pct exec" if kind == "ct" and cts.get(gid) == "running"
+                 else "qm guest exec" if kind == "vm" and agent_answers(agent_ping) else "")
+    if spec is not None and engine_name and _in_guest:
+        from app.modules.assist_local_runner import unwrap_guest_exec
+
+        async def _read_in(cmd: str) -> tuple[Optional[bool], str]:
+            ok, out = await _probe(spec, cmd)
+            return (ok, unwrap_guest_exec(cmd, out) if kind == "vm" else out)
+        engine_name_read = await _read_in(f"{_in_guest} {gid} -- timeout 5 getent hosts {engine_name}")
+        if engine_name_read[0] is not None and not resolved(engine_name_read[1]):
+            apt_read = await _read_in(f"{_in_guest} {gid} -- which apt-get")
+            if guest_uptime is None:                                               # §17.1336
+                _ok, _up = await _read_in(f"{_in_guest} {gid} -- cat /proc/uptime")
+                guest_uptime = uptime_s(_up) if _ok else None
     units_text = ""
     tools_read: Optional[tuple[Optional[bool], str]] = None
     if spec is not None:
@@ -441,7 +509,8 @@ async def read_guest_truth(spec, gid: str, inventory: Optional[dict], plan: Opti
     t = truth_from_texts(gid, inventory=inventory, qm_config=qm_config or "", neigh=neigh or "", tx=tx or "",
                          agent_ping=agent_ping, plan=plan, dns=dns, sibling_config=sibling_config or "",
                          guest_uptime=guest_uptime,
-                         units_text=units_text, tools_read=tools_read)
+                         units_text=units_text, tools_read=tools_read,
+                         engine_name=engine_name, engine_name_read=engine_name_read, apt_read=apt_read)
     logger.info("machine_truth guest=%s %s", gid, {k: (f"{len(v)} units" if k == "units" and v is not None else v)
                                                       for k, v in t.to_dict().items() if k not in ("reads", "disks")})
     return t
@@ -700,6 +769,43 @@ def contradictions(node: Optional[dict], truth: GuestTruth, needs: set[str],
             "waits": cur,
             "remedy": f"{kind} {gid} cannot resolve names; {new_key} (inserted) sets `--nameserver {hint}` and this step waits for it",
         })
+    # §17.3220 — the step reaches the engine by its LAN name and the guest cannot resolve it. The remedy is the
+    # guest's own mDNS resolver, installed once (it then follows every later move of the engine's address); the
+    # numeric address is handed out only when that was measured not to work, labelled temporary and recorded.
+    _route = engine_name_route(node, truth, plan)
+    _gkind = "VM" if truth.kind == "vm" else "container"
+    if _route["route"] == "wait":
+        out.append({"kind": "no_engine_name", "evidence": f"guest {gid} cannot resolve {truth.engine_name}",
+                    "fact": None, "reopen": None, "covered_by": None, "blocks": True,
+                    "waits": str((node or {}).get("node_key") or ""), "waits_for": _route["step"],
+                    "remedy": f"{_route['step']} (already in the plan) lets {_gkind} {gid} find the engine by name; "
+                              f"this step waits for it"})
+    elif _route["route"] == "install":
+        nums = [int(m.group(1)) for n in plan for m in [re.match(r"ADD(\d+)$", str(n.get("node_key") or ""))] if m]
+        nums += [int(str(r["insert"]["node_key"])[3:]) for r in out if r.get("insert")]   # the nameserver step above
+        new_key = f"ADD{(max(nums) + 1) if nums else 1}"
+        dns_first = [str(r["insert"]["node_key"]) for r in out if r.get("insert") and r["kind"] == "no_dns"]
+        out.append({
+            "kind": "no_engine_name",
+            "evidence": f"`{_IN_GUEST[truth.kind or 'ct']} {gid} -- getent hosts {truth.engine_name}` printed no address",
+            "fact": (f"{FACT_PREFIX}: {_gkind} {gid} cannot resolve the engine's name {truth.engine_name} "
+                     f"(no mDNS resolver; getent printed nothing)"),
+            "reopen": None, "covered_by": None, "blocks": True,
+            "insert": {"node_key": new_key, "title": engine_name_step_title(truth),
+                       "description": engine_name_step_text(truth), "depends_on": dns_first, "tool": "LLM"},
+            "waits": str((node or {}).get("node_key") or ""),
+            "remedy": f"{_gkind} {gid} cannot resolve {truth.engine_name}; {new_key} (inserted) installs its mDNS "
+                      f"resolver and this step waits for it",
+        })
+    elif _route["route"] == "address":
+        out.append({
+            "kind": "engine_by_address",
+            "evidence": f"guest {gid} cannot resolve {truth.engine_name}: {_route['why']}",
+            "fact": (handout_fact(truth, _route["address"], _route["why"]) if _route["address"] else None),
+            "reopen": None, "covered_by": None, "blocks": False,
+            "remedy": (f"{_gkind} {gid} uses the engine's address {_route['address'] or '(unknown)'} for now -- "
+                       f"TEMPORARY, named in the next address-change notice"),
+        })
     # Reachability: a VM that transmits nothing on its bridge is not up, whatever `qm list` says.
     if truth.kind == "vm" and truth.status == "running" and truth.transmits is False and truth.has_os is not False \
             and {"reachable", "agent"} & needs:
@@ -714,6 +820,120 @@ def contradictions(node: Optional[dict], truth: GuestTruth, needs: set[str],
 
 #: §17.1491 — a step whose own text gives the guest its resolver
 _FIXES_DNS_RE = re.compile(r"\bworking nameserver\b|resolv\.conf|\bresolvconf\b|--nameserver\b|\bnameserver\s+\d", re.I)
+
+# ── §17.3220 — the engine's LAN name inside a guest ─────────────────────────
+
+#: a step whose own text installs or configures the mDNS resolver is the fix, never a step that waits for one
+_FIXES_MDNS_RE = re.compile(r"\bavahi(?:-daemon)?\b|\b(?:lib)?nss-mdns\b|\bmdns4(?:_minimal)?\b", re.I)
+_IN_GUEST = {"ct": "pct exec", "vm": "qm guest exec"}
+#: statuses after which the install step has had its chance: it ran (or was refused) and the name still fails
+_SETTLED = ("done", "failed", "skipped", "cancelled")
+
+
+def engine_name_step_title(truth: GuestTruth) -> str:
+    return f"Let {'VM' if truth.kind == 'vm' else 'container'} {truth.gid} find the engine by name"
+
+
+def engine_name_step_text(truth: GuestTruth) -> str:
+    """The inserted step: install the guest's mDNS resolver, verify nsswitch, and its own done-check."""
+    from app.modules import lan_presence
+    kind = "VM" if truth.kind == "vm" else "container"
+    run = f"{_IN_GUEST[truth.kind or 'ct']} {truth.gid} --"
+    name, addr = truth.engine_name, lan_presence.current_address()
+    lxc = (f"In a container avahi-daemon can refuse to start on the `rlimit-nproc` line of "
+           f"/etc/avahi/avahi-daemon.conf (an unprivileged container shares the process count): if "
+           f"`{run} systemctl is-active avahi-daemon` is not `active`, comment that line out and restart it. ") \
+        if truth.kind != "vm" else ""
+    return (f"Measured: inside {kind} {truth.gid}, `getent hosts {name}` prints nothing -- it has no mDNS resolver, so "
+            f"it cannot reach the engine by the name the engine hands out ({lan_presence.engine_url() or name}). A "
+            f"numeric address would break the next time the router gives the engine's computer a new one; the name "
+            f"follows it. Make the name resolvable there for good: "
+            f"`{run} env DEBIAN_FRONTEND=noninteractive apt-get install -y avahi-daemon libnss-mdns`, then "
+            f"`{run} systemctl enable --now avahi-daemon`. The libnss-mdns package puts `mdns4_minimal "
+            f"[NOTFOUND=return]` on the `hosts:` line of /etc/nsswitch.conf; read it (`{run} grep '^hosts:' "
+            f"/etc/nsswitch.conf`) and add it before `dns` only if it is missing. {lxc}"
+            f"Done when `{run} getent hosts {name}` prints an address"
+            + (f" (the engine is at {addr} today)." if addr else ".")
+            + " If it still prints nothing after avahi-daemon is active, multicast does not cross this guest's bridge: "
+              "say so -- the engine then gives this guest its numeric address instead, labelled temporary.")
+
+
+def engine_name_route(node: Optional[dict], truth: Optional[GuestTruth], plan: Optional[list[dict]]) -> dict:
+    """§17.3220 — how THIS step's guest reaches the engine: ONE judgment, read by the contradictions table (which
+    inserts or waits) and by `develop.engine_doc` (which tells the drafter).
+
+    ``route``: ``name`` (measured: it resolves, or this step is itself the resolver fix), ``install`` (it does not and
+    nothing in the plan fixes it), ``wait`` (the fix is pending: ``step``), ``address`` (measured that the fix cannot
+    work: no apt-get, or the fix step already settled and the name still fails -- ``why``, and ``address``, the
+    engine's address today), ``unknown`` (not measured: blindness proposes nothing)."""
+    res = {"route": "unknown", "why": "", "step": "", "address": ""}
+    if truth is None or not truth.engine_name or truth.engine_name_resolves is None:
+        return res
+    own = " ".join(str((node or {}).get(k) or "") for k in ("title", "description", "prompt_template"))
+    if truth.engine_name_resolves or _FIXES_MDNS_RE.search(own):
+        return {**res, "route": "name"}
+    title = engine_name_step_title(truth)
+    fix = next((n for n in reversed(plan or []) if str(n.get("title") or "") == title), None)
+    status = str((fix or {}).get("status") or "")
+    from app.modules import lan_presence
+    addr = lan_presence.current_address()
+    if fix is not None and status in ("pending", "running"):
+        return {**res, "route": "wait", "step": str(fix.get("node_key") or "")}
+    if fix is not None and status in _SETTLED:
+        return {**res, "route": "address", "address": addr, "step": str(fix.get("node_key") or ""),
+                "why": (f"{fix.get('node_key')} installing its mDNS resolver ended {status} and the name still does "
+                        f"not resolve there -- multicast may not cross its bridge")}
+    if truth.has_apt is False:
+        return {**res, "route": "address", "address": addr,
+                "why": "it has no apt-get, so the mDNS resolver (avahi-daemon + libnss-mdns) cannot be installed"}
+    return {**res, "route": "install"}
+
+
+#: the handout fact: `ENGINE MEASURED: CT 120 uses engine at 10.0.0.5 -- TEMPORARY …` -- machine and address in the
+#: first 60 characters, which is what the ledger's dedup compares (a new address is a new fact)
+HANDOUT_MARK = "-- TEMPORARY numeric address"
+_HANDOUT_RE = re.compile(rf"^{FACT_PREFIX}: (CT|VM) (\d{{3,5}}) uses engine at (\S+) {re.escape(HANDOUT_MARK)}")
+
+
+def handout_fact(truth: GuestTruth, address: str, why: str) -> str:
+    """§17.3220 — the record that the engine handed its numeric address to this guest (read by `numeric_handouts`)."""
+    return (f"{FACT_PREFIX}: {'VM' if truth.kind == 'vm' else 'CT'} {truth.gid} uses engine at {address} "
+            f"{HANDOUT_MARK} ({why}); it breaks when the engine's address changes, and the address-change notice "
+            f"names this machine to re-point")
+
+
+def handouts_from_sessions(rows: list[dict]) -> list[dict]:
+    """``[{machine, address, job_id}]`` from assist-session rows (``job_id``, ``metadata`` as stored), newest session
+    first; within a session the LAST handout fact for a machine wins (a later fact is a later handout)."""
+    from app.modules.assist_environment import _environment_from_metadata
+    seen: dict[tuple[str, str], dict] = {}
+    for row in rows or []:
+        job = str(row.get("job_id") or "")
+        latest: dict[str, dict] = {}
+        for f in _environment_from_metadata(row.get("metadata")).get("facts") or []:
+            txt = f if isinstance(f, str) else str((f or {}).get("text") or "")
+            m = _HANDOUT_RE.match(txt)
+            if m:
+                latest[f"{m.group(1)} {m.group(2)}"] = {"machine": f"{m.group(1)} {m.group(2)}",
+                                                        "address": m.group(3), "job_id": job}
+        for machine, h in latest.items():
+            seen.setdefault((job, machine), h)
+    return list(seen.values())
+
+
+async def numeric_handouts() -> list[dict]:
+    """§17.3220 — every machine the engine handed its numeric address to (from the session facts). Fail-soft: []."""
+    try:
+        from sqlalchemy import text
+        from app.database import async_session
+        async with async_session() as db:
+            rows = (await db.execute(text(
+                "SELECT job_id, metadata FROM assist_sessions WHERE metadata::text LIKE :m "
+                "ORDER BY updated_at DESC LIMIT 200"), {"m": f"%uses engine at%{HANDOUT_MARK}%"})).mappings().all()
+        return handouts_from_sessions([dict(r) for r in rows])
+    except Exception as exc:
+        logger.warning("numeric_handouts_unread err=%r", exc)
+        return []
 
 #: §17.1315 — work done INSIDE a guest, which a fresh OS wipes: installs, services, configs, users, keys.
 _IN_GUEST_WORK_RE = re.compile(r"\b(?:install|configure|set ?up|enable|create|write|add|deploy|run)\b.*\b(?:server|service|unit|daemon|agent|key|user|account|package|docker|steam|game|config)\b|"

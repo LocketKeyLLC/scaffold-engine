@@ -66,6 +66,6 @@ def test_a_step_not_about_the_engine_is_told_nothing(monkeypatch):
 
 
 def test_the_loop_puts_it_in_the_facts():
-    assert "develop.engine_doc(run_node)" in inspect.getsource(execution_agent._pause_for_decision)
+    assert "develop.engine_doc(run_node, _truth, _plan_rows)" in inspect.getsource(execution_agent._pause_for_decision)
 
 

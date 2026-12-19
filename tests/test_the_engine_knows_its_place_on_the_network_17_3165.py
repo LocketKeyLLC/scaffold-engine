@@ -152,12 +152,14 @@ def test_the_phone_subscribes_to_notifications_by_name(host, monkeypatch):
     assert lan_presence.ntfy_subscribe_url() == ""
 
 
-def test_a_developed_step_is_told_the_name_and_the_address_today(host, monkeypatch):
+def test_a_developed_step_is_told_the_name_not_the_address_today(host, monkeypatch):
+    # §17.3220 — an unmeasured guest is told the name only: the engine installs the mDNS resolver where it is
+    # missing, and hands the numeric address out only to a guest measured unable to learn the name
     tick, _ = host
     tick()
     node = {"title": "the panel reads the engine's own health", "description": "scaffold-engine /health"}
     doc = develop.engine_doc(node)
-    assert "http://scaffold.local:8000" in doc and "http://10.44.0.42:8000 today" in doc
+    assert "http://scaffold.local:8000" in doc and "10.44.0.42" not in doc and "avahi-daemon" in doc
 
 
 # ── the one notification ──────────────────────────────────────────────────────
@@ -170,6 +172,11 @@ def emitted(monkeypatch):
         seen.append(kw)
         return {"emitted": True}
     monkeypatch.setattr(alerts, "emit", emit)
+
+    async def no_handouts():           # §17.3220 — no machine holds the numeric address (the DB read is its own test)
+        return []
+    from app.modules import machine_truth
+    monkeypatch.setattr(machine_truth, "numeric_handouts", no_handouts)
     return seen
 
 

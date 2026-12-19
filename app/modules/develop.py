@@ -36,7 +36,7 @@ import re
 from itertools import zip_longest
 import shlex
 from dataclasses import dataclass
-from typing import Optional
+from typing import Any, Optional
 
 logger = logging.getLogger("scaffold.develop")
 
@@ -752,22 +752,51 @@ def own_check_refusal(node: Optional[dict], host: Host, derived: Optional[list[s
         f"`{'qm guest exec' if host.vm else 'pct exec'} {host.guest} -- curl -s http://127.0.0.1:<port>/api/<route>`.")}]
 
 
-def engine_doc(node: Optional[dict]) -> str:
+#: the engine as a SERVICE the step reaches -- not any mention ("proven by the engine's rehearsal")
+_REACHES_ENGINE_RE = re.compile(r"scaffold-engine|engine's own (?:ai )?(?:surface|api|health|address)", re.I)
+
+
+def reaches_engine(node: Optional[dict]) -> bool:
+    """§17.1418 — the step reaches THIS engine as a service (its API, its health, its address)."""
+    return bool(_REACHES_ENGINE_RE.search(_text(node)))
+
+
+def engine_doc(node: Optional[dict], truth: Optional[Any] = None, plan: Optional[list[dict]] = None) -> str:
     """§17.1418 — what a machine-side developer must know about THIS engine, when the step is about it.
-    Live: ADD124's route was pointed at `127.0.0.1:3000` -- the container itself, on an invented port."""
-    # the engine as a SERVICE the step reaches -- not any mention ("proven by the engine's rehearsal")
-    if not re.search(r"scaffold-engine|engine's own (?:ai )?(?:surface|api|health|address)", _text(node), re.I):
+    Live: ADD124's route was pointed at `127.0.0.1:3000` -- the container itself, on an invented port.
+
+    §17.3220 — by NAME, unless the machine was MEASURED unable to learn it. ``truth`` is the step's guest as
+    `machine_truth.read_guest_truth` measured it (the engine's name read inside it); `machine_truth.engine_name_route`
+    is the ONE judgment this text and the plan's inserted install step share. Before, every developed step was
+    handed the engine's numeric address "today" as the alternative, which the next DHCP move broke."""
+    if not reaches_engine(node):
         return ""
     url, allow = os.environ.get("SCAFFOLD_LAN_URL", ""), os.environ.get("SCAFFOLD_LAN_ALLOW", "")
     if not url:
         return ("THE ENGINE ITSELF (scaffold-engine) is NOT reachable from the operator's machines: it listens on "
                 "its own host's loopback only. Do not invent an address for it.")
     from app.modules import lan_presence
+    from app.modules import machine_truth
     allowed = ", ".join(lan_presence.lan_access.allowed_sources(lan_presence.access())) or allow
-    addr = lan_presence.address_url()
-    # §17.3165 — by NAME (it follows the host's DHCP address); a machine with no mDNS resolver uses the address today
-    alt = (f" A machine that cannot resolve .local names (no avahi/libnss-mdns, e.g. a Debian container) reaches it "
-           f"at {addr} today -- that address can change; the name does not.") if addr and ".local" in url else ""
+    alt = ""
+    if ".local" in url:
+        r = machine_truth.engine_name_route(node, truth, plan)
+        where = f"{'VM' if getattr(truth, 'kind', '') == 'vm' else 'container'} {getattr(truth, 'gid', '')}"
+        if r["route"] == "name":
+            alt = f" Measured: {where} resolves that name -- use it."
+        elif r["route"] in ("install", "wait"):
+            alt = (f" Measured: {where} cannot resolve that name yet; {r['step'] or 'a step the engine adds'} installs "
+                   f"its mDNS resolver (avahi-daemon + libnss-mdns) first and this step waits for it. Use the name -- "
+                   f"never a numeric address, which changes when the router gives the engine's computer a new one.")
+        elif r["route"] == "address" and r["address"]:
+            alt = (f" {where} cannot learn that name ({r['why']}), so it uses http://{r['address']}:"
+                   f"{lan_presence.ENGINE_PORT} -- TEMPORARY: that address changes when the router gives the engine's "
+                   f"computer a new one; the engine records that it handed it out here, and its address-change "
+                   f"notice names this machine to re-point.")
+        else:
+            alt = (" If the machine cannot resolve .local names, the engine installs its mDNS resolver (avahi-daemon "
+                   "+ libnss-mdns) there first. Use the name; never write the engine's numeric address into the "
+                   "machine -- it changes when the router gives the engine's computer a new one.")
     return (f"THE ENGINE ITSELF (scaffold-engine): {url} -- reachable from {allowed or 'the allowed devices'} only."
             f"{alt} `GET {url}/health` needs no key and answers JSON with \"status\": \"healthy\"; every other "
             f"route needs the engine's API key. Never 127.0.0.1 or localhost for it: from a guest, that is the guest.")

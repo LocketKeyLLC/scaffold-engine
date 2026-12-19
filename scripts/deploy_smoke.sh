@@ -13,6 +13,8 @@
 #   * alembic_version in Postgres equals the repo's alembic head
 #   * the UI_BUILD the orchestrator serves equals app/ui/static/prefs.js
 #   * open-webui /api/version equals the tag compose pins (owui profile)
+#   * the pipelines server refuses a valves read without (or with a wrong) key and answers with OPENWEBUI_PIPELINES_KEY
+#     (owui profile; scripts/pipelines_auth_check.sh, §17.3202)
 #   * phoenix (observability profile): no "Failed to export spans … 401" in the orchestrator log since --since, and
 #     a test span POSTed to /v1/traces gets a 2xx — the 2026-12-15 auth-on image roll 401'd every span silently;
 #     the span carries PHOENIX_API_KEY (.env) as a Bearer header when one is set (§17.3073), as the exporter does
@@ -166,6 +168,18 @@ if dl_active open-webui; then
     fi
 else
     skip "open-webui: owui profile not running"
+fi
+
+# ── 5b. the pipelines server answers only with its key (§17.3200/3202) ────────────────────────────────────────────
+if dl_active pipelines; then
+    while IFS= read -r line; do
+        case "$line" in
+            "PASS  "*) pass "${line#PASS  }" ;;
+            "FAIL  "*) fail "${line#FAIL  }" ;;
+        esac
+    done < <(SCAFFOLD_ENV_FILE="${SCAFFOLD_ENV_FILE:-$REPO/.env}" bash "$REPO/scripts/pipelines_auth_check.sh" 2>&1)
+else
+    skip "pipelines: owui profile not running"
 fi
 
 ORCH_LOG="$(docker logs --since "$SINCE" "$ORCH_CN" 2>&1)"

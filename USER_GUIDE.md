@@ -734,6 +734,12 @@ later, iPhones and iPads, Macs, Windows 10 and later, and most Linux computers u
 `.local`. If a device does not, **Settings › Network** and **Settings › About** also show the computer's current
 number address (like `http://192.0.2.42:8000`) with a copy button; use that instead.
 
+Machines the engine sets up for you (containers and virtual machines on your Proxmox server) learn the name
+automatically: when a step there needs to reach the engine and that machine cannot look up `.local` names, the
+engine first adds a step that installs the small name helper (avahi) on it, so it keeps finding the engine after
+the number changes. Only a machine that cannot take the helper is given the number, marked as temporary; when the
+number changes, the engine's notification names that machine so you can point it at the new number.
+
 ### Choosing who may connect
 
 **Settings › Network** has a switch, **Let devices on my network use the engine**, and two choices under it:
@@ -1070,6 +1076,7 @@ default `admin` password. If you changed it in Phoenix's UI, set `PHOENIX_ADMIN_
 
 | Symptom | Most likely cause | Try this |
 |---|---|---|
+| `open-webui-pipelines` keeps restarting; its log says `refusing to serve` | `OPENWEBUI_PIPELINES_KEY` in `.env` is empty or shorter than 16 characters (§17.3200: the pipelines answer only with that key) | Set it (`openssl rand -hex 24`), put the same value in Open WebUI › Admin Panel › Settings › Connections if you changed it, then `make deploy` |
 | `401 Unauthorized` on every command | Pipeline lost its API key | `docker restart open-webui-pipelines`. Confirm `SCAFFOLD_API_KEY` is set in `.env` and `make doctor` reports key sync OK |
 | `/help` doesn't render | Open WebUI is caching a stale model | Open a brand-new chat (top-right + sign) |
 | File upload not picked up | OWUI session state | Hard-refresh the browser (Ctrl/Cmd-Shift-R) and start a new chat |

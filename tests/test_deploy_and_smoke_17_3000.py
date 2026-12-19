@@ -23,8 +23,10 @@ import yaml
 REPO = pathlib.Path(__file__).resolve().parents[1]
 SCRIPTS = ("deploy.sh", "deploy_smoke.sh", "deploy_lib.sh", "deploy_helper.py", "engine_key.sh",
            "assist_inflight_check.sh", "predeploy_dump.sh", "engine_version.sh", "lan_setup.sh", "scaffold_lan_name.sh",
-           "phoenix_auth.py", "phoenix_api.py", "phoenix_key.py")   # §17.3190 deploy turns Phoenix's sign-in on
+           "phoenix_auth.py", "phoenix_api.py", "phoenix_key.py",   # §17.3190 deploy turns Phoenix's sign-in on
+           "pipelines_auth_check.sh")   # §17.3202 the pipelines server answers only with its key
 KEY = "made-up-deploy-smoke-key-7f3a"
+PIPES_KEY = "made-up-pipelines-key-3e8b1c"
 #: §17.3060 — the commit the rig's engine reports; the scratch repo is not a checkout, so it is told this one
 COMMIT = "0123456789abcdef0123456789abcdef01234567"
 
@@ -185,6 +187,10 @@ def _healthy_state(root: pathlib.Path, model: dict) -> dict:
             "owui:3000/api/version": [200, json.dumps({"version": owui_tag})],
             "phoenix:6006/v1/traces": [200, ""],
             "ntfy:8095/v1/health": [200, json.dumps({"healthy": True})],
+            # §17.3202 — the gated pipelines server: 401 without its key (both route shapes), 200 with it
+            "pipes:9099/scaffold_router/valves": [401, '{"detail": "Not authenticated"}'],
+            "pipes:9099/v1/scaffold_router/valves": [401, '{"detail": "Not authenticated"}'],
+            f"pipes:9099/scaffold_router/valves#bearer:{PIPES_KEY}": [200, "{}"],
         },
     }
 
@@ -204,7 +210,8 @@ def rig(tmp_path):
     for ctx in re.findall(r"context: \./(docker/[a-z0-9_-]+)", (REPO / "docker-compose.yml").read_text()):
         (root / ctx).mkdir(parents=True, exist_ok=True)
         (root / ctx / "Dockerfile").write_text(f"FROM scratch\n# made-up {ctx}\n")
-    (root / ".env").write_text(f'SCAFFOLD_API_KEY="{KEY}"\nCOMPOSE_PROFILES=owui,alerts\nPOSTGRES_USER=scaffold\n')
+    (root / ".env").write_text(f'SCAFFOLD_API_KEY="{KEY}"\nCOMPOSE_PROFILES=owui,alerts\nPOSTGRES_USER=scaffold\n'
+                               f'OPENWEBUI_PIPELINES_KEY={PIPES_KEY}\n')
     bindir = tmp_path / "bin"
     bindir.mkdir()
     for name, body in (("docker", _FAKE_DOCKER), ("curl", _FAKE_CURL)):
@@ -224,6 +231,7 @@ def rig(tmp_path):
             e = {"PATH": f"{bindir}:{os.environ['PATH']}", "HOME": str(tmp_path), "FAKE_STATE": str(sf),
                  "FAKE_LOG": str(self.log), "API_URL": "http://orch:8000", "OWUI_URL": "http://owui:3000",
                  "PHOENIX_URL": "http://phoenix:6006", "NTFY_URL": "http://ntfy:8095", "SMOKE_WAIT_S": "0",
+                 "PIPELINES_URL": "http://pipes:9099",
                  "SMOKE_POLL_S": "0", "ENGINE_COMMIT": COMMIT,
                  # §17.3190 — the automatic Phoenix sign-in step has its own tests below; elsewhere it is off
                  "PHOENIX_AUTH_AUTO": "false", **env}
@@ -265,14 +273,41 @@ def test_a_healthy_stack_passes_every_line_and_the_key_never_reaches_argv(rig):
                  "without key: liveness", "alembic_version", "UI_BUILD", "open-webui /api/version",
                  "phoenix: no 401", "phoenix: test span", "ntfy /v1/health", "sidecar scaffold-ngspice",
                  "sidecar scaffold-symbiyosys", "sidecar scaffold-rehearsal", "no ERROR lines",
-                 f"engine commit: {COMMIT}"):
+                 f"engine commit: {COMMIT}", "pipelines: GET /scaffold_router/valves without the key is refused",
+                 "pipelines: GET /v1/scaffold_router/valves without the key is refused",
+                 "with a wrong key is refused", "with OPENWEBUI_PIPELINES_KEY answers 200"):
         assert want in passes, want
     curls = rig.calls("curl")
-    assert curls and all(KEY not in " ".join(c["argv"]) for c in curls)
+    assert curls and all(KEY not in " ".join(c["argv"]) and PIPES_KEY not in " ".join(c["argv"]) for c in curls)
+    assert PIPES_KEY not in r.stdout + r.stderr
     assert any(c["keyed"] and c["url"].endswith("/health") for c in curls)
     assert any(not c["keyed"] and c["url"].endswith("/health") for c in curls)
     # observability is not in COMPOSE_PROFILES: it was found from the phoenix container
     assert "observability" in r.stdout.splitlines()[0]
+
+
+@pytest.mark.parametrize("path", ["scaffold_router/valves", "v1/scaffold_router/valves"])
+def test_an_open_pipelines_server_fails_the_smoke(rig, path):
+    """§17.3202 — the pre-§17.3200 upstream: the valves answer without a key."""
+    rig.state["http"][f"pipes:9099/{path}"] = [200, "{}"]
+    r = rig.run("deploy_smoke.sh")
+    assert r.returncode == 1
+    fails = "\n".join(_lines(r.stdout, "FAIL"))
+    assert f"GET /{path} without the key answered 200" in fails, r.stdout
+
+
+def test_a_pipelines_server_with_another_key_fails_the_smoke(rig):
+    del rig.state["http"][f"pipes:9099/scaffold_router/valves#bearer:{PIPES_KEY}"]
+    r = rig.run("deploy_smoke.sh")
+    assert r.returncode == 1 and "runs with another key" in r.stdout
+
+
+def test_the_pipelines_check_is_skipped_without_the_owui_profile(rig):
+    for cn in [cn for cn, c in rig.state["containers"].items() if c["service"] in ("pipelines", "open-webui")]:
+        del rig.state["containers"][cn]
+    r = rig.run("deploy_smoke.sh", COMPOSE_PROFILES="alerts")
+    assert "----  pipelines: owui profile not running" in r.stdout, r.stdout
+    assert not [c for c in rig.calls("curl") if "pipes:9099" in (c["url"] or "")]
 
 
 def test_a_planted_span_401_fails_the_smoke(rig):
