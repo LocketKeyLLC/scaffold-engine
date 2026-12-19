@@ -349,6 +349,7 @@ ci-tier-0: check-schemas check-sse-events check-next-actions check-run-outcome c
 			tests/test_dependabot_covers_every_image_17_2836.py tests/test_ci_supply_chain_is_pinned_17_2839.py \
 			tests/test_requirements_lock_is_fresh_17_2840.py tests/test_ci_tool_versions_match_the_image_17_2843.py \
 			tests/test_dockerignore_keeps_secrets_out_17_2844.py tests/test_security_policy_is_current_17_2845.py \
+			tests/test_required_checks_run_on_every_pr_17_3154.py \
 			tests/test_trivyignore_entries_expire_17_2846.py tests/test_scorecard_17_3040.py \
 			tests/test_engine_version_plumbing_17_3060.py tests/test_release_workflow_17_3061.py tests/test_install_script_17_3062.py \
 			tests/test_no_host_specific_config_17_3063.py tests/test_milvus_26_compose_17_3100.py tests/test_postgres_18_compose_17_3110.py \
