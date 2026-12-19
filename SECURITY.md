@@ -36,10 +36,11 @@ by default; every route requires the API key (or a signed-in console credential)
   OIDC routes answer 404 unless `OIDC_ENABLED=true` and fully configured; logout revokes a session only when the
   request carries that session's `X-CSRF-Token`.
 - `GET /setup/runner/local_runner_mcp.py` — the runner helper a target machine fetches with plain `curl`.
-- `/frontdoor/owui/credential` — not key-less but outside the `X-API-Key` gate: the Open WebUI pipelines collect the
-  engine-managed per-user key here with their OWN key (`OPENWEBUI_PIPELINES_KEY`, as `Authorization: Bearer`,
-  compared in constant time; a wrong one is an `auth.failure` audit event). Answers 404 when no such key is
-  configured, and only `{"mode": "shared"}` while per-person Open WebUI workspaces are off (§17.3180).
+- `/frontdoor/owui/credential` — not key-less but outside the `X-API-Key` gate: the Open WebUI pipelines collect
+  their engine key here with their OWN key (`OPENWEBUI_PIPELINES_KEY`, as `Authorization: Bearer`, compared in
+  constant time; a wrong one is an `auth.failure` audit event). Answers 404 when no such key is configured; otherwise
+  the engine-managed per-user key while per-person Open WebUI workspaces are on (§17.3180) and, while they are off,
+  the pipelines' own engine-managed shared key (§17.3230) — never the master key. `Cache-Control: no-store`.
 
 ### Who can do what, per surface
 
@@ -52,6 +53,11 @@ changes only rows it owns (jobs, sessions, decisions, research); admin-only oper
 engine-managed Open WebUI service key is accepted even with `MULTI_USER_ENABLED=false`, and a request that names a
 front-door user with any key that may not act for users (the master key included) is refused with 403 instead of
 being served as that key: the pipelines falling back to the master key can never make an Open WebUI user the admin.
+§17.3230 — while per-person workspaces are off, the pipelines use their own engine-managed key
+(`api_keys.managed = 'owui-shared'`, role admin because shared mode means every Open WebUI user is the operator, never
+`acts_for_users`, which the database also refuses). It is accepted with `MULTI_USER_ENABLED=false`, revocable on its
+own (Settings › Access › Keys, or *Replace Open WebUI's key* in Settings › Access › Open WebUI), revoked when
+per-person workspaces go on, and like the master key it is refused with 403 when it names a user while they are on.
 
 | Surface | Credential | Principal | Ownership and admin-only operations |
 |---|---|---|---|
@@ -85,6 +91,21 @@ refuses to start when the key is empty, shorter than 16 characters or upstream's
 sends the key on every call it makes to the pipelines. `make doctor` and the deploy smoke test check that a valves
 read without the key, or with a wrong one, is refused and that one with the key works
 (`scripts/pipelines_auth_check.sh`; the key goes to curl on stdin and is never printed).
+
+**No master key in the pipelines (§17.3230–3233).** The pipelines container used to hold the engine's master key
+twice: as `SCAFFOLD_API_KEY` in its environment and as `api_key` in every `pipelines/<name>/valves.json` (readable by
+anyone holding the pipelines key and by every Open WebUI admin in Admin › Pipelines). A compromise of either was full
+engine admin, revocable only by rotating the master key everywhere. Now compose gives the pipelines no
+`SCAFFOLD_API_KEY` (a test refuses it), the pipelines never read it from their environment (an AST gate over
+`pipelines/`), and they send only the key they collect from `/frontdoor/owui/credential`: their own revocable
+engine-managed key, or the per-user key. A valve `api_key` the operator typed by hand still overrides it in shared
+mode. Nothing collected means no key at all, so the engine answers 401 and the chat says what to do (fail closed).
+`make deploy` and `make sync-api-key` blank a saved `api_key` equal to the master key on the host
+(`scripts/pipelines_valves_scrub.py`: SHA-256 compare, a 0600 backup first, a different key kept); rotating the master
+key no longer touches the pipelines. `make doctor` and the deploy smoke test (`scripts/pipelines_key_check.sh`) fail
+when the pipelines' environment has `SCAFFOLD_API_KEY` or a valves file still holds the master key, and check that
+the engine holds the pipelines' own key; the smoke test also collects it from inside the container and asks the
+engine who it is. No key, digest or fingerprint is printed.
 
 ### Single sign-on (OpenID Connect, §17.3020)
 

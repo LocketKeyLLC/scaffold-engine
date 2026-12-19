@@ -15,9 +15,14 @@ Now nothing here writes ``valves.json`` except seeding a missing or ``{}`` file
 from the committed template. The string valves are resolved at CALL time
 (``auth_headers`` / ``base_url``) the way ``scaffold_router._auth_headers``
 does — valve, else env; env first when ``SCAFFOLD_VALVES_ENV_OVERRIDE`` is on —
-so an empty saved key still reaches the engine with the env key and a saved
-one is never overwritten. Int env fallbacks are applied in memory only, and
-only for keys the operator has not saved.
+and a saved value is never overwritten. Int env fallbacks are applied in memory
+only, and only for keys the operator has not saved.
+
+§17.3230 — the engine KEY is no longer one of those env fallbacks: the
+pipelines container has no SCAFFOLD_API_KEY (the engine's master key) any more.
+Every engine call sends the key the pipelines collect from the engine itself
+(``engine_key`` below); a valve ``api_key`` the operator typed by hand is an
+explicit override while Open WebUI is one shared workspace.
 
 Lives in ``pipelines/_vendor/`` (not ``pipelines/``) because the pipelines
 loader treats every top-level ``pipelines/*.py`` as a pipeline (§17.212).
@@ -34,8 +39,9 @@ import urllib.error as _urlerror
 import urllib.parse as _urlparse
 import urllib.request as _urlrequest
 
+#: §17.3230 — the engine key is deliberately absent: it is collected from the engine (``engine_key``), never read
+#: from the environment (the pipelines container has no master key)
 ENV_MAP = {
-    "api_key": "SCAFFOLD_API_KEY",
     "orchestrator_url": "SCAFFOLD_ORCHESTRATOR_URL",
 }
 ENV_INT_MAP = {
@@ -104,16 +110,20 @@ def apply_int_env_fallbacks(pipelines_dir: str, pipeline_id: str, valves) -> Non
             print(f"[{pipeline_id}] {env_name}={env_val!r} is not an int; ignoring.", flush=True)  # noqa: T201
 
 
-def api_key_drift(pipelines_dir: str, pipeline_id: str) -> bool:
-    """True when the saved api_key and SCAFFOLD_API_KEY are both set and differ
-    (and env does not win) — 401 replies then carry a drift hint."""
-    saved_key = saved_valves(pipelines_dir, pipeline_id).get("api_key", "")
-    env_key = os.getenv("SCAFFOLD_API_KEY", "")
-    drift = bool(saved_key and env_key and saved_key != env_key) and not _env_override()
-    if drift:
-        print(f"[{pipeline_id}] WARNING: api_key in valves.json differs from SCAFFOLD_API_KEY env. "  # noqa: T201
-              "Using valves.json value. (Set SCAFFOLD_VALVES_ENV_OVERRIDE=true to make env win.)", flush=True)
-    return drift
+#: §17.3230 — what a refused engine call adds in the chat (every pipeline's 401 sites): plain words, no key
+UNAUTHORIZED_HINT = (
+    "\n\nThe engine did not accept this Open WebUI connection. Open WebUI collects its own key from the engine by "
+    "itself and tries again within 30 seconds, so sending the message again in a minute usually works. If it keeps "
+    "happening, the person who runs the engine can open the engine console (Settings, Access, Open WebUI) or run "
+    "make doctor to see why."
+)
+
+
+def unauthorized_hint() -> str:
+    """The engine answered 401: drop the collected key so the next call collects again at once, and say so in plain
+    words."""
+    note_unauthorized()
+    return UNAUTHORIZED_HINT
 
 
 def resolved(valves, name: str) -> str:
@@ -233,22 +243,24 @@ def stream_for(body, user, gen):
 
 
 # ---------------------------------------------------------------------------
-# §17.3180 — the engine-managed per-user key. When the operator turns on per-person Open WebUI workspaces in the
-# engine console, the engine mints a service key and the pipelines COLLECT it here — nobody pastes a key into a
-# valve. The pipelines authenticate with their own server key (PIPELINES_API_KEY, which compose sets from
-# OPENWEBUI_PIPELINES_KEY), never with the engine's master key. The answer is cached FRONTDOOR_TTL_S; a 401 from the
-# engine (the key was replaced or switched off) drops the cache so the next call collects again at once.
-# Fail closed: when nothing can be collected the pipelines use the key they had before (valve, else
-# SCAFFOLD_API_KEY), and the engine itself refuses that key for an Open WebUI user while per-person workspaces are on.
-# The key lives only in this process's memory: never in valves.json (a plain file on disk that every Open WebUI
-# admin can read through the valves API) and it is never printed.
+# §17.3180 — the engine-managed keys. The pipelines COLLECT the key they send from the engine — nobody pastes a key
+# into a valve. While Open WebUI is one shared workspace that is the pipelines' OWN engine-managed key (§17.3230 — it
+# replaced the engine's master key, which the pipelines no longer hold); when the operator turns on per-person
+# workspaces in the engine console, it is the per-user service key. The pipelines authenticate with their own server
+# key (PIPELINES_API_KEY, which compose sets from OPENWEBUI_PIPELINES_KEY), never with the engine's master key. The
+# answer is cached FRONTDOOR_TTL_S; a 401 from the engine (the key was replaced, revoked or switched) drops the cache
+# so the next call collects again at once.
+# Fail closed: when nothing can be collected (engine without the route or without a pipelines key, a wrong token, a
+# 503) the pipelines send a valve key the operator typed by hand, else no key at all, and the engine refuses them with
+# a 401 the chat shows in plain words (UNAUTHORIZED_HINT). A key lives only in this process's memory: never in
+# valves.json (a plain file on disk that every Open WebUI admin can read through the valves API) and never printed.
 # ---------------------------------------------------------------------------
 FRONTDOOR_PATH = "/frontdoor/owui/credential"
 FRONTDOOR_TTL_S = 30.0
 #: after a failed collection, try again this soon (the last key is kept meanwhile)
 FRONTDOOR_RETRY_S = 5.0
 _FD_LOCK = _threading.Lock()
-_FD = {"at": float("-inf"), "key": ""}
+_FD = {"at": float("-inf"), "key": "", "mode": ""}
 
 
 def _fetch_credential(url: str, token: str, timeout: float = 3.0) -> dict:
@@ -266,31 +278,51 @@ def _fetch_credential(url: str, token: str, timeout: float = 3.0) -> dict:
     return data if isinstance(data, dict) else {}
 
 
-def frontdoor_key(base: str) -> str:
-    """The engine-managed per-user key while per-person workspaces are on, else "" (use your own key)."""
+def collected(base: str) -> tuple:
+    """``(mode, key)`` the engine hands these pipelines: ``("shared", <their own key>)``, ``("per_user", <the per-user
+    key>)``, or ``("", "")`` when nothing could be collected. Cached FRONTDOOR_TTL_S."""
     token = os.getenv("PIPELINES_API_KEY", "").strip()
     base = (base or "").rstrip("/")
     if not token or not base.startswith(("http://", "https://")):
-        return ""
+        return "", ""
     now = _time.monotonic()
     with _FD_LOCK:
         if now - _FD["at"] < FRONTDOOR_TTL_S:
-            return _FD["key"]
+            return _FD["mode"], _FD["key"]
         try:
             data = _fetch_credential(base + FRONTDOOR_PATH, token)
         except Exception as exc:     # engine unreachable / 5xx: keep what we had, retry soon
             _FD["at"] = now - FRONTDOOR_TTL_S + FRONTDOOR_RETRY_S
             print(f"[scaffold] could not collect the Open WebUI key from the engine ({type(exc).__name__}); "  # noqa: T201
                   "retrying shortly", flush=True)
-            return _FD["key"]
-        key = data.get("key") if data.get("mode") == "per_user" else ""
-        if not isinstance(key, str):
-            key = ""
-        if bool(key) != bool(_FD["key"]):
-            state = ("ON: using the engine-managed key" if key else "OFF: using this pipeline's own key")
-            print(f"[scaffold] Open WebUI per-person workspaces are {state}", flush=True)  # noqa: T201
-        _FD["at"], _FD["key"] = now, key
+            return _FD["mode"], _FD["key"]
+        mode, key = data.get("mode"), data.get("key")
+        if mode not in ("shared", "per_user") or not isinstance(key, str) or not key.strip():
+            mode, key = "", ""
+        if mode != _FD["mode"]:
+            state = {"per_user": "per-person workspaces are ON: using the engine-managed per-user key",
+                     "shared": "one shared workspace: using this server's own engine-managed key",
+                     "": "NO engine key could be collected: requests go without one until the engine hands one out"}
+            print(f"[scaffold] Open WebUI: {state[mode]}", flush=True)  # noqa: T201
+        _FD["at"], _FD["mode"], _FD["key"] = now, mode, key.strip()
+        return _FD["mode"], _FD["key"]
+
+
+def frontdoor_key(base: str) -> str:
+    """The engine-managed per-user key while per-person workspaces are on, else ""."""
+    mode, key = collected(base)
+    return key if mode == "per_user" else ""
+
+
+def key_for(base: str, valve_key: str = "") -> str:
+    """THE key an engine call sends (§17.3230). Per-person workspaces on: the per-user key, always (any other key
+    naming a user is refused by the engine). One shared workspace: a valve key the operator typed by hand, else the
+    pipelines' own collected key. Nothing collected and no valve key: "" (the engine refuses: fail closed). Never the
+    environment — the pipelines container has no master key."""
+    mode, key = collected(base)
+    if mode == "per_user":
         return key
+    return (valve_key or "").strip() or key
 
 
 def note_unauthorized() -> None:
@@ -301,9 +333,9 @@ def note_unauthorized() -> None:
 
 
 def engine_key(valves) -> str:
-    """The key every engine call sends: the engine-managed per-user key when the engine hands one out, else the
-    valve, else SCAFFOLD_API_KEY (as before)."""
-    return frontdoor_key(base_url(valves)) or resolved(valves, "api_key")
+    """The key every engine call sends (``key_for``): collected from the engine; a hand-typed valve ``api_key``
+    overrides it only while Open WebUI is one shared workspace."""
+    return key_for(base_url(valves), getattr(valves, "api_key", "") or "")
 
 
 def context_thread(target, *, args=(), kwargs=None, daemon=True):

@@ -1102,14 +1102,14 @@ class Pipeline:
 
         Pipelines main.py rewrites valves.json to {} whenever the file
         is missing on container startup, which silently wipes saved
-        config (most painfully: api_key). When a valve loads as empty,
+        config. When a string valve loads as empty,
         we look up the matching SCAFFOLD_* env var as a fallback so
         a wiped/regenerated valves.json does not block the pipeline.
 
         Precedence (default): valve > env > default. Setting the env
         var ``SCAFFOLD_VALVES_ENV_OVERRIDE`` to a truthy value (1/true/
         yes/on) flips the precedence to env > valve for the managed
-        string fields (api_key, orchestrator_url, ollama_url). This is
+        string fields (orchestrator_url, ollama_url). This is
         the recommended setting for prod: ``.env`` becomes the single
         source of truth for these and rotation drift is impossible.
 
@@ -1119,11 +1119,12 @@ class Pipeline:
         does not apply to int valves (timeouts are tunable per-pipeline
         via the OWUI UI; we don't want a single env to clobber that).
 
-        Env var naming: api_key -> SCAFFOLD_API_KEY, ollama_url ->
+        Env var naming: orchestrator_url -> SCAFFOLD_ORCHESTRATOR_URL, ollama_url ->
         SCAFFOLD_OLLAMA_URL, etc.
         """
+        # §17.3230 — no "api_key": the engine key is collected from the engine (_auth_headers), never read from the
+        # environment; the pipelines container has no SCAFFOLD_API_KEY (the engine's master key) any more
         env_map = {
-            "api_key": "SCAFFOLD_API_KEY",
             "orchestrator_url": "SCAFFOLD_ORCHESTRATOR_URL",
             "ollama_url": "SCAFFOLD_OLLAMA_URL",
         }
@@ -1180,22 +1181,6 @@ class Pipeline:
                 print(  # noqa: T201
                     f"[scaffold_router] {env_name}={env_val!r} not int; ignored."
                 )
-        # Drift warning: api_key in valves.json differs from env. The
-        # print is captured in container logs (ops surface); set the
-        # flag so user-facing 401s can include a UX hint as well.
-        # In env_override mode, env already won above so drift is
-        # already resolved — no warning, no flag.
-        saved_key = saved.get("api_key", "")
-        env_key = os.getenv("SCAFFOLD_API_KEY", "")
-        if saved_key and env_key and saved_key != env_key and not env_override:
-            print(  # noqa: T201
-                "[scaffold_router] WARNING: api_key in valves.json differs "
-                "from SCAFFOLD_API_KEY env. Using valves.json value. "
-                "(Set SCAFFOLD_VALVES_ENV_OVERRIDE=true to make env win.)"
-            )
-            self._api_key_drift_detected = True
-        else:
-            self._api_key_drift_detected = False
 
     def _auth_headers(self) -> dict:
         """The headers for every engine call. §17.2960 — besides the key, the
@@ -1204,10 +1189,10 @@ class Pipeline:
         key (``make key-add ... SERVICE=1``); with the master key or an ordinary
         key the header is ignored and the OWUI front door stays single-operator
         (§17.2812 — `make doctor` warns on more than one OWUI account)."""
-        # §17.3180 — the engine-managed per-user key first, when the operator turned per-person workspaces on in the
-        # engine console (collected from the engine with this server's own key; nothing to paste)
-        key = (_valves.frontdoor_key(self.valves.orchestrator_url)
-               or self.valves.api_key or os.getenv("SCAFFOLD_API_KEY", ""))
+        # §17.3180/§17.3230 — the key collected from the engine with this server's own key (nothing to paste): the
+        # per-user key while per-person workspaces are on, else this server's own key (a hand-typed valve overrides
+        # it while shared). Never the environment: this container has no master key.
+        key = _valves.key_for(self.valves.orchestrator_url, self.valves.api_key)
         return _valves.engine_headers(key)
 
     @staticmethod
@@ -1217,22 +1202,9 @@ class Pipeline:
         return _valves.context_thread(target, args=args, kwargs=kwargs)
 
     def _drift_hint(self) -> str:
-        """Markdown block to append on 401 responses when valves/env disagree.
-
-        The print at init goes to container logs (ops surface) but not the
-        OWUI chat (user surface). When the orchestrator rejects auth, the
-        most likely cause is one of the two values being stale; this surfaces
-        that hypothesis directly to the user without leaking either key.
-        """
-        _valves.note_unauthorized()   # §17.3180 — a 401: the collected Open WebUI key may be replaced; re-collect
-        if not getattr(self, "_api_key_drift_detected", False):
-            return ""
-        return (
-            "\n\n⚠️ This pipeline detected that `api_key` in `valves.json` "
-            "differs from `SCAFFOLD_API_KEY` in the environment. The 401 "
-            "above is likely caused by one of those values being stale. "
-            "Reconcile both sides and reload the pipeline."
-        )
+        """§17.3230 — what a 401 adds in the chat: plain words (no key), and the collected key is dropped so the next
+        call collects again at once (pipelines/_vendor/_valves.py ``unauthorized_hint``)."""
+        return _valves.unauthorized_hint()
 
     _EMBEDDER_EXPECTED_DIM = 512
 

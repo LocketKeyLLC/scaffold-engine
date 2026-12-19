@@ -880,7 +880,7 @@ Everything the system reads at runtime — secrets, API keys, per-role provider 
 |---|---|
 | Pick which provider serves which role (Ollama / OpenAI / OpenAI-compatible) | `make init` (interactive wizard) |
 | Generate / rotate API keys + secrets from scratch | `make bootstrap --force` |
-| Wipe stale baked-in `api_key` values from `pipelines/*/valves.json` | `make sync-valves` |
+| Wipe every saved `api_key` from `pipelines/*/valves.json` (the pipelines collect their own engine key; `make deploy` already removes a saved master key) | `make sync-valves` |
 | Verify everything matches | `make doctor` |
 | Apply a `.env` change to the running stack | `make restart` |
 
@@ -916,7 +916,7 @@ Each pipeline (`scaffold_router`, `execution_handler`, `dag_viewer`, `gt_browser
 
 | Valve | Default | What it controls |
 |---|---|---|
-| `api_key` | `(env fallback)` | API key sent to the orchestrator. Empty + env var falls through to `SCAFFOLD_API_KEY`. |
+| `api_key` | `""` | Leave empty: Open WebUI collects its own engine key from the engine (§17.3230). A key typed here overrides it while Open WebUI is one shared workspace. Never the master key. |
 | `orchestrator_url` | `http://scaffold-orchestrator:8000` | Where to send chat-driven calls |
 | `request_timeout` | 30 | Non-streaming request timeout (seconds) |
 | `stream_timeout` | 3600 | SSE streaming timeout (seconds) |
@@ -1083,7 +1083,9 @@ default `admin` password. If you changed it in Phoenix's UI, set `PHOENIX_ADMIN_
 | Job stuck in `running` for hours | Either an in-flight LLM call or an orphaned node | `/results <job_id>` to check; the reaper auto-recovers orphans after 60 min (`NODE_ORPHAN_THRESHOLD_MINUTES`) |
 | `/research` returns "Research already in progress" | Orphaned session at `status='running'` | Reaper clears it within 30 min, or `/research/list` to find it and delete manually |
 | Triage feels stuck on the same question | The triage prompt forces gap-tracking | Answer the gap directly; the triage will mark it `✓ covered` once you do |
-| `make doctor` says key sync is drifting | `.env`, `valves.json`, `~/.bashrc`, container env, OWUI pipelines container env disagree | `make sync-valves` wipes baked-in `api_key` from `valves.json`; set the env, `make restart`, re-run `make doctor` |
+| `make doctor` says key sync is drifting | `.env`, `~/.bashrc` and the orchestrator container env disagree | `make sync-api-key`, then `docker compose up -d scaffold-orchestrator`, re-run `make doctor` |
+| `make doctor` says the pipelines still hold the master key | an older install saved it in `pipelines/*/valves.json`, or the pipelines container predates §17.3230 | `make deploy` (removes it, keeping a backup, and recreates the pipelines container) |
+| Open WebUI chat says the engine did not accept its connection | the pipelines could not collect their key (engine restarting, or no `OPENWEBUI_PIPELINES_KEY`) | wait a minute and send again; otherwise Settings › Access › Open WebUI in the engine console, or `make doctor` |
 | Container restart causes loss of in-flight work | The lifespan startup sweep cancels stuck `running` rows older than 30 min on every boot. Anything in flight at the time of restart will be cancelled cleanly | If you need to preserve in-flight research, `/research/pause <session_id>` before restarting |
 
 For deeper debugging, the orchestrator logs are at:

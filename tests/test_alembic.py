@@ -10,8 +10,8 @@ def test_script_directory_loads_with_one_head():
     cfg = Config(str(ROOT / "alembic.ini")); cfg.set_main_option("script_location", str(ROOT / "alembic"))
     sd = ScriptDirectory.from_config(cfg)
     heads = sd.get_heads()
-    assert heads == ["0024_ux_identity"]    # §17.1463 — bump when a revision is added (0024: §17.3180)
-    assert sd.get_revision("0024_ux_identity").down_revision == "0023_t6_workflow_templates"
+    assert heads == ["0025_owui_shared_key"]    # §17.1463 — bump when a revision is added (0025: §17.3230)
+    assert sd.get_revision("0025_owui_shared_key").down_revision == "0024_ux_identity"
     assert sd.get_revision("0022_t4_audit_quotas").down_revision == "0021_t3_oidc_sso"
     assert sd.get_revision("0020_g10_on_behalf_of").down_revision == "0019_g6_undo_model_change_sets"
     assert sd.get_revision("0019_g6_undo_model_change_sets").down_revision == "0018_g5_idem_idempotency_keys"

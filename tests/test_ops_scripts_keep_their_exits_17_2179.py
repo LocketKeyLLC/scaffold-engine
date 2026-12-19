@@ -182,6 +182,8 @@ def test_bootstrap_host_no_longer_names_a_personal_mount():
 def test_sync_api_key_keeps_env_valves_and_bashrc_private(tmp_path):
     from tests.test_sync_api_key import _run_script, _seed_repo
     repo = _seed_repo(tmp_path, env_key="sk-scaffold-old-1234567890")
+    for vj in repo.glob("pipelines/*/valves.json"):     # §17.3232 — a saved master key is rewritten (blanked)
+        vj.write_text('{"api_key": "sk-scaffold-old-1234567890"}')
     bashrc = tmp_path / ".bashrc"
     bashrc.write_text("export SCAFFOLD_API_KEY=old\n")
     for p in [repo / ".env", bashrc, *repo.glob("pipelines/*/valves.json")]:

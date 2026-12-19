@@ -1,12 +1,13 @@
-"""Sprint X.8 — sync_api_key.sh strict 5-place propagation.
+"""Sprint X.8 — sync_api_key.sh strict propagation (§17.3232: 3 places; the pipelines' valves are never written).
 
 Tests run the script against a sandboxed scratch dir (SCAFFOLD_REPO_ROOT
 + SCAFFOLD_BASHRC_PATH overrides), so the live repo + ~/.bashrc are
 never touched.
 
 Cases:
-  - KEY arg: writes to .env (creates or replaces) + all valves.json + bashrc
-  - No arg, .env has key: verifies + propagates to other places
+  - KEY arg: writes to .env (creates or replaces) + bashrc; NEVER the key into valves.json (§17.3232: a saved copy of
+    the old or new master key is blanked with a backup, a different hand-typed key is kept)
+  - No arg, .env has key: verifies + propagates to bashrc
   - No arg, .env missing: exits non-zero (unrecoverable)
   - Idempotent: re-run after a successful run produces 0 changes
   - Idempotent: existing-line replacement vs. append-with-marker semantics
@@ -103,16 +104,29 @@ class TestSyncApiKeyArg:
         assert len(key_lines) == 1
         assert key_lines[0] == f"SCAFFOLD_API_KEY={new_key}"
 
-    def test_writes_all_valves_json(self, tmp_path):
-        repo = _seed_repo(tmp_path, env_key="sk-scaffold-old-1234567890")
+    def test_never_writes_the_key_into_valves_and_blanks_a_saved_master_key(self, tmp_path):
+        """§17.3232 — the pipelines collect their own key: a rotation blanks every saved copy of the OLD or the NEW
+        master key (backed up, 0600) and keeps a different key the operator typed by hand."""
+        old_key = "sk-scaffold-old-1234567890"
+        new_key = "sk-scaffold-syncedkey1234567890abcdef1234"
+        repo = _seed_repo(tmp_path, env_key=old_key)
+        saved = {"scaffold_router": old_key, "execution_handler": old_key, "dag_viewer": new_key,
+                 "gt_browser": "hand-typed-service-key-made-up", "prompt_inspector": ""}
+        for name, key in saved.items():
+            (repo / "pipelines" / name / "valves.json").write_text(json.dumps({"api_key": key, "orchestrator_url": "x"}))
         bashrc = tmp_path / ".bashrc"
         bashrc.write_text("")
-        new_key = "sk-scaffold-syncedkey1234567890abcdef1234"
 
-        _run_script(repo, bashrc, new_key)
+        out = _run_script(repo, bashrc, new_key)
 
-        keys = _read_valves_keys(repo)
-        assert all(v == new_key for v in keys.values()), f"drift: {keys}"
+        assert _read_valves_keys(repo) == {"scaffold_router": "", "execution_handler": "", "dag_viewer": "",
+                                           "gt_browser": "hand-typed-service-key-made-up", "prompt_inspector": ""}
+        assert json.loads((repo / "pipelines" / "scaffold_router" / "valves.json").read_text())["orchestrator_url"] == "x"
+        backups = sorted((repo / ".backups" / "pipelines-valves").glob("*/*.valves.json"))
+        assert sorted(b.name for b in backups) == ["dag_viewer.valves.json", "execution_handler.valves.json",
+                                                   "scaffold_router.valves.json"]
+        assert {oct(b.stat().st_mode & 0o777) for b in backups} == {"0o600"}
+        assert old_key not in out and new_key not in out, "a key was printed"
 
     def test_appends_export_line_when_bashrc_lacks_it(self, tmp_path):
         repo = _seed_repo(tmp_path, env_key="sk-scaffold-old-1234567890")
@@ -155,7 +169,7 @@ class TestSyncApiKeyArg:
 class TestSyncApiKeyVerifyMode:
     """No KEY arg: read from .env, propagate to other places."""
 
-    def test_propagates_env_key_to_valves_and_bashrc(self, tmp_path):
+    def test_propagates_env_key_to_bashrc_and_never_to_valves(self, tmp_path):
         env_key = "sk-scaffold-fromenv1234567890abcdef1234"
         repo = _seed_repo(tmp_path, env_key=env_key)
         bashrc = tmp_path / ".bashrc"
@@ -164,7 +178,7 @@ class TestSyncApiKeyVerifyMode:
         _run_script(repo, bashrc)
 
         keys = _read_valves_keys(repo)
-        assert all(v == env_key for v in keys.values())
+        assert all(v == "stale-old-key" for v in keys.values()), keys   # not the master key: left alone
         assert f"export SCAFFOLD_API_KEY={env_key}" in bashrc.read_text()
         # .env unchanged — verify mode never rewrites the source.
         assert (repo / ".env").read_text().rstrip() == f"SCAFFOLD_API_KEY={env_key}"

@@ -155,12 +155,13 @@ def _load_small(tmp_path: Path, pid: str):
 
 @pytest.mark.parametrize("pid", sorted(SMALL))
 def test_each_small_pipeline_sends_the_user(tmp_path, monkeypatch, pid):
-    monkeypatch.setenv("SCAFFOLD_API_KEY", KEY)
+    monkeypatch.setenv("SCAFFOLD_API_KEY", "master-key-made-up-never-sent")   # §17.3230 — never read
     monkeypatch.delenv("SCAFFOLD_VALVES_ENV_OVERRIDE", raising=False)
     mod = _load_small(tmp_path, pid)
     rec = _Recorder(MagicMock(status_code=500, text="made-up failure", json=MagicMock(return_value={})))
     monkeypatch.setattr(mod, "_HTTP_SESSION", rec)
     p = mod.Pipeline()
+    p.valves.api_key = KEY            # a key the operator typed by hand (nothing collected from an engine here)
     p.pipe(SMALL[pid], "", [], {"user": _user("owui-user-e")})
     assert rec.calls, f"{pid}: the command made no engine call"
     assert all(c["headers"].get(HEADER) == "owui-user-e" for c in rec.calls), rec.calls

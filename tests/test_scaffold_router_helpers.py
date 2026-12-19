@@ -536,12 +536,12 @@ class TestLogPipeInputs:
 class TestEnvFallbacks:
     """_apply_env_fallbacks: empty valves recover from SCAFFOLD_* env vars."""
 
-    def test_empty_api_key_loads_from_env(self, pipe, monkeypatch):
-        """Empty api_key valve loads SCAFFOLD_API_KEY from env."""
+    def test_empty_api_key_never_loads_from_env(self, pipe, monkeypatch):
+        """§17.3230 — the engine's master key in the env is never taken as the api_key valve."""
         monkeypatch.setenv("SCAFFOLD_API_KEY", "sk-test-from-env")
         pipe.valves.api_key = ""
         pipe._apply_env_fallbacks()
-        assert pipe.valves.api_key == "sk-test-from-env"
+        assert pipe.valves.api_key == ""
 
     def test_nonempty_valve_not_overwritten(self, pipe, monkeypatch):
         """If valve is already set, env is not consulted."""
@@ -557,11 +557,13 @@ class TestEnvFallbacks:
         pipe._apply_env_fallbacks()
         assert pipe.valves.api_key == ""
 
-    def test_auth_headers_falls_back_to_env(self, pipe, monkeypatch):
-        """_auth_headers reads env when valve empty (belt + braces)."""
+    def test_auth_headers_never_read_the_env(self, pipe, monkeypatch):
+        """§17.3230 — with nothing collected from the engine and no valve, no key is sent (the engine refuses:
+        fail closed) — never SCAFFOLD_API_KEY from the environment."""
         monkeypatch.setenv("SCAFFOLD_API_KEY", "sk-fallback")
+        monkeypatch.delenv("PIPELINES_API_KEY", raising=False)
         pipe.valves.api_key = ""
-        assert pipe._auth_headers() == {"X-API-Key": "sk-fallback"}
+        assert pipe._auth_headers() == {"X-API-Key": ""}
 
     def test_orchestrator_url_fallback(self, pipe, monkeypatch):
         """Other env-mapped valves also fall back."""
@@ -575,12 +577,13 @@ class TestEnvFallbacks:
 class TestEnvOverridePrecedence:
     """SCAFFOLD_VALVES_ENV_OVERRIDE: when true, env beats non-empty valve."""
 
-    def test_override_true_env_beats_valve(self, pipe, monkeypatch):
+    def test_override_true_never_puts_the_env_key_in_the_valve(self, pipe, monkeypatch):
+        """§17.3230 — the override covers orchestrator_url / ollama_url only; the engine key is collected."""
         monkeypatch.setenv("SCAFFOLD_VALVES_ENV_OVERRIDE", "true")
         monkeypatch.setenv("SCAFFOLD_API_KEY", "sk-from-env")
-        pipe.valves.api_key = "sk-stale-from-valve"
+        pipe.valves.api_key = "sk-hand-typed-valve"
         pipe._apply_env_fallbacks()
-        assert pipe.valves.api_key == "sk-from-env"
+        assert pipe.valves.api_key == "sk-hand-typed-valve"
 
     def test_override_unset_keeps_valve(self, pipe, monkeypatch):
         """Default (override unset): non-empty valve wins. Backward-compat guard."""

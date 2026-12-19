@@ -1745,7 +1745,7 @@ Reaper warning at startup: `node_timeout_seconds >= stale_threshold_minutes*60` 
 4. `scaffold-orchestrator` container env
 5. `open-webui-pipelines` container env
 
-`make sync-valves` wipes baked-in `api_key` from valves so they fall through to `$SCAFFOLD_API_KEY`.
+`make sync-valves` wipes every saved `api_key` from valves; the pipelines then send the key they collect from the engine (§17.3230, never `$SCAFFOLD_API_KEY`).
 
 ---
 
@@ -1965,7 +1965,7 @@ Pipeline tests require `--noconftest` because `tests/conftest.py` eager-loads `a
 
 8. **Tests in dev image only.** `make test` runs in the **dev** image. Pipeline tests require `--noconftest` (`tests/conftest.py` eager-loads `app`). Container test path is `/code/tests/`.
 
-9. **API key sync (5 places).** `.env`, `pipelines/<each>/valves.json`, `~/.bashrc`, `scaffold-orchestrator` container env, `open-webui-pipelines` container env. After rotation, verify all five.
+9. **API key sync (3 places; §17.3230).** `.env`, `~/.bashrc`, `scaffold-orchestrator` container env. The Open WebUI pipelines hold NO copy: they collect their own engine-managed key (`GET /frontdoor/owui/credential`), `make deploy` blanks a saved master key in `pipelines/*/valves.json`, and `make doctor` fails if one is left. After rotation, verify all three (`make doctor`).
 
 10. **OpenAPI stability.** `docs/openapi.json` is the v1.0.0 contract. `make openapi-check` enforces no silent drift. Breaking changes require: `app/main.py:FastAPI(version=...)` major bump + CHANGELOG entry + new snapshot.
 
@@ -2402,7 +2402,7 @@ Every project-specific term you'll see in chat, in CLI output, in the SDK, in co
 
 **Valve bootstrap** — pattern used by all 5 pipelines: template → live `valves.json` → env fallback → persist. Implemented inline per-pipeline (NOT extracted to a shared module — OWUI auto-discovers any `.py` under `/app/pipelines/` as a candidate pipeline).
 
-**API key sync (5 places)** — `.env`, `pipelines/<each>/valves.json`, `~/.bashrc`, `scaffold-orchestrator` container env, `open-webui-pipelines` container env. Must stay aligned after rotation. `make doctor` checks this; `make sync-valves` wipes baked-in `api_key` from `valves.json` so they fall through to `$SCAFFOLD_API_KEY`.
+**API key sync (3 places; §17.3230)** — `.env`, `~/.bashrc`, `scaffold-orchestrator` container env (the Open WebUI pipelines collect their own key and hold no master key). Must stay aligned after rotation. `make doctor` checks this; `make sync-valves` wipes every saved `api_key` from `valves.json` (the pipelines then use the key they collect from the engine).
 
 **OpenAPI snapshot** — `docs/openapi.json`. The v1.0.0 contract anchor. `make openapi-check` enforces no silent drift between the live spec and this file.
 

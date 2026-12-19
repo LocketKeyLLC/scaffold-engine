@@ -24,9 +24,13 @@ REPO = pathlib.Path(__file__).resolve().parents[1]
 SCRIPTS = ("deploy.sh", "deploy_smoke.sh", "deploy_lib.sh", "deploy_helper.py", "engine_key.sh",
            "assist_inflight_check.sh", "predeploy_dump.sh", "engine_version.sh", "lan_setup.sh", "scaffold_lan_name.sh",
            "phoenix_auth.py", "phoenix_api.py", "phoenix_key.py",   # §17.3190 deploy turns Phoenix's sign-in on
-           "pipelines_auth_check.sh")   # §17.3202 the pipelines server answers only with its key
+           "pipelines_auth_check.sh",   # §17.3202 the pipelines server answers only with its key
+           "pipelines_key_check.sh", "pipelines_valves_scrub.py")   # §17.3232/3233 the pipelines hold no master key
 KEY = "made-up-deploy-smoke-key-7f3a"
 PIPES_KEY = "made-up-pipelines-key-3e8b1c"
+#: §17.3233 — GET /admin/frontdoor/owui on an install where Open WebUI holds its own key (shared mode)
+FD_SHARED = {"mode": "shared", "on": False, "pipelines_token_configured": True, "key_readable": False, "key_id": None,
+             "shared_key_id": 7, "shared_key_readable": True, "shared_key_collected_at": "2026-12-19T10:00:00+00:00"}
 #: §17.3060 — the commit the rig's engine reports; the scratch repo is not a checkout, so it is told this one
 COMMIT = "0123456789abcdef0123456789abcdef01234567"
 
@@ -77,6 +81,10 @@ if args[:2] == ["volume", "inspect"]:
     sys.exit(0 if args[-1] in state["volumes"] else 1)
 if args[0] == "exec":
     cmd = " ".join(args[2:])
+    if cmd == "printenv SCAFFOLD_API_KEY" and args[1] == "open-webui-pipelines":   # §17.3233: set at all?
+        sys.exit(0 if state.get("pipes_master_env") else 1)
+    if "frontdoor/owui/credential" in cmd:            # §17.3233: the pipelines collect their key (mode + role only)
+        print(state.get("collect", "OK shared admin")); sys.exit(0)
     if "assist_turn_runs" in cmd:
         print(state.get("inflight", 0)); sys.exit(0)
     if "alembic_version" in cmd:
@@ -191,6 +199,8 @@ def _healthy_state(root: pathlib.Path, model: dict) -> dict:
             "pipes:9099/scaffold_router/valves": [401, '{"detail": "Not authenticated"}'],
             "pipes:9099/v1/scaffold_router/valves": [401, '{"detail": "Not authenticated"}'],
             f"pipes:9099/scaffold_router/valves#bearer:{PIPES_KEY}": [200, "{}"],
+            # §17.3233 — the engine holds Open WebUI's own key (shared mode)
+            "orch:8000/admin/frontdoor/owui#key": [200, json.dumps(FD_SHARED)],
         },
     }
 
@@ -275,7 +285,10 @@ def test_a_healthy_stack_passes_every_line_and_the_key_never_reaches_argv(rig):
                  "sidecar scaffold-symbiyosys", "sidecar scaffold-rehearsal", "no ERROR lines",
                  f"engine commit: {COMMIT}", "pipelines: GET /scaffold_router/valves without the key is refused",
                  "pipelines: GET /v1/scaffold_router/valves without the key is refused",
-                 "with a wrong key is refused", "with OPENWEBUI_PIPELINES_KEY answers 200"):
+                 "with a wrong key is refused", "with OPENWEBUI_PIPELINES_KEY answers 200",
+                 # §17.3233 — and the pipelines hold no master key, but a working key of their own
+                 "container's environment holds no SCAFFOLD_API_KEY", "holds the engine's master key",
+                 "Open WebUI uses its own engine key #7", "collected their own engine key from inside the container"):
         assert want in passes, want
     curls = rig.calls("curl")
     assert curls and all(KEY not in " ".join(c["argv"]) and PIPES_KEY not in " ".join(c["argv"]) for c in curls)
@@ -784,3 +797,67 @@ def test_deploy_names_an_older_network_setup_and_the_one_command(rig, tmp_path):
     assert "tied to one address, 10.44.0.45" in r.stdout
     assert f"bash {rig.root}/scripts/lan_setup.sh on" in r.stdout
     assert (tmp_path / ".cache/scaffold-ops/lan").is_dir()          # made before compose could make it root-owned
+
+
+# ── §17.3232/3233 — the pipelines hold no master key ─────────────────────────
+
+def _valves(rig, saved: dict) -> None:
+    for name, key in saved.items():
+        d = rig.root / "pipelines" / name
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "valves.json").write_text(json.dumps({"api_key": key, "orchestrator_url": "http://orch:8000"}))
+
+
+@pytest.mark.parametrize("plant,expect", [
+    (lambda r: r.state.update(pipes_master_env=True), "still has SCAFFOLD_API_KEY (the engine's master key)"),
+    (lambda r: _valves(r, {"scaffold_router": KEY, "gt_browser": "hand-typed-made-up"}),
+     "pipelines/scaffold_router/valves.json still hold the engine's master key"),
+    (lambda r: r.state.update(collect="OK shared refused-401"), "is not accepted by the engine (refused-401)"),
+    (lambda r: r.state.update(collect="ERR the credential route answered 503 "), "could not collect their engine key"),
+    (lambda r: r.state["http"].update({"orch:8000/admin/frontdoor/owui#key": [200, json.dumps(
+        {**FD_SHARED, "mode": "per_user", "on": True, "key_readable": False})]}), "cannot read its key"),
+    (lambda r: r.state["http"].update({"orch:8000/admin/frontdoor/owui#key": [200, json.dumps(
+        {**FD_SHARED, "pipelines_token_configured": False})]}), "has no OPENWEBUI_PIPELINES_KEY"),
+], ids=["env", "valves", "refused", "no-collect", "per-user-unreadable", "no-token"])
+def test_a_master_key_left_in_the_pipelines_or_no_key_of_their_own_fails_the_smoke(rig, plant, expect):
+    plant(rig)
+    r = rig.run("deploy_smoke.sh")
+    assert r.returncode == 1, r.stdout
+    assert expect in "\n".join(_lines(r.stdout, "FAIL")), r.stdout
+    assert KEY not in r.stdout + r.stderr, "the master key was printed"
+
+
+def test_deploy_blanks_a_saved_master_key_keeps_a_hand_typed_one_and_restarts_the_pipelines(rig):
+    _valves(rig, {"scaffold_router": KEY, "execution_handler": KEY, "dag_viewer": KEY,
+                  "gt_browser": "hand-typed-made-up", "prompt_inspector": ""})
+    r = rig.run("deploy.sh")
+    assert r.returncode == 0, r.stdout + r.stderr
+    saved = {p.parent.name: json.loads(p.read_text())["api_key"] for p in (rig.root / "pipelines").glob("*/valves.json")}
+    assert saved == {"scaffold_router": "", "execution_handler": "", "dag_viewer": "", "gt_browser": "hand-typed-made-up",
+                     "prompt_inspector": ""}
+    backups = sorted(p.name for p in (rig.root / ".backups" / "pipelines-valves").glob("*/*.valves.json"))
+    assert backups == ["dag_viewer.valves.json", "execution_handler.valves.json", "scaffold_router.valves.json"]
+    ups = [c["argv"] for c in rig.compose("up")]
+    assert any("--force-recreate" in a and a[-1] == "pipelines" for a in ups), ups
+    # the clean-up runs BEFORE the stack is brought up (the pipelines then read blank valves)
+    i_scrub = r.stdout.index("removed the engine's master key from pipelines/dag_viewer/valves.json")
+    assert i_scrub < r.stdout.index("up: every service")
+    assert KEY not in r.stdout + r.stderr
+
+
+def test_deploy_without_a_saved_master_key_does_not_restart_the_pipelines_again(rig):
+    _valves(rig, {"scaffold_router": "", "gt_browser": "hand-typed-made-up"})
+    r = rig.run("deploy.sh")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert not any("--force-recreate" in c["argv"] for c in rig.compose("up"))
+    assert "none holds it" in r.stdout
+
+
+def test_compose_gives_the_pipelines_no_master_key_and_the_engine_their_token():
+    raw = yaml.safe_load((REPO / "docker-compose.yml").read_text())
+    pipes = raw["services"]["pipelines"]
+    names = [str(v).split("=", 1)[0] for v in pipes["environment"]]
+    assert "SCAFFOLD_API_KEY" not in names and "env_file" not in pipes
+    assert "PIPELINES_API_KEY" in names
+    assert raw["services"]["scaffold-orchestrator"]["environment"]["OPENWEBUI_PIPELINES_KEY"] == \
+        "${OPENWEBUI_PIPELINES_KEY:-}"
