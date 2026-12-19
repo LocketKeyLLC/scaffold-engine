@@ -18,6 +18,8 @@ from pathlib import Path
 
 import pytest
 
+from tests import _lan_publisher_guard
+
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "install.sh"
 BASH = shutil.which("bash") or "/bin/bash"
@@ -178,7 +180,8 @@ def rig(tmp_path):
         def compose(self, verb: str) -> list[dict]:
             return [c for c in self.calls("docker") if c["argv"][0] == "compose" and verb in c["argv"]]
 
-    return Rig()
+    yield Rig()
+    _lan_publisher_guard.reap(tmp_path)    # §17.3164d — nothing left running, never the real publisher
 
 
 def test_the_script_parses_and_only_its_last_line_runs_anything():
@@ -339,6 +342,8 @@ _NET_STUBS = {
     "loginctl": '#!/bin/bash\n[ "$1" = show-user ] && echo yes\nexit 0\n',
     "ip": '#!/bin/bash\ncase "$*" in\n  "-4 route get 1.1.1.1") echo "1.1.1.1 via 10.44.0.1 dev eth9 src 10.44.0.42";;\n'
           '  "-4 -o addr show dev eth9") echo "2: eth9    inet 10.44.0.42/24 scope global eth9";;\nesac\n',
+    # §17.3164d — without this the REAL avahi-publish announced 10.44.0.42 as scaffold.local on the home network
+    "avahi-publish": '#!/bin/bash\necho "Established under name \'$3\'"\nexec -a avahi-publish sleep 300\n',
 }
 
 
