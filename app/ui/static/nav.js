@@ -54,6 +54,7 @@ export const PAGES = [
   { id: "settings-access-people", path: "/settings/access/people", label: "Settings · Access · People", icon: "👤", adminOnly: true },
   { id: "settings-access-quotas", path: "/settings/access/quotas", label: "Settings · Access · Quotas", icon: "◔", adminOnly: true },
   { id: "settings-access-owui", path: "/settings/access/owui", label: "Settings · Access · Open WebUI", icon: "◫", adminOnly: true },   // §17.3180
+  { id: "settings-network", path: "/settings/network", label: "Settings · Network (phones and other devices)", icon: "📶", adminOnly: true },   // §17.3168
   { id: "settings-usage", path: "/settings/usage", label: "Settings · Usage", icon: "◔" },
   { id: "settings-scorecard", path: "/settings/scorecard", label: "Settings · Scorecard", icon: "▥" },   // §17.3133
   { id: "settings-about", path: "/settings/about", label: "Settings · About", icon: "ⓘ" },   // §17.3130

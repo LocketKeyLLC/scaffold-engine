@@ -93,6 +93,8 @@ printf '%s│%s  13. Docker disk                   (/ free, dangling images, bui
     "$C_INFO" "$C_RST"
 printf '%s│%s  14. Scheduled ops                 (backup + nightly-evals timers installed — §17.2249)\n' \
     "$C_INFO" "$C_RST"
+printf '%s│%s  15. Home network                  (scaffold.local resolves here, name service + protection — §17.3163)\n' \
+    "$C_INFO" "$C_RST"
 printf '%s└──%s pass --explain to see what each section verifies inline.\n\n' \
     "$C_INFO" "$C_RST"
 
@@ -795,6 +797,31 @@ else
             warn "$unit is not active — OOM kills go unreported. Install: bash scripts/bootstrap-host.sh check (prints the command)"
         fi
     done
+fi
+
+# ---- 15. Home network (§17.3163/3164) --------------------------------
+# Only when the engine is shared on the home network (docker-compose.lan.yml in COMPOSE_FILE): devices use
+# http://scaffold.local:8000, so the name must resolve to this computer's CURRENT address and its user service must
+# run; the firewall protection must be the current (address-free, self-applying) kind.
+hdr "Home network"
+explain "Phones and other devices reach the engine by name; this checks the name points here and who guards the port."
+lan_compose="$(sed -n 's/^COMPOSE_FILE=//p' "$ENV_FILE" 2>/dev/null | tail -n 1 | tr -d '"'"'"'')"
+if [[ ":$lan_compose:" != *":docker-compose.lan.yml:"* ]]; then
+    info "not shared on the home network (turn it on: bash scripts/lan_setup.sh on)"
+else
+    while IFS= read -r line; do
+        case "$line" in
+            "PASS  "*) pass "${line#PASS  }" ;;
+            "FAIL  "*) fail "${line#FAIL  }" ;;
+        esac
+    done < <(bash "$REPO_ROOT/scripts/scaffold_lan_name.sh" check 2>&1)
+    if lan_msg="$(bash "$REPO_ROOT/scripts/lan_setup.sh" needs-switch 2>/dev/null)"; then
+        warn "the firewall protection is the older kind (tied to one address). Switch once: bash scripts/lan_setup.sh on"
+    elif systemctl is-active --quiet scaffold-lan-gate.path 2>/dev/null; then
+        pass "protection: scaffold-lan-gate.path is watching the allowed-devices list"
+    else
+        warn "protection: scaffold-lan-gate.path is not active — changes in Settings › Network will not apply. Fix: bash scripts/lan_setup.sh on"
+    fi
 fi
 
 # ---- summary ---------------------------------------------------------

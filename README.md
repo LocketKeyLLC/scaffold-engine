@@ -184,6 +184,13 @@ open http://localhost:8000/ui
 
 Paste your `SCAFFOLD_API_KEY` at the login screen. From there the first-run "Connect your models" wizard walks you through pointing every model role at your Ollama daemon.
 
+**Optional — from your phone and other devices at home.** The installer asks *"Let your phone and other devices
+at home use the engine?"*; say yes, and it asks for your password once (to install the firewall rules that let only
+your devices in). Then open **http://scaffold.local:8000** on any device at home — the name follows this computer
+when the router changes its address. The console's **Settings › Network** page has a QR code for your phone, the
+list of allowed devices, and plain-language help when something is wrong. From a source checkout: `make
+network-on`. Details: [USER_GUIDE.md](USER_GUIDE.md#using-the-engine-from-your-phone-and-other-devices).
+
 **Optional — Open WebUI chat.** If you enabled the `owui` profile (`COMPOSE_PROFILES=owui` in `.env`):
 
 ```bash

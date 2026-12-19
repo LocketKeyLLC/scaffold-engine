@@ -15,6 +15,7 @@ from app.modules.audit import AuditedRoute  # §17.3030 — every mutating route
 
 from app.authz import Principal, get_principal
 from app.config import settings
+from app.modules import lan_presence
 from app.version import engine_identity, served_ui_build
 
 router = APIRouter(route_class=AuditedRoute, tags=["Auth"])
@@ -36,4 +37,6 @@ async def whoami(principal: Principal = Depends(get_principal)) -> dict:
         # §17.3130 — the console build the engine serves now; a tab whose own UI_BUILD differs was loaded before a
         # deploy and says so (Settings › About)
         "ui_build": await asyncio.to_thread(served_ui_build),
+        # §17.3168 — where devices at home reach this engine: by name, and the address today (Settings › About)
+        "lan": lan_presence.summary(),
     }

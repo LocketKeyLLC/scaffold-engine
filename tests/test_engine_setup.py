@@ -589,6 +589,8 @@ async def test_probe_local_runner_reads_the_registry_and_diagnoses_the_path(monk
     the host is up (22/8006), whether the port is refused (service down) or
     dropped (firewall), and whether the token matches — and say what to do."""
     import asyncio
+    monkeypatch.delenv("SCAFFOLD_LAN_ADDRESS", raising=False)            # §17.3167 — no engine address known here
+    monkeypatch.setenv("SCAFFOLD_LAN_STATE_DIR", "/nonexistent-lan-state-3167")
     from app.modules import assist_local_runner as lr, mcp_client
     spec = MagicMock(); spec.name = "pve-runner"; spec.endpoint = "http://192.168.1.156:8790/mcp/"; spec.command = None
     spec.transport = "streamable_http"; spec.tls_fingerprint = None   # §17.2900 — the real spec shape

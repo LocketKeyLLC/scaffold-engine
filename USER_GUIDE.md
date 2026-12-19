@@ -197,6 +197,7 @@ The chat starts in **guided mode**: a small set of core commands is active, and 
    - [D. I want to walk through a project myself, with the system as co-pilot](#scenario-d--i-want-to-walk-through-a-project-myself-with-the-system-as-co-pilot)
    - [E. I want a research job to run on a schedule](#scenario-e--i-want-a-research-job-to-run-on-a-schedule)
    - [F. I want to run a finished job again with new values (workflow templates)](#scenario-f--i-want-to-run-a-finished-job-again-with-new-values-workflow-templates)
+4. [Using the engine from your phone and other devices](#using-the-engine-from-your-phone-and-other-devices)
 4. [Programmatic access — Python SDK + CLI](#programmatic-access--python-sdk--cli)
 5. [Configuration — `.env`, model overrides, pipeline valves](#configuration--env-model-overrides-pipeline-valves)
 6. [Manage saved work — jobs, research sessions, schedules](#manage-saved-work)
@@ -701,6 +702,64 @@ sees every template. In a template's run history you see your own runs; its owne
 | `422 invalid_parameters` | The message names each problem: an unknown name, a missing required value, a value of the wrong shape, or a value given for a secret |
 | `429 quota_exceeded` on Run | A template run is a new job and counts against `jobs_per_day` and the spend limits; see **Settings › Usage** |
 | `missing_secrets` names a secret after Run | Store it under that name in the engine's secret store before you approve the job |
+
+---
+
+## Using the engine from your phone and other devices
+
+You can use the engine from your phone, a tablet or another computer at home — the console works in a phone's
+browser, and the engine can send its notifications to your phone. Nothing about it needs a terminal after the
+first setup.
+
+### Turning it on (once)
+
+When you install the engine, it asks: **"Let your phone and other devices at home use the engine?"** Answer
+**yes** (or just press Enter). It then explains what it is about to install and asks for your computer's
+password **one time**. That is the only time you are asked: it installs a small firewall rule set so that only
+the devices you allow can reach the engine, and a helper that applies your later changes by itself.
+
+Already installed without it? On the engine's computer, open **Settings › Network** in the console: it shows the
+one line to run, and what it does, before you run it.
+
+### Opening it on your phone
+
+1. On the engine's computer, open the console and go to **Settings › Network**.
+2. Under **Reachable on your network** there is a QR code. Point your phone's camera at it and tap the link.
+3. Sign in with the engine's key, as on the computer.
+
+The address is **http://scaffold.local:8000** — a name, not a number. Your router may give the engine's computer
+a different number from time to time; the name follows it, so the link on your phone keeps working and you do not
+have to do anything. (When it changes, the engine sends you one short notification saying so.) Android 12 and
+later, iPhones and iPads, Macs, Windows 10 and later, and most Linux computers understand names ending in
+`.local`. If a device does not, **Settings › Network** and **Settings › About** also show the computer's current
+number address (like `http://192.0.2.42:8000`) with a copy button; use that instead.
+
+### Choosing who may connect
+
+**Settings › Network** has a switch, **Let devices on my network use the engine**, and two choices under it:
+
+- **Any device on my home network** — the simplest. Every device on your Wi-Fi can open the engine's sign-in page;
+  each still needs the engine's key to get in.
+- **Only the devices listed below** — tighter. Open the console on the phone you want to add, go to
+  **Settings › Network** there, and press **Add this device**. Or press **Add a device by its address** and type
+  the number shown in that device's Wi-Fi settings. **Remove** takes a device off the list.
+
+Each change applies within a few seconds, with no password. Turning the switch off means only the engine's own
+computer can use it.
+
+### Getting notifications on your phone
+
+If the engine's notifications are on, **Settings › Network** shows a second QR code under **Notifications on your
+phone**. Install the free **ntfy** app, choose **Subscribe to topic**, and scan it (or paste the address shown).
+The engine tells you there when a job needs you.
+
+### When something is not right
+
+**Settings › Network** lists anything that is wrong in plain words: what it means for you, and either a button
+(for example **Announce the name again**, when another device took the name) or the one line to run on the
+engine's computer. Until a problem with the name is fixed, the page shows the number address to use instead, so
+your devices keep working. To stop sharing entirely, turn the switch off; the line to remove everything is
+`bash scripts/lan_setup.sh uninstall` (it asks for the password once).
 
 ---
 

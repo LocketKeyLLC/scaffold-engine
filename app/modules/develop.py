@@ -762,9 +762,15 @@ def engine_doc(node: Optional[dict]) -> str:
     if not url:
         return ("THE ENGINE ITSELF (scaffold-engine) is NOT reachable from the operator's machines: it listens on "
                 "its own host's loopback only. Do not invent an address for it.")
-    return (f"THE ENGINE ITSELF (scaffold-engine): {url} -- reachable from {allow or 'one allowed machine'} only. "
-            f"`GET {url}/health` needs no key and answers JSON with \"status\": \"healthy\"; every other route "
-            f"needs the engine's API key. Never 127.0.0.1 or localhost for it: from a guest, that is the guest.")
+    from app.modules import lan_presence
+    allowed = ", ".join(lan_presence.lan_access.allowed_sources(lan_presence.access())) or allow
+    addr = lan_presence.address_url()
+    # §17.3165 — by NAME (it follows the host's DHCP address); a machine with no mDNS resolver uses the address today
+    alt = (f" A machine that cannot resolve .local names (no avahi/libnss-mdns, e.g. a Debian container) reaches it "
+           f"at {addr} today -- that address can change; the name does not.") if addr and ".local" in url else ""
+    return (f"THE ENGINE ITSELF (scaffold-engine): {url} -- reachable from {allowed or 'the allowed devices'} only."
+            f"{alt} `GET {url}/health` needs no key and answers JSON with \"status\": \"healthy\"; every other "
+            f"route needs the engine's API key. Never 127.0.0.1 or localhost for it: from a guest, that is the guest.")
 
 
 def own_checks(node: Optional[dict]) -> list[str]:

@@ -1025,6 +1025,7 @@ from app.routers.audit import router as audit_router
 from app.routers.access import router as access_router
 from app.routers.frontdoor import router as frontdoor_router
 from app.routers.tracing import router as tracing_router
+from app.routers.network import router as network_router
 from app.routers.templates import router as templates_router
 from app.routers.scorecard import router as scorecard_router
 from app.routers.meta import router as meta_router
@@ -1052,6 +1053,7 @@ app.include_router(audit_router)  # §17.3032 — GET /audit (admin) + GET /me/u
 app.include_router(access_router)  # §17.3140 — keys, delegates, SSO subjects, quotas (admin; Settings → Access)
 app.include_router(frontdoor_router)  # §17.3180 — the Open WebUI pipelines collect their per-user key (own token)
 app.include_router(tracing_router)  # §17.3191 — is the tracing UI (Phoenix) protected; its admin password on request
+app.include_router(network_router)  # §17.3166 — who on the home network may use the engine (admin; Settings → Network)
 app.include_router(templates_router)  # §17.3050 — workflow templates (save a run, version, diff, run again)
 app.include_router(scorecard_router)  # §17.3131 — GET /scorecard (the published eval scorecard, read-only)
 app.include_router(meta_router)  # §17.817 — first-run state (connect-models wizard)
