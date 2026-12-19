@@ -6,7 +6,7 @@ import { storage } from "./storage.js";
 // Visible build stamp. Bump per UI change round — it exists so "is my tab
 // running the latest UI?" is answerable at a glance instead of by diffing
 // pixels (the §17.840/§17.842 stale-module debugging sink).
-export const UI_BUILD = "r53";   // §17.3155 — Settings › Network (devices at home, by name; #1420); Settings › About shows the address
+export const UI_BUILD = "r54";   // §17.3156 — Settings › Access › Open WebUI (private workspaces), Settings › Traces (Phoenix sign-in), quota defaults (#1424)
 
 export const THEME_KEY = "scaffold_theme";
 export const DENSITY_KEY = "scaffold_density";
