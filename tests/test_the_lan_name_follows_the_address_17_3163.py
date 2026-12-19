@@ -14,6 +14,8 @@ import subprocess
 
 import pytest
 
+from tests import _lan_publisher_guard
+
 ROOT = pathlib.Path(__file__).parents[1]
 SCRIPT = ROOT / "scripts/scaffold_lan_name.sh"
 
@@ -66,6 +68,7 @@ def rig(tmp_path):
            "IPSTATE": str(tmp_path / "ipstate"), "PUBLOG": str(tmp_path / "publog"), "SYSLOG": str(tmp_path / "syslog"),
            "RESOLVED": str(tmp_path / "resolved"), "SCAFFOLD_LAN_NAME_SETTLE": "0.3", "PUB_FAIL": ""}
     yield tmp_path, env, state
+    _lan_publisher_guard.reap(tmp_path)    # §17.3164d
     pids = tmp_path / "publog.pids"
     for pid in (pids.read_text().split() if pids.exists() else []):
         try:

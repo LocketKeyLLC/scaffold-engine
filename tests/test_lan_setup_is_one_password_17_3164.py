@@ -15,6 +15,8 @@ import subprocess
 
 import pytest
 
+from tests import _lan_publisher_guard
+
 ROOT = pathlib.Path(__file__).parents[1]
 SCRIPTS = ("lan_setup.sh", "scaffold_lan_gate.sh", "scaffold_lan_name.sh", "scaffold-lan-gate.service",
            "scaffold-lan-gate-apply.service", "scaffold-lan-gate.path")
@@ -60,6 +62,7 @@ def rig(tmp_path):
     (repo / ".env").write_text("SCAFFOLD_API_KEY=made-up\nCOMPOSE_FILE=docker-compose.yml\n")
     (repo / ".env").chmod(0o600)
     yield tmp_path, repo, env, units, home
+    _lan_publisher_guard.reap(tmp_path)    # §17.3164d
     pids = tmp_path / "calls.pids"
     for pid in (pids.read_text().split() if pids.exists() else []):
         try:
