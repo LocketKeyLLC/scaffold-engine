@@ -414,6 +414,18 @@ except Exception:
     fi
 fi
 
+# §17.3202 — the Open WebUI pipelines server answers only with its key (§17.3200: every route but GET /): a valves read
+# without the key (both route shapes) or with a wrong one is refused, and one with OPENWEBUI_PIPELINES_KEY works.
+# Shared with the deploy smoke test (scripts/pipelines_auth_check.sh); the key goes on curl's stdin, never printed.
+if docker ps --format '{{.Names}}' | grep -qx open-webui-pipelines; then
+    while IFS= read -r line; do
+        case "$line" in
+            "PASS  "*) pass "${line#PASS  }" ;;
+            "FAIL  "*) fail "${line#FAIL  }" ;;
+        esac
+    done < <(SCAFFOLD_ENV_FILE="$ENV_FILE" bash "$REPO_ROOT/scripts/pipelines_auth_check.sh" 2>&1)
+fi
+
 # §17.3192 — Phoenix (the tracing UI, profile observability): does it ask for a sign-in, and can the engine send its
 # traces? .env read as text by scripts/phoenix_auth.py; no secret is printed.
 if docker ps --format '{{.Names}}' | grep -qx scaffold-phoenix; then

@@ -1076,6 +1076,7 @@ default `admin` password. If you changed it in Phoenix's UI, set `PHOENIX_ADMIN_
 
 | Symptom | Most likely cause | Try this |
 |---|---|---|
+| `open-webui-pipelines` keeps restarting; its log says `refusing to serve` | `OPENWEBUI_PIPELINES_KEY` in `.env` is empty or shorter than 16 characters (§17.3200: the pipelines answer only with that key) | Set it (`openssl rand -hex 24`), put the same value in Open WebUI › Admin Panel › Settings › Connections if you changed it, then `make deploy` |
 | `401 Unauthorized` on every command | Pipeline lost its API key | `docker restart open-webui-pipelines`. Confirm `SCAFFOLD_API_KEY` is set in `.env` and `make doctor` reports key sync OK |
 | `/help` doesn't render | Open WebUI is caching a stale model | Open a brand-new chat (top-right + sign) |
 | File upload not picked up | OWUI session state | Hard-refresh the browser (Ctrl/Cmd-Shift-R) and start a new chat |
