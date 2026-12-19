@@ -71,6 +71,21 @@ setting: masked in `/config` and never logged). `PHOENIX_SECRET` signs Phoenix's
 it stores; `PHOENIX_ADMIN_PASSWORD` is only the admin's bootstrap password. Host scripts read these values from the
 environment or `.env` as text and send them as request headers or bodies, never on a command line.
 
+### Open WebUI pipelines server (§17.3200)
+
+The pipelines container (`owui` profile, `open-webui-pipelines`) is published on `127.0.0.1:9099` and reachable from
+every container on `ai-network`. The pinned upstream server checks its key only on some routes; its valves read,
+valves spec, valves update, filter inlet/outlet and chat-completions routes (and their `/v1/` twins) answered without
+one, so anything on the network could read the valves (including an engine `api_key` stored there), point the
+pipelines at another engine, or chat as the pipelines' engine key. The container's entrypoint is now
+`scripts/pipelines_launch.py` (mounted read-only, outside the writable `pipelines/` tree): it serves the unchanged
+upstream app behind a gate that requires `Authorization: Bearer <OPENWEBUI_PIPELINES_KEY>` (constant-time compare) on
+every HTTP and websocket request except `GET /` (a static `{"status": true}`, the container health check), and it
+refuses to start when the key is empty, shorter than 16 characters or upstream's public default. Open WebUI already
+sends the key on every call it makes to the pipelines. `make doctor` and the deploy smoke test check that a valves
+read without the key, or with a wrong one, is refused and that one with the key works
+(`scripts/pipelines_auth_check.sh`; the key goes to curl on stdin and is never printed).
+
 ### Single sign-on (OpenID Connect, §17.3020)
 
 Off by default; with SSO off no cookie is read and the behaviour above is unchanged. With `OIDC_ENABLED=true` the

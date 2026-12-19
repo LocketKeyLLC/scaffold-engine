@@ -166,6 +166,11 @@ services:
     # SCAFFOLD_OLLAMA_URL) plus PIPELINES_API_KEY are all set explicitly above
     # via ${VAR}; the wholesale .env (POSTGRES_PASSWORD, MODEL_*, WEBUI_SECRET_KEY
     # …) was injected but never consumed here.
+    # §17.3200 — upstream authenticates only some routes (valves, valves/update, filter inlet/outlet and
+    # chat/completions answered anyone on ai-network). scripts/pipelines_launch.py serves the UNCHANGED upstream app
+    # behind a Bearer gate on EVERY route but `GET /` (the healthcheck below), after start.sh's setup mode; it refuses
+    # to start without a PIPELINES_API_KEY of 16+ characters. Open WebUI already sends the key on every call.
+    entrypoint: ["python", "/opt/scaffold/pipelines_launch.py"]
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://127.0.0.1:9099/"]
       interval: 15s
@@ -193,6 +198,8 @@ services:
       - ./pipelines/_vendor/_run_outcome.py:/app/pipelines/_vendor/_run_outcome.py:ro
       # §17.2808 — the small pipelines' shared valve bootstrap, same RO posture.
       - ./pipelines/_vendor/_valves.py:/app/pipelines/_vendor/_valves.py:ro
+      # §17.3200 — the auth-gate entrypoint, outside the writable pipelines tree.
+      - ./scripts/pipelines_launch.py:/opt/scaffold/pipelines_launch.py:ro
     security_opt:
       - no-new-privileges:true
     cap_drop:
