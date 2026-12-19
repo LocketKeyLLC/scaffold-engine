@@ -91,10 +91,10 @@ def _in_words(delta: timedelta) -> str:
     mins = max(1, int(delta.total_seconds() // 60))
     if mins < 60:
         return f"{mins} minute{'s' if mins != 1 else ''}"
-    hours = round(mins / 60)
+    hours = int(mins / 60 + 0.5)   # half up (round() is half-to-even: 2.5 h would read "2 hours")
     if hours < 48:
         return f"{hours} hour{'s' if hours != 1 else ''}"
-    return f"{round(hours / 24)} days"
+    return f"{int(hours / 24 + 0.5)} days"
 
 
 def plain_message(limit: str, value: float, used: float, resets_at: Optional[datetime],

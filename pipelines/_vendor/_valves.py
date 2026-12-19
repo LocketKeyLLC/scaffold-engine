@@ -254,7 +254,8 @@ _FD = {"at": float("-inf"), "key": ""}
 def _fetch_credential(url: str, token: str, timeout: float = 3.0) -> dict:
     """GET the credential route; the decoded answer, or {} when the engine offers none (404: an engine without the
     route, or without a pipelines key; 401: the two pipelines keys differ). Raises on a network error or a 5xx."""
-    req = _urlrequest.Request(url, headers={"Authorization": f"Bearer {token}", "Accept": "application/json"})
+    req = _urlrequest.Request(url, headers={"Authorization": f"Bearer {token}",  # noqa: S310 — the engine URL (http/s)
+                                             "Accept": "application/json"})
     try:
         with _urlrequest.urlopen(req, timeout=timeout) as resp:  # noqa: S310 — the configured engine URL (http/s)
             data = json.loads(resp.read().decode() or "{}")

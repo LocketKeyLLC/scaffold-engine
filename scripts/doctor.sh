@@ -362,6 +362,7 @@ print(hashlib.sha256(k.encode()).hexdigest() if k else "")' 2>/dev/null || true)
             | tr -d '[:space:]' || true)"
     fi
     OWUI_WHY="every OWUI user acts on the engine with the ONE key the pipelines send (the admin key unless it is a service key)"
+    [[ "${MULTI_USER,,}" =~ ^(1|true|yes|on)$ ]] && OWUI_WHY="$OWUI_WHY, so multi_user_enabled ownership does not apply to them"
     OWUI_WHY="$OWUI_WHY; give each their own workspace in the engine console: Settings › Access › Open WebUI (one switch, nothing to paste)"
     # §17.3184 — what the ENGINE says about per-person Open WebUI workspaces (the console's switch, §17.3180): its mode
     # and one plain sentence. Read-only; the answer carries no key.
