@@ -94,6 +94,71 @@ clock; `discovery` = the issuer URL does not match the provider's own).
 
 ---
 
+## Sharing the engine with other people (no files to edit)
+
+Everything in this section is done in the engine's own web app (`/ui`), signed in as the admin. Nothing needs a
+terminal, a `.env` edit or a key pasted anywhere.
+
+### Give each Open WebUI user their own private workspace
+
+If people in your household or team chat with the engine through Open WebUI, they all use the engine **as you** at
+first: they can see and change every job, setting and research run. To give each of them their own space:
+
+1. Open **Settings › Access › Open WebUI**.
+2. Press **Give each Open WebUI user their own private workspace**, then **Turn on**.
+3. Wait about half a minute. The page says when Open WebUI has picked up its new connection key. There is nothing
+   to paste: the engine makes the key and Open WebUI collects it by itself.
+4. Send one message in Open WebUI from **your own** account. It now appears in the list on the same page. Press
+   **This is me** next to it, so you keep your admin view (and your own jobs) in Open WebUI.
+
+What each person sees once it is on:
+
+- Only the jobs, research and chats they started themselves. They do not see yours or each other's.
+- They cannot change engine settings, models or other people's work.
+- Their use counts against the limits under **Quotas** (below).
+- The People tab shows each of them by the name Open WebUI gives them.
+
+To undo it, press **Go back to one shared workspace**. Everyone uses the engine as you again. Their workspaces are
+kept, so if you switch on again they get the same workspaces back. **Replace the connection key** makes a new key
+whenever you want, and Open WebUI picks it up by itself. A reply that is being written at that moment may need to be
+sent again.
+
+If the page says Open WebUI **cannot connect**, follow the sentence it shows. Usually that means running the update
+once (`make deploy`). Until then, Open WebUI users see a message asking them to contact you. They are never given
+your admin rights by mistake.
+
+### Limits for each person (Quotas)
+
+Everyone who is not an admin has limits, so one person cannot use up the whole machine or your cloud budget. The
+built-in limits for each person are:
+
+| Limit | Built-in value | Why |
+|---|---|---|
+| Job runs at once | 1 | A running job keeps the engine busy and makes dozens of model calls |
+| New jobs per day | 10 | Enough for real work; stops a runaway loop |
+| Research runs per day | 5 | A deep research run can take over an hour of model calls |
+| AI model spend per day | $1.00 | Counts only models that have a price set |
+| AI model spend per month | $10.00 | The same, per calendar month |
+
+Admins (you) have no limits. To change the limits for everyone, open **Settings › Access › Quotas** and press
+**Change defaults**. To give one person more or less, use **Add override** on the same page. 0 means no limit.
+
+When someone reaches a limit, the engine does not start the new job or research run. They see a plain message such
+as *"You have used 10 of your 10 new jobs for today. It resets at 00:00 UTC on 19 Dec (in about 3 hours). If you
+need more, ask the person who runs this engine to raise your limit."* Work that is already running is never stopped.
+Daily limits reset at midnight UTC and monthly ones on the 1st. Each person can see their own use under
+**Settings › Usage**.
+
+### The tracing UI is protected
+
+Phoenix, the optional trace viewer (shown under **Settings › Traces**), shows every prompt and answer, so it asks
+for a sign-in. A new install sets this up by itself. On an existing install, the next update (`make deploy`) turns it
+on. **Settings › Traces** says whether it is protected. Sign in at the address it shows, on the engine's own
+computer, as `admin@localhost`. To see the password, press **Show the Phoenix password** there. It is shown once
+and is not saved in your browser, and the audit log notes that it was shown.
+
+---
+
 ## Guided mode & the core commands
 
 The chat starts in **guided mode**: a small set of core commands is active, and the ~45 power commands are tucked behind a one-line toggle so a new user isn't overwhelmed.
@@ -914,29 +979,31 @@ URLs default to the loopback ports in `docker-compose.yml`; override with `API_U
 
 ### Phoenix with authentication
 
-Phoenix (the `observability` profile, the trace viewer on `http://127.0.0.1:6006`) runs with authentication **off**
-until you set `PHOENIX_SECRET` in `.env`; a host that sets nothing keeps working as before. With it on, the viewer
-asks for a login and every span the orchestrator sends must carry a key. To turn it on:
+Phoenix (the `observability` profile, the trace viewer on `http://127.0.0.1:6006`) shows every prompt and answer, so
+it is protected by default (§17.3190). Nothing has to be typed:
 
-1. Add two secrets to `.env` (any editor; never `source .env`):
-   ```
-   PHOENIX_SECRET=<openssl rand -hex 32>
-   PHOENIX_ADMIN_PASSWORD=<a password for admin@localhost>
-   ```
-   Set the password **before** the first start with auth on: Phoenix applies it to the admin account only while that
-   account still has the default password `admin`.
-2. Recreate Phoenix: `docker compose --profile observability up -d scaffold-phoenix`. Its log says
-   `phoenix_launch: authentication ON (PHOENIX_SECRET set)`. From now until step 4 the orchestrator's spans are
-   refused (401).
-3. Mint the key: `make phoenix-key`. It logs in as the admin and prints `PHOENIX_API_KEY=…` once (Phoenix keeps only
-   a hash).
-4. Put that line in `.env` and recreate the orchestrator: `docker compose up -d scaffold-orchestrator`.
-5. Check: `make deploy-smoke` — both Phoenix lines must pass.
+- **New installs:** `install.sh` (and `scripts/bootstrap.sh`) write `PHOENIX_SECRET` and `PHOENIX_ADMIN_PASSWORD` into
+  the first `.env`, so Phoenix starts with its sign-in on whenever the observability profile runs.
+- **Existing installs:** `make deploy`, when Phoenix runs, adds whichever of the two is missing (after copying `.env`
+  to `.backups/env/`), recreates Phoenix with its sign-in on, logs in as the admin, mints the engine's
+  `PHOENIX_API_KEY`, saves it to `.env` and recreates the orchestrator so its spans carry it. If the key cannot be
+  minted right after the deploy turned the sign-in on, it puts the `.env` backup back and Phoenix runs as before. Later
+  deploys then skip this step until you run `make phoenix-auth`.
+- **At once:** `make phoenix-auth` does the same steps now. `python3 scripts/phoenix_auth.py status` prints one line.
+- **The console:** **Settings › Traces** says whether Phoenix asks for a sign-in and whether it accepts the engine's
+  key. **Show the Phoenix password** shows `admin@localhost`'s password once (never logged; the audit log records
+  `phoenix.password_shown`).
 
-`PHOENIX_ENABLE_AUTH=true|false` in `.env` overrides the rule either way. `python3 scripts/phoenix_retention.py` reads
-with the key; its `--apply` is admin-only in Phoenix, so it logs in with `PHOENIX_ADMIN_PASSWORD`. To replace a lost or
-leaked key, mint a new one, swap it into `.env`, recreate the orchestrator, then delete the old key in Phoenix
-(Settings → API Keys). The exporter also keeps any headers you set in `OTEL_EXPORTER_OTLP_HEADERS`.
+No secret is printed by any of these steps. To opt out, put `PHOENIX_ENABLE_AUTH=false` in `.env` (Phoenix stays open).
+`PHOENIX_AUTH_AUTO=false` only stops `make deploy` from doing it. `make phoenix-key` still mints a key by hand.
+`python3 scripts/phoenix_retention.py` reads with the key, and its `--apply` logs in with `PHOENIX_ADMIN_PASSWORD`. To
+replace a lost or leaked key, delete the `PHOENIX_API_KEY` line from `.env` and run `make phoenix-auth`, then delete the
+old key in Phoenix (Settings → API Keys). The exporter also keeps any headers you set in `OTEL_EXPORTER_OTLP_HEADERS`.
+
+The manual order, for reference: set `PHOENIX_SECRET` + `PHOENIX_ADMIN_PASSWORD`, run
+`docker compose --profile observability up -d scaffold-phoenix`, run `make phoenix-key`, put the printed line in `.env`,
+then run `docker compose up -d scaffold-orchestrator`. Phoenix applies the password only while the admin still has the
+default `admin` password. If you changed it in Phoenix's UI, set `PHOENIX_ADMIN_PASSWORD` to match first.
 
 ---
 

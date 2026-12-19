@@ -112,7 +112,8 @@ def ignored(key_id: int | None, path: str) -> None:
     _warned_keys.add(key_id)
     logger.warning(
         'event="on_behalf_of_ignored" key_id=%s path=%s reason="not a service key: the request acts as the key '
-        'itself (mint one with make key-add ... SERVICE=1 to forward front-door users)"',
+        'itself (per-person Open WebUI workspaces: console Settings › Access › Open WebUI; other front doors: '
+        'make key-add ... SERVICE=1)"',
         "master" if key_id is None else key_id, path,
     )
 
