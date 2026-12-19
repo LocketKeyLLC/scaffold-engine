@@ -331,7 +331,8 @@ def test_too_little_ram_is_refused(rig, tmp_path):
 # ── §17.3164 — "use it from your phone?" ─────────────────────────────────────
 
 _NET_STUBS = {
-    "sudo": '#!/bin/bash\necho "sudo $*" >> "$NET_CALLS"\nSCAFFOLD_LAN_SETUP_TEST=1 SCAFFOLD_TEST_HOME="$HOME" exec "$@"\n',
+    # `sudo -n true` is lan_setup's no-terminal probe (§17.3164c; tests have no terminal): authorised, not logged
+    "sudo": '#!/bin/bash\n[ "$1" = -n ] && exit 0\necho "sudo $*" >> "$NET_CALLS"\nSCAFFOLD_LAN_SETUP_TEST=1 SCAFFOLD_TEST_HOME="$HOME" exec "$@"\n',
     "systemctl": '#!/bin/bash\necho "systemctl $*" >> "$NET_CALLS"\n[ "$2" = is-active ] && echo active\nexit 0\n',
     "install": '#!/bin/bash\nfor a; do last="$a"; done; mkdir -p "$last"\n',
     "chown": '#!/bin/bash\nexit 0\n',
