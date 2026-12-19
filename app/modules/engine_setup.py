@@ -1383,6 +1383,10 @@ def fetch_runner(url: Optional[str] = None) -> str:
     if alt:
         # §17.3167 — the URL is by NAME (scaffold.local), which a host with no mDNS resolver (a stock Proxmox/Debian
         # host) cannot look up: the same file from the engine's address today. The sha256 pin below holds for both.
+        # §17.3220 — the address is right here, unlike in a developed step (machine_truth.engine_name_route): it is
+        # used once, at paste time, when it is current, and nothing on the host keeps it -- afterwards the engine
+        # calls the runner, never the other way round, so there is nothing to re-point when the address moves and no
+        # reason to install an mDNS resolver on the Proxmox host as root.
         line = (f"(curl -fsSL {_shlex.quote(url)} -o /tmp/local_runner_mcp.py || curl -fsSL {_shlex.quote(alt)} "
                 f"-o /tmp/local_runner_mcp.py)")
     v = expected_helper_version()
