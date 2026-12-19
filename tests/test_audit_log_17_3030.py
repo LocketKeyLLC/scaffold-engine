@@ -278,7 +278,7 @@ async def test_concurrent_runs_quota_refuses_a_new_run_but_not_an_attach(monkeyp
         with pytest.raises(quotas.QuotaExceeded) as err:
             run_broker.start_job(ids[2])
         assert err.value.status_code == 429 and err.value.detail["limit"] == "concurrent_jobs"
-        assert "2 job runs going" in err.value.detail["message"]
+        assert "You already have 2 jobs running" in err.value.detail["message"]   # §17.3186 plain words
         assert run_broker.start_job(ids[0]) is run_broker._runs[ids[0]]        # attaching to a live run: no check
         assert started == ids[:2]
         run_broker._runs[ids[0]].done.set()                                  # one finished → room again

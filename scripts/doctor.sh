@@ -364,8 +364,39 @@ print(hashlib.sha256(k.encode()).hexdigest() if k else "")' 2>/dev/null || true)
             | tr -d '[:space:]' || true)"
     fi
     OWUI_WHY="every OWUI user acts on the engine with the ONE key the pipelines send (the admin key unless it is a service key)"
-    [[ "${MULTI_USER,,}" =~ ^(1|true|yes|on)$ ]] && OWUI_WHY="$OWUI_WHY, so multi_user_enabled ownership does not apply to them; mint a service key (make key-add LABEL=owui OWNER=owui SERVICE=1) and set it as the pipelines' api_key"
-    if [[ "$OWUI_SERVICE_KEY" == t && "${MULTI_USER,,}" =~ ^(1|true|yes|on)$ ]]; then
+    [[ "${MULTI_USER,,}" =~ ^(1|true|yes|on)$ ]] && OWUI_WHY="$OWUI_WHY, so multi_user_enabled ownership does not apply to them"
+    OWUI_WHY="$OWUI_WHY; give each their own workspace in the engine console: Settings › Access › Open WebUI (one switch, nothing to paste)"
+    # §17.3184 — what the ENGINE says about per-person Open WebUI workspaces (the console's switch, §17.3180): its mode
+    # and one plain sentence. Read-only; the answer carries no key.
+    FD_JSON="$(SCAFFOLD_ENV_FILE="$ENV_FILE" scaffold_curl -sS --max-time 5 http://localhost:8000/admin/frontdoor/owui 2>/dev/null || true)"
+    read -r FD_MODE FD_TONE <<< "$(python3 -c 'import json, sys
+try:
+    d = json.load(sys.stdin)
+except Exception:
+    d = {}
+mode = d.get("mode") or "?"
+bad = mode == "per_user" and not (d.get("pipelines_token_configured") and d.get("key_readable"))
+wait = mode == "per_user" and not bad and not d.get("collected_at")
+print(mode, "fail" if bad else "warn" if wait else "ok")' <<< "$FD_JSON" 2>/dev/null || echo "? ok")"
+    FD_SUMMARY="$(python3 -c 'import json, sys
+try:
+    print(json.load(sys.stdin).get("summary") or "")
+except Exception:
+    print("")' <<< "$FD_JSON" 2>/dev/null || true)"
+    if [[ "$FD_MODE" == per_user ]]; then
+        case "$FD_TONE" in
+            fail) fail "Open WebUI: $FD_SUMMARY" ;;
+            warn) warn "Open WebUI: $FD_SUMMARY" ;;
+            *)    pass "Open WebUI: $FD_SUMMARY (Settings › Access › Open WebUI)" ;;
+        esac
+        OWUI_SERVICE_KEY=t
+        MULTI_USER=true   # the managed key is accepted with MULTI_USER_ENABLED off (§17.3181)
+    elif [[ "$FD_MODE" == shared ]]; then
+        info "Open WebUI: $FD_SUMMARY"
+    fi
+    if [[ "$FD_MODE" == per_user ]]; then
+        :
+    elif [[ "$OWUI_SERVICE_KEY" == t && "${MULTI_USER,,}" =~ ^(1|true|yes|on)$ ]]; then
         pass "Open WebUI pipelines use a service key — each OWUI account acts as its own engine user (§17.2960; make key-delegates lists them)"
     elif [[ "$OWUI_USERS" =~ ^[0-9]+$ ]] && (( OWUI_USERS > 1 )); then
         warn "Open WebUI has $OWUI_USERS accounts — $OWUI_WHY. Keep one OWUI account (the operator), or use the /ui SPA with per-user keys."
@@ -381,6 +412,17 @@ print(hashlib.sha256(k.encode()).hexdigest() if k else "")' 2>/dev/null || true)
     elif [[ "${OWUI_SIGNUP,,}" != "false" ]]; then
         warn "Open WebUI sign-up is not disabled (ENABLE_SIGNUP=${OWUI_SIGNUP:-<unset, OWUI default on>}) — new accounts start pending, but one an admin approves acts with the engine's admin key. Turn it off in Open WebUI › Admin Panel › Settings › General (a saved value there wins over the ENABLE_SIGNUP env var, which compose now sets false)."
     fi
+fi
+
+# §17.3192 — Phoenix (the tracing UI, profile observability): does it ask for a sign-in, and can the engine send its
+# traces? .env read as text by scripts/phoenix_auth.py; no secret is printed.
+if docker ps --format '{{.Names}}' | grep -qx scaffold-phoenix; then
+    PHX_STATUS="$(SCAFFOLD_ENV_FILE="$ENV_FILE" python3 "$REPO_ROOT/scripts/phoenix_auth.py" status 2>/dev/null || true)"
+    case "$PHX_STATUS" in
+        *"PROTECTED —"*) pass "Phoenix: ${PHX_STATUS#phoenix_auth: }" ;;
+        "")              warn "Phoenix: could not read its sign-in state (python3 scripts/phoenix_auth.py status)" ;;
+        *)               warn "Phoenix: ${PHX_STATUS#phoenix_auth: }" ;;
+    esac
 fi
 
 # ---- 8. Schema migrations -------------------------------------------

@@ -7,6 +7,7 @@ assist_inflight_check.sh, predeploy_dump.sh) run under bash in a scratch copy of
 hand back is built from the repo's real docker-compose.yml, so a service or profile added there is in the fixture."""
 from __future__ import annotations
 
+import http.server
 import json
 import os
 import pathlib
@@ -14,13 +15,15 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 
 import pytest
 import yaml
 
 REPO = pathlib.Path(__file__).resolve().parents[1]
 SCRIPTS = ("deploy.sh", "deploy_smoke.sh", "deploy_lib.sh", "deploy_helper.py", "engine_key.sh",
-           "assist_inflight_check.sh", "predeploy_dump.sh", "engine_version.sh", "lan_setup.sh", "scaffold_lan_name.sh")
+           "assist_inflight_check.sh", "predeploy_dump.sh", "engine_version.sh", "lan_setup.sh", "scaffold_lan_name.sh",
+           "phoenix_auth.py", "phoenix_api.py", "phoenix_key.py")   # §17.3190 deploy turns Phoenix's sign-in on
 KEY = "made-up-deploy-smoke-key-7f3a"
 #: §17.3060 — the commit the rig's engine reports; the scratch repo is not a checkout, so it is told this one
 COMMIT = "0123456789abcdef0123456789abcdef01234567"
@@ -221,7 +224,9 @@ def rig(tmp_path):
             e = {"PATH": f"{bindir}:{os.environ['PATH']}", "HOME": str(tmp_path), "FAKE_STATE": str(sf),
                  "FAKE_LOG": str(self.log), "API_URL": "http://orch:8000", "OWUI_URL": "http://owui:3000",
                  "PHOENIX_URL": "http://phoenix:6006", "NTFY_URL": "http://ntfy:8095", "SMOKE_WAIT_S": "0",
-                 "SMOKE_POLL_S": "0", "ENGINE_COMMIT": COMMIT, **env}
+                 "SMOKE_POLL_S": "0", "ENGINE_COMMIT": COMMIT,
+                 # §17.3190 — the automatic Phoenix sign-in step has its own tests below; elsewhere it is off
+                 "PHOENIX_AUTH_AUTO": "false", **env}
             # fixed argv: bash on a script this fixture copied from the repo
             return subprocess.run([BASH, str(root / "scripts" / script), *args],  # noqa: S603
                                   env=e, capture_output=True, text=True, timeout=120)
@@ -558,6 +563,138 @@ def test_deploy_passes_the_engine_commit_to_the_image_build(rig):
     assert f"commit {COMMIT}; version v9.9.9-made-up" in r.stdout
 
 
+# ── §17.3190 make deploy turns Phoenix's sign-in on by itself ────────────────────────────────────────────────────────
+# A stub Phoenix on loopback answers like the real one (tests/test_phoenix_auth_17_3070.py checked those shapes
+# against arizephoenix/phoenix 23): /auth/login sets the session cookie, /v1/system/api_keys needs that session. Like
+# the real container recreated by `up -d`, it takes its admin password from the .env compose passes it
+# (PHOENIX_ADMIN_PASSWORD → PHOENIX_DEFAULT_ADMIN_INITIAL_PASSWORD), read at login time.
+PHX_MINTED = "made-up-minted-phoenix-key-3190"
+
+
+class _PhoenixForDeploy(http.server.BaseHTTPRequestHandler):
+    env_path: pathlib.Path
+    calls: list
+    refuse_login: bool = False
+
+    def log_message(self, *a) -> None:
+        pass
+
+    def _answer(self, code: int, body: object = None, headers: dict | None = None) -> None:
+        raw = json.dumps(body).encode() if body is not None else b""
+        self.send_response(code)
+        for k, v in (headers or {}).items():
+            self.send_header(k, v)
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def do_POST(self) -> None:  # noqa: N802 — http.server's name
+        body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        self.calls.append(self.path)
+        if self.path == "/auth/login":
+            want = re.findall(r"^PHOENIX_ADMIN_PASSWORD=(.*)$", self.env_path.read_text(), re.M)
+            creds = json.loads(body)
+            if not self.refuse_login and want and creds == {"email": "admin@localhost", "password": want[-1]}:
+                return self._answer(204, None, {"Set-Cookie": "phoenix-access-token=made-up; Path=/"})
+            return self._answer(401, {"detail": "Invalid email and/or password"})
+        if self.path == "/v1/system/api_keys" and "phoenix-access-token=made-up" in (self.headers.get("Cookie") or ""):
+            return self._answer(201, {"data": {"id": "k1", "name": "scaffold-orchestrator", "key": PHX_MINTED}})
+        return self._answer(401, {"detail": "Unauthorized"})
+
+
+@pytest.fixture
+def phx(rig):
+    handler = type("H", (_PhoenixForDeploy,), {"env_path": rig.root / ".env", "calls": []})
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    try:
+        yield type("P", (), {"url": f"http://127.0.0.1:{srv.server_address[1]}", "handler": handler})()
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        t.join(5)
+
+
+def _deploy_phx(rig, phx, **env):
+    return rig.run("deploy.sh", SKIP_SMOKE="1", SKIP_PREDEPLOY_DUMP="1", PHOENIX_AUTH_AUTO="true",
+                   PHOENIX_URL=phx.url, PHOENIX_AUTH_WAIT_S="0", **env)
+
+
+def _env_backups(rig) -> list[pathlib.Path]:
+    d = rig.root / ".backups" / "env"
+    return sorted(d.glob("*.env")) if d.is_dir() else []
+
+
+def _ups(rig) -> list[list[str]]:
+    return [c["argv"][c["argv"].index("up"):] for c in rig.compose("up")]
+
+
+def test_deploy_protects_phoenix_mints_the_key_and_recreates_the_orchestrator_printing_no_secret(rig, phx):
+    before = (rig.root / ".env").read_bytes()
+    r = _deploy_phx(rig, phx)
+    assert r.returncode == 0, r.stdout + r.stderr
+    text = (rig.root / ".env").read_text()
+    secret = re.findall(r"^PHOENIX_SECRET=(.*)$", text, re.M)
+    password = re.findall(r"^PHOENIX_ADMIN_PASSWORD=(.*)$", text, re.M)
+    assert len(secret) == 1 and re.fullmatch(r"[0-9a-f]{64}", secret[0]) and re.search(r"\d", secret[0])
+    assert len(password) == 1 and len(password[0]) >= 20
+    assert re.findall(r"^PHOENIX_API_KEY=(.*)$", text, re.M) == [PHX_MINTED]
+    assert text.startswith(before.decode()), "existing lines are kept as they were"
+    for value in (secret[0], password[0], PHX_MINTED):
+        assert value not in r.stdout + r.stderr, "a secret reached the deploy output"
+    assert (rig.root / ".env").stat().st_mode & 0o777 == 0o600
+    backups = _env_backups(rig)
+    # two backups can share a second; their names then sort by the random suffix, so look for the pre-image by content
+    assert len(backups) == 2 and before in [b.read_bytes() for b in backups]
+    assert all(b.stat().st_mode & 0o777 == 0o600 for b in backups)
+    # the secrets were in .env BEFORE the stack's recreate (so Phoenix came back protected), the key after
+    out = r.stdout
+    assert out.index("added PHOENIX_ADMIN_PASSWORD PHOENIX_SECRET") < out.index("up: every service") < \
+        out.index("phoenix_auth: minted")
+    assert _ups(rig)[-1] == ["up", "-d", "--no-build", "scaffold-orchestrator"]
+    assert phx.handler.calls == ["/auth/login", "/v1/system/api_keys"]
+    assert not (rig.root / ".backups/env/phoenix_auth.failed").exists()
+
+
+def test_a_failed_mint_puts_env_back_restarts_phoenix_open_and_is_not_retried_every_deploy(rig, phx):
+    before = (rig.root / ".env").read_bytes()
+    phx.handler.refuse_login = True
+    r = _deploy_phx(rig, phx)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert (rig.root / ".env").read_bytes() == before, ".env is exactly as it was"
+    assert "putting .env back" in r.stdout and "could not mint the Phoenix key" in r.stdout
+    assert _ups(rig)[-1] == ["up", "-d", "--no-build", "scaffold-phoenix", "scaffold-orchestrator"]
+    assert (rig.root / ".backups/env/phoenix_auth.failed").exists()
+    n = len(_env_backups(rig))
+    phx.handler.refuse_login = False
+    r2 = _deploy_phx(rig, phx)
+    assert r2.returncode == 0 and "not retried here" in r2.stdout and "make phoenix-auth" in r2.stdout
+    assert (rig.root / ".env").read_bytes() == before and len(_env_backups(rig)) == n
+
+
+@pytest.mark.parametrize("env_lines,expect", [
+    ("PHOENIX_ENABLE_AUTH=false\n", "opted-out"),
+    (f"PHOENIX_SECRET={'a1' * 20}\nPHOENIX_ADMIN_PASSWORD=made-up-pw\nPHOENIX_API_KEY=made-up-held-key\n", "present"),
+])
+def test_an_opted_out_or_finished_install_is_left_alone(rig, phx, env_lines, expect):
+    with open(rig.root / ".env", "a") as fh:
+        fh.write(env_lines)
+    before = (rig.root / ".env").read_bytes()
+    r = _deploy_phx(rig, phx)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert f"phoenix_auth: {expect}" in r.stdout
+    assert (rig.root / ".env").read_bytes() == before and _env_backups(rig) == []
+    assert phx.handler.calls == [] and _ups(rig)[-1][:3] == ["up", "-d", "--no-build"] and \
+        "scaffold-orchestrator" not in _ups(rig)[-1]
+
+
+def test_phoenix_auth_auto_false_skips_the_step(rig, phx):
+    before = (rig.root / ".env").read_bytes()
+    r = rig.run("deploy.sh", SKIP_SMOKE="1", SKIP_PREDEPLOY_DUMP="1", PHOENIX_URL=phx.url)   # the rig's default: off
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "the automatic step is off" in r.stdout
+    assert (rig.root / ".env").read_bytes() == before and phx.handler.calls == []
 # ── §17.3163/3164 — the engine on the home network ───────────────────────────
 
 _LAN_STUBS = {

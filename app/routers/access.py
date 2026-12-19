@@ -22,6 +22,7 @@ from app.authz import Principal, require_admin
 from app.config import settings
 from app.database import get_db
 from app.modules import api_keys as ak
+from app.modules import frontdoor
 from app.modules import on_behalf_of as obo
 from app.modules import quotas
 from app.modules import sso
@@ -47,6 +48,8 @@ class ApiKeyOut(BaseModel):
     role: str
     #: §17.2960 a service key: acts for its front door's users (X-Scaffold-On-Behalf-Of)
     acts_for_users: bool = False
+    #: §17.3180 minted and handed out by the engine itself (``owui-frontdoor``: Settings → Access → Open WebUI)
+    managed: Optional[str] = None
     created_at: datetime
     revoked_at: Optional[datetime] = None
 
@@ -110,6 +113,9 @@ class DelegateOut(BaseModel):
     first_key_id: Optional[int] = None
     created_at: Optional[datetime] = None
     mapped_at: Optional[datetime] = None
+    #: §17.3182 the front door's display name for this user (display only), and when they were last seen
+    display_name: Optional[str] = None
+    last_seen_at: Optional[datetime] = None
 
 
 class DelegateMap(BaseModel):
@@ -139,6 +145,63 @@ async def map_delegate(body: DelegateMap, db=Depends(get_db)) -> dict:
     if row is None:
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="the mapping was not found")
     return row
+
+
+class ThisIsMe(BaseModel):
+    service: str = Field(..., max_length=200)
+    external_id: str = Field(..., max_length=128)
+
+
+@router.post("/delegates/this-is-me", response_model=DelegateOut)
+async def this_is_me(body: ThisIsMe, principal: Principal = Depends(require_admin), db=Depends(get_db)) -> dict:
+    """§17.3183 — "This is me": this front-door account is the calling admin. It acts as the caller's own identity
+    with the admin role, so the operator keeps their admin view (and their own jobs) in Open WebUI."""
+    return await map_delegate(DelegateMap(service=body.service, external_id=body.external_id, role="admin",
+                                          identity=principal.identity), db=db)
+
+
+# ── Open WebUI per-person workspaces (§17.3180) ────────────────────────────
+class FrontdoorStatus(BaseModel):
+    #: ``shared`` (every Open WebUI user acts as the admin) or ``per_user`` (each is their own engine user)
+    mode: Literal["shared", "per_user"]
+    on: bool
+    since: Optional[datetime] = None
+    key_id: Optional[int] = None
+    #: false while on: the engine cannot decrypt its key (its secret changed) — replace it
+    key_readable: bool = False
+    #: the engine has OPENWEBUI_PIPELINES_KEY, so the pipelines can collect their key
+    pipelines_token_configured: bool
+    #: when the pipelines last collected the current key (this engine process); null = not yet
+    collected_at: Optional[datetime] = None
+    recheck_seconds: int
+    #: Open WebUI users seen so far, and how many of them act as an admin
+    people: int
+    admins: int
+    service: str
+    #: the state in one plain sentence (the console and `make doctor` show it)
+    summary: str
+
+
+@router.get("/frontdoor/owui", response_model=FrontdoorStatus)
+async def frontdoor_status(db=Depends(get_db)) -> dict:
+    """Whether each Open WebUI user has their own workspace, and whether Open WebUI has picked up its key."""
+    return await frontdoor.status_of(db)
+
+
+@router.post("/frontdoor/owui/on", response_model=FrontdoorStatus)
+async def frontdoor_on(db=Depends(get_db)) -> dict:
+    """Give each Open WebUI user their own private workspace: the engine mints its Open WebUI key and the pipelines
+    collect it themselves. While on, pressing it again replaces the key (the old one stops at once)."""
+    try:
+        return await frontdoor.turn_on(db)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from None
+
+
+@router.post("/frontdoor/owui/off", response_model=FrontdoorStatus)
+async def frontdoor_off(db=Depends(get_db)) -> dict:
+    """Go back to one shared workspace: the managed key is revoked and Open WebUI uses its previous key again."""
+    return await frontdoor.turn_off(db)
 
 
 # ── single sign-on subjects (§17.3020) ─────────────────────────────────────
@@ -221,11 +284,17 @@ class QuotaOverrideOut(BaseModel):
 
 
 class QuotasOut(BaseModel):
-    #: the QUOTA_* settings (0 = unlimited); read-only here
+    #: the defaults in force for every non-admin without an own row (0 = unlimited): the QUOTA_* settings, then the
+    #: console's everyone row (§17.3186)
     defaults: dict[str, float]
+    #: the QUOTA_* settings alone (the built-in defaults unless .env sets them)
+    builtin_defaults: dict[str, float] = Field(default_factory=dict)
+    #: the limits the console set for everyone (identity "*"); empty when the built-in defaults apply
+    everyone: dict[str, float] = Field(default_factory=dict)
     limits: dict[str, QuotaLimitInfo]
     #: an admin with no override row is not limited
     admin_exempt: bool
+    #: per-person rows (the everyone row is not among them)
     overrides: list[QuotaOverrideOut]
 
 
@@ -245,11 +314,15 @@ class QuotaClearOut(BaseModel):
 
 @router.get("/quotas", response_model=QuotasOut)
 async def list_quotas() -> dict:
-    """The default quotas and every per-principal override."""
-    return {"defaults": quotas.defaults(),
+    """The default quotas and every per-principal override. §17.3186 — ``identity: "*"`` in /quotas/set changes the
+    defaults for everyone; it is reported as ``everyone``, not as a person."""
+    await quotas.refresh_overrides(force=True)
+    rows = await quotas.list_overrides()
+    everyone = next((r["limits"] or {} for r in rows if r["identity"] == quotas.EVERYONE), {})
+    return {"defaults": quotas.defaults(), "builtin_defaults": quotas.configured_defaults(), "everyone": everyone,
             "limits": {k: {"unit": unit, "period": period} for k, (_, unit, period) in quotas.LIMITS.items()},
             "admin_exempt": bool(settings.quota_admin_exempt),
-            "overrides": [{**r, "limits": r["limits"] or {}} for r in await quotas.list_overrides()]}
+            "overrides": [{**r, "limits": r["limits"] or {}} for r in rows if r["identity"] != quotas.EVERYONE]}
 
 
 @router.post("/quotas/set", response_model=QuotaOverrideOut)

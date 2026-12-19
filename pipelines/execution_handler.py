@@ -110,6 +110,7 @@ class Pipeline:
         """Markdown line appended to user-visible 401 responses so the
         valves.json / SCAFFOLD_API_KEY env mismatch surfaces in the OWUI
         UI rather than only in the container logs."""
+        _valves.note_unauthorized()   # §17.3180 — a 401: the collected Open WebUI key may be replaced; re-collect
         if not getattr(self, "_api_key_drift_detected", False):
             return ""
         return (

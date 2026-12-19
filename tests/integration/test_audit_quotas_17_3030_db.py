@@ -224,7 +224,7 @@ async def test_jobs_per_day_quota_refuses_with_429_naming_the_limit_and_reset(en
     d = over.json()["detail"]
     assert d["error"] == "quota_exceeded" and d["limit"] == "jobs_per_day" and d["limit_value"] == 2 and d["used"] == 2
     tomorrow = (datetime.now(timezone.utc) + timedelta(days=1)).date().isoformat()
-    assert d["resets_at"].startswith(tomorrow) and "jobs_per_day" in d["message"]
+    assert d["resets_at"].startswith(tomorrow) and "2 of your 2 new jobs for today" in d["message"]   # §17.3186
     assert int(over.headers["Retry-After"]) > 0
     async with async_session() as db:              # refused before the row: still two jobs
         n = (await db.execute(text("SELECT count(*) FROM jobs WHERE owner = :a"), {"a": env["alice"]})).scalar()
@@ -266,7 +266,7 @@ async def test_llm_spend_is_attributed_and_its_quota_refuses_new_work(env, monke
     monkeypatch.setattr(settings, "quota_llm_usd_per_day", 2.0)
     over = await env["c"].post("/ideate/start", json={"idea": env["marker"] + " s"}, headers=_h(env["alice_key"]))
     assert over.status_code == 429 and over.json()["detail"]["limit"] == "llm_usd_per_day"
-    assert "$3.00 of $2.00" in over.json()["detail"]["message"]
+    assert "$3.00 of your $2.00 AI model budget for today" in over.json()["detail"]["message"]   # §17.3186
     with pytest.raises(quotas.QuotaExceeded) as err:
         await quotas.enforce_new_research(None, alice)
     assert err.value.detail["limit"] == "llm_usd_per_day"

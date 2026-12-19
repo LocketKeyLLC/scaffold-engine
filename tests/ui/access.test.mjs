@@ -35,6 +35,18 @@ const QUOTAS = { defaults: { concurrent_jobs: 2, jobs_per_day: 20, llm_usd_per_d
 const USAGE = { identity: "alice", role: "user", exempt: false, limits: {
   jobs_per_day: { used: 3, limit: 3, unlimited: false, unit: "jobs", period: "day", resets_at: "2026-12-18T00:00:00+00:00" } } };
 
+// §17.3180 — GET /admin/frontdoor/owui (FrontdoorStatus); POST …/on and …/off flip it
+const FD_OFF = { mode: "shared", on: false, since: null, key_id: null, key_readable: false, pipelines_token_configured: true,
+  collected_at: null, recheck_seconds: 30, people: 0, admins: 0, service: "owui",
+  summary: "Shared: everyone who signs in to Open WebUI uses the engine as you (the admin) and can see and change everything." };
+const FD_ON = { ...FD_OFF, mode: "per_user", on: true, since: "2026-12-18T10:00:00+00:00", key_id: 12, key_readable: true,
+  summary: "Per-person workspaces: each Open WebUI user sees only their own work. Waiting for Open WebUI to pick up its key (it checks every 30 seconds)." };
+let FD = FD_OFF;
+const OWUI_PEOPLE = [
+  { service: "owui", external_id: "9f2a-made-up", identity: null, acts_as: "owui/9f2a-made-up", role: "user", first_key_id: 12,
+    created_at: "2026-12-18T10:05:00+00:00", mapped_at: null, display_name: "Robin <robin@lab.test>", last_seen_at: "2026-12-18T10:06:00+00:00" },
+];
+
 let calls = [];
 const json = (status, body) => Promise.resolve({
   ok: status < 400, status, statusText: String(status),
@@ -53,7 +65,11 @@ globalThis.fetch = (url, init = {}) => {
   }
   if (/^\/admin\/keys\/\d+\/revoke$/.test(u.pathname)) return json(200, { revoked: 1 });
   if (u.pathname === "/admin/sso/subjects") return json(200, SSO);
-  if (u.pathname === "/admin/delegates") return json(200, DELEGATES);
+  if (u.pathname === "/admin/delegates") return json(200, [...DELEGATES, ...OWUI_PEOPLE]);
+  if (u.pathname === "/admin/delegates/this-is-me") return json(200, { ...OWUI_PEOPLE[0], identity: "admin", acts_as: "admin", role: "admin" });
+  if (u.pathname === "/admin/frontdoor/owui" && method === "GET") return json(200, FD);
+  if (u.pathname === "/admin/frontdoor/owui/on") { FD = FD_ON; return json(200, FD); }
+  if (u.pathname === "/admin/frontdoor/owui/off") { FD = FD_OFF; return json(200, FD); }
   if (u.pathname === "/admin/sso/subjects/map") return json(200, { ...SSO.subjects[0], role: body.role, mapped: true });
   if (u.pathname === "/admin/sso/subjects/revoke") return json(200, { revoked: 2 });
   if (u.pathname === "/admin/delegates/map") return json(200, DELEGATES[0]);
@@ -101,11 +117,12 @@ test("Access is an admin-only Settings tab with Keys / People / Quotas; a user n
   assert.equal(resolveTab("people", true), "access");
   assert.equal(resolveTab("access", false), visibleTabs(false)[0][0]);
   assert.equal(resolveTab("keys", false), visibleTabs(false)[0][0]);
-  assert.deepEqual(acc.SUBTABS.map(([k]) => k), ["keys", "people", "quotas"]);
+  assert.deepEqual(acc.SUBTABS.map(([k]) => k), ["keys", "people", "quotas", "owui"]);
+  assert.equal(acc.resolveSub("open-webui"), "owui");
   assert.equal(acc.resolveSub("sso"), "people");
   assert.equal(acc.resolveSub("delegates"), "people");
   assert.equal(acc.resolveSub("nope"), "keys");
-  for (const id of ["settings-access-keys", "settings-access-people", "settings-access-quotas"]) {
+  for (const id of ["settings-access-keys", "settings-access-people", "settings-access-quotas", "settings-access-owui"]) {
     const p = PAGES.find((x) => x.id === id);
     assert.ok(p && p.adminOnly, id);
   }
@@ -208,10 +225,13 @@ test("People: SSO subjects and front-door users in one table; Edit maps the role
   const { c, dispose } = await mountView("people");
   assert.ok(calls.some((x) => x.path === "/admin/sso/subjects") && calls.some((x) => x.path === "/admin/delegates"));
   const rows = c.querySelectorAll("tr").filter((r) => r.getAttribute("data-key"));
-  assert.equal(rows.length, 2);
+  assert.equal(rows.length, 3);
   assert.match(rows[0].textContent, /Dana/);
   assert.match(rows[0].textContent, /user \(not mapped\)/);
-  assert.match(rows[1].textContent, /Front door \(owui\)/);
+  assert.match(rows[1].textContent, /Open WebUI/);
+  // §17.3182 — a front-door user is shown by the name Open WebUI sent, with the id under it
+  assert.match(rows[2].textContent, /Robin <robin@lab\.test>/);
+  assert.match(rows[2].textContent, /9f2a-made-up/);
   byText(rows[0], /^Edit$/).click();
   await tick();
   const d = dialog();
@@ -276,5 +296,97 @@ test("a view change cancels an open Access dialog (askForm joins the open-dialog
   await tick();
   assert.equal(dialog(), null);
   assert.equal(posts("/admin/keys").length, 0);
+  dispose();
+});
+
+// ── §17.3180–3186 — Open WebUI per-person workspaces, This is me, and the quota defaults for everyone ──────────────
+
+test("owuiView: shared, waiting, broken and working read as different headlines with the right actions", () => {
+  const shared = acc.owuiView(FD_OFF);
+  assert.equal(shared.headline, "One shared workspace");
+  assert.deepEqual(shared.actions.map(([a]) => a), ["on"]);
+  assert.match(shared.actions[0][1], /their own private workspace/);
+  const waiting = acc.owuiView(FD_ON);
+  const working = acc.owuiView({ ...FD_ON, collected_at: "2026-12-18T10:01:00+00:00" });
+  const noToken = acc.owuiView({ ...FD_ON, pipelines_token_configured: false });
+  const unreadable = acc.owuiView({ ...FD_ON, key_readable: false, collected_at: "2026-12-18T10:01:00+00:00" });
+  assert.deepEqual([waiting.tone, working.tone, noToken.tone, unreadable.tone], ["warn", "ok", "err", "err"]);
+  assert.match(waiting.headline, /waiting/);
+  assert.match(noToken.headline, /cannot connect/);
+  for (const v of [waiting, working, noToken, unreadable]) assert.deepEqual(v.actions.map(([a]) => a), ["rotate", "off"]);
+  // This is me: only a delegate row already acting as the signed-in admin counts as done
+  const [robin] = acc.peopleRows([], OWUI_PEOPLE);
+  assert.equal(acc.isMe(robin, "admin"), false);
+  assert.equal(acc.isMe({ ...robin, role: "admin", acts_as: "admin" }, "admin"), true);
+  assert.equal(acc.isMe({ ...robin, role: "admin", acts_as: "admin" }, null), false);
+  assert.equal(acc.isMe({ ...robin, kind: "sso", role: "admin", acts_as: "admin" }, "admin"), false);
+});
+
+test("Open WebUI tab: one switch turns private workspaces on, explains what people see; This is me maps my account", async () => {
+  const api = await import("../../app/ui/static/api.js");
+  const prevFetch = globalThis.fetch;
+  globalThis.fetch = (url, init = {}) => (new URL(String(url), "http://h").pathname === "/auth/whoami"
+    ? json(200, { identity: "admin", role: "admin", is_admin: true }) : prevFetch(url, init));
+  await api.whoami();
+  FD = FD_OFF;
+  try {
+    const { c, dispose } = await mountView("owui");
+    assert.match(c.textContent, /One shared workspace/);
+    assert.match(c.textContent, /see and change every job/);
+    assert.match(c.textContent, /What each person sees/);
+    for (const line of acc.OWUI_EXPLAIN) assert.ok(c.textContent.includes(line), line);
+    // only Open WebUI's own users are listed here, by the name Open WebUI sent
+    const rows = c.querySelectorAll("tr").filter((r) => r.getAttribute("data-key"));
+    assert.deepEqual(rows.map((r) => r.getAttribute("data-key")), ["fd:owui|7c1e", "fd:owui|9f2a-made-up"]);
+    assert.match(rows[1].textContent, /Robin <robin@lab\.test>/);
+    // the account already mapped to me says so and offers no This is me; the other one does
+    assert.match(rows[0].textContent, /admin \(you\)/);
+    assert.ok(!byText(rows[0], /^This is me$/) && byText(rows[1], /^This is me$/));
+
+    byText(c, /their own private workspace/).click();
+    await tick();
+    assert.match(dialog().textContent, /nothing to paste/);
+    byText(dialog(), /^Turn on$/).click();
+    await tick();
+    assert.equal(posts("/admin/frontdoor/owui/on").length, 1);
+    assert.match(c.textContent, /waiting for Open WebUI to pick up its key/);
+    assert.ok(byText(c, /Go back to one shared workspace/) && byText(c, /Replace the connection key/));
+
+    const robin = c.querySelectorAll("tr").find((r) => r.getAttribute("data-key") === "fd:owui|9f2a-made-up");
+    byText(robin, /^This is me$/).click();
+    await tick();
+    assert.match(dialog().textContent, /Only do this for your own account/);
+    byText(dialog(), /^This is me$/).click();
+    await tick();
+    assert.deepEqual(posts("/admin/delegates/this-is-me")[0].body, { service: "owui", external_id: "9f2a-made-up" });
+
+    byText(c, /Go back to one shared workspace/).click();
+    await tick();
+    byText(dialog(), /^Go back$/).click();
+    await tick();
+    assert.equal(posts("/admin/frontdoor/owui/off").length, 1);
+    assert.match(c.textContent, /One shared workspace/);
+    dispose();
+  } finally {
+    globalThis.fetch = prevFetch;
+    FD = FD_OFF;
+  }
+});
+
+test("Quotas: the defaults for everyone are explained, changeable here (identity *), and say what a person sees", async () => {
+  const { c, dispose } = await mountView("quotas");
+  assert.match(c.textContent, /Defaults for everyone who is not an admin/);
+  assert.match(c.textContent, /built-in defaults/);
+  assert.ok(c.textContent.includes(acc.QUOTA_HIT_TEXT));
+  assert.match(acc.QUOTA_HIT_TEXT, /Work already running is never stopped/);
+  byText(c, /^Change defaults$/).click();
+  await tick();
+  const d = dialog();
+  setField(d, "New jobs today", "4");
+  byText(d, /^Save$/).click();
+  await tick();
+  assert.deepEqual(posts("/admin/quotas/set")[0].body, { identity: "*", limits: { jobs_per_day: 4 } });
+  assert.match(acc.defaultsText({ everyone: { jobs_per_day: 4 }, admin_exempt: true }), /You changed some of these/);
+  assert.match(acc.defaultsText({ everyone: {}, admin_exempt: false }), /Admins are limited too/);
   dispose();
 });

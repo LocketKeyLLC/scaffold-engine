@@ -14,6 +14,8 @@
 #      (docker/<name>/) no longer matches the content hash stamped on its image
 #   7. `up -d` across every active profile: compose recreates each service whose image or config changed
 #   8. runs scripts/deploy_smoke.sh and exits with its status
+#   §17.3190 — around step 7, when scaffold-phoenix runs: Phoenix's sign-in is switched on (secrets generated into .env,
+#   the engine's Phoenix key minted and saved; rolled back if it cannot finish). PHOENIX_AUTH_AUTO=false skips it.
 #
 # §17.3060 — ENGINE_COMMIT / ENGINE_VERSION are exported before the build (scripts/engine_version.sh), so the image
 # carries the commit it was built from and the smoke test proves the running engine is this checkout.
@@ -159,8 +161,16 @@ if [[ -n "$lan_bind" ]]; then
         say "the engine stays on $lan_bind until the switch above (where the older protection guards it)"
     fi
 fi
+# §17.3190 — Phoenix's sign-in: secrets into .env before the recreate, the engine's key after it (scripts/deploy_lib.sh)
+if dl_active scaffold-phoenix; then
+    say "Phoenix sign-in"
+    dl_phoenix_auth_before
+fi
 say "up: every service of profiles ${DL_PROFILES[*]:-(default)} (recreates what changed)"
 dl_compose "${P[@]}" up -d --no-build
+if dl_active scaffold-phoenix; then
+    dl_phoenix_auth_after "${P[@]}"
+fi
 
 if [[ -n "${SKIP_SMOKE:-}" ]]; then
     echo "  ⚠ post-deploy smoke skipped (SKIP_SMOKE set) — run scripts/deploy_smoke.sh --since $DEPLOY_SINCE"

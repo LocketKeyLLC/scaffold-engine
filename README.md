@@ -315,9 +315,9 @@ make key-revoke ID=3                   # revoke by id (or LABEL="alice laptop")
 
 Revocation is immediate — the next request with that key gets a 401.
 
-### Open WebUI users (service key)
+### Open WebUI users (per-person workspaces)
 
-The Open WebUI pipelines reach the engine with one key. With the master key every OWUI account acts as the admin (`make doctor` warns when there is more than one). To make each OWUI account its own engine user, give the pipelines a **service key**:
+The Open WebUI pipelines reach the engine with one key. With the master key every OWUI account acts as the admin (`make doctor` warns when there is more than one). **The console does the rest (§17.3180):** Settings › Access › Open WebUI › *Give each Open WebUI user their own private workspace*. The engine mints a managed service key (`api_keys.managed = 'owui-frontdoor'`, owner `owui`, role `user`) and keeps it encrypted with `SCAFFOLD_SECRET_KEY`. The pipelines collect it themselves from `GET /frontdoor/owui/credential`, authenticating with their own server key (`OPENWEBUI_PIPELINES_KEY`, which compose gives the orchestrator and the pipelines container). They re-check every 30 s and at once after a 401. Nothing is pasted into valves, and the key is never written to `valves.json`: the pipelines server's valves API is unauthenticated. *This is me* on the operator's own OWUI account maps it to the admin identity. *Go back to one shared workspace* revokes the key, and the pipelines fall back to their valve / `SCAFFOLD_API_KEY` as before. The managed key is accepted even with `MULTI_USER_ENABLED=false`. While it is on, a request that names an OWUI user with any other key (the master key the pipelines fall back to) is refused with 403, never served as the admin. `make doctor` prints the engine's own one-line state. The same by hand, for a front door other than Open WebUI:
 
 ```bash
 make key-add LABEL="owui pipelines" OWNER=owui ROLE=user SERVICE=1
@@ -325,6 +325,8 @@ make key-add LABEL="owui pipelines" OWNER=owui ROLE=user SERVICE=1
 make key-delegates                                  # OWUI users seen so far: id → engine identity, role
 make key-delegate-map SERVICE=owui USER_ID=<your OWUI user id> ROLE=admin IDENTITY=admin   # keep your own admin view
 ```
+
+**Quotas (§17.3186).** Every non-admin identity, including each `owui/<id>` user, has built-in limits: 1 job run at a time, 10 new jobs and 5 research runs per day, and $1/day and $10/month of priced model spend (`QUOTA_*`; admins are exempt while `QUOTA_ADMIN_EXEMPT=true`). Settings › Access › Quotas › *Change defaults* overrides them for everyone without editing `.env` (the `*` override row); `make quota-set WHO='*' JOBS_PER_DAY=…` does the same from the CLI. A refusal is a 429 whose top-level `message` is plain language.
 
 The pipelines send each OWUI user's id in `X-Scaffold-On-Behalf-Of`. The engine honours that header only for a service key. Each OWUI user becomes the `user`-role identity `owui/<id>` and sees only their own jobs. Only `key-delegate-map` can give a user another identity or the admin role, because OWUI's own role is never trusted. Any other key that sends the header keeps acting as itself, and the engine logs a warning. `ROLE` on the service key applies only to calls that carry no user. Every chat turn carries one, so `ROLE=user` is the least-privileged choice.
 

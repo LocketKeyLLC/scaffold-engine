@@ -8,6 +8,7 @@ from app.config import settings
 from app.database import async_session
 from app.authz import ADMIN_PRINCIPAL, Principal, principal_for_key_row
 from app.modules import audit as _audit
+from app.modules import frontdoor as _frontdoor
 from app.modules import on_behalf_of as _obo
 from app.modules import sso as _sso
 from app.modules.api_keys import resolve_key
@@ -55,6 +56,9 @@ _AUTH_EXEMPT_PATHS = frozenset({
     # §17.3020 — the SSO sign-in itself: start, the provider's redirect back, and logout (which revokes only with
     # the session's own CSRF token). Login/callback answer 404 while SSO is off.
     "/auth/oidc/login", "/auth/oidc/callback", "/auth/logout",
+    # §17.3180 — the Open WebUI pipelines collect their per-user key here with THEIR OWN token (the route checks it;
+    # app/routers/frontdoor.py), so they never need the engine's master key for it
+    "/frontdoor/owui/credential",
 })
 
 # Prefix-based auth exemption. ``/ui/*`` is the standalone operator SPA
@@ -75,6 +79,7 @@ _AUTH_EXEMPT_GET_PATHS = frozenset({"/research/pdf"})
 
 async def principal_for_key(
     key: str | None, *, on_behalf_of: str | None = None, method: str = "", path: str = "",
+    on_behalf_of_name: str | None = None,
 ) -> Principal | None:
     """The one key check: the master key (constant-time) or, in multi-user mode, a live scoped key → its Principal.
 
@@ -104,7 +109,12 @@ async def principal_for_key(
         # §17.810 — the master key authenticates as the admin principal.
         # §17.2960 — a front door's user is honoured only for a flagged service key; the master key sending the
         # header stays itself (on_behalf_of.ignored logs it once per key).
+        # §17.3181 — unless per-person Open WebUI workspaces are on: then a request naming a front-door user with the
+        # master key is the pipelines falling back (they could not collect the managed key), and serving it would
+        # make that user the admin. Refused, never downgraded (fail closed).
         if on_behalf_of is not None:
+            if await _frontdoor.per_user_on():
+                raise _frontdoor.refused()
             _obo.ignored(None, path)
         return ADMIN_PRINCIPAL
 
@@ -115,15 +125,22 @@ async def principal_for_key(
     #
     # §17.810 — resolve to the key's Principal (identity from its owner tag, role
     # from the row). A missing/revoked key yields None → 401.
-    if settings.multi_user_enabled and key:
+    # §17.3181 — with multi-user off, the one scoped key still accepted is the engine-managed Open WebUI key, while
+    # the operator has per-person workspaces on (app/modules/frontdoor.py); the lookup runs only then.
+    if key and (settings.multi_user_enabled or await _frontdoor.per_user_on()):
         try:
             async with async_session() as session:
                 row = await resolve_key(session, key)
+                if row is not None and not settings.multi_user_enabled and not _frontdoor.is_managed(row):
+                    row = None
                 if row is not None:
                     if on_behalf_of is None:
                         return principal_for_key_row(row)
                     if row.get("acts_for_users"):
-                        return await _obo.delegate(session, row, on_behalf_of, method=method, path=path)
+                        return await _obo.delegate(session, row, on_behalf_of, method=method, path=path,
+                                                   name=on_behalf_of_name)
+                    if await _frontdoor.per_user_on():
+                        raise _frontdoor.refused()
                     _obo.ignored(row.get("id"), path)
                     return principal_for_key_row(row)
         except TypeError:
@@ -149,6 +166,7 @@ async def authenticate_request(request: Request, key: str | None, *, probe: bool
         principal = await principal_for_key(
             key,
             on_behalf_of=_obo.presented(getattr(request, "headers", None)),
+            on_behalf_of_name=_obo.presented_name(getattr(request, "headers", None)),
             method=request.method,
             path=request.url.path,
         )

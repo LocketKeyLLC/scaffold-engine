@@ -26,6 +26,7 @@ from __future__ import annotations
 import logging
 import re
 from typing import Any
+from urllib.parse import unquote
 
 from fastapi import HTTPException, status
 from sqlalchemy import text
@@ -37,16 +38,28 @@ from app.modules import audit as _audit
 logger = logging.getLogger("scaffold")
 
 HEADER = "X-Scaffold-On-Behalf-Of"
+#: §17.3182 — the front door's display name for the user (percent-encoded UTF-8): shown in the console's People list
+#: so the operator can tell accounts apart; never used to decide who someone is or what they may do
+NAME_HEADER = "X-Scaffold-On-Behalf-Of-Name"
+MAX_NAME = 200
+#: a user's last-seen time is written at most this often (seconds), not on every request
+SEEN_EVERY_S = 3600
 
 #: the front door's stable user id (OWUI ids are UUIDs); an allow-list keeps it a safe, bounded identity fragment
 _EXTERNAL_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._@:+-]{0,127}")
 
 _SELECT = text(
-    "SELECT identity, role FROM on_behalf_of_principals WHERE service = :service AND external_id = :external_id"
+    "SELECT identity, role, display_name, "
+    "(last_seen_at IS NULL OR last_seen_at < now() - CAST(:seen_every AS integer) * interval '1 second') AS stale "
+    "FROM on_behalf_of_principals WHERE service = :service AND external_id = :external_id"
 )
 _INSERT = text(
-    "INSERT INTO on_behalf_of_principals (service, external_id, first_key_id) "
-    "VALUES (:service, :external_id, :key_id) ON CONFLICT (service, external_id) DO NOTHING"
+    "INSERT INTO on_behalf_of_principals (service, external_id, first_key_id, display_name, last_seen_at) "
+    "VALUES (:service, :external_id, :key_id, :name, now()) ON CONFLICT (service, external_id) DO NOTHING"
+)
+_SEEN = text(
+    "UPDATE on_behalf_of_principals SET last_seen_at = now(), display_name = COALESCE(:name, display_name) "
+    "WHERE service = :service AND external_id = :external_id"
 )
 
 #: key ids (None = the master key) already warned about presenting the header without the flag
@@ -60,6 +73,17 @@ def presented(headers: Any) -> str | None:
         return None
     raw = raw.strip()
     return raw or None
+
+
+def presented_name(headers: Any) -> str | None:
+    """§17.3182 — the front door's display name for the user: percent-decoded, control characters dropped, at most
+    ``MAX_NAME`` characters; None when absent or empty. Display only."""
+    raw = headers.get(NAME_HEADER) if headers is not None else None
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    value = unquote(raw.strip(), errors="replace")
+    value = "".join(ch for ch in value if ch.isprintable()).strip()
+    return value[:MAX_NAME] or None
 
 
 def parse_external_id(raw: str) -> str:
@@ -88,13 +112,17 @@ def ignored(key_id: int | None, path: str) -> None:
     _warned_keys.add(key_id)
     logger.warning(
         'event="on_behalf_of_ignored" key_id=%s path=%s reason="not a service key: the request acts as the key '
-        'itself (mint one with make key-add ... SERVICE=1 to forward front-door users)"',
+        'itself (per-person Open WebUI workspaces: console Settings › Access › Open WebUI; other front doors: '
+        'make key-add ... SERVICE=1)"',
         "master" if key_id is None else key_id, path,
     )
 
 
-async def delegate(session: AsyncSession, key_row: dict, raw: str, *, method: str = "", path: str = "") -> Principal:
-    """The Principal a flagged service key acts as for front-door user ``raw``. 400 on a malformed id."""
+async def delegate(session: AsyncSession, key_row: dict, raw: str, *, method: str = "", path: str = "",
+                   name: str | None = None) -> Principal:
+    """The Principal a flagged service key acts as for front-door user ``raw``. 400 on a malformed id. ``name`` is the
+    front door's display name (§17.3182): stored for the console when first seen, when it changes, and refreshed
+    with the last-seen time at most once an hour."""
     try:
         external_id = parse_external_id(raw)
     except ValueError:
@@ -102,11 +130,15 @@ async def delegate(session: AsyncSession, key_row: dict, raw: str, *, method: st
                             detail=f"{HEADER} is not a valid user id") from None
     service = service_identity(key_row)
     params = {"service": service, "external_id": external_id}
-    row = (await session.execute(_SELECT, params)).mappings().first()
+    sel = {**params, "seen_every": SEEN_EVERY_S}
+    row = (await session.execute(_SELECT, sel)).mappings().first()
     if row is None:
-        await session.execute(_INSERT, {**params, "key_id": key_row.get("id")})
+        await session.execute(_INSERT, {**params, "key_id": key_row.get("id"), "name": name})
         await session.commit()
-        row = (await session.execute(_SELECT, params)).mappings().first()
+        row = (await session.execute(_SELECT, sel)).mappings().first()
+    elif row.get("stale") or (name and name != row.get("display_name")):
+        await session.execute(_SEEN, {**params, "name": name})
+        await session.commit()
     mapped = dict(row) if row is not None else {}
     identity = (mapped.get("identity") or "").strip() or derived_identity(service, external_id)
     role = mapped.get("role") or ROLE_USER
@@ -121,7 +153,7 @@ async def list_principals(session: AsyncSession) -> list[dict[str, Any]]:
     """Every front-door user seen or mapped (``make key-delegates`` and ``GET /admin/delegates``), each with
     ``acts_as``: the identity its requests carry (the mapped one, else the derived ``<service>/<user id>``)."""
     rows = (await session.execute(text(
-        "SELECT service, external_id, identity, role, first_key_id, created_at, mapped_at "
+        "SELECT service, external_id, identity, role, first_key_id, created_at, mapped_at, display_name, last_seen_at "
         "FROM on_behalf_of_principals ORDER BY service, created_at"
     ))).mappings().all()
     return [{**dict(r), "acts_as": r["identity"] or derived_identity(r["service"], r["external_id"])} for r in rows]

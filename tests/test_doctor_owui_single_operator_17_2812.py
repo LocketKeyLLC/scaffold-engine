@@ -28,12 +28,13 @@ def _block() -> str:
     return m.group(0)
 
 
-def _run(users: str, signup: str, multi: str, service: str = "", effective: str = "") -> str:
+def _run(users: str, signup: str, multi: str, service: str = "", effective: str = "", frontdoor: str = "") -> str:
     """``service``: what the api_keys lookup of the pipelines' key answers (t / f / "" = no row or no read).
     ``signup``: the container's ENABLE_SIGNUP env; ``effective``: what OWUI itself reports (§17.3151; "" = no read)."""
     key_hash = "ab" * 32 if service else ""
     fake = f'''
-pass(){{ echo "PASS $*"; }}; warn(){{ echo "WARN $*"; }}; info(){{ echo "INFO $*"; }}
+pass(){{ echo "PASS $*"; }}; warn(){{ echo "WARN $*"; }}; info(){{ echo "INFO $*"; }}; fail(){{ echo "FAIL $*"; }}
+scaffold_curl() {{ [[ -n '{frontdoor}' ]] && printf '%s' '{frontdoor}' || return 7; }}
 docker() {{
   case "$1 $2" in
     "ps --format") printf 'open-webui\\nscaffold-orchestrator\\n' ;;
@@ -114,3 +115,32 @@ def test_a_saved_closed_signup_passes_even_when_the_env_is_unset():
 def test_with_no_effective_read_the_env_var_still_decides():
     assert "WARN" not in _run("1", "false", "false", effective="")
     assert "sign-up is not disabled" in _run("1", "true", "false", effective="")
+
+
+# §17.3184 — the engine's own report of the console switch (GET /admin/frontdoor/owui) is what doctor shows
+
+
+def _fd(**over) -> str:
+    import json
+    st = {"mode": "per_user", "on": True, "pipelines_token_configured": True, "key_readable": True,
+          "collected_at": "2026-12-18T10:00:00+00:00", "summary": "Per-person workspaces: made-up summary."}
+    st.update(over)
+    return json.dumps(st)
+
+
+@pytest.mark.parametrize("fd,line", [
+    (_fd(), "PASS Open WebUI: Per-person workspaces: made-up summary. (Settings › Access › Open WebUI)"),
+    (_fd(collected_at=None, summary="waiting made-up"), "WARN Open WebUI: waiting made-up"),
+    (_fd(pipelines_token_configured=False, summary="no token made-up"), "FAIL Open WebUI: no token made-up"),
+    (_fd(key_readable=False, summary="unreadable made-up"), "FAIL Open WebUI: unreadable made-up"),
+])
+def test_per_person_workspaces_are_reported_from_the_engine_and_silence_the_accounts_warning(fd, line):
+    out = _run("3", "false", "false", frontdoor=fd)
+    assert line in out, out
+    assert "Open WebUI has 3 accounts" not in out and "service key —" not in out, out
+
+
+def test_a_shared_front_door_is_info_and_the_accounts_warning_names_the_console_switch():
+    out = _run("3", "false", "false", frontdoor=_fd(mode="shared", on=False, summary="Shared: made-up."))
+    assert "INFO Open WebUI: Shared: made-up." in out, out
+    assert "WARN Open WebUI has 3 accounts" in out and "Settings › Access › Open WebUI" in out, out

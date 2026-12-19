@@ -328,6 +328,10 @@ SCAFFOLD_SECRET_KEY=$GEN_SECRET_KEY
 POSTGRES_PASSWORD=$POSTGRES_PASSWORD
 WEBUI_SECRET_KEY=$WEBUI_SECRET_KEY
 OPENWEBUI_PIPELINES_KEY=$OPENWEBUI_PIPELINES_KEY
+# §17.3190 — Phoenix (tracing UI, profile observability) starts protected; make deploy mints the engine's key itself.
+# The console shows the admin password (Settings › Traces).
+PHOENIX_SECRET=$(openssl rand -hex 32)
+PHOENIX_ADMIN_PASSWORD=$(openssl rand -hex 16)
 
 # ---------- Optional service profiles (§17.821) ----------
 # owui = Open WebUI chat front-end; also: sandbox, observability.
