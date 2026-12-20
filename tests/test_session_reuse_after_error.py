@@ -64,6 +64,20 @@ def _has(node, attr):
     return any(isinstance(n, ast.Attribute) and n.attr == attr for n in ast.walk(node))
 
 
+def _rolls_back(handler, names):
+    """``<session>.rollback()`` — or §17.3290's ``rollback_quietly(<session>, …)`` (app.utils.best_effort), the
+    shared form of the try/rollback/except-pass every handler used to spell out; it is a rollback of THAT session
+    only when its first argument is one of this function's session names."""
+    if _has(handler, "rollback"):
+        return True
+    for n in ast.walk(handler):
+        if isinstance(n, ast.Call) and n.args and isinstance(n.args[0], ast.Name) and n.args[0].id in names:
+            fname = n.func.id if isinstance(n.func, ast.Name) else getattr(n.func, "attr", "")
+            if fname == "rollback_quietly":
+                return True
+    return False
+
+
 def _calls_savepoint(node):
     return any(isinstance(n, ast.Call) and getattr(n.func, "id", "") == "savepoint" for n in ast.walk(node))
 
@@ -102,7 +116,7 @@ def find_swallow_then_reuse(root: Path = ROOT):
                         name = _db_call_on(body, names)
                         if not name or _has(body, "begin_nested") or _calls_savepoint(body):
                             continue
-                        swallowing = [h for h in stmt.handlers if not _has(h, "rollback") and not _raises(h)]
+                        swallowing = [h for h in stmt.handlers if not _rolls_back(h, names) and not _raises(h)]
                         if not swallowing:
                             continue
                         # §17.2578 — a handler that RETURNS a fail-open value on the CALLER's session (a parameter)
@@ -160,10 +174,17 @@ def test_the_scanner_recognises_the_shape(tmp_path):
         "async def fo_local():\n"
         "    async with async_session() as db:\n"
         "        try:\n            await db.execute('x')\n        except Exception:\n            return None\n"
+        # §17.3290 — the shared rollback helper counts, but only for THIS session
+        "async def rq(db):\n"
+        "    try:\n        await db.execute('x')\n    except Exception:\n"
+        "        await rollback_quietly(db, where='x')\n        return None\n"
+        "async def rq_other(db):\n"
+        "    try:\n        await db.execute('x')\n    except Exception:\n"
+        "        await rollback_quietly(other, where='x')\n        return None\n"
     )
     hits = find_swallow_then_reuse(tmp_path)
-    # g: savepoint · h: rollback · own: its own session · fo_ok: savepoint · fo_local: its own session
-    assert [h.split(" ")[1] for h in hits] == ["f", "k", "fo"], hits
+    # g: savepoint · h: rollback · own: its own session · fo_ok: savepoint · fo_local: its own session · rq: helper
+    assert [h.split(" ")[1] for h in hits] == ["f", "k", "fo", "rq_other"], hits
 
 
 @pytest.mark.asyncio
