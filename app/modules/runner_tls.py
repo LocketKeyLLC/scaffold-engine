@@ -133,10 +133,9 @@ async def presented_fingerprint(host: str, port: int, *, timeout: float = _HANDS
         return hashlib.sha256(der).hexdigest(), der
     finally:
         writer.close()
-        try:
+        from app.utils.best_effort import best_effort
+        with best_effort("runner_tls_close_failed"):   # a reset on close is not our concern (§17.3290: said at DEBUG)
             await writer.wait_closed()
-        except Exception:                          # noqa: BLE001 — a reset on close is not our concern
-            pass
 
 
 async def pinned_ssl_context(endpoint: str, fingerprint: str) -> ssl.SSLContext:

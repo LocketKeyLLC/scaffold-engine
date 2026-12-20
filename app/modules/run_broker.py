@@ -202,8 +202,11 @@ def _redis():
 
         _redis_client = aioredis.from_url(settings.redis_url, decode_responses=True)
         return _redis_client
-    except Exception:
+    except Exception as exc:
         _redis_failed = True
+        # §17.3290 — the replay is off for the life of the process from here: said once, not discovered later.
+        from app.utils.best_effort import note_swallowed
+        note_swallowed("run_broker_replay_disabled", exc, level=logging.WARNING, log=logger)
         return None
 
 
@@ -240,6 +243,27 @@ def _persist(job_id: str, frame: str) -> None:
         pass                       # a mirror Redis cannot keep up with drops frames; the run itself never waits
 
 
+#: §17.3290 — the replay mirror's write health. A failed batch used to vanish (`except Exception: pass`): a tab that
+#: reattached replayed a run with holes and nothing said why. The FIRST failure after a success is a WARNING (with
+#: the job and the frame count); while Redis stays down the rest are DEBUG, and the recovery is one INFO line.
+_replay_failing = False
+
+
+def _replay_write_ok() -> None:
+    global _replay_failing
+    if _replay_failing:
+        _replay_failing = False
+        logger.info('event="run_broker_replay_write_recovered"')
+
+
+def _replay_write_failed(job_id: str, exc: BaseException, frames: int) -> None:
+    global _replay_failing
+    from app.utils.best_effort import note_swallowed
+    note_swallowed("run_broker_replay_write_failed", exc, level=logging.DEBUG if _replay_failing else logging.WARNING,
+                   log=logger, job=job_id, frames_lost=frames)
+    _replay_failing = True
+
+
 async def _writer(wkey: tuple, q: "asyncio.Queue") -> None:
     """§17.2375 — one job's frames, in order: everything waiting goes in one pipeline (per-frame RPUSHes in publish
     order, then LTRIM/EXPIRE). One writer per JOB, so a slow write for one run never delays another's; it exits
@@ -259,10 +283,11 @@ async def _writer(wkey: tuple, q: "asyncio.Queue") -> None:
                 pipe.ltrim(key, -MAX_FRAMES, -1)
                 pipe.expire(key, REPLAY_TTL_S)
                 await pipe.execute()
+                _replay_write_ok()
             except asyncio.CancelledError:
                 raise
-            except Exception:
-                pass
+            except Exception as exc:
+                _replay_write_failed(wkey[1], exc, len(batch))
         if q.empty():
             if _writers.get(wkey, (None, None))[1] is asyncio.current_task():
                 _writers.pop(wkey, None)
@@ -470,8 +495,10 @@ async def cancel(job_id: str) -> bool:
         logger.warning("run_broker_cancel_slow job=%s — cancelling, unwinding in background", job_id)
     except asyncio.CancelledError:
         pass          # the expected outcome: the task honoured the cancel
-    except Exception:
-        pass
+    except Exception as exc:
+        # §17.3290 — the run ended with an ERROR, not the cancel: said (the line below reads "cancelled" either way).
+        from app.utils.best_effort import note_swallowed
+        note_swallowed("run_broker_cancel_task_failed", exc, level=logging.WARNING, log=logger, job=job_id)
     logger.info("run_broker_cancel_requested job=%s state=%s", job_id,
                 "cancelled" if run.done.is_set() else "cancelling")
     return True
@@ -638,8 +665,7 @@ async def shutdown_all() -> None:
     _runs.clear()
     global _redis_client
     if _redis_client is not None:
-        try:
+        from app.utils.best_effort import best_effort
+        with best_effort("run_broker_redis_close_failed", log=logger):   # §17.3290 — shutdown cleanup
             await _redis_client.aclose()
-        except Exception:
-            pass
         _redis_client = None

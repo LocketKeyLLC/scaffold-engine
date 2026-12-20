@@ -117,8 +117,9 @@ def _refusal_hook(name: str):
             elif code != 404:             # a 404 is the SDK's own session/method signal, reported by it
                 await response.aread()
                 _refusals[name] = (code, _reason_of(response.content), time.monotonic())
-        except Exception:                 # noqa: BLE001 — never break the transport to explain it
-            pass
+        except Exception as exc:          # noqa: BLE001 — never break the transport to explain it
+            from app.utils.best_effort import note_swallowed
+            note_swallowed("mcp_refusal_note_failed", exc, log=logger, server=name)
     return _note
 
 
@@ -649,8 +650,10 @@ async def call_tool(
         if _act is not None:
             try:
                 _act[0].finished(_act[1])
-            except Exception:                               # never mask the cancel
-                pass
+            except Exception as fin_exc:                    # never mask the cancel
+                # §17.3290 — the runner's "N running now" keeps this call (the §17.2576 symptom): said.
+                from app.utils.best_effort import note_swallowed
+                note_swallowed("mcp_call_finish_not_recorded", fin_exc, level=logging.WARNING, log=logger)
         raise
     except asyncio.TimeoutError as exc:
         _note_failure(_act, spec, tool_name, args, exc)

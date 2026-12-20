@@ -129,8 +129,11 @@ async def _await_keepalives_cancelled(*tasks: asyncio.Task) -> None:
         except asyncio.CancelledError:
             if not t.cancelled():
                 raise
-        except Exception:
-            pass
+        except Exception as exc:
+            # §17.3290 — a worker that died of an ERROR (not the cancel) was dropped without a word.
+            from app.utils.best_effort import note_swallowed
+            note_swallowed("inflight_task_failed", exc, level=logging.WARNING, log=logger,
+                           task=t.get_name() if hasattr(t, "get_name") else "?")
 
 
 async def _make_dag_progress_tracker(
@@ -5169,10 +5172,10 @@ async def _hand_back_for_approval(db: AsyncSession, job_id: str, node: dict, too
         if entry is not None and not await _decision_is_stale(db, job_id, node_key, entry):
             return None
     except Exception as exc:
-        try:                                   # §17.2578 — the failed transaction is rolled back so the
-            await db.rollback()                # caller's session stays usable (a savepoint cannot span the
-        except Exception:                      # commits in the body)
-            pass
+        # §17.2578 — the failed transaction is rolled back so the caller's session stays usable (a savepoint
+        # cannot span the commits in the body).
+        from app.utils.best_effort import rollback_quietly
+        await rollback_quietly(db, where="supervised_run_seam", log=logger)
         logger.error("supervised_run_seam_failed job=%s node=%s err=%s", job_id, node_key, exc)
         return None
     await db.execute(
@@ -6021,11 +6024,8 @@ async def execute_all_nodes(
                 # 'completed'. On the normal path exec_task is already done, so
                 # this is a no-op. Mirror of the §17.812 M1 swallow.
                 if not exec_task.done():
-                    exec_task.cancel()
-                    try:
-                        await exec_task
-                    except (asyncio.CancelledError, Exception):
-                        pass
+                    from app.utils.best_effort import reap_task   # §17.3290 — an error it died of is logged
+                    await reap_task(exec_task, where="execute_all_serial_exec_task", log=logger)
                 # §17.812 (audit M1) — swallow the children's own cancellation but
                 # re-raise a cancel delivered to THIS task (see helper docstring).
                 await _await_keepalives_cancelled(hb_task, ka_task)
@@ -6227,8 +6227,9 @@ async def execute_all_nodes(
                 "nodes_completed": len(node_results),
                 "duration_ms": elapsed_ms,
             })
-        except Exception:
-            pass  # stream may already be closed
+        except Exception as sse_exc:  # stream may already be closed
+            from app.utils.best_effort import note_swallowed
+            note_swallowed("execution_failed_frame_not_sent", sse_exc, log=logger, job=job_id)
     finally:
         # Cleanup is gated on ``_owns_job_running`` — a Session 1 guard
         # rejection means the row's 'running' status belongs to another

@@ -259,7 +259,10 @@ async def where_it_is(spec, checks_: list[str]) -> list[str]:
     for c in checks_:
         try:
             ok, text_ = await _probe(spec, c)
-        except Exception:
+        except Exception as exc:
+            # §17.3290 — a probe that raised leaves a place out of the list the drafter is told is complete: said.
+            from app.utils.best_effort import note_swallowed
+            note_swallowed("address_watch_probe_failed", exc, level=logging.WARNING, log=logger, check=c[:120])
             continue
         if not ok:
             continue

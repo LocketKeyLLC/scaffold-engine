@@ -301,10 +301,8 @@ async def capture_session_facts(
         )
         return facts
     except Exception as e:
-        try:  # §17.888(#14)
-            await db.rollback()
-        except Exception:
-            pass
+        from app.utils.best_effort import rollback_quietly   # §17.888(#14)
+        await rollback_quietly(db, where="capture_session_facts", log=logger)
         logger.warning(   # §17.2527 — a dropped fact capture is loud
             "capture_session_facts_failed session_id=%s err=%r", session_id, e,
         )
@@ -348,10 +346,8 @@ async def check_submit_grounding(
             return {"reason": verdict.get("reason") or ""}
         return None
     except Exception as e:
-        try:  # §17.888(#14)
-            await db.rollback()
-        except Exception:
-            pass
+        from app.utils.best_effort import rollback_quietly   # §17.888(#14)
+        await rollback_quietly(db, where="check_submit_grounding", log=logger)
         logger.warning(   # §17.2527
             "check_submit_grounding_failed session_id=%s err=%r", session_id, e,
         )

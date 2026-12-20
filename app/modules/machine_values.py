@@ -521,8 +521,9 @@ def engine_port() -> str:
         m = re.search(r":(\d{2,5})\b", str(settings.web_loopback_url or ""))
         if m:
             return m.group(1)
-    except Exception:            # settings unreadable: the engine's default
-        pass
+    except Exception as exc:     # settings unreadable: the engine's default
+        from app.utils.best_effort import note_swallowed
+        note_swallowed("engine_port_unreadable", exc, log=logger)
     return "8000"
 
 

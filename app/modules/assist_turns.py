@@ -236,10 +236,8 @@ async def ingest_turn(
             )
         return recorded
     except Exception as e:
-        try:  # §17.888(#14) — clear the poisoned tx so later writes survive
-            await db.rollback()
-        except Exception:
-            pass
+        from app.utils.best_effort import rollback_quietly   # §17.888(#14) — clear the poisoned tx
+        await rollback_quietly(db, where="ingest_turn", log=logger)
         logger.warning("ingest_turn_failed session_id=%s err=%r", session_id, e)   # §17.2527 — a lost turn is loud
         return False
 

@@ -88,10 +88,8 @@ async def check_embedder_drift(db: AsyncSession) -> dict:
             )
             await db.commit()
         except Exception as exc:
-            try:
-                await db.rollback()  # §17.2875 — a failed write/commit leaves the session unusable until rolled back
-            except Exception:  # noqa: BLE001 — a dead connection's rollback may itself raise
-                pass
+            from app.utils.best_effort import rollback_quietly   # §17.2875 — a failed write needs the rollback
+            await rollback_quietly(db, where="embedder_drift_insert", log=logger)
             logger.warning("embedder_drift_insert_failed: err=%s", exc)
             return {"outcome": "skipped", "reason": "db_write_failed", "error": str(exc)}
         logger.info(
@@ -175,10 +173,8 @@ async def check_embedder_drift(db: AsyncSession) -> dict:
         )
         await db.commit()
     except Exception as exc:
-        try:
-            await db.rollback()  # §17.2875 — a failed write/commit leaves the session unusable until rolled back
-        except Exception:  # noqa: BLE001 — a dead connection's rollback may itself raise
-            pass
+        from app.utils.best_effort import rollback_quietly   # §17.2875 — a failed write needs the rollback
+        await rollback_quietly(db, where="embedder_drift_upsert", log=logger)
         logger.warning("embedder_drift_upsert_failed: err=%s", exc)
         return {
             "outcome": "drift",

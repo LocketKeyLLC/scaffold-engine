@@ -38,6 +38,15 @@ from app.utils.ids import UuidPath, is_uuid
 logger = logging.getLogger("scaffold")
 
 
+def _note_submit_step_failed(step: str, session_id: str, node_key, exc: BaseException, *,
+                             level: int = logging.WARNING) -> None:
+    """§17.3290 — a post-commit step (learn, grounding, facts, reconcile scheduling) never fails the submit, but
+    one that RAISED is said: these sites were `except Exception: pass` beside siblings that already logged."""
+    from app.utils.best_effort import note_swallowed
+    note_swallowed(f"assist_submit_{step}_failed", exc, level=level, log=logger,
+                   session_id=session_id, node_key=node_key)
+
+
 # §17.810 — an assist_session has no owner column of its own; it derives from
 # its parent job (assist_sessions.job_id → jobs.owner). This router-level
 # dependency gates EVERY session-scoped route ({session_id} path param) in one
@@ -1388,8 +1397,10 @@ async def submit_impl(session_id: str, body: AssistSubmitInput, db, *, auto_hand
                 )
                 if learned:
                     result["learned_substitutions"] = learned
-            except Exception:  # never fail a submit on the learn step
-                pass
+            except Exception as exc:  # never fail a submit on the learn step
+                # §17.3290 — the siblings above (adaptation, repoint, reset-clear) were loud; these five were not:
+                # a learn/grounding/facts/reconcile step that RAISED left no line at all.
+                _note_submit_step_failed("learn_substitutions", session_id, body.node_key, exc)
         # §17.710c — warn-only grounding gate. BEFORE capturing this submit's own
         # facts, check the result against prior memory; a contradiction (e.g. a
         # decision assuming a fresh host when memory says an existing one)
@@ -1403,8 +1414,8 @@ async def submit_impl(session_id: str, body: AssistSubmitInput, db, *, auto_hand
                 )
                 if grounding:
                     result["grounding_warning"] = grounding
-            except Exception:  # never fail a submit on the grounding gate
-                pass
+            except Exception as exc:  # never fail a submit on the grounding gate
+                _note_submit_step_failed("grounding_check", session_id, body.node_key, exc)
         # §17.709 — distill durable facts about the operator's system from this
         # submit into the session facts ledger (the retention layer placeholder
         # learning misses — an audit/inventory step has real state but no
@@ -1420,8 +1431,8 @@ async def submit_impl(session_id: str, body: AssistSubmitInput, db, *, auto_hand
                 )
                 if facts:
                     result["captured_facts"] = facts
-            except Exception:  # never fail a submit on the facts step
-                pass
+            except Exception as exc:  # never fail a submit on the facts step
+                _note_submit_step_failed("capture_facts", session_id, body.node_key, exc)
         # §17.881 — commit-time memory reconciliation: retire facts the
         # committed outcome contradicts + fold proven/ruled-out methods into
         # the session playbook. Background (own DB session); fail-soft.
@@ -1432,8 +1443,8 @@ async def submit_impl(session_id: str, body: AssistSubmitInput, db, *, auto_hand
                     session_id=session_id, node_key=body.node_key or "",
                     evidence=body.output or "",
                 )
-            except Exception:  # scheduling must never fail a submit
-                pass
+            except Exception as exc:  # scheduling must never fail a submit
+                _note_submit_step_failed("schedule_reconcile", session_id, body.node_key, exc)
         # §17.703 — surface a newly-captured / switched shell context so the
         # pipeline can confirm it ("noted: you're on root@pve").
         if captured_ctx and isinstance(result, dict):
@@ -1462,8 +1473,8 @@ async def submit_impl(session_id: str, body: AssistSubmitInput, db, *, auto_hand
                 done = parse_recap((row or {}).get("progress_recap"))["done"]
                 if done:
                     result["recap_done"] = done
-            except Exception:  # never fail a commit on the acknowledgement step
-                pass
+            except Exception as exc:  # never fail a commit on the acknowledgement step
+                _note_submit_step_failed("recap_done", session_id, body.node_key, exc, level=logging.DEBUG)
             # §17.1043 — the confirmed fix applied to the steps ahead, rendered
             # once here so the SPA's button path and the turn loop say the same.
             try:
@@ -1471,8 +1482,8 @@ async def submit_impl(session_id: str, body: AssistSubmitInput, db, *, auto_hand
                 note = render_note(result.get("reconciliation") or {})
                 if note:
                     result["reconciliation_note"] = note
-            except Exception:
-                pass
+            except Exception as exc:
+                _note_submit_step_failed("reconciliation_note", session_id, body.node_key, exc)
         return result
     except ValueError as exc:
         msg = str(exc)
@@ -1822,8 +1833,8 @@ async def _retire_step_mirrored(
         assist_agent.schedule_reconcile_on_commit(
             session_id=session_id, node_key=node_key, evidence=evidence or "",
         )
-    except Exception:  # scheduling must never fail the retire
-        pass
+    except Exception as exc:  # scheduling must never fail the retire
+        _note_submit_step_failed("schedule_reconcile", session_id, node_key, exc)
     return True  # §17.915 — the retire happened, with evidence on record
 
 

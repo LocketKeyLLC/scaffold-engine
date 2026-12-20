@@ -401,8 +401,11 @@ async def job_environment(db, job_id: str) -> dict:
         if env and env.get("facts"):
             env = dict(env)
             env["facts"] = rereconcile_facts(env["facts"], env)
-    except Exception:
-        pass
+    except Exception as exc:   # §17.3290 — the per-fact faults are said inside; this is an import-level fault
+        import logging
+
+        from app.utils.best_effort import note_swallowed
+        note_swallowed("runbook_facts_rereconcile_failed", exc, level=logging.WARNING)
     return env
 
 

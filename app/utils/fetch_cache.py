@@ -235,8 +235,7 @@ async def close_fetch_cache() -> None:
     """
     global _cache
     if _cache is not None and _cache._redis is not None:
-        try:
+        from app.utils.best_effort import best_effort
+        with best_effort("fetch_cache_close_failed", log=logger):   # §17.3290 — shutdown cleanup
             await _cache._redis.aclose()
-        except Exception:
-            pass
         _cache._redis = None

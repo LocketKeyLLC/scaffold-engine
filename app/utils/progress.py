@@ -56,10 +56,9 @@ def turn_note(text: str) -> None:
     sink = _TURN_NOTE_SINK.get()
     if sink is None:
         return
-    try:
+    from app.utils.best_effort import best_effort
+    with best_effort("turn_note_sink_failed"):   # §17.3290 — a status line only, said at DEBUG
         sink(text)
-    except Exception:
-        pass
 
 
 # §17.2201 — the type of the optional ``progress`` callback the long awaited
@@ -77,10 +76,9 @@ def progress_or_note(progress: ProgressFn | None) -> Callable[[str], None]:
         return turn_note
 
     def _say(text: str) -> None:
-        try:
+        from app.utils.best_effort import best_effort
+        with best_effort("progress_callback_failed"):   # §17.3290 — a status line only, said at DEBUG
             progress(text)
-        except Exception:
-            pass
     return _say
 
 
@@ -303,12 +301,11 @@ class ProgressTracker:
             # the old attribute meant this (currently caller-less) narrator would
             # always return None even if wired. Fixed so the valve isn't a trap.
             text = (getattr(resp, "text", None) or "").strip()
-            try:
+            from app.utils.best_effort import best_effort
+            with best_effort("narrator_strip_think_failed"):   # §17.3290 — the unstripped line is still a line
                 from app.utils.llm_parsing import strip_think_tags
 
                 text = strip_think_tags(text).strip()
-            except Exception:
-                pass
             return text.splitlines()[0].strip() if text else None
         except Exception:
             return None

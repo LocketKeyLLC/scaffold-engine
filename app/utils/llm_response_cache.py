@@ -126,10 +126,9 @@ class VerifierCache:
         except (ValueError, KeyError, TypeError) as e:
             # Stale or corrupt payload — drop the key and miss.
             logger.warning("llm_response_cache_bad_payload: key=%s err=%s", key, describe_exc(e))
-            try:
+            from app.utils.best_effort import best_effort
+            with best_effort("llm_response_cache_drop_failed", log=logger):   # §17.3290 — TTL reaps it anyway
                 await r.delete(key)
-            except Exception:
-                pass
             self._misses += 1
             return None
 
@@ -195,8 +194,7 @@ async def close_llm_response_cache() -> None:
     """§17.855 (audit B7) — close the singleton's aioredis client at shutdown."""
     global _cache
     if _cache is not None and _cache._redis is not None:
-        try:
+        from app.utils.best_effort import best_effort
+        with best_effort("llm_response_cache_close_failed", log=logger):   # §17.3290 — shutdown cleanup
             await _cache._redis.aclose()
-        except Exception:
-            pass
         _cache._redis = None

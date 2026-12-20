@@ -1379,8 +1379,9 @@ def _focus_text(question: str, mem) -> str:
         parts.extend(p.get("open") or [])
         if p.get("next"):
             parts.append(p["next"])
-    except Exception:
-        pass
+    except Exception as exc:   # §17.3290 — the operator's words alone still say what the turn is about
+        from app.utils.best_effort import note_swallowed
+        note_swallowed("assist_turn_topic_recap_unparsed", exc, log=logger)
     return "\n".join(str(x) for x in parts if x)
 
 
@@ -2137,10 +2138,8 @@ async def step_back(*, session_id: str, node_key: str | None = None, db) -> dict
         # failure part-way (the strict FSM raising after the un-claim wrote)
         # must not leave them pending on the caller's session to be committed
         # by whatever runs next.
-        try:
-            await db.rollback()
-        except Exception:
-            pass
+        from app.utils.best_effort import rollback_quietly
+        await rollback_quietly(db, where="assist_step_back", log=logger)
         logger.warning("assist_step_back_failed session_id=%s err=%r", session_id, e)
         return None
 
@@ -2244,10 +2243,8 @@ async def reopen_denied_step(*, session_id: str, message: str, db) -> dict | Non
             "downstream_reopened": _downstream,
         }
     except Exception as e:
-        try:
-            await db.rollback()   # §17.2142 — never leave a half-written reopen on the caller's session
-        except Exception:
-            pass
+        from app.utils.best_effort import rollback_quietly   # §17.2142 — never leave a half-written reopen
+        await rollback_quietly(db, where="assist_denial_reopen", log=logger)
         logger.warning("assist_denial_reopen_failed session_id=%s err=%r",
                        session_id, e)
         return None

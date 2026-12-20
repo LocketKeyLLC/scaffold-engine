@@ -388,8 +388,10 @@ async def _drive_turn_run(
         try:
             await asyncio.shield(_append_dead_frames(
                 run_id, "The engine restarted mid-turn — please resend your message.", "cancelled"))
-        except BaseException:
-            pass
+        except BaseException as dead_exc:   # noqa: BLE001 — the cancel below is re-raised whatever happened here
+            # §17.3290 — the turn then ends on no terminal frame (the zombie sweep is the backstop): said.
+            from app.utils.best_effort import note_swallowed
+            note_swallowed("turn_dead_frame_lost", dead_exc, level=logging.WARNING, log=logger, run_id=run_id)
         raise
     except Exception as exc:
         status = "error"
@@ -397,8 +399,10 @@ async def _drive_turn_run(
         try:
             async with async_session() as db:
                 await _append_frames(run_id, [("error", {"detail": str(exc)})], db)
-        except Exception:
-            pass
+        except Exception as frame_exc:
+            # §17.3290 — the error frame never reached the run: a tail of it ends on nothing. Said.
+            from app.utils.best_effort import note_swallowed
+            note_swallowed("turn_error_frame_lost", frame_exc, level=logging.WARNING, log=logger, run_id=run_id)
     finally:
         reset_turn_note_sink(_sink_token)
         if _note_tasks:
@@ -2222,10 +2226,8 @@ async def _park_flow(session_id: str, nk, history, db, request: str = "") -> Asy
         logger.info("assist_step_parked sid=%s nk=%s", session_id, nk)
     except Exception as exc:
         logger.warning("assist_park_failed sid=%s nk=%s err=%r", session_id, nk, exc)
-        try:   # §17.2578 — the park's own writes failed: discard them so the turn's session stays usable
-            await db.rollback()
-        except Exception:
-            pass
+        from app.utils.best_effort import rollback_quietly   # §17.2578 — discard the park's failed writes
+        await rollback_quietly(db, where="assist_park", log=logger)
         yield _ev(ASSIST_TURN_STATUS, {"text": f"Couldn't park {nk} ({exc}). It stays open."})
         return
     yield _ev(ASSIST_STEP_OUTCOME, {"node_key": nk, "status": "skipped"})
@@ -2650,10 +2652,8 @@ async def _claim_and_guide(
             # and every later statement of the turn — the guide, the frame
             # flushes — failed with it. The repair commits its own work, so a
             # rollback discards only what failed.
-            try:
-                await db.rollback()
-            except Exception:
-                pass
+            from app.utils.best_effort import rollback_quietly
+            await rollback_quietly(db, where="turn_loop_claim_repair", log=logger)
             logger.warning("turn_loop_claim_repair_failed sid=%s err=%r", session_id, exc)
     if not nk:
         yield _ev(ASSIST_TURN_STATUS, {"text": "Finding the next step and verifying it against what we know…"})

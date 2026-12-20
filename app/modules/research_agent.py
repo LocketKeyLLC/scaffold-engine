@@ -509,11 +509,8 @@ async def _await_extract_with_fetch_progress(
         # §17.854 (audit D1) — cancel the detached extract task if the consumer
         # closed the generator (client disconnect). See _await_with_heartbeat.
         if not task.done():
-            task.cancel()
-            try:
-                await task
-            except (asyncio.CancelledError, Exception):
-                pass
+            from app.utils.best_effort import reap_task   # §17.3290 — an error it died of is logged
+            await reap_task(task, where="research_extract", log=logger)
 
 
 # =============================================================================

@@ -283,10 +283,8 @@ async def resolve_placeholders(
                     )
                 except Exception:
                     logger.warning("assist_placeholder_autopin_failed session=%s", session_id)
-                    try:  # §17.888(#14)
-                        await db.rollback()
-                    except Exception:
-                        pass
+                    from app.utils.best_effort import rollback_quietly   # §17.888(#14)
+                    await rollback_quietly(db, where="assist_placeholder_autopin", log=logger)
         return out, applied
     except Exception as exc:
         logger.warning("assist_placeholder_resolver_failed: %s", exc)

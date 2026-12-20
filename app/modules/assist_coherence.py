@@ -176,8 +176,10 @@ def changing_commands(text: str) -> list[str]:
             try:
                 if not _is_change(ln):
                     continue
-            except Exception:
-                continue                  # a detector error must not invent a violation
+            except Exception as exc:      # a detector error must not invent a violation
+                from app.utils.best_effort import note_swallowed
+                note_swallowed("assist_coherence_change_detector_failed", exc, line=ln[:80])
+                continue
             seen.add(ln)
             out.append(ln)
     return out

@@ -309,7 +309,7 @@ def rebuild_client(name: str) -> None:
             loop = asyncio.get_running_loop()
             grace = float(getattr(settings, "local_timeout", 1800) or 1800) + 60.0
             loop.call_later(grace, lambda: loop.create_task(old.aclose()))
-        except Exception:
+        except RuntimeError:      # §17.3290 — narrowed: no running loop is the one case meant here
             pass                  # no loop: dropping the reference is enough (keepalive_expiry reaps it)
 
 

@@ -335,11 +335,11 @@ async def delete_connection(provider: str, db) -> None:
         if field:
             setattr(settings, field, _env_value(field))
     if spec["client"]:
-        try:
+        from app.utils.best_effort import best_effort
+        # §17.3290 — rebuild_client never raises (it logs its own failure); this absorbs only an import fault.
+        with best_effort("provider_client_rebuild_failed", level=logging.WARNING, log=logger, provider=provider):
             from app.utils.http_clients import rebuild_client
             rebuild_client(spec["client"])
-        except Exception:
-            pass
     logger.info("provider_connection_deleted provider=%s (reverted to env)", provider)
 
 

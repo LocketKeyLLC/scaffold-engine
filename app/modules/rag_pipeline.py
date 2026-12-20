@@ -1775,10 +1775,9 @@ async def ingest_entries(
         if progress_cb is None:
             return
         if _ing_thr.ready(final=final):
-            try:
+            from app.utils.best_effort import best_effort
+            with best_effort("rag_ingest_progress_failed", log=logger):   # §17.3290 — a progress line only
                 progress_cb(done, _ing_total)
-            except Exception:
-                pass
 
     for _idx, (p, vector) in enumerate(zip(prepared, vectors, strict=True)):
         _emit_ingest_progress(_idx)

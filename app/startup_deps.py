@@ -194,8 +194,5 @@ async def stop_dependency_wait(task: "asyncio.Task | None") -> None:
     advance-resume stop in the lifespan)."""
     if task is None:
         return
-    task.cancel()
-    try:
-        await task
-    except (asyncio.CancelledError, Exception):
-        pass
+    from app.utils.best_effort import reap_task   # §17.3290 — an error it died of is logged, not dropped
+    await reap_task(task, where="dependency_wait", log=logger)

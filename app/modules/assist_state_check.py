@@ -1567,8 +1567,12 @@ def read_only_command(cmd: str, runner_side: bool = False) -> bool:
         from app.modules.assist_guide import find_shell_unsafe_commands
         if find_shell_unsafe_commands("```bash\n" + c + "\n```"):
             return False
-    except Exception:
-        pass
+    except Exception as exc:
+        # §17.3290 — this was `pass` → `return True`: a screen that RAISED judged the command read-only, the one
+        # place this function failed OPEN (a parse error above already fails closed). It fails closed now, said.
+        from app.utils.best_effort import note_swallowed
+        note_swallowed("read_only_unsafe_screen_failed", exc, level=logging.WARNING, log=logger, cmd=c[:120])
+        return False
     return True
 
 
@@ -1698,10 +1702,9 @@ async def plan_probes(claims: list[dict], environment: Optional[dict], *,
         if len(probes) >= _MAX_PROBES:
             break
         if on_progress is not None:
-            try:
+            from app.utils.best_effort import best_effort
+            with best_effort("state_check_progress_failed", log=logger):   # §17.3290 — a status line only
                 await on_progress(bi, len(batches), len(probes))
-            except Exception:
-                pass
         claims_block = "\n".join(f"- {c['id']}: {c['text']}" for c in batch)
         msg = _PROBE_OPENING + context + f"\n\nCLAIMS (give a probe for each of the {len(batch)}, or an empty command):\n" + claims_block
         try:

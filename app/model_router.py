@@ -471,11 +471,10 @@ async def _record_call(resp: ModelResponse) -> ModelResponse:
     reply's NUL bytes are stripped here first.
     """
     _strip_nul(resp)
-    try:
+    from app.utils.best_effort import best_effort
+    with best_effort("turn_timing_note_failed"):   # §17.3290 — per-turn latency is telemetry
         from app.utils import turn_timing
         turn_timing.note_llm_call(int(getattr(resp, "total_duration_ms", 0) or 0))
-    except Exception:
-        pass
     # §17.435 — emit a gen_ai.* OTel span for LLM observability (Phoenix).
     # No-op unless OTel is initialized; guarded so it never breaks the call.
     try:
@@ -1558,11 +1557,10 @@ def _model_for_policy(model: str | None, role: str | None, overrides: dict | Non
 def _note_if_starved(resp, *, where: str, budget: int | None) -> None:
     """§17.1111 — record a starved generate/chat draw with the policy (the
     rescues in llm_retry handle THIS call; the policy handles the next one)."""
-    try:
+    from app.utils.best_effort import best_effort
+    with best_effort("think_policy_note_starved_failed", where=where):   # §17.3290 — the policy's hint only
         if resp is not None and resp.success and _think_policy.is_starved(resp):
             _think_policy.note_starved_draw(getattr(resp, "model", ""), where=where, budget=budget)
-    except Exception:
-        pass
 
 
 def _draw_starved(resp) -> bool:

@@ -826,10 +826,9 @@ async def run_block(spec, commands: list[str], *, on_progress=None,
                          "refused": False, "unreachable": False, "informational": False, "skipped": True})
             logger.info("supervised_run_phase_skipped runner=%s why=%r cmd=%r", getattr(spec, "name", "?"), skip, cmd[:120])
             if on_progress is not None:
-                try:
+                from app.utils.best_effort import best_effort
+                with best_effort("supervised_run_progress_failed", log=logger):   # §17.3290 — a status line only
                     await on_progress(i, len(commands))
-                except Exception:
-                    pass
             continue
         needed = {n: v for n, v in (env or {}).items() if f"${n}" in cmd or "${" + n + "}" in cmd}
         # §17.1430 — a secret is expanded INSIDE the root shell, never before sudo. The runner elevates a line
@@ -896,10 +895,9 @@ async def run_block(spec, commands: list[str], *, on_progress=None,
                    "supervised_run runner=%s approval=%s exit=%s refused=%s informational=%s cmd=%r",
                    getattr(spec, "name", "?"), ap["id"], code, refused, informational, cmd[:120])
         if on_progress is not None:
-            try:
+            from app.utils.best_effort import best_effort
+            with best_effort("supervised_run_progress_failed", log=logger):   # §17.3290 — a status line only
                 await on_progress(i, len(commands))
-            except Exception:
-                pass
         if not ok and not informational:
             break
     return done
