@@ -149,10 +149,9 @@ async def run_probes(spec, probes: list[dict], *, on_progress=None) -> tuple[str
         executed.append({"id": p["id"], "command": cmd, "ok": not why, "ran": not why,
                          "why": why, "output": out.rstrip(), "chars": len(out)})
         if on_progress is not None:
-            try:
+            from app.utils.best_effort import best_effort
+            with best_effort("local_runner_progress_failed", log=logger):   # §17.3290 — a status line only
                 await on_progress(i, len(probes))
-            except Exception:
-                pass
     return "".join(chunks), executed
 
 

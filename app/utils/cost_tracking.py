@@ -328,11 +328,10 @@ async def record_llm_call(resp, *, accrue: bool = True) -> None:
     kind = resolve_call_kind()
     # §17.2564 — model_router accrues inline and hands the row to its writer with accrue=False.
     if accrue:
-        try:
+        from app.utils.best_effort import best_effort
+        with best_effort("turn_timing_note_failed", log=logger):   # §17.3290 — per-turn latency is telemetry
             from app.utils import turn_timing
             turn_timing.note_llm_call(latency_ms)
-        except Exception:
-            pass
 
     try:
         async with async_session() as db:

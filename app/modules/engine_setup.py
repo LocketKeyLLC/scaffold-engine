@@ -18,6 +18,7 @@ not here — they are the maintainer's, not the engine's.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import os
@@ -105,10 +106,8 @@ async def _tcp(host: str, port: int) -> str:
     try:
         _, w = await asyncio.wait_for(asyncio.open_connection(host, port), timeout=TCP_TIMEOUT_S)
         w.close()
-        try:
+        with contextlib.suppress(OSError):   # §17.3290 — a reset on close: the connect already answered
             await w.wait_closed()
-        except Exception:
-            pass
         return "open"
     except asyncio.TimeoutError:
         return "timeout"
@@ -183,8 +182,9 @@ async def diagnose_runner_path(spec) -> dict:
         await runner_tls.client_verify(spec)
     except (runner_tls.PinMismatch, ValueError) as exc:
         return {"class": "tls_pin", "checks": checks, "detail": str(exc)}
-    except Exception:                                  # a handshake that failed outright: the probes below say why
-        pass
+    except Exception as exc:                           # a handshake that failed outright: the probes below say why
+        from app.utils.best_effort import note_swallowed
+        note_swallowed("runner_diagnose_tls_handshake_failed", exc, log=logger)
     status = await _http_status(spec)
     checks["http_status"] = status
     if status == 401:
@@ -1453,8 +1453,9 @@ def _own_subnets() -> list:
             ip = ipaddress.ip_address(a)
             if not ip.is_loopback:
                 nets.append(ipaddress.ip_network(f"{a}/16", strict=False))
-    except Exception:
-        pass
+    except (OSError, ValueError) as exc:   # §17.3290 — no resolvable own name: no own subnets to exclude
+        from app.utils.best_effort import note_swallowed
+        note_swallowed("engine_own_subnets_unresolved", exc, log=logger)
     return nets
 
 
@@ -1630,8 +1631,10 @@ async def register_local_runner(db, ctx: dict) -> bool:
     try:
         from app.modules import mcp_client
         mcp_client.clear_tool_cache(spec.name)
-    except Exception:
-        pass
+    except Exception as exc:
+        # §17.3290 — the re-registered runner keeps its OLD cached tool list until the cache expires: said.
+        from app.utils.best_effort import note_swallowed
+        note_swallowed("local_runner_tool_cache_not_cleared", exc, level=logging.WARNING, log=logger, name=spec.name)
     logger.info("local_runner_registered name=%s endpoint=%s", spec.name, spec.endpoint)
     return True
 

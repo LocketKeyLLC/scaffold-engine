@@ -937,7 +937,11 @@ def a_capability_claims(node: Optional[dict]) -> bool:
         try:
             if fn(n, ["x"], ["y"], None, None)[2]:
                 return True
-        except Exception:                                      # a classifier must never break dispatch
+        except Exception as exc:                               # a classifier must never break dispatch
+            # §17.3290 — but a broken one silently stops dispatching its capability: said.
+            from app.utils.best_effort import note_swallowed
+            note_swallowed("capability_classifier_failed", exc, level=logging.WARNING, log=logger,
+                           classifier=getattr(fn, "__name__", "?"))
             continue
     return False
 
@@ -4915,16 +4919,17 @@ def file_writes_will_not_work(files: list[dict]) -> list[dict]:
                 f"{size} bytes is past the {FILE_MAX_BYTES}-byte limit for a written file.")})
             continue
         if path.endswith(".sh"):                      # §17.1286 — a bash script is checked the way python is
+            import subprocess
             try:
-                import subprocess
                 r = subprocess.run(["bash", "-n"], input=body.encode(), capture_output=True, timeout=5)
                 if r.returncode != 0:
                     out.append({"command": what, "why": (
                         f"{path} is not valid bash and would fail the moment it ran: "
                         f"{r.stderr.decode(errors='replace').strip()[:200]}")})
                     continue
-            except Exception:                         # no bash here: nothing to say
-                pass
+            except (OSError, subprocess.SubprocessError) as exc:   # no bash here (or it hung): nothing to say
+                from app.utils.best_effort import note_swallowed
+                note_swallowed("written_file_bash_check_unavailable", exc, log=logger, path=path)
         if path.endswith(_COMPILED_SUFFIXES):
             try:
                 compile(body, path, "exec")
@@ -5436,8 +5441,10 @@ def a_command_that_does_not_parse(commands: list[str]) -> list[dict]:
         probe = re.sub(r"<[A-Z][A-Z0-9_]{1,60}>", "x", c)    # a <PLACEHOLDER> is filled before anything runs
         try:
             r = subprocess.run(["bash", "-n"], input=probe, text=True, capture_output=True, timeout=5)
-        except Exception:
-            continue                         # no bash to ask: judge nothing
+        except (OSError, subprocess.SubprocessError) as exc:   # no bash to ask (or it hung): judge nothing
+            from app.utils.best_effort import note_swallowed
+            note_swallowed("command_bash_check_unavailable", exc, log=logger)
+            continue
         if r.returncode != 0:
             out.append({"command": c[:200], "why": (
                 f"this command does not parse on its own (`bash -n`: {r.stderr.strip().splitlines()[-1][:160] if r.stderr.strip() else 'syntax error'}). "

@@ -31,6 +31,7 @@ Module contract:
 from __future__ import annotations
 
 import json
+import logging
 import queue as _q
 import re
 import threading as _th
@@ -63,6 +64,14 @@ def _sr_ns(pipe):
 def _ss(pipe):
     """The shared ``requests.Session`` from scaffold_router."""
     return _sr_ns(pipe)["_HTTP_SESSION"]
+
+
+def _frame_unparsed(pipe, event_type, data, exc) -> None:
+    """§17.3290 — an SSE frame whose data is not JSON was skipped without a word (`except Exception: continue`):
+    a dropped terminal frame left the chat ending on nothing with no trace. Skipping stays; it is said (DEBUG for
+    an empty data line, WARNING for a frame that carried text)."""
+    pipe.logger.log(logging.WARNING if (data or "").strip() else logging.DEBUG,
+                    "assist_sse_frame_unparsed event=%s err=%s data=%r", event_type, exc, (data or "")[:120])
 
 
 def _thread(pipe, target, *, args=(), kwargs=None):
@@ -1348,7 +1357,8 @@ def stream_sse_with_keepalive(
             event_type, data = f1, f2
             try:
                 payload = json.loads(data)
-            except Exception:
+            except (ValueError, TypeError) as e:
+                _frame_unparsed(pipe, event_type, data, e)
                 continue
             # §17.190: event-name vocabulary lives in pipelines/_vendor/_sse_events.py
             # (byte-equal vendor of app/sse_events.py). Pre-§17.190 the two
@@ -1379,8 +1389,8 @@ def stream_sse_with_keepalive(
         if r_holder:
             try:
                 r_holder[0].close()
-            except Exception:
-                pass
+            except Exception as e:   # §17.3290 — cleanup: the reader exits on stop_event anyway
+                pipe.logger.debug("assist_stream_close_failed: %s", e)
         reader.join(timeout=5)
 
 
@@ -1494,7 +1504,8 @@ def assist_guide_stream_cmd(
             event_type, data = f1, f2
             try:
                 payload = json.loads(data)
-            except Exception:
+            except (ValueError, TypeError) as e:
+                _frame_unparsed(pipe, event_type, data, e)
                 continue
             if event_type == sse_const.ASSIST_GUIDE_DELTA:
                 if not started:
@@ -1535,8 +1546,8 @@ def assist_guide_stream_cmd(
         if r_holder:
             try:
                 r_holder[0].close()
-            except Exception:
-                pass
+            except Exception as e:   # §17.3290 — cleanup: the reader exits on stop_event anyway
+                pipe.logger.debug("assist_stream_close_failed: %s", e)
         reader.join(timeout=5)
 
 
@@ -1586,16 +1597,23 @@ def record_turn_bg(pipe, session_id: str, content: str, *,
         return
 
     def _post():
+        # §17.3290 — the capture used to fail with no trace at all (`except Exception: pass`, and the HTTP status was
+        # never read): a turn missing from the transcript looked like a turn never sent. The endpoint always
+        # answers 200 when it ran (it is fail-soft server-side), so any other answer is a lost turn.
         try:
-            _ss(pipe).post(
+            r = _ss(pipe).post(
                 f"{pipe.valves.orchestrator_url}/assist/{session_id}/turn",
                 json={"role": "operator", "kind": kind, "content": content,
                       "node_key": node_key},
                 headers=pipe._auth_headers(),
                 timeout=10,
             )
-        except Exception:
-            pass
+            status = getattr(r, "status_code", 200)
+            if isinstance(status, int) and status >= 400:
+                pipe.logger.warning("assist_turn_capture_lost session=%s kind=%s http=%s", session_id, kind, status)
+        except Exception as e:
+            pipe.logger.warning("assist_turn_capture_lost session=%s kind=%s err=%s: %s",
+                                session_id, kind, type(e).__name__, str(e)[:200])
 
     _thread(pipe, _post).start()
 
@@ -1654,7 +1672,8 @@ def assist_server_turn(
             event_type, data = f1, f2
             try:
                 payload = json.loads(data) if data else {}
-            except Exception:
+            except (ValueError, TypeError) as e:
+                _frame_unparsed(pipe, event_type, data, e)
                 continue
             if event_type == sse.ASSIST_GUIDE_DELTA:
                 if not guide_open:
@@ -1698,8 +1717,8 @@ def assist_server_turn(
             r = r_holder[0] if r_holder else None
             if r is not None:
                 r.close()
-        except Exception:
-            pass
+        except Exception as e:   # §17.3290 — cleanup only
+            pipe.logger.debug("assist_turn_stream_close_failed: %s", e)
 
 _FAST_INTENT_PHRASES = {
     "advance": {
@@ -2453,13 +2472,12 @@ def _dispatch_decision(
             and getattr(pipe.valves, "assist_fix_followup_enabled", True)
             and _looks_like_shell_evidence(msg)
             and (_last_assistant_was_fix(history) or _looks_like_shell_error(msg))):
-        try:
-            pipe.logger.info(
+        _lg = getattr(pipe, "logger", None)   # §17.3290 — a stub pipe may carry no logger
+        if _lg is not None:
+            _lg.info(
                 "assist_veto_shell_error_to_fix session=%s was_action=submit",
                 session_id,
             )
-        except Exception:
-            pass
         action = "fix"
         decision = {**decision, "action": "fix", "error_text": msg.strip()}
 

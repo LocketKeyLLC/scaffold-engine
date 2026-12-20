@@ -4031,8 +4031,8 @@ class Pipeline:
         finally:
             try:
                 r.close()
-            except Exception:
-                pass
+            except Exception as e:   # §17.3290 — cleanup only
+                logger.debug("sse_reader_close_failed: %s", e)
 
     # ------------------------------------------------------------------
     # SSE consumers
@@ -4203,8 +4203,8 @@ class Pipeline:
             if r_holder:
                 try:
                     r_holder[0].close()
-                except Exception:
-                    pass
+                except Exception as e:   # §17.3290 — cleanup: the reader exits on stop_event anyway
+                    logger.debug("sse_stream_close_failed: %s", e)
             reader.join(timeout=5)
 
     def _execute_and_stream(
@@ -4304,8 +4304,8 @@ class Pipeline:
             if r_holder:
                 try:
                     r_holder[0].close()
-                except Exception:
-                    pass
+                except Exception as e:   # §17.3290 — cleanup: the reader exits on stop_event anyway
+                    logger.debug("sse_stream_close_failed: %s", e)
             reader.join(timeout=5)
         if stalled:
             return
@@ -4647,8 +4647,11 @@ class Pipeline:
             )
             if r.status_code == 200:
                 return r.json().get("compiled_output", "")
-        except Exception:
-            pass
+            # §17.3290 — the engine said the output was available and the poll was refused: the operator was shown
+            # an empty result with no trace of why.
+            logger.warning("compiled_output_poll_failed job=%s http=%s", job_id, r.status_code)
+        except Exception as e:
+            logger.warning("compiled_output_poll_failed job=%s err=%s: %s", job_id, type(e).__name__, str(e)[:200])
         return ""
 
     # ------------------------------------------------------------------
@@ -7785,8 +7788,8 @@ class Pipeline:
             for row in r.json().get("roles", []) or []:
                 if row.get("role") == orch_role:
                     return str(row.get("model") or "")
-        except Exception:
-            pass
+        except Exception as e:   # §17.3290 — "" reads "(unknown)" to the operator, which is the truth; said at DEBUG
+            logger.debug("engine_role_model_unreadable role=%s err=%s: %s", orch_role, type(e).__name__, str(e)[:200])
         return ""
 
     def _model_reset(self) -> str:

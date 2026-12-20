@@ -84,8 +84,9 @@ def _register_observability_jobs() -> None:
     # the default for user schedules.
     try:
         _scheduler.add_jobstore("memory", alias="memory")
-    except Exception:
-        # already registered (re-init path) — ignore.
+    except ValueError:
+        # already registered (re-init path: APScheduler's "Alias ... is already in use") — ignore. §17.3290 —
+        # narrowed from `Exception`, so any other fault registering the store is no longer hidden.
         pass
 
     # §17.1078 — when the queue worker owns the interval jobs (procrastinate

@@ -441,7 +441,11 @@ async def _build_mcp_catalog_block() -> str:
         for spec in servers:
             try:
                 tools = await mcp_client.list_tools(spec)
-            except Exception:
+            except Exception as exc:
+                # §17.3290 — the planner is then shown no tools of this server: said, so a dead server is seen.
+                from app.utils.best_effort import note_swallowed
+                note_swallowed("dag_planner_mcp_tools_unavailable", exc, level=logging.WARNING, log=logger,
+                               server=getattr(spec, "name", "?"))
                 continue
             if not tools:
                 continue

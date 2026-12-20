@@ -61,14 +61,16 @@ async def _sse_with_disconnect_watch(request: Request, source):
             next_task.cancel()
             try:
                 await next_task
-            except BaseException:
-                # Best-effort cleanup: swallow CancelledError + any
-                # exception the inner generator surfaces during shutdown
-                # so we don't mask the outer flow's exit reason.
-                pass
+            except asyncio.CancelledError:
+                pass  # the cancel just delivered
+            except BaseException as exc:  # noqa: BLE001
+                # Best-effort cleanup: swallow any exception the inner
+                # generator surfaces during shutdown so we don't mask the
+                # outer flow's exit reason (§17.3290: said at DEBUG).
+                from app.utils.best_effort import note_swallowed
+                note_swallowed("sse_heartbeat_inner_failed", exc)
         aclose = getattr(gen, "aclose", None)
         if aclose is not None:
-            try:
+            from app.utils.best_effort import best_effort
+            with best_effort("sse_heartbeat_inner_close_failed"):   # §17.3290 — cleanup
                 await aclose()
-            except Exception:
-                pass

@@ -740,8 +740,10 @@ def guests_the_host_is_told_to_touch(node: dict, services: Optional[list] = None
                 # the unit's name, or the app's own word inside it (qbittorrent-nox → qbittorrent)
                 if name in named or any(n and (name.startswith(n) or n.startswith(name)) for n in named):
                     out.add(guest)
-        except Exception:
-            pass
+        except Exception as exc:
+            # §17.3290 — the step then reads as touching fewer guests than the engine measured: said.
+            from app.utils.best_effort import note_swallowed
+            note_swallowed("touched_guests_service_match_failed", exc, level=logging.WARNING, log=logger)
     return out
 
 
@@ -921,7 +923,12 @@ def select_template(node: dict, truth, services: Optional[list] = None) -> Optio
                 if login and t in (RUN_IN_VM_VIA_AGENT, REACH_VM_SSH_AND_RUN, RUN_IN_CONTAINER, DEPLOY_SCAFFOLD_ENGINE):
                     return None
                 return t
-        except Exception:
+        except Exception as exc:
+            # §17.3290 — a template whose test RAISED was skipped without a word, and the next one that fit (or
+            # none) drafted the step. The skip stays (one broken template must not stop the rest); it is said.
+            from app.utils.best_effort import note_swallowed
+            note_swallowed("runbook_template_applies_failed", exc, level=logging.WARNING, log=logger,
+                           template=getattr(t, "name", "?"), node_key=str((node or {}).get("node_key") or "?"))
             continue
     return None
 

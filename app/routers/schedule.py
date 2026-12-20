@@ -79,8 +79,13 @@ async def create_schedule(
         await db.rollback()
         try:
             await remove_schedule(row["id"])
-        except Exception:
-            pass  # reconciliation backstop will prune it on next restart
+        except Exception as rm_exc:  # reconciliation backstop will prune it on next restart
+            # §17.3290 — until then a schedule with no row stays registered: said.
+            import logging
+
+            from app.utils.best_effort import note_swallowed
+            note_swallowed("schedule_registration_rollback_failed", rm_exc, level=logging.WARNING,
+                           schedule_id=str(row["id"]))
         raise HTTPException(status_code=502, detail=f"scheduler registration failed: {exc}")
     response = dict(row)
     response["next_run_at"] = next_run

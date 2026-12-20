@@ -92,8 +92,10 @@ def _redact_for_row(text_in: str) -> str:
     try:
         from app.modules.redaction import redact_secrets as _engine_redact
         out, _kinds = _engine_redact(out)
-    except Exception:  # the local patterns already ran
-        pass
+    except Exception as exc:  # the local patterns already ran
+        # §17.3290 — the row is stored with the weaker local patterns only: said, so a broken redactor is seen.
+        from app.utils.best_effort import note_swallowed
+        note_swallowed("error_log_engine_redactor_failed", exc, level=logging.WARNING)
     return out
 
 

@@ -1379,8 +1379,9 @@ def _facts_evidence_view(evidence: str) -> str:
         if p.entries:
             return ("(parsed: each command, then what it printed — distil facts from the OUTPUTS)\n"
                     + _ap.render_pairs(p, max_chars=5500))
-    except Exception:
-        pass
+    except Exception as exc:   # §17.3290 — the raw tail is the documented fallback
+        from app.utils.best_effort import note_swallowed
+        note_swallowed("assist_facts_paste_unparsed", exc, log=logger)
     return tail_keep(evidence)
 
 
@@ -4472,8 +4473,9 @@ async def generate_fix(
             _failed = ", ".join(f"`{e.command[:70]}`" for e in _pp.failed[:4]) or "none by their output"
             parts.append("## The same paste, parsed (authoritative for which command printed what)\n"
                          f"Commands that errored: {_failed}\n{_ap.render_pairs(_pp, max_chars=4000)}")
-    except Exception:
-        pass
+    except Exception as exc:   # §17.3290 — the raw paste above still reaches the diagnosis
+        from app.utils.best_effort import note_swallowed
+        note_swallowed("assist_fix_paste_unparsed", exc, log=logger)
     research_block = _render_research_block(sources)
     if research_block:
         parts.append(research_block)
@@ -5676,12 +5678,13 @@ async def ensure_guidance(
                 return cached
             logger.info("assist_guide_cache_stale_regen node_key=%s", node_key)
     failed_cmds = ""
-    try:  # §17.887(#8) — guides see the step's failed-command history too
+    from app.utils.best_effort import best_effort
+    # §17.887(#8) — guides see the step's failed-command history too. §17.3290 — _fix_failure_streak is itself
+    # fail-soft (savepoint, returns (0, "")); this only absorbs an import-level fault, said at DEBUG.
+    with best_effort("assist_guide_failure_streak_failed", log=logger, node_key=node_key):
         from app.modules.assist_agent import _fix_failure_streak
         _stk, failed_cmds = await _fix_failure_streak(
             session_id=session_id, node_key=node_key, db=db)
-    except Exception:
-        pass
     # §17.1166 — the look-ups already answered this session (runner + operator
     # pastes). Fail-soft: an empty ledger renders no block.
     _ledger = runner_ledger
@@ -5954,12 +5957,11 @@ async def generate_guidance_stream(
     # §17.887(#8) — guide integrity gate on the stream path too.
     if text_out:
         _failed_cmds = ""
-        try:
+        from app.utils.best_effort import best_effort
+        with best_effort("assist_guide_failure_streak_failed", log=logger, node_key=node_key):   # §17.3290
             from app.modules.assist_agent import _fix_failure_streak
             _stk, _failed_cmds = await _fix_failure_streak(
                 session_id=session_id, node_key=node_key, db=db)
-        except Exception:
-            pass
         _warn = guide_integrity_warning(text_out, user, _failed_cmds, runner_ledger)
         if _warn:
             logger.warning("assist_guide_integrity_flag node_key=%s (stream)", node_key)

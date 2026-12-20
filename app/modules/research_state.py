@@ -213,11 +213,8 @@ async def _await_with_heartbeat(
         # singleton slot lets a NEW session start concurrently (the §17.801 OOM
         # window). Cancel it so generator close reaps the pipeline.
         if not task.done():
-            task.cancel()
-            try:
-                await task
-            except (asyncio.CancelledError, Exception):
-                pass
+            from app.utils.best_effort import reap_task   # §17.3290 — an error it died of is logged
+            await reap_task(task, where="research_pipeline", log=logger)
 
 
 # =============================================================================

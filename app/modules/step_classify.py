@@ -348,8 +348,11 @@ def step_is_hands_on(node: dict, *, shell_backend: bool | None = None, mcp_enabl
             from app.modules.runbook_templates import _WHOLE_SYSTEM_RE
             if _WHOLE_SYSTEM_RE.search(title) or _WHOLE_SYSTEM_RE.search(text):
                 return True, "observe:whole-build"
-        except Exception:
-            pass
+        except Exception as exc:
+            # §17.3290 — the step then runs as a model task (the outcome §17.1293/1349 exist to prevent): said.
+            from app.utils.best_effort import note_swallowed
+            note_swallowed("step_classify_own_words_failed", exc, level=logging.WARNING, log=logger,
+                           node_key=str((node or {}).get("node_key") or "?"))
         return False, ""
 
     _fallback = (True, f"template:{_intent}") if _intent else _by_its_own_words()

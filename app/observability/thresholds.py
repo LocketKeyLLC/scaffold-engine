@@ -67,10 +67,9 @@ async def refresh_gauges(db) -> int | None:
             records = rows.mappings().all()
             # Reset previously-seen statuses to 0 so a status that just emptied
             # out doesn't keep its last value forever.
-            try:
+            from app.utils.best_effort import best_effort
+            with best_effort("jobs_by_status_clear_failed", log=logger):   # §17.3290 — a gauge only
                 _metrics.jobs_by_status.clear()
-            except Exception:
-                pass
             for r in records:
                 _metrics.jobs_by_status.labels(status=r["status"] or "unknown").set(int(r["c"] or 0))
     except Exception as exc:

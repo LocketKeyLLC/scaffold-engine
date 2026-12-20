@@ -684,11 +684,10 @@ def derived_checks(node: Optional[dict], host: Host, workspace: Optional[dict[st
     title = str((node or {}).get("title") or "")
     full = (title + " " + _step_text(node)).lower()
     words = {w for w in re.findall(r"[a-z][a-z0-9]{2,}", title.lower())} - _FEATURE_STOP
-    try:
+    from app.utils.best_effort import best_effort
+    with best_effort("develop_feature_names_failed", log=logger):   # §17.3290 — the title's words still stand
         from app.modules.service_truth import names_in
         words |= {n.lower() for n in names_in(node)} | {n.lower() for n in names_in({"title": full})}   # the body's services too
-    except Exception:
-        pass
     tool = f"qm guest exec {host.guest} --" if host.vm else f"pct exec {host.guest} --"
     base = f"{tool} curl -s --fail-with-body --max-time 20 http://127.0.0.1:{port}"
     feature_words = words - _UI_WORDS

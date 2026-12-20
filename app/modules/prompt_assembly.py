@@ -803,8 +803,10 @@ def build_base_prompt(node: dict, brief: dict, environment: dict | None = None, 
         from app.modules.unanswered import ask_first_block, decide_and_state_block, questions_for_step
         _qs = questions_for_step(title, brief or {}, description=str(node.get("description") or ""))
         tail += decide_and_state_block(_qs) if autonomous else ask_first_block(_qs)
-    except Exception:                      # a prompt must never fail to assemble
-        pass
+    except Exception as exc:               # a prompt must never fail to assemble
+        # §17.3290 — but the step then opens WITHOUT asking what is undecided: said, so the gap is seen.
+        from app.utils.best_effort import note_swallowed
+        note_swallowed("prompt_unanswered_block_failed", exc, level=logging.WARNING, log=logger, title=str(title)[:80])
     if template:
         return f"{template}\n\nContext: {goal}{tail}"
     return (

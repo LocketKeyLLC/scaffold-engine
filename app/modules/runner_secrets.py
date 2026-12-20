@@ -84,8 +84,9 @@ async def set_secret(db: AsyncSession, name: str, value: str, *,
     try:
         stored = res.scalar()
         mark = bool(stored) if isinstance(stored, bool) else mark
-    except Exception:  # noqa: BLE001 - a driver without RETURNING support: report what was asked
-        pass
+    except Exception as exc:  # noqa: BLE001 - a driver without RETURNING support: report what was asked
+        from app.utils.best_effort import note_swallowed
+        note_swallowed("runner_secret_returning_unread", exc, log=logger)
     await db.commit()
     logger.warning("runner_secret_set name=%s runner=%s for_operator=%s", name, runner, mark)
     await _audit.record("secret.set", target_type="secret", target_id=name,

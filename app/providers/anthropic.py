@@ -149,7 +149,7 @@ class AnthropicProvider(LLMProvider):
             msg = body.get("error", {}).get("message")
             if msg:
                 return f"HTTP {resp.status_code}: {msg}"
-        except Exception:
+        except (ValueError, AttributeError, TypeError):   # §17.3290 — not JSON / not the envelope: the raw body
             pass
         return f"HTTP {resp.status_code}: {resp.text[:200]}"
 

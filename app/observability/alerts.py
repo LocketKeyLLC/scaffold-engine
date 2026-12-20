@@ -298,10 +298,9 @@ async def emit(
     try:
         if db is not None and dedup_key:
             if await _is_in_cooldown(db, dedup_key, cooldown):
-                try:
+                from app.utils.best_effort import best_effort
+                with best_effort("alert_metric_failed", log=logger):   # §17.3290 — a counter only
                     _metrics.alerts_suppressed_total.labels(kind=kind).inc()
-                except Exception:
-                    pass
                 logger.debug(
                     "alert_suppressed: kind=%s dedup_key=%s cooldown_s=%d",
                     kind, dedup_key, cooldown,
@@ -347,10 +346,8 @@ async def emit(
                 # state that fail-opens every later read/emit in the same
                 # evaluate_thresholds tick. Defensive: rollback may itself fail
                 # on a dead connection.
-                try:
-                    await db.rollback()
-                except Exception:
-                    pass
+                from app.utils.best_effort import rollback_quietly
+                await rollback_quietly(db, where="alert_db_insert", log=logger)
                 logger.warning(
                     "alert_db_insert_failed: kind=%s err=%s (other sinks still fired)",
                     kind, exc,
@@ -374,10 +371,9 @@ async def emit(
         if settings.alert_webhook_url:
             await _post_webhook(record, alert_id)
 
-        try:
+        from app.utils.best_effort import best_effort
+        with best_effort("alert_metric_failed", log=logger):   # §17.3290 — a counter only
             _metrics.alerts_emitted_total.labels(kind=kind, severity=severity).inc()
-        except Exception:
-            pass
 
         return {"emitted": True, "suppressed": False, "id": alert_id, "reason": None}
     finally:

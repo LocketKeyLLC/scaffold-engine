@@ -197,7 +197,7 @@ async def fetch_so_answers(
             try:
                 answer_bodies[aid] = json.loads(cached)
                 continue
-            except Exception:
+            except (ValueError, TypeError):   # §17.3290 — a corrupt cache entry: fetched again below
                 pass
         missing.append(aid)
 

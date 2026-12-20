@@ -538,8 +538,13 @@ def rereconcile_facts(facts: list, environment: dict | None) -> list:
         if "[engine: MAC" in t and not t.startswith(("VM ", "CT ")):
             try:
                 t = reconcile_fact(_OLD_NOTE_RE.sub("", t), environment)[0] or t
-            except Exception:
-                pass
+            except Exception as exc:
+                # §17.3290 — the fact is served with its OLD engine note (the correction every reader relies on
+                # did not happen): said at WARNING.
+                import logging
+
+                from app.utils.best_effort import note_swallowed
+                note_swallowed("assist_fact_rereconcile_failed", exc, level=logging.WARNING, fact=t[:80])
         out.append(t)
     return out
 

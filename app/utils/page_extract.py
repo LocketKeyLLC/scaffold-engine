@@ -102,10 +102,9 @@ def _get_pool() -> _Pool:
     loop = asyncio.get_running_loop()
     if _pool is None or _pool.loop is not loop:
         for proc in _pool.idle if _pool is not None else []:
-            try:
+            from app.utils.best_effort import best_effort
+            with best_effort("page_extract_child_kill_failed"):   # §17.3290 — it exits when its stdin closes
                 proc.kill()
-            except Exception:
-                pass
         _pool = _Pool(loop)
     return _pool
 

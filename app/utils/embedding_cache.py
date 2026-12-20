@@ -159,10 +159,9 @@ class EmbeddingCache:
                 emb = self._decode_validated(cached, key)
                 if emb is None:
                     # Stale/corrupt payload — treat as miss, drop the key
-                    try:
+                    from app.utils.best_effort import best_effort
+                    with best_effort("embedding_cache_drop_failed", log=logger):   # §17.3290 — TTL reaps it anyway
                         await r.delete(key)
-                    except Exception:
-                        pass
                     self._misses += 1
                     return None
                 self._memory[key] = emb
@@ -297,7 +296,7 @@ class EmbeddingCache:
                 continue
             try:
                 key_str = key.decode("utf-8")
-            except Exception:
+            except (UnicodeDecodeError, AttributeError):   # §17.3290 — not one of our keys: not loaded
                 continue
             emb = self._decode_validated(blob, key_str)
             if emb is None:
@@ -357,7 +356,6 @@ async def close_embedding_cache() -> None:
     """§17.855 (audit B7) — close the singleton's aioredis client at shutdown."""
     global _cache
     if _cache is not None:
-        try:
+        from app.utils.best_effort import best_effort
+        with best_effort("embedding_cache_close_failed", log=logger):   # §17.3290 — shutdown cleanup
             await _cache.close()
-        except Exception:
-            pass

@@ -758,12 +758,9 @@ async def lifespan(app: FastAPI):
         await shutdown_all()
     except Exception as exc:
         logger.warning('event="run_broker_shutdown_failed" error=%s', exc)
-    if _advance_resume_task is not None:  # §17.1036
-        _advance_resume_task.cancel()
-        try:
-            await _advance_resume_task
-        except (asyncio.CancelledError, Exception):
-            pass
+    if _advance_resume_task is not None:  # §17.1036 / §17.3290 — an error it died of is logged, not dropped
+        from app.utils.best_effort import reap_task
+        await reap_task(_advance_resume_task, where="advance_resume", log=logger)
     if _cleanup_task is not None:  # §17.1141 — was awaited unguarded: shutdown raised
         _cleanup_task.cancel()      # TypeError when the cleanup task had never started
         try:

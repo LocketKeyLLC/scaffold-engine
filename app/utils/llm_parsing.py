@@ -8,6 +8,8 @@ import re
 
 from json_repair import repair_json
 
+from app.utils.best_effort import note_swallowed
+
 logger = logging.getLogger("scaffold.parsing")
 
 # Two compiled patterns cover both <think> and <thinking>:
@@ -100,8 +102,8 @@ def parse_json_object(raw: str):
         if isinstance(repaired, dict):
             logger.info("json_repaired: method=full_text target=object")
             return repaired
-    except Exception:
-        pass
+    except Exception as exc:   # §17.3290 — an unrepairable span: the next strategy decides
+        note_swallowed("json_repair_failed", exc, log=logger, method="full_text_object")
     fragment = _extract_by_brackets(cleaned, "{", "}")
     if fragment:
         try:
@@ -115,8 +117,8 @@ def parse_json_object(raw: str):
             if isinstance(repaired, dict):
                 logger.info("json_repaired: method=brace_extract target=object")
                 return repaired
-        except Exception:
-            pass
+        except Exception as exc:   # §17.3290 — an unrepairable span: the next strategy decides
+            note_swallowed("json_repair_failed", exc, log=logger, method="brace_extract_object")
     return None
 
 
@@ -171,7 +173,8 @@ def parse_json_object_for_schema(raw: str, schema: dict | None):
         except json.JSONDecodeError:
             try:
                 obj = repair_json(span, return_objects=True)
-            except Exception:
+            except Exception as exc:   # §17.3290 — an unrepairable span: the next strategy decides
+                note_swallowed("json_repair_failed", exc, log=logger, method="object_span")
                 continue
         if not isinstance(obj, dict) or (r := rank(obj, end)) is None:
             continue
@@ -357,8 +360,8 @@ def parse_json_array(raw: str):
         if isinstance(repaired, list):
             logger.info("json_repaired: method=full_text target=array")
             return repaired
-    except Exception:
-        pass
+    except Exception as exc:   # §17.3290 — an unrepairable span: the next strategy decides
+        note_swallowed("json_repair_failed", exc, log=logger, method="full_text_array")
     fragment = _extract_by_brackets(cleaned, "[", "]")
     if fragment:
         try:
@@ -372,6 +375,6 @@ def parse_json_array(raw: str):
             if isinstance(repaired, list):
                 logger.info("json_repaired: method=bracket_extract target=array")
                 return repaired
-        except Exception:
-            pass
+        except Exception as exc:   # §17.3290 — an unrepairable span: the next strategy decides
+            note_swallowed("json_repair_failed", exc, log=logger, method="bracket_extract_array")
     return None

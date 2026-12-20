@@ -18,6 +18,7 @@ at scrape time rather than mirrored on every acquire/release.
 """
 from __future__ import annotations
 
+import contextlib
 import logging
 from typing import Optional
 
@@ -261,11 +262,7 @@ def reset_for_tests() -> None:
     """Test-only — clear all metric values. The registry itself is kept so
     test imports of metric instances remain valid."""
     for collector in list(registry._collector_to_names.keys()):
-        try:
+        with contextlib.suppress(AttributeError):   # §17.3290 — a collector without labels has no _metrics
             collector._metrics.clear()  # multi-label collectors
-        except Exception:
-            pass
-        try:
+        with contextlib.suppress(AttributeError):   # … and one with labels (or a histogram) has no _value
             collector._value.set(0)  # single-value gauges
-        except Exception:
-            pass
