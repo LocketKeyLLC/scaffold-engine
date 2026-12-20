@@ -7,6 +7,8 @@ dict. When the orphan reaper finds rows, an additional refresh-parent-jobs
 UPDATE fires between Stage 0 and the running-job reaper. Row counts come
 from len(fetchall()) rather than the driver-dependent `rowcount` attribute.
 """
+import asyncio
+import contextlib
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -166,10 +168,8 @@ async def test_start_cleanup_task_registers_strong_reference():
             assert task.get_name() == "stale-job-cleanup"
         finally:
             task.cancel()
-            try:
+            with contextlib.suppress(asyncio.CancelledError):
                 await task
-            except BaseException:
-                pass
 
 
 async def test_cleanup_loop_runs_eager_sweep_before_sleep():

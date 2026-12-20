@@ -89,10 +89,7 @@ async def _run_validator(output: str):
          patch("app.modules.execution_agent._verify_output", new=AsyncMock(return_value=("pass", "ok", 0.9))), \
          patch("app.modules.execution_agent._set_node_status", new=set_status), \
          patch("app.modules.execution_agent._log_execution", new=AsyncMock()):
-        try:
-            await xa.execute_next_node("job-1")
-        except Exception:
-            pass
+        await xa.execute_next_node("job-1")
     return [str(c.kwargs.get("verification_reason") or "") for c in set_status.call_args_list]
 
 

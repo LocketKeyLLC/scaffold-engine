@@ -42,7 +42,7 @@ async def _refusing_server(status: int, body: dict):
             writer.write(b"HTTP/1.1 %d Refused\r\nContent-Type: application/json\r\nContent-Length: %d\r\n"
                          b"Connection: close\r\n\r\n" % (status, len(payload)) + payload)
             await writer.drain()
-        except Exception:
+        except (OSError, asyncio.IncompleteReadError, asyncio.LimitOverrunError):    # the client hung up first
             pass
         finally:
             writer.close()

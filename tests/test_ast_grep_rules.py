@@ -33,7 +33,7 @@ def _find_bin() -> str | None:
             out = subprocess.run([sg, "--version"], capture_output=True, text=True, timeout=10)
             if "ast-grep" in (out.stdout + out.stderr).lower():
                 return sg
-        except Exception:  # noqa: BLE001
+        except (OSError, subprocess.SubprocessError):    # not runnable, or hung past the timeout: no ast-grep
             pass
     return None
 

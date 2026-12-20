@@ -189,7 +189,7 @@ async def _cleanup(job_id: str) -> None:
                 if not await _detached_running(client, job_id):
                     break
                 await asyncio.sleep(1)
-    except Exception:  # cleanup must not mask a real failure
+    except httpx.HTTPError:  # cleanup must not mask a real failure; the DB check below still verifies it
         pass
 
     async with async_session() as db:

@@ -110,8 +110,5 @@ async def test_the_executor_asks_for_interfaces_only_for_a_code_step(tool, expec
          patch("app.modules.execution_agent.model_router.chat", new=chat), \
          patch("app.modules.execution_agent._set_node_status", new=AsyncMock()), \
          patch("app.modules.execution_agent._log_execution", new=AsyncMock()):
-        try:
-            await xa.execute_next_node("j")
-        except Exception:
-            pass
+        await xa.execute_next_node("j")
     assert seen.get("code_interfaces") is expected

@@ -19,6 +19,7 @@ import ast
 from pathlib import Path
 
 import pytest
+from sqlalchemy.exc import DBAPIError
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -207,10 +208,8 @@ async def test_savepoint_keeps_the_session_usable_after_a_failed_statement():
 
     async with async_session() as db:
         await run(db, "SELECT 1")
-        try:
+        with pytest.raises(DBAPIError, match="division by zero"):   # the optional failure a caller swallows
             await run(db, "SELECT 1/0")
-        except Exception:  # noqa: BLE001 — the swallowed optional failure
-            pass
         # the session is unusable: asyncpg reports Postgres's "current transaction is
         # aborted" on the first reuse, SQLAlchemy's PendingRollbackError after that
         with pytest.raises(Exception) as ei:
@@ -220,11 +219,9 @@ async def test_savepoint_keeps_the_session_usable_after_a_failed_statement():
 
     async with async_session() as db:
         await run(db, "SELECT 1")
-        try:
+        with pytest.raises(DBAPIError, match="division by zero"):   # the savepoint re-raises; the session lives
             async with savepoint(db):
                 await run(db, "SELECT 1/0")
-        except Exception:  # noqa: BLE001
-            pass
         assert (await run(db, "SELECT 41 + 1")).scalar() == 42
         await db.rollback()
 

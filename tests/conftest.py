@@ -167,8 +167,8 @@ def _capture_thread_exceptions():
                 tb.print_exception(
                     args.exc_type, args.exc_value, args.exc_traceback, file=f,
                 )
-        except Exception:
-            # Never let the hook itself crash a test session.
+        except OSError:
+            # Never let the hook itself crash a test session (the log file is unwritable or the disk full).
             pass
 
     threading.excepthook = _hook

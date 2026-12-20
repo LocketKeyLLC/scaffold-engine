@@ -6,6 +6,7 @@ Verifies the global semaphore introduced in app.modules.execution_agent:
 * the queue timeout produces a 503-shaped error SSE
 """
 import asyncio
+import contextlib
 
 from tests._execution_agent_shared import *  # noqa: F401, F403
 
@@ -155,10 +156,8 @@ class TestExecutionConcurrencyCap:
         finally:
             if not drain_task.done():
                 drain_task.cancel()
-                try:
+                with contextlib.suppress(asyncio.CancelledError):    # a drain that FAILED still says so
                     await drain_task
-                except (asyncio.CancelledError, Exception):
-                    pass
 
         names = []
         for chunk in events:
@@ -216,10 +215,8 @@ class TestExecutionConcurrencyCap:
                 # Cancel the inner acquire coroutine so we don't leak it.
                 fut = asyncio.ensure_future(coro)
                 fut.cancel()
-                try:
+                with contextlib.suppress(asyncio.CancelledError):
                     await fut
-                except (asyncio.CancelledError, BaseException):
-                    pass
                 raise asyncio.TimeoutError
 
             monkeypatch.setattr(

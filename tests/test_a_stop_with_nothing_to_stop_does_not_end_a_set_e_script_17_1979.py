@@ -195,10 +195,7 @@ def test_the_engines_own_templates_need_no_repair():
         tpl = getattr(rt, name)
         if not isinstance(tpl, rt.Template):
             continue
-        try:
-            runbook = rt.render(tpl, rt.values_for(tpl, NODE, truth, ENV, {"REMOTE_COMMANDS": "touch /root/x"}))
-        except Exception:                                    # a template that needs a subject this node lacks
-            continue
+        runbook = rt.render(tpl, rt.values_for(tpl, NODE, truth, ENV, {"REMOTE_COMMANDS": "touch /root/x"}))
         files = [f for f in sr.file_writes(runbook) if f["path"].endswith(".sh")]
         _, notes = sr.repair_no_op_stops_under_set_e(files)
         assert notes == [], (name, notes)

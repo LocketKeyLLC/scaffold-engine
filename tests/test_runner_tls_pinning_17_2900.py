@@ -63,7 +63,7 @@ class _Runner:
                 writer.write(b"HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\n"
                              b"Content-Length: 21\r\nConnection: close\r\n\r\n{\"error\":\"bad token\"}")
                 await writer.drain()
-        except Exception:
+        except (OSError, TimeoutError):    # a refused handshake (ssl.SSLError is an OSError) or a silent client
             pass
         finally:
             writer.close()

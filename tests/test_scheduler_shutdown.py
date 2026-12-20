@@ -31,11 +31,13 @@ Tests:
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
+from apscheduler.schedulers import SchedulerNotRunningError
 
 from app import scheduler as sched_mod
 from app.config import settings
@@ -105,10 +107,8 @@ async def test_shutdown_drains_real_inflight_async_job(monkeypatch):
         assert completed.is_set(), "in-flight job was abandoned"
     finally:
         if sched_mod._scheduler is not None:
-            try:
+            with contextlib.suppress(SchedulerNotRunningError):    # the test already shut it down
                 sched_mod._scheduler.shutdown(wait=False)
-            except Exception:
-                pass
             sched_mod._scheduler = None
         release.set()
 
@@ -160,10 +160,8 @@ async def test_shutdown_drain_timeout_cancels_remaining(monkeypatch, caplog):
         )
     finally:
         if sched_mod._scheduler is not None:
-            try:
+            with contextlib.suppress(SchedulerNotRunningError):    # the test already shut it down
                 sched_mod._scheduler.shutdown(wait=False)
-            except Exception:
-                pass
             sched_mod._scheduler = None
 
 
@@ -228,10 +226,8 @@ async def test_shutdown_singleton_flipped_before_drain():
             assert sched_mod._scheduler is None
     finally:
         if sched_mod._scheduler is not None:
-            try:
+            with contextlib.suppress(SchedulerNotRunningError):    # the test already shut it down
                 sched_mod._scheduler.shutdown(wait=False)
-            except Exception:
-                pass
             sched_mod._scheduler = None
 
 
