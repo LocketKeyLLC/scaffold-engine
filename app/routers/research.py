@@ -179,7 +179,7 @@ async def research_run_status(
     try:
         UUID(run_id)
     except (ValueError, TypeError):
-        raise HTTPException(status_code=422, detail="run_id must be a valid UUID")
+        raise HTTPException(status_code=422, detail="run_id must be a valid UUID") from None
     if not research_runs.visible(run_id, principal):
         raise HTTPException(status_code=404, detail=f"research run not found: {run_id}")
     m = research_runs.meta(run_id) or {}
@@ -200,7 +200,7 @@ async def research_run_stream(
     try:
         UUID(run_id)
     except (ValueError, TypeError):
-        raise HTTPException(status_code=422, detail="run_id must be a valid UUID")
+        raise HTTPException(status_code=422, detail="run_id must be a valid UUID") from None
     if not research_runs.visible(run_id, principal):
         raise HTTPException(status_code=404, detail=f"research run not found: {run_id}")
     run = research_runs.get_run(run_id)
@@ -234,7 +234,7 @@ async def research_run_cancel(
     try:
         UUID(run_id)
     except (ValueError, TypeError):
-        raise HTTPException(status_code=422, detail="run_id must be a valid UUID")
+        raise HTTPException(status_code=422, detail="run_id must be a valid UUID") from None
     if not research_runs.visible(run_id, principal):
         raise HTTPException(status_code=404, detail=f"research run not found: {run_id}")
     return {"run_id": run_id, "cancelled": await research_runs.cancel(run_id)}
@@ -255,7 +255,7 @@ async def get_research_session(
     try:
         UUID(session_id)
     except (ValueError, AttributeError, TypeError):
-        raise HTTPException(status_code=422, detail="session_id must be a valid UUID")
+        raise HTTPException(status_code=422, detail="session_id must be a valid UUID") from None
 
     # §17.810 — owner predicate: a non-owner reads zero rows → 404.
     owner_clause, owner_params = owner_filter(principal, column="owner")
@@ -327,7 +327,7 @@ async def research_verify_endpoint(
     try:
         UUID(session_id)
     except (ValueError, TypeError):
-        raise HTTPException(status_code=400, detail=f"Invalid session_id (must be UUID): {session_id!r}")
+        raise HTTPException(status_code=400, detail=f"Invalid session_id (must be UUID): {session_id!r}") from None
 
     async with async_session() as db_session:
         # §17.810 — ownership gate before disclosing another user's provenance.
@@ -491,7 +491,7 @@ async def delete_research_session(
     try:
         UUID(session_id)
     except (ValueError, AttributeError, TypeError):
-        raise HTTPException(status_code=422, detail="session_id must be a valid UUID")
+        raise HTTPException(status_code=422, detail="session_id must be a valid UUID") from None
 
     # §17.810 — owner predicate: a non-owner deletes zero rows → 404.
     owner_clause, owner_params = owner_filter(principal, column="owner")
@@ -516,7 +516,7 @@ async def rename_research_session(
     try:
         UUID(session_id)
     except (ValueError, AttributeError, TypeError):
-        raise HTTPException(status_code=422, detail="session_id must be a valid UUID")
+        raise HTTPException(status_code=422, detail="session_id must be a valid UUID") from None
 
     # §17.810 — owner predicate: a non-owner updates zero rows → 404.
     owner_clause, owner_params = owner_filter(principal, column="owner")

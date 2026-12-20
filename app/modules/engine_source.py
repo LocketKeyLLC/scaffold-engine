@@ -3292,7 +3292,7 @@ async def _rm_tmp(tmp: Path) -> None:
 
 
 #: §17.1936 — the repo's ruff rules (pyproject.toml [tool.ruff.lint]; a test holds them equal)
-LINT_SELECT = ("F", "E9", "W605", "B905", "B023")
+LINT_SELECT = ("F", "E9", "W605", "B905", "B023", "B904")
 LINT_IGNORE = ("F401", "F841")
 LINT_TESTS_IGNORE = ("F403", "F405", "F401", "F811", "F841")
 

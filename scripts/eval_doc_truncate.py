@@ -65,7 +65,7 @@ def _check_hf_cache_volume() -> None:
     except FileNotFoundError:
         raise SystemExit(
             "docker CLI not found in PATH; this harness requires docker."
-        )
+        ) from None
     if proc.returncode != 0:
         raise SystemExit(
             f"HF cache volume '{_HF_CACHE_VOLUME}' not found.\n"
@@ -109,7 +109,7 @@ def _list_hf_cache_hub() -> list[str]:
             capture_output=True, text=True, check=False,
         )
     except FileNotFoundError:
-        raise SystemExit("docker CLI not found in PATH.")
+        raise SystemExit("docker CLI not found in PATH.") from None
     if proc.returncode != 0:
         raise SystemExit(
             f"HF cache volume '{_HF_CACHE_VOLUME}' exists but the 'hub/' "

@@ -184,7 +184,7 @@ async def job_traces_endpoint(
     try:
         UUID(job_id)
     except (ValueError, AttributeError, TypeError):
-        raise HTTPException(status_code=422, detail="job_id must be a valid UUID")
+        raise HTTPException(status_code=422, detail="job_id must be a valid UUID") from None
     # §17.2121 — a trace is the job's full prompts and responses: owner-only.
     await assert_visible(db, principal, job_id, detail=f"job not found: {job_id}")
 
@@ -222,7 +222,7 @@ async def resolve_error_endpoint(
     try:
         UUID(error_id)
     except (ValueError, AttributeError, TypeError):
-        raise HTTPException(status_code=422, detail="error_id must be a valid UUID")
+        raise HTTPException(status_code=422, detail="error_id must be a valid UUID") from None
 
     r = await db.execute(text("""
         UPDATE error_logs

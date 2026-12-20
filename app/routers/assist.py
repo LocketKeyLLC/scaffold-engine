@@ -75,7 +75,7 @@ async def _require_assist_session_visible(
         try:
             UUID(str(sid))
         except (ValueError, AttributeError, TypeError):
-            raise HTTPException(status_code=404, detail=f"assist session not found: {sid}")
+            raise HTTPException(status_code=404, detail=f"assist session not found: {sid}") from None
     if principal.is_admin:
         return
     if not sid:
@@ -419,7 +419,7 @@ async def assist_start(
                 result["orientation"] = orient
         return result
     except ValueError as exc:
-        raise HTTPException(status_code=409, detail=str(exc))
+        raise HTTPException(status_code=409, detail=str(exc)) from None
 
 
 # §17.1209 — declared BEFORE `/assist/{session_id}` for the same reason as
@@ -826,8 +826,8 @@ async def assist_guide(session_id: UuidPath, body: AssistGuideInput, db=Depends(
     except ValueError as exc:
         msg = str(exc)
         if "not found" in msg:
-            raise HTTPException(status_code=404, detail=msg)
-        raise HTTPException(status_code=409, detail=msg)
+            raise HTTPException(status_code=404, detail=msg) from None
+        raise HTTPException(status_code=409, detail=msg) from None
 
 
 @router.post("/assist/{session_id}/guide/stream")
@@ -897,8 +897,8 @@ async def assist_research(session_id: UuidPath, body: AssistResearchInput, db=De
     except ValueError as exc:
         msg = str(exc)
         if "not found" in msg:
-            raise HTTPException(status_code=404, detail=msg)
-        raise HTTPException(status_code=409, detail=msg)
+            raise HTTPException(status_code=404, detail=msg) from None
+        raise HTTPException(status_code=409, detail=msg) from None
 
 
 @router.post("/assist/{session_id}/fix")
@@ -925,8 +925,8 @@ async def assist_fix(session_id: UuidPath, body: AssistFixInput, db=Depends(get_
     except ValueError as exc:
         msg = str(exc)
         if "not found" in msg:
-            raise HTTPException(status_code=404, detail=msg)
-        raise HTTPException(status_code=409, detail=msg)
+            raise HTTPException(status_code=404, detail=msg) from None
+        raise HTTPException(status_code=409, detail=msg) from None
 
 
 @router.post("/assist/{session_id}/interpret")
@@ -984,8 +984,8 @@ async def assist_set_env(session_id: UuidPath, body: AssistEnvInput, db=Depends(
     except ValueError as exc:
         # not-found → 404; invalid verbosity → 409
         if "not found" in str(exc):
-            raise HTTPException(status_code=404, detail=str(exc))
-        raise HTTPException(status_code=409, detail=str(exc))
+            raise HTTPException(status_code=404, detail=str(exc)) from None
+        raise HTTPException(status_code=409, detail=str(exc)) from None
     out = {"session_id": session_id, "environment": env}
     if body.substitutions and job_id:
         from app.modules.plan_reconcile import reconcile_after_substitution, render_note
@@ -1023,7 +1023,7 @@ async def assist_get_checklist(session_id: UuidPath, db=Depends(get_db)):
     try:
         return await assist_agent.build_inputs_checklist(session_id=session_id, db=db)
     except ValueError as exc:
-        raise HTTPException(status_code=404, detail=str(exc))
+        raise HTTPException(status_code=404, detail=str(exc)) from None
 
 
 @router.post("/assist/{session_id}/turn")
@@ -1488,13 +1488,13 @@ async def submit_impl(session_id: str, body: AssistSubmitInput, db, *, auto_hand
     except ValueError as exc:
         msg = str(exc)
         if "not found" in msg:
-            raise HTTPException(status_code=404, detail=msg)
+            raise HTTPException(status_code=404, detail=msg) from None
         if msg.startswith("must_claim_first:"):
             raise HTTPException(
                 status_code=409,
                 detail={"error_code": "must_claim_first", "message": msg.split(": ", 1)[1]},
-            )
-        raise HTTPException(status_code=409, detail=msg)
+            ) from None
+        raise HTTPException(status_code=409, detail=msg) from None
 
 
 @router.post("/assist/{session_id}/handoff")
@@ -1536,7 +1536,7 @@ async def assist_handoff_preview(session_id: UuidPath, db=Depends(get_db)) -> di
     try:
         return await assist_handoff.preview_all_remaining(db, str(session_id))
     except ValueError as exc:
-        raise HTTPException(status_code=404, detail=str(exc))
+        raise HTTPException(status_code=404, detail=str(exc)) from None
 
 
 @router.post("/assist/{session_id}/handoff/all")
@@ -1557,7 +1557,7 @@ async def assist_handoff_all(session_id: UuidPath, db=Depends(get_db)) -> dict:
     try:
         res = await assist_handoff.start_all_remaining(db, str(session_id))
     except ValueError as exc:
-        raise HTTPException(status_code=404, detail=str(exc))
+        raise HTTPException(status_code=404, detail=str(exc)) from None
     if not res.get("started"):
         raise HTTPException(status_code=409, detail={"error": res.get("blocker") or "could not start the run",
                                                      "preview": res})
@@ -1569,7 +1569,7 @@ async def assist_pause(session_id: UuidPath, db=Depends(get_db)):
     try:
         return await assist_agent.pause_session(session_id=session_id, db=db)
     except ValueError as exc:
-        raise HTTPException(status_code=409, detail=str(exc))
+        raise HTTPException(status_code=409, detail=str(exc)) from None
 
 
 @router.post("/assist/{session_id}/resume")
@@ -1577,7 +1577,7 @@ async def assist_resume(session_id: UuidPath, db=Depends(get_db)):
     try:
         return await assist_agent.resume_session(session_id=session_id, db=db)
     except ValueError as exc:
-        raise HTTPException(status_code=409, detail=str(exc))
+        raise HTTPException(status_code=409, detail=str(exc)) from None
 
 
 @router.delete("/assist/{session_id}")
@@ -1585,7 +1585,7 @@ async def assist_abandon(session_id: UuidPath, db=Depends(get_db)):
     try:
         return await assist_agent.abandon_session(session_id=session_id, db=db)
     except ValueError as exc:
-        raise HTTPException(status_code=409, detail=str(exc))
+        raise HTTPException(status_code=409, detail=str(exc)) from None
 
 
 @router.post("/assist/{session_id}/friction")
@@ -1682,7 +1682,7 @@ async def assist_add_step(session_id: UuidPath, body: AssistAddStepInput, db=Dep
         msg = str(exc)
         raise HTTPException(
             status_code=404 if "not found" in msg else 409, detail=msg
-        )
+        ) from None
 
 
 @router.post("/assist/{session_id}/reroute")
@@ -1993,7 +1993,7 @@ async def assist_restore_step(
             session_id=session_id, node_key=body.node_key, db=db)
     except ValueError as exc:
         msg = str(exc)
-        raise HTTPException(status_code=404 if "not found" in msg else 409, detail=msg)
+        raise HTTPException(status_code=404 if "not found" in msg else 409, detail=msg) from None
 
 
 @router.get("/assist/{session_id}/steps")

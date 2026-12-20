@@ -173,7 +173,7 @@ async def post_confirm(
     try:
         row = await confirm_spec(db, spec_id, confirmed_by=principal.identity)
     except SpecNotFoundError:
-        raise HTTPException(status_code=404, detail=f"spec {spec_id} not found")
+        raise HTTPException(status_code=404, detail=f"spec {spec_id} not found") from None
     return _to_read(row)
 
 
@@ -192,7 +192,7 @@ async def post_unconfirm(
     try:
         row = await unconfirm_spec(db, spec_id, unconfirmed_by=principal.identity)   # §17.2608
     except SpecNotFoundError:
-        raise HTTPException(status_code=404, detail=f"spec {spec_id} not found")
+        raise HTTPException(status_code=404, detail=f"spec {spec_id} not found") from None
     return _to_read(row)
 
 
@@ -246,7 +246,7 @@ async def post_topology_select(
     try:
         result = await select_topologies(spec_id, db=db)
     except SpecNotFoundError:
-        raise HTTPException(status_code=404, detail=f"spec {spec_id} not found")
+        raise HTTPException(status_code=404, detail=f"spec {spec_id} not found") from None
 
     if not result.ok:
         raise HTTPException(
@@ -377,9 +377,9 @@ async def post_size_device(
             raise HTTPException(
                 status_code=404,
                 detail=f"topology_selection {topology_selection_id} not found",
-            )
+            ) from None
         except CandidateIndexError as exc:
-            raise HTTPException(status_code=400, detail=str(exc))
+            raise HTTPException(status_code=400, detail=str(exc)) from None
         assert result.sizing_id is not None
         created_at = await _fetch_device_sizing_created_at(db, result.sizing_id)
         return DeviceSizingRead(
@@ -410,9 +410,9 @@ async def post_size_device(
             raise HTTPException(
                 status_code=404,
                 detail=f"topology_selection {topology_selection_id} not found",
-            )
+            ) from None
         except CandidateIndexError as exc:
-            raise HTTPException(status_code=400, detail=str(exc))
+            raise HTTPException(status_code=400, detail=str(exc)) from None
         assert d_result.sizing_id is not None
         created_at = await _fetch_digital_sizing_created_at(db, d_result.sizing_id)
         return DigitalSizingRead(
@@ -555,7 +555,7 @@ async def _render_report(
     try:
         doc = await build_report(sizing_id, db=db)
     except ReportNotAvailableError as exc:
-        raise HTTPException(status_code=404, detail=str(exc))
+        raise HTTPException(status_code=404, detail=str(exc)) from None
 
     if doc.kind != expected_kind:
         # Caller used the wrong URL prefix for this id. 404 rather

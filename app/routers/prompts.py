@@ -45,7 +45,7 @@ async def prompts_list(
             raise HTTPException(status_code=404, detail=result["error"])
         return result
     except ValueError:
-        raise HTTPException(status_code=400, detail="Invalid job_id format")
+        raise HTTPException(status_code=400, detail="Invalid job_id format") from None
 
 
 @router.get("/prompts/{job_id}/{node_key}", response_model=PromptDetailResponse)
@@ -61,7 +61,7 @@ async def prompts_detail(
             raise HTTPException(status_code=404, detail=result["error"])
         return result
     except ValueError:
-        raise HTTPException(status_code=400, detail="Invalid job_id format")
+        raise HTTPException(status_code=400, detail="Invalid job_id format") from None
 
 
 @router.get("/prompts/{job_id}/{node_key}/history", response_model=PromptHistoryResponse)
@@ -77,7 +77,7 @@ async def prompts_history(
     try:
         result = await get_history(UUID(job_id), node_key, db)
     except ValueError:
-        raise HTTPException(status_code=400, detail="Invalid job_id format")
+        raise HTTPException(status_code=400, detail="Invalid job_id format") from None
     if "error" in result:
         raise HTTPException(status_code=404, detail=result["error"])
     return result
@@ -100,7 +100,7 @@ async def prompts_update(
         # §17.2446 — the revision row says who edited
         result = await update_prompt(UUID(job_id), node_key, new_prompt, db, edited_by=principal.identity)
     except ValueError:
-        raise HTTPException(status_code=400, detail="Invalid job_id format")
+        raise HTTPException(status_code=400, detail="Invalid job_id format") from None
     if "error" in result:
         raise HTTPException(status_code=409 if result.get("conflict") else 400, detail=result["error"])
     return result

@@ -539,7 +539,7 @@ class SkipNodeInput(BaseModel):
         try:
             UUID(v)
         except (ValueError, AttributeError, TypeError) as exc:
-            raise ValueError(f"job_id must be a valid UUID: {exc}")
+            raise ValueError(f"job_id must be a valid UUID: {exc}") from exc
         return v
 
     @field_validator("node_key")

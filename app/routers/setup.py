@@ -126,7 +126,7 @@ async def start_setup_recipe(
     try:
         return await engine_setup.start_recipe(db, recipe_id, owner=principal.identity)
     except ValueError as exc:
-        raise HTTPException(status_code=409, detail=str(exc))
+        raise HTTPException(status_code=409, detail=str(exc)) from None
 
 
 @router.get("/setup/runner/write_prefixes")

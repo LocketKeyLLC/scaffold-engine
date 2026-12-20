@@ -381,11 +381,11 @@ class CommandParser:
         except ValueError as e:
             raise _ChatArgError(
                 f"Could not parse `/{self.name}` input: {e}. Check for unmatched quotes."
-            )
+            ) from None
         try:
             ns, rest = self._parser.parse_known_args(tokens)
         except (argparse.ArgumentError, SystemExit) as e:
-            raise _ChatArgError(self._format_parse_error(str(e)))
+            raise _ChatArgError(self._format_parse_error(str(e))) from None
         # parse_known_args silently sweeps unknown flags into `rest`; surface them.
         unknown_flags = [t for t in rest if t.startswith("-") and len(t) > 1]
         if unknown_flags:

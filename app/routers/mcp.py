@@ -130,7 +130,7 @@ async def upsert_mcp_server(body: McpServerInput, db: AsyncSession = Depends(get
     try:
         spec.validate()
     except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc))
+        raise HTTPException(status_code=422, detail=str(exc)) from None
     await mcp_registry.upsert_server(db, spec)
     await db.commit()
     mcp_client.clear_tool_cache(spec.name)  # tools may have changed
@@ -159,7 +159,7 @@ async def list_mcp_server_tools(name: str, db: AsyncSession = Depends(get_db)):
     try:
         tools = await mcp_client.list_tools(spec)
     except mcp_client.McpError as exc:
-        raise HTTPException(status_code=502, detail=str(exc))
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
     return {"server": name, "tools": tools}
 
 
@@ -174,9 +174,9 @@ async def call_mcp_server_tool(
     try:
         result = await mcp_client.call_tool(spec, body.tool, body.arguments)
     except mcp_client.McpToolError as exc:
-        raise HTTPException(status_code=422, detail=str(exc))
+        raise HTTPException(status_code=422, detail=str(exc)) from None
     except mcp_client.McpError as exc:
-        raise HTTPException(status_code=502, detail=str(exc))
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
     return {
         "server": name,
         "tool": body.tool,

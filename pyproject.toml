@@ -22,7 +22,9 @@ extend-exclude = ["internal", ".backups", ".venv-ci", "docs/toon"]
 # sequences. Stylistic rules (import sorting, PEP 604 unions, blind-except)
 # are intentionally deferred to keep this baseline green; enable them
 # incrementally rather than in one churny sweep.
-select = ["F", "E9", "W605", "B905", "B023"]
+select = ["F", "E9", "W605", "B905", "B023", "B904"]
+# §17.3300 — B904 (raise inside except without `from`): the 101 sites in app/, pipelines/, scripts/ and sdk/ say
+# `from exc` (the cause is context) or `from None` (a deliberate replacement, e.g. a 4xx) as of 2026-12-20.
 # §17.3250 — B023 (a function defined in a loop reads the loop variable late): the 47 sites in app/ and
 # pipelines/ were all bound explicitly (2026-12-20); the repo has none left, so it is enforced everywhere.
 # §17.1059 — B905 (zip without strict=): a length mismatch must fail loudly
@@ -39,7 +41,7 @@ ignore = ["F401", "F841"]
 
 [tool.ruff.lint.per-file-ignores]
 # §17.1057 — ast-grep known-hit fixtures are deliberately unresolved code
-"tests/fixtures/**" = ["F821", "F401"]
+"tests/fixtures/**" = ["F821", "F401", "B904"]   # §17.3300 — replayed defect fixtures stay as found
 # Test modules use `from module import *` fixtures heavily and freely
 # import-for-availability; enforcing pyflakes there is churn without payoff.
 "tests/**" = ["F403", "F405", "F401", "F811", "F841"]

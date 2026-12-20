@@ -47,7 +47,7 @@ async def apply_profile_endpoint(
     try:
         result = await _profiles.apply_profile(body.name, db, actor=principal.identity)
     except ValueError as exc:
-        raise HTTPException(status_code=404, detail=str(exc))
+        raise HTTPException(status_code=404, detail=str(exc)) from None
     return result
 
 

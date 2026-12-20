@@ -45,7 +45,7 @@ def _valid_uuid(job_id: str) -> None:
     try:
         UUID(job_id)
     except (ValueError, TypeError):
-        raise HTTPException(status_code=400, detail="Invalid job_id format")
+        raise HTTPException(status_code=400, detail="Invalid job_id format") from None
 
 
 async def _guard(db: AsyncSession, principal: Principal, job_id: str) -> None:
