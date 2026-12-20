@@ -54,8 +54,8 @@ _SHELL_ERROR_RE = re.compile(
     # shell_error=False, which `_override` gate 1 routes to **submit** — a
     # failed `git push` or a Go panic COMMITTED the step (the §17.748/749
     # failure the gate exists to prevent).
-    r"|(?:^|\n)\s*(?:error|fatal|panic|e)[:!]"
-    r"|(?:^|\n)\s*error\b"
+    r"|^[^\S\n]*(?:error|fatal|panic|e)[:!]"
+    r"|^[^\S\n]*error\b"
     r"|cannot (?:open|access|stat|create|remove|find|execute|connect|locate)"
     r"|could not (?:open|find|resolve|connect|create|load)|unable to |failed to "
     r"|\bnot recognized\b|unknown (?:option|command|argument|flag)"
@@ -168,7 +168,7 @@ _HOWTO_QUESTION_RE = re.compile(
     r"how\s+(?:do|can|would|should|to)\b|"
     r"am\s+i\s+(?:supposed|meant)\s+to\b|are\s+we\s+(?:supposed|meant)\s+to\b|"
     r"should\s+i\b|should\s+we\b|do\s+i\s+(?:need|have)\s+to\b|"
-    r"which\s+(?:one|option|selection|.*\bshould)\b|"
+    r"which\s+(?:one|option|selection|.{0,200}\bshould)\b|"
     r"what\s+(?:do|should)\s+(?:i|we)\b|what'?s\s+the\s+best\s+way\b|"
     r"best\s+way\s+to\b|is\s+it\s+better\s+to\b|is\s+there\s+a\s+way\b|"
     r"why\s+(?:is|does|won'?t|can'?t|isn'?t)\b"
@@ -657,7 +657,7 @@ def is_completion_evidence(msg: str) -> bool:
 # the caller additionally bounds this to the step just committed.
 _DENIAL_PHRASE_RE = re.compile(
     # "we have not installed anything else", "I haven't done that yet"
-    r"\b(?:i|we|you)?\s*(?:have|has|had)?\s*(?:not|n'?t)\s+"
+    r"\b(?:i|we|you)?\s*(?:(?:have|has|had)\s*)?(?:not|n'?t)\s+"
     r"(?:yet\s+)?(?:actually\s+)?"
     r"(?:done|did|finished|completed|installed|configured|created|"
     r"set\s+(?:it\s+)?up|run|ran|started)\b"
@@ -681,7 +681,7 @@ _DENIAL_PHRASE_RE = re.compile(
     # above which carry their own subject. Unanchored it fired on "the download
     # is not finished yet, still going", which is a progress report about the
     # CURRENT step, not a denial that a closed one happened.
-    r"|^\s*(?:still\s+)?not\s+(?:done|complete[d]?|finished)\s*(?:yet)?[.!\s]*$",
+    r"|^\s*(?:still\s+)?not\s+(?:done|complete[d]?|finished)(?:\s*yet)?[.!\s]*$",
     re.IGNORECASE,
 )
 
@@ -757,7 +757,7 @@ _WHATS_NEXT_RE = re.compile(
     r"|(?:and\s+)?now\s*\?"
     r"|next\s+steps?)"
     r"(?:\s+(?:now|then|please|pls|plz))?"
-    r"\s*[?!.\s]*$",
+    r"[?!.\s]*$",
     re.IGNORECASE,
 )
 
@@ -850,7 +850,7 @@ def is_bare_add_step_request(message: str) -> bool:
 # merely contains the words is the decision's to read.
 _DIFFERENT_APPROACH_RE = re.compile(
     r"^\s*(?:(?:ok(?:ay)?|yes|yeah|yep|sure|please|let'?s)[,!.\s]+)*(?:(?:try|use|take|give\s+me)\s+)?"
-    r"(?:a\s+)?(?:different|another|new)\s+(?:approach|route|method|way)(?:\s+please)?\s*[.!]*\s*$",
+    r"(?:a\s+)?(?:different|another|new)\s+(?:approach|route|method|way)(?:\s+please)?\s*(?:[.!]+\s*)?$",
     re.IGNORECASE,
 )
 
@@ -1125,7 +1125,7 @@ def looks_like_decline(msg: str) -> bool:
 # the keystroke advice depends on the prompt KIND.
 
 _PROMPT_CONFIRM_RE = re.compile(
-    r"\[y/n\]|\(y/n\)|\[y/n,[^\]]*\]|\bok to proceed\?|\(yes/no\)|\[yes/no\]",
+    r"\[y/n\]|\(y/n\)|\[y/n,(?:[^\][]|\[(?!y/n,))*\]|\bok to proceed\?|\(yes/no\)|\[yes/no\]",
     re.IGNORECASE,
 )
 # Arrow-key pickers: inquirer/prompts (`❯`), clack (box-drawing rail, flattened
@@ -1140,7 +1140,7 @@ _PROMPT_TEXT_RE = re.compile(r"^\s*\?\s+\S[^\n]{2,80}[:›]\s*$", re.MULTILINE)
 _PROMPT_SPOKEN_RE = re.compile(
     r"\b(?:it'?s?|its|it is)\s+asking\b|\bis\s+asking\s+me\b"
     r"|\basking\s+(?:me\s+)?(?:which|what|for|if|whether)\b"
-    r"|\bstuck\s+(?:at|on)\s+a?\s*prompt\b|\bwaiting\s+for\s+(?:my\s+)?input\b",
+    r"|\bstuck\s+(?:at|on)\s+(?:a\s*)?prompt\b|\bwaiting\s+for\s+(?:my\s+)?input\b",
     re.IGNORECASE,
 )
 
@@ -1258,7 +1258,7 @@ _TRUNCATED_PASTE_RE = re.compile(
     r"(?:EOF|EOT|XEOF|PYEOF|INNER_EOF|HEREDOC|SCRIPT)"
     r"\s?[A-Za-z0-9_({\[<]"
 )
-_ABORTED_PASTE_RE = re.compile(r"(?:^|\n)\s*\^C")
+_ABORTED_PASTE_RE = re.compile(r"(?:^\s*|\n[^\S\n]*)\^C")
 
 
 # The operator's description of the symptom: "the one command left the user in
@@ -1340,7 +1340,7 @@ def detect_truncated_paste(text: str) -> dict | None:
 # is the commands sent:" correctly among the 80 that did not.
 
 _PASTE_START_RE = re.compile(
-    r"^\s*(?:\S+@\S+:[^\n]*?[#$]\s"      # user@host:~$  /  root@pve:~#
+    r"^\s*(?:\S[^\s@]*@\S[^\s:]*:[^\n]*?[#$]\s"      # user@host:~$  /  root@pve:~#
     r"|[#$]\s"                            # a bare prompt
     r"|```"                               # a fenced block
     r"|[-a-z]+@[-a-z0-9]+:~)",            # prompt with no trailing marker

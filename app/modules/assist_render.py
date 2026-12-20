@@ -276,7 +276,7 @@ def _operator_reset_intent(notes: list[dict] | None) -> bool:
     return False
 
 
-_RESET_ENTITY_RE = re.compile(r"\b(VM|CT|LXC|container|guest)\s*#?\s*(\d{2,9})\b", re.I)
+_RESET_ENTITY_RE = re.compile(r"\b(VM|CT|LXC|container|guest)\s*(?:#\s*)?(\d{2,9})\b", re.I)
 
 
 def reset_scope_of(text_: str) -> dict | None:

@@ -167,7 +167,40 @@ _GUEST_CHANNEL_DOWN_RE = re.compile(
     r"|CT \d+ not running|container ['\"]?\d+['\"]? (?:is )?not running"
     r"|Configuration file '[^'\n]*/(?:qemu-server|lxc)/\d+\.conf' does not exist)", re.I)
 #: a command that is ONE `qm guest exec` and nothing after it, so its whole answer is the agent's JSON envelope
-_LONE_GUEST_EXEC_RE = re.compile(r"\s*qm\s+guest\s+exec\s+\d+\s+--\s+[^|;&]*", re.S)
+_LONE_GUEST_EXEC_RE = re.compile(r"\s*qm\s+guest\s+exec\s+\d+\s+--\s[^|;&]*", re.S)
+
+
+def _mask_quoted(s: str) -> str:
+    r"""§17.3272 — every quoted span of ``s`` as ``''``: what ``re.sub(r"'[^']*'|\"(?:[^\"\\]|\\.)*\"", "''", s)``
+    returned, in one pass. The regex restarted at every ``"`` and rescanned to the end each time a
+    double-quoted span never closed (``"\"\"\"…``: quadratic, 10 s on 50 kB). A ``"`` that a failed scan
+    stepped over as an escape fails the same way, so the scan's stop point bounds the next try."""
+    out: list[str] = []
+    i, n, dead = 0, len(s), 0
+    while i < n:
+        c = s[i]
+        if c == "'":
+            j = s.find("'", i + 1)
+            if j >= 0:
+                out.append("''")
+                i = j + 1
+                continue
+        elif c == '"' and i >= dead:
+            j = i + 1
+            while j < n and s[j] != '"':
+                if s[j] == "\\":
+                    if j + 1 == n or s[j + 1] == "\n":   # `\\.` does not step over a newline
+                        break
+                    j += 1
+                j += 1
+            if j < n and s[j] == '"':
+                out.append("''")
+                i = j + 1
+                continue
+            dead = j
+        out.append(c)
+        i += 1
+    return "".join(out)
 
 
 def guest_did_not_answer(command: str, out: str) -> str:
@@ -181,7 +214,7 @@ def guest_did_not_answer(command: str, out: str) -> str:
     m = _GUEST_CHANNEL_DOWN_RE.match(text)
     if m and re.search(r"(?<![\w./-])(?:qm\s+guest\s+exec|pct\s+exec)\s+\d+", command or ""):
         return "the guest did not answer: " + text.strip().split("\n", 1)[0][:120]
-    masked = re.sub(r"'[^']*'|\"(?:[^\"\\]|\\.)*\"", "''", str(command or ""))
+    masked = _mask_quoted(str(command or ""))
     if _LONE_GUEST_EXEC_RE.fullmatch(masked):
         try:
             d = json.loads(text)

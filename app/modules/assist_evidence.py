@@ -61,7 +61,7 @@ logger = logging.getLogger("scaffold")
 # A line the operator TYPED at a shell, as opposed to what the shell printed.
 # `user@host:path$ cmd`, `[user@host dir]# cmd`, `PS C:\> cmd`, or a bare `$ cmd`.
 _PROMPT_LINE_RE = re.compile(
-    r"^\s*(?:\[?[\w.-]+@[\w.-]+[^$#>\n]*\]?\s*[$#>]|PS\s+[A-Z]:\\[^>\n]*>|\$)\s")
+    r"^\s*(?:\[?[\w.-]+@[\w.-][^$#>\n]*(?:\n\s*)?[$#>]|PS\s+[A-Z]:\\[^>\n]*>|\$)\s")
 
 # A heredoc opener on a command line: the body that follows is FILE CONTENT the
 # operator pasted, not shell output, and must not be mined for symptoms.
@@ -1307,6 +1307,23 @@ _FOOTER_LINE_RE = re.compile(
     re.MULTILINE)
 
 
+def _drop_trailing_rules(s: str) -> str:
+    r"""§17.3271 — ``s`` (already right-stripped) without the run of ``---`` lines it ends on, cut at the first
+    newline before the run. What ``re.sub(r"(?:\n\s*---\s*)+(?=\n\s*---\s*$|\s*$)", "", s)`` did, walked from
+    the end: that regex restarted at every newline and was exponential in a run of ``---`` lines (1.8 s for
+    25 of them)."""
+    i, cut = len(s), -1
+    while i >= 3 and s.endswith("---", 0, i):
+        k = i - 3
+        while k > 0 and s[k - 1].isspace():
+            k -= 1
+        nl = s.find("\n", k, i - 3)
+        if nl < 0:
+            break
+        cut, i = nl, k
+    return s if cut < 0 else s[:cut]
+
+
 def strip_verifier_footers(answer: str) -> str:
     """Remove footer lines the verifier itself writes (and a separator left
     dangling right above one), so a draft that echoed an earlier reply's footer
@@ -1315,7 +1332,7 @@ def strip_verifier_footers(answer: str) -> str:
         return answer
     out = _FOOTER_LINE_RE.sub("", answer)
     # a `---` that now has nothing but whitespace after it, or is duplicated
-    out = re.sub(r"(?:\n\s*---\s*)+(?=\n\s*---\s*$|\s*$)", "", out.rstrip())
+    out = _drop_trailing_rules(out.rstrip())
     out = re.sub(r"\n{3,}", "\n\n", out)
     return out.rstrip()
 

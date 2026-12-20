@@ -62,7 +62,7 @@ _LS_LINE_RE = re.compile(
     r"\S+\s+\S+\s+\S+\s+(?P<path>\S+)\s*$")
 # `stat -c %s /path` echoed with its answer on the next line.
 _STAT_ECHO_RE = re.compile(
-    r"stat\s+(?:-c\s*'?%s'?\s+)(?P<path>(?:/|\./|~/)\S+)[^\n]*\n\s*(?P<bytes>\d{1,12})\s*$",
+    r"stat\s+(?:-c\s*'?%s'?\s+)(?P<path>(?:/|\./|~/)\S+)(?:[^\S\n][^\n]*)?\n\s*(?P<bytes>\d{1,12})\s*$",
     re.MULTILINE)
 
 _MAX_TRACKED = 25
@@ -222,7 +222,7 @@ def content_fingerprint(text: str) -> str:
 # prompt, a bare `$ ` prompt (runner and transcript pastes), PowerShell, or a
 # `[local-runner]` marker. A body ends at the next one of these.
 _CMD_PROMPT_RE = re.compile(
-    r"^\s*(?:\[?[A-Za-z_][\w.-]*@[\w.-]+[^$#>\n]*\]?\s*[$#]|\$|PS\s+[A-Z]:\\[^>\n]*>)(?:\s|$)")
+    r"^\s*(?:\[?[A-Za-z_][\w.-]*@[\w.-][^$#>\n]*(?:\n\s*)?[$#]|\$|PS\s+[A-Z]:\\[^>\n]*>)(?:\s|$)")
 _RUNNER_MARK_RE = re.compile(r"^\s*\[local-runner\]")
 _READ_VERB = r"(?:cat|less|more|head|tail)(?:\s+-n\s*\d+|\s+-\d+|\s+-[A-Za-z]+)*"
 

@@ -37,7 +37,7 @@ INSTALL_OS_RE = re.compile(
     r"ubuntu server \d\d\.\d\d|server \d\d\.\d\d)", re.I)
 #: §17.1275 — a PUBLIC key is public material: masking it, encrypting it and
 #: refusing to suggest it only stops the operator seeing what was installed.
-_GUEST_MENTION_RE = re.compile(r"\b(?:VM|CT|LXC|container|guest)\s*#?\s*\d{3,5}\b", re.I)
+_GUEST_MENTION_RE = re.compile(r"\b(?:VM|CT|LXC|container|guest)\s*(?:#\s*)?\d{3,5}\b", re.I)
 _PUBLIC_RE = re.compile(r"PUBLIC|PUBKEY|PUB_KEY|_PUB\b", re.I)
 #: `aedefruscio@192.168.1.129` in a step's own words — whose account, on which machine.
 _USER_AT_HOST_RE = re.compile(r"(?<![\w<.-])([a-z_][a-z0-9_-]{0,31})@((?:\d{1,3}\.){3}\d{1,3}|[a-z0-9][a-z0-9.-]*[a-z0-9])\b")

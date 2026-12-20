@@ -598,7 +598,10 @@ def _floor_query(task_text: str, tool: str) -> str:
     # external engine has nothing to say about "(palworld-server)" or
     # "'ubuntu-22.04.3-live-server-amd64.iso'". Strip parentheticals and quoted
     # spans, keep the technology and the action.
-    head = re.sub(r"\([^)]*\)", " ", head)
+    # §17.3274 — no parenthetical can end past the last ")", so the scan stops there: a title with many
+    # unclosed "(" made each one rescan to the end (quadratic, 1.4 s on 50 kB).
+    rp = head.rfind(")") + 1
+    head = re.sub(r"\([^)]*\)", " ", head[:rp]) + head[rp:]
     head = re.sub(r"'[^']*'|\"[^\"]*\"", " ", head)
     head = re.sub(r"\s+", " ", head).strip(" .,:;-")
     # Strip punctuation BEFORE the dangling-preposition rule, or the `$` anchor

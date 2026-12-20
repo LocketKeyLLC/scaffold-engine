@@ -22,7 +22,7 @@ import re
 
 # Concrete tokens worth matching on — the things that tie a paste to a step.
 _CMD_RE = re.compile(r"\b(?:pct|qm|systemctl|ip|zpool|caddy|docker|nvidia-smi|apt|apt-get)\b", re.I)
-_ID_RE = re.compile(r"\b(?:ct|lxc|vm)?\s*#?\s*(\d{2,4})\b", re.I)          # 106, CT 120
+_ID_RE = re.compile(r"\b(?:ct|lxc|vm)?\s*(?:#\s*)?(\d{2,4})\b", re.I)          # 106, CT 120
 _SIZE_RE = re.compile(r"\b\d+\s?(?:g|gb|gib|t|tb|m|mb)\b", re.I)           # 40G, 512M
 _IP_RE = re.compile(r"\b\d{1,3}(?:\.\d{1,3}){3}\b")                        # 192.168.1.50
 _PATH_RE = re.compile(r"/[\w./-]{3,}")                                     # /etc/caddy/Caddyfile

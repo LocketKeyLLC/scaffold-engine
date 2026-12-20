@@ -125,7 +125,7 @@ async def _sibling_facts(*, job_id: str, db) -> list[str]:
     return out
 
 
-_PROMPT_CMD_RE = re.compile(r"^\s*(?:\[?[\w.-]+@[\w.-]+[^\n$#>]*\]?\s*[$#>]|\$)\s+(.+?)\s*$")
+_PROMPT_CMD_RE = re.compile(r"^\s*(?:\[?[\w.-]+@[\w.-][^\n$#>]*(?:\n\s*)?[$#>]|\$)\s+(.*?\S|.)\s*$")
 _SUCCESS_LINE_RE = re.compile(
     r"(?i)^(?:.*\b(?:running|listening|started|active|enabled|up \d|is up|ok|success(?:ful(?:ly)?)?|done|"
     r"created|reachable|connected|healthy|ready|200 OK|HTTP/[\d.]+ (?:200|30[12])|LISTEN)\b.*)$")
@@ -684,7 +684,7 @@ async def derive_turn_memory(
             tools = assist_guide.find_missing_tools(msg)
             if tools:
                 host = ""
-                m = re.search(r"([A-Za-z0-9_.\-]+@[A-Za-z0-9_.\-]+)", msg)
+                m = re.search(r"(?<![A-Za-z0-9_.\-])([A-Za-z0-9_.\-]+@[A-Za-z0-9_.\-]+)", msg)
                 if m:
                     host = m.group(1)
                 await set_environment(

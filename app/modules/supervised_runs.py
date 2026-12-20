@@ -22,6 +22,7 @@ channel is open: hands-on steps are executable — one approval each.
 """
 from __future__ import annotations
 
+import bisect
 import functools
 import json
 import ast
@@ -32,7 +33,7 @@ import shlex
 import re
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, NamedTuple, Optional
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -2784,7 +2785,7 @@ def compound_write_on_a_head_only_runner(commands: list[str], policy: Optional[d
     return out
 
 
-_GUEST_SUBJECT_RE = re.compile(r"\b(?:VM|CT|LXC|container|guest)\s*#?\s*(\d{3,5})\b", re.I)
+_GUEST_SUBJECT_RE = re.compile(r"\b(?:VM|CT|LXC|container|guest)\s*(?:#\s*)?(\d{3,5})\b", re.I)
 #: any `pct <verb> N` / `qm <verb> N` either reaches the guest (exec, enter,
 #: guest exec) or is the host's own work ON it (start, set, config, …) — both
 #: are the step addressing its subject.
@@ -5619,7 +5620,7 @@ def _host_expanded_refs(line: str) -> list[str]:
 
 
 #: §17.1746 — `pct exec N -- env A=x B="$S" prog`: the assignments `env` sets, each value as the host shell sees it
-_GUEST_ENV_ASSIGNS_RE = re.compile(r"""\s--\s+env\s+((?:[A-Za-z_]\w*=(?:"[^"]*"|'[^']*'|[^\s'"]+)+\s+)+)""")
+_GUEST_ENV_ASSIGNS_RE = re.compile(r"""\s--\s+env\s+((?:[A-Za-z_]\w*=(?:"[^"]*"|'[^']*'|[^\s'"])+\s+)+)""")
 _ASSIGN_RE = re.compile(r"""[A-Za-z_]\w*=((?:"[^"]*"|'[^']*'|[^\s'"]+)+)""")
 
 
@@ -5989,9 +5990,70 @@ def reads_the_neighbour_table_cold(commands: list[str], files: Optional[list[dic
     return out
 
 
-_SSH_LITERAL_USER_RE = re.compile(
-    r"(?<![\w./-])(?:ssh|ssh-copy-id|scp|sftp)(?![\w-])[^\n]*?\s(?:-o\s+\S+\s+|-\w\s+\S+\s+)*(?:-i\s+\S+\s+)?"
-    r"([a-z_][a-z0-9_-]{0,31})@(\S+)")
+#: §17.3276 — an ssh/scp/sftp command's literal ``user@host``: the first token after the command word that is
+#: ``user@host`` once its ``-x VALUE`` option pairs are stepped over. It was one regex,
+#: ``WORD[^\n]*?\s(?:-o\s+\S+\s+|-\w\s+\S+\s+)*(?:-i\s+\S+\s+)?([a-z_][a-z0-9_-]{0,31})@(\S+)``, exponential in
+#: ``-o X`` pairs (two alternatives matched each) and, with that fixed, still quadratic: the lazy prefix retried at
+#: every token and re-walked the option pairs from each. ``ssh_literal_users`` finds the same matches, walking each
+#: token's option chain once.
+_SSH_WORD_RE = re.compile(r"(?<![\w./-])(?:ssh|ssh-copy-id|scp|sftp)(?![\w-])")
+_SSH_OPTION_PAIR_RE = re.compile(r"-\w\s+\S+\s+")
+_SSH_USER_AT_RE = re.compile(r"([a-z_][a-z0-9_-]{0,31})@(\S+)")
+
+
+class SshUserAt(NamedTuple):
+    start: int          # where the ssh/scp/sftp word starts
+    text: str           # the word through the host
+    user: str
+    host: str
+
+
+def ssh_literal_users(body: str) -> list[SshUserAt]:
+    """Every ``ssh … user@host`` in ``body``, left to right, never overlapping.
+
+    For a command word ending at ``p``, a candidate is each position right after a whitespace character from ``p``
+    to the end of that line (the newline itself counts); from a candidate, ``-x VALUE`` pairs are stepped over (they
+    may run onto later lines) and ``user@host`` must start where they stop. The first candidate that works is the
+    match. Where a candidate lands does not depend on the command word, so it is worked out once per position, and
+    the working candidates of a line once per line."""
+    landing: dict[int, int] = {}
+
+    def land(q: int) -> int:
+        walked = []
+        while q not in landing:
+            m = _SSH_OPTION_PAIR_RE.match(body, q)
+            if m is None:
+                landing[q] = q
+                break
+            walked.append(q)
+            q = m.end()
+        for w in walked:
+            landing[w] = landing[q]
+        return landing[q]
+
+    working: dict[int, list[int]] = {}          # end of line -> candidates on it whose landing is a user@host
+
+    def candidates(line_start: int, eol: int) -> list[int]:
+        if eol not in working:
+            working[eol] = [i + 1 for i in range(line_start, eol + 1)
+                            if body[i].isspace() and _SSH_USER_AT_RE.match(body, land(i + 1))]
+        return working[eol]
+
+    out: list[SshUserAt] = []
+    pos = 0
+    while (w := _SSH_WORD_RE.search(body, pos)) is not None:
+        p = w.end()
+        nl = body.find("\n", p)
+        eol = len(body) - 1 if nl < 0 else nl
+        cands = candidates(body.rfind("\n", 0, p) + 1, eol)
+        k = bisect.bisect_left(cands, p + 1)
+        u = _SSH_USER_AT_RE.match(body, land(cands[k])) if k < len(cands) else None
+        if u is None:
+            pos = w.start() + 1
+            continue
+        out.append(SshUserAt(w.start(), body[w.start():u.end()], u.group(1), u.group(2)))
+        pos = u.end()
+    return out
 
 
 def ssh_assumes_the_guests_account(commands: list[str], node: Optional[dict], env: Optional[dict],
@@ -6017,13 +6079,13 @@ def ssh_assumes_the_guests_account(commands: list[str], node: Optional[dict], en
     out: list[dict] = []
     gid = _GUEST_SUBJECT_RE.search(subject).group(1)
     for where, body in texts:
-        for m in _SSH_LITERAL_USER_RE.finditer(body):
-            user = m.group(1)
-            if user in named or m.group(0).rstrip().endswith("@pve"):
+        for m in ssh_literal_users(body):
+            user = m.user
+            if user in named or m.text.rstrip().endswith("@pve"):
                 continue
-            line = body[body.rfind("\n", 0, m.start()) + 1:].split("\n", 1)[0].strip()
+            line = body[body.rfind("\n", 0, m.start) + 1:].split("\n", 1)[0].strip()
             out.append({"command": line[:200] if where == "command" else f"{where}: {line[:160]}", "why": (
-                f"`{user}@{m.group(2)[:40]}` -- the account inside guest {gid} is an assumption: no pin names "
+                f"`{user}@{m.host[:40]}` -- the account inside guest {gid} is an assumption: no pin names "
                 f"it, the step's text names none, and no finished step logged in there as `{user}`. An "
                 f"Ubuntu Server guest refuses root over ssh by default and has no root password, so a guessed "
                 f"account fails at the first ssh-copy-id. Write a placeholder named after the guest, "
@@ -7308,9 +7370,9 @@ def _held_refs_in_python_strings(commands: list[str], files: Optional[list[dict]
 #: §17.1978 — a JavaScript program: what node runs, whether written as a file or fed on stdin
 _JS_SUFFIXES = (".js", ".mjs", ".cjs")
 #: §17.1978 — `node -e '…'`/`-p '…'`: single quotes, so the shell hands the program over unexpanded
-_JS_E_SINGLE_RE = re.compile(r"\bnode(?:js)?\s+(?:--?[\w-]+(?:=\S+)?\s+)*?(?:-e|-p|-pe|--eval|--print)\s+'(?P<body>[^']*)'")
+_JS_E_SINGLE_RE = re.compile(r"\bnode(?:js)?\s+(?:-[\w-]+(?:=\S+)?\s+)*?(?:-e|-p|-pe|--eval|--print)\s+'(?P<body>[^']*)'")
 #: §17.1978 — the command before a heredoc that node reads AS its program: `node - <<'JS'`, `node --input-type=module <<'JS'`
-_JS_STDIN_BEFORE_RE = re.compile(r"\bnode(?:js)?(?:\s+--?[\w-]+(?:=\S+)?)*(?:\s+-)?\s*$")
+_JS_STDIN_BEFORE_RE = re.compile(r"\bnode(?:js)?(?:\s+-[\w-]+(?:=\S+)?)*(?:\s+-)?\s*$")
 #: §17.1978 — a JS program that hands a string to a SHELL (which does expand `$NAME`): not judged. `exec(`/`execSync(`
 #: count only beside `child_process` (a RegExp has `.exec(` too)
 _JS_SHELL_SINK_RE = re.compile(
@@ -12231,7 +12293,7 @@ def rewrite_deploy_byparr(node: Optional[dict], commands: list[str], verify: lis
 
 _NAMESERVER_RE = re.compile(r"\b(?:name\s*server|nameserver|resolver|resolv\.conf|\bdns\b)\b", re.I)
 _NS_VERB_RE = re.compile(r"\b(?:give|set|fix|configure|repair|add|working|point|assign)\b", re.I)
-_NS_CT_RE = re.compile(r"\b(?:container|ct|lxc|guest)\s*#?\s*(\d{2,4})\b", re.I)
+_NS_CT_RE = re.compile(r"\b(?:container|ct|lxc|guest)\s*(?:#\s*)?(\d{2,4})\b", re.I)
 
 
 #: §17.1664 — a title that CREATES a guest (its nameserver is a `pct create` option, not a repair)
@@ -12258,7 +12320,7 @@ def rewrite_set_container_nameserver(node: Optional[dict], commands: list[str], 
     # `pct set 111 --nameserver …; pct reboot 111` -- the control panel's container, rebooted, the static address dropped.
     if not (_NAMESERVER_RE.search(title) and _NS_VERB_RE.search(title)):
         return list(commands or []), list(verify or []), []
-    if re.search(r"\bVM\s*#?\s*\d{2,4}\b", title):
+    if re.search(r"\bVM\s*(?:#\s*)?\d{2,4}\b", title):
         return list(commands or []), list(verify or []), []            # a VM's resolver is not `pct set`
     # §17.2365 — the id is the TITLE's (or the guest of the app the title names), never one the description merely
     # mentions: "Give the media container a working nameserver" whose body cited `pct exec 111 …` set the resolver

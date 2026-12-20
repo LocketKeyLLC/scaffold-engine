@@ -32,8 +32,9 @@ from typing import Optional
 # A shell prompt at the start of a line: user@host:path# / [user@host path]$ /
 # PS C:\...> / a bare "$ ". The trailing space is required so "$HOME" is not a prompt.
 _PROMPT_RE = re.compile(
-    r"^\s*(?:\[?(?P<user>[A-Za-z_][\w.-]*)@(?P<host>[\w.-]+)[^$#>\n]*\]?\s*(?P<sym>[$#>])|PS\s+[A-Z]:\\[^>\n]*(?P<ps>>)|(?P<bare>\$))\s?(?P<cmd>.*)$")
-_BARE_PROMPT_RE = re.compile(r"^\s*(?:\[?[A-Za-z_][\w.-]*@[\w.-]+[^$#>\n]*\]?\s*[$#]|PS\s+[A-Z]:\\[^>\n]*>|\$)\s*$")
+    r"^\s*(?:\[?(?P<user>[A-Za-z_][\w.-]*)@(?P<host>[\w.-]+)(?:[^$#>\n\w.-][^$#>\n]*)?(?:\n\s*)?(?P<sym>[$#>])"
+    r"|PS\s+[A-Z]:\\[^>\n]*(?P<ps>>)|(?P<bare>\$))\s?(?P<cmd>.*)$")
+_BARE_PROMPT_RE = re.compile(r"^\s*(?:\[?[A-Za-z_][\w.-]*@[\w.-][^$#>\n]*(?:\n\s*)?[$#]|PS\s+[A-Z]:\\[^>\n]*>|\$)\s*$")
 _CONTINUATION_RE = re.compile(r"^\s*>\s?\S")
 # A heredoc opener: `<<WORD`, `<<-WORD`, `<<'WORD'`, `<<"WORD"`, `<<\\WORD` — never a here-string
 # (`<<<`) and never arithmetic (`$((1<<3))`: the word must start with a letter or `_`).
