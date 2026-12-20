@@ -48,7 +48,7 @@ def tolerate_json_spacing(lines: list[str]) -> tuple[list[str], int]:
     for ln in lines or []:
         s = str(ln)
         for rx, conv in ((_SQ_RE, lambda p: "'" + _tolerant(p) + "'"), (_DQ_RE, lambda p: '"' + _tolerant_dq(p) + '"')):
-            def rep(m):
+            def rep(m, conv=conv):
                 nonlocal n
                 f = _flags(m.group("flags"))
                 if f is None:

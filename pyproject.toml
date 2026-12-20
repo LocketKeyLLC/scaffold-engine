@@ -22,7 +22,9 @@ extend-exclude = ["internal", ".backups", ".venv-ci", "docs/toon"]
 # sequences. Stylistic rules (import sorting, PEP 604 unions, blind-except)
 # are intentionally deferred to keep this baseline green; enable them
 # incrementally rather than in one churny sweep.
-select = ["F", "E9", "W605", "B905"]
+select = ["F", "E9", "W605", "B905", "B023"]
+# §17.3250 — B023 (a function defined in a loop reads the loop variable late): the 47 sites in app/ and
+# pipelines/ were all bound explicitly (2026-12-20); the repo has none left, so it is enforced everywhere.
 # §17.1059 — B905 (zip without strict=): a length mismatch must fail loudly
 # where the sequences are built together. RUF100 (unused noqa) is NOT enabled:
 # its autofix stripped the "— why" text on 351 documented suppressions.

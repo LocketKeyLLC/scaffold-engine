@@ -3292,7 +3292,7 @@ async def _rm_tmp(tmp: Path) -> None:
 
 
 #: §17.1936 — the repo's ruff rules (pyproject.toml [tool.ruff.lint]; a test holds them equal)
-LINT_SELECT = ("F", "E9", "W605", "B905")
+LINT_SELECT = ("F", "E9", "W605", "B905", "B023")
 LINT_IGNORE = ("F401", "F841")
 LINT_TESTS_IGNORE = ("F403", "F405", "F401", "F811", "F841")
 
@@ -4397,7 +4397,7 @@ def _render_job_modules(defs: dict[str, dict], own: str, budget: int = 6000, fir
         osn = defs[mod].get("own_session") or set()
         cim = defs[mod].get("call_imports") or {}
 
-        def _sec(name: str) -> str:              # §17.1863 -- `[secrets: SEC_CONTACT_EMAIL]`; §17.1866 -- `[own session]`
+        def _sec(name: str, *, sk=sk, osn=osn, cim=cim) -> str:              # §17.1863 -- `[secrets: SEC_CONTACT_EMAIL]`; §17.1866 -- `[own session]`
             return ((f" [secrets: {', '.join(sk[name])}]" if sk.get(name) else "") + (" [own session]" if name in osn else "")
                     + (f" [imports at call time: {', '.join(cim[name])}]" if cim.get(name) else ""))      # §17.1875
         sigs = [_shape_signature(f, sh) + (f" -> {rk[f]}" if rk.get(f) else "") + _sec(f)   # §17.1834, §17.1837

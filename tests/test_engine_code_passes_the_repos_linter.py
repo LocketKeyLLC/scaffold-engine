@@ -46,6 +46,18 @@ async def test_a_repeated_key_and_a_zip_without_strict_are_refused_a_clean_file_
         "`app/modules/paper_m.py:3` ruff B905: `zip()` without an explicit `strict=` parameter"]
 
 
+@pytest.mark.skipif(shutil.which("ruff") is None, reason="ruff is not installed in this image")
+@pytest.mark.asyncio
+async def test_a_loop_closure_reading_its_loop_variable_late_is_refused_a_bound_one_is_not():
+    """§17.3250 — B023 is one of the repo's rules (pyproject select), so the lab gate holds engine-written code to it:
+    callbacks built in a loop that all read the LAST value of the loop variable are refused; bound ones pass."""
+    files = {"app/modules/paper_cb.py": "def f(xs):\n    return [lambda: x for x in xs]\n",
+             "app/modules/paper_cb_ok.py": "def g(xs):\n    return [lambda x=x: x for x in xs]\n"}
+    got = await es.lint_findings(files)
+    assert [g.split(" -- ")[0] for g in got] == [
+        "`app/modules/paper_cb.py:2` ruff B023: Function definition does not bind loop variable `x`"]
+
+
 @pytest.mark.asyncio
 async def test_no_ruff_is_no_finding(monkeypatch):
     monkeypatch.setattr(shutil, "which", lambda _n: None)

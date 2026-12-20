@@ -1723,7 +1723,8 @@ def uncommitted_parents(files: dict[str, str], modules: dict[str, str],
         calls = _test_calls(code)
         fns = [n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
 
-        def writer_of(call: ast.Call, within: ast.AST | None = None) -> tuple[str, str, ast.AST] | None:
+        def writer_of(call: ast.Call, within: ast.AST | None = None, *, calls=calls,
+                      fns=fns) -> tuple[str, str, ast.AST] | None:
             """(module, writer, its def) for a call to a job function that opens its own session, directly or
             through one local helper that forwards to one."""
             name = _call_name(call)
@@ -2833,7 +2834,7 @@ def wrong_fakes(files: dict[str, str], modules: dict[str, str], own: set[str]) -
             continue
         alias_for = _aliases_at(tree)                      # §17.1888
 
-        def is_async(call: ast.Call) -> bool:
+        def is_async(call: ast.Call, *, alias_for=alias_for) -> bool:
             t = _patch_target(call, alias_for(call))
             return bool(t) and _async_in(reach, *t)
 
@@ -2846,7 +2847,7 @@ def wrong_fakes(files: dict[str, str], modules: dict[str, str], own: set[str]) -
         fixtures = {f.name: f for f in tree.body if isinstance(f, (ast.FunctionDef, ast.AsyncFunctionDef))
                     and any("fixture" in ast.unparse(d) for d in f.decorator_list)}
 
-        def fakes_for(fn: ast.AST | None) -> _Fakes:
+        def fakes_for(fn: ast.AST | None, *, mod_fakes: _Fakes = mod_fakes, fixtures=fixtures) -> _Fakes:
             if fn is None:
                 return mod_fakes
             fk = _Fakes([x for x in _own_statements(fn) if isinstance(x, ast.stmt)], fn, is_async)
@@ -2875,7 +2876,7 @@ def wrong_fakes(files: dict[str, str], modules: dict[str, str], own: set[str]) -
                             fk.chains.setdefault((p, *key[1:]), []).extend(vals)
             return fk
 
-        def say(line: int, what: str, bad: str, uses_text: str) -> None:
+        def say(line: int, what: str, bad: str, uses_text: str, *, seen=seen, path: str = path) -> None:
             if (line, what) in seen:
                 return
             seen.add((line, what))
@@ -3356,7 +3357,7 @@ def undefined_test_names(files: dict[str, str], modules: dict[str, str]) -> list
         known = known_base | {s.get_name() for s in top.get_symbols() if s.is_assigned() or s.is_imported() or s.is_parameter()}
         missing: set[str] = set()
 
-        def walk(t: symtable.SymbolTable) -> None:
+        def walk(t: symtable.SymbolTable, *, known=known, missing=missing) -> None:
             for s in t.get_symbols():
                 name = s.get_name()
                 if not s.is_referenced() or name in known or s.is_assigned() or s.is_imported() or s.is_parameter() \
@@ -5369,7 +5370,7 @@ def undefined_names(files: dict[str, str]) -> list[str]:
                 bound.update(n.names)
         missing: set[str] = set()
 
-        def walk(t: symtable.SymbolTable) -> None:
+        def walk(t: symtable.SymbolTable, *, bound=bound, top=top, missing=missing) -> None:
             for sym in t.get_symbols():
                 name = sym.get_name()
                 if not sym.is_referenced() or name in known or name in bound or (
@@ -5985,7 +5986,7 @@ def returned_compares(files: dict[str, str], modules: dict[str, str]) -> list[st
                             shapes = _value_shapes(vals, target, local) if vals else None
                             kinds = {s for s, _ in shapes} if shapes else set()
 
-                            def never(lit: ast.AST) -> bool:         # no returned value can equal this literal
+                            def never(lit: ast.AST, *, kinds=kinds) -> bool:         # no returned value can equal this literal
                                 if isinstance(lit, ast.Constant) and lit.value is None:
                                     return True                      # every shape is a dict, a list or a dict built
                                 if isinstance(lit, ast.Dict) and not lit.keys:
@@ -6211,7 +6212,7 @@ def fake_attrs_missing(files: dict[str, str]) -> list[str]:
             continue
         attrs = {k: _class_attrs(c, classes) for k, c in classes.items()}
 
-        def _made(e: ast.AST | None) -> str | None:
+        def _made(e: ast.AST | None, *, classes=classes, attrs=attrs) -> str | None:
             return (e.func.id if isinstance(e, ast.Call) and isinstance(e.func, ast.Name) and e.func.id in classes
                     and attrs.get(e.func.id) is not None else None)
 
