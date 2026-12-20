@@ -39,8 +39,8 @@ ATOM = ('<feed xmlns="http://www.w3.org/2005/Atom"><entry><title>{t}</title><sum
 
 def test_the_stdlib_parser_expands_what_the_safe_parser_refuses():
     """The defect, shown on the stdlib itself: the old call sites' parser builds the declared expansion."""
-    assert StdET.fromstring(LAUGHS).text == "lol" * 10 ** 5
-    assert StdET.fromstring(ENTITY_DTD + "<r>&a;</r>").text == "AAPL"
+    assert StdET.fromstring(LAUGHS).text == "lol" * 10 ** 5  # noqa: S314 — the old parser, shown expanding the payload on purpose
+    assert StdET.fromstring(ENTITY_DTD + "<r>&a;</r>").text == "AAPL"  # noqa: S314 — the old parser, shown expanding the payload on purpose
     for bad in (LAUGHS, ENTITY_DTD + "<r>&a;</r>",
                 '<!DOCTYPE r [<!ENTITY x SYSTEM "file:///etc/passwd">]><r>&x;</r>'):
         with pytest.raises(safe_xml.ParseError, match="refused"):

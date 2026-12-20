@@ -46,7 +46,7 @@ def test_frame_run_forks_a_subprocess_so_the_loop_must_not_run_it():
     """The reason the rule exists: the program checks fork. If this ever stops being true the
     gate above is merely redundant, never wrong."""
     src = pathlib.Path(sr.__file__).read_text(encoding="utf-8")
-    assert 'subprocess.run(["bash", "-n"]' in src
+    assert 'subprocess.run([bash, "-n"]' in src and src.count("bash_syntax(") >= 4   # §17.3325 — one helper, three sites
     from app.modules import program_check
     assert "subprocess.run(" in pathlib.Path(program_check.__file__).read_text(encoding="utf-8")
 
