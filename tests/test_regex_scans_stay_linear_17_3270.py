@@ -110,6 +110,7 @@ CASES = [
     ("unpark", _rx(assist_park, "_UNPARK_RE", "match"), "resume a0", " ", N),
     ("park", _rx(assist_park, "_PARK_RE", "match"), "park it", " ", N),
     ("park_reason", _rx(assist_park, "_PARK_RE", "match"), "park it — x", " ", N),
+    ("park_prompt_line", lambda s: assist_park.repeats_itself(s, ["x"]), "!@" * 295 + ":", " ", 1_000_000),
     ("memory_prompt", _rx(assist_memory, "_PROMPT_CMD_RE", "match"), "-@-", " ", N),
     ("lone_guest_exec", lambda s: assist_local_runner.guest_did_not_answer(s, "x"), "qm guest exec 1 -- ", " ", N),
     ("mask_quoted", lambda s: assist_local_runner.guest_did_not_answer(s, "x"), '"', '\\"', N),

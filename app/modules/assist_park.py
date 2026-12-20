@@ -36,7 +36,7 @@ _NOT_POSSIBLE_RE = re.compile(
     r"|(?:i|we)\s+(?:do\s*n[o']?t|don'?t)\s+have\s+(?:access|the\s+option|that\s+option|permission)"
     r")")
 #: a pasted shell prompt line: the message is evidence, and "does not have a value" is the program talking
-_PROMPT_LINE_RE = re.compile(r"^\S+@\S+?:[^\n]*[#$]", re.M)
+_PROMPT_LINE_RE = re.compile(r"^\S[^\s@]*@\S[^\s:]*:[^\n]*[#$]", re.M)
 #: the engine's own runner report rides in the operator's slot (§17.1446)
 _OWN_REPORT_RE = re.compile(r"^\s*\[local-runner\]")
 _PARK_RE = re.compile(r"(?i)^\s*(?:please\s+|ok(?:ay)?[,\s]+|yes[,\s]+)*park\s+(?:this|it|that|the\s+step|this\s+step)"
