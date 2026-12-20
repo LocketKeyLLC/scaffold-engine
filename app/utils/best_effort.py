@@ -83,6 +83,9 @@ async def reap_task(task: asyncio.Task | None, *, where: str, level: int = loggi
     try:
         await task
     except asyncio.CancelledError:
-        pass  # the outcome this asked for
+        # the outcome this asked for — unless the CALLER is being cancelled too: that cancel must go on up
+        current = asyncio.current_task()
+        if current is not None and current.cancelling():
+            raise
     except Exception as exc:
         note_swallowed("reaped_task_failed", exc, level=level, log=log, where=where)

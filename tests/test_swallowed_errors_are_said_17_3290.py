@@ -68,6 +68,32 @@ async def test_reap_task_logs_an_error_the_task_died_of_and_absorbs_its_own_canc
     assert t_slow.cancelled()
 
 
+async def test_reap_task_lets_a_cancel_of_the_caller_go_on_up():
+    """The reaped task's own cancel is absorbed; a cancel aimed at the task CALLING reap_task is not."""
+    async def sleeper():
+        await asyncio.sleep(30)
+
+    async def shutdown(worker):
+        await be.reap_task(worker, where="caller-cancel")
+        return "finished"            # reached only if the caller's cancel was swallowed
+
+    async def stubborn():
+        try:
+            await asyncio.sleep(30)
+        except asyncio.CancelledError:
+            await asyncio.sleep(0.05)  # still winding down while reap_task awaits it
+            raise
+
+    worker = asyncio.ensure_future(stubborn())
+    await asyncio.sleep(0)
+    caller = asyncio.ensure_future(shutdown(worker))
+    await asyncio.sleep(0.01)          # caller is now inside reap_task, awaiting the worker
+    caller.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await caller
+    assert caller.cancelled()
+
+
 # ── defect: a safety screen that RAISED judged the command read-only ─────────────────────────────────────────────
 
 
