@@ -104,6 +104,8 @@ async def test_shared_mode_hands_the_pipelines_their_own_revocable_key_never_the
     for headers in ({"X-API-Key": raw}, {"X-API-Key": raw, OBO: a}, {"X-API-Key": raw, OBO: b}):
         who = (await c.get("/auth/whoami", headers=headers)).json()
         assert (who["identity"], who["role"], who["key_id"], who["via_service"]) == ("admin", "admin", rows[0].id, None)
+    # §17.3240 — shared mode working as designed is not a warning that tells the operator to change a setting
+    assert "on_behalf_of_ignored" not in caplog.text
     async with async_session() as db:      # it never acts FOR a user: no front-door principal was made
         n = (await db.execute(text("SELECT count(*) FROM on_behalf_of_principals WHERE external_id LIKE :t"),
                               {"t": f"%{tag}%"})).scalar()

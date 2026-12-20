@@ -143,7 +143,9 @@ async def principal_for_key(
                                                    name=on_behalf_of_name)
                     if await _frontdoor.per_user_on():
                         raise _frontdoor.refused()
-                    _obo.ignored(row.get("id"), path)
+                    # §17.3240 — the shared Open WebUI key staying itself is shared mode working, not a misconfiguration
+                    if row.get("managed") != _frontdoor.SHARED:
+                        _obo.ignored(row.get("id"), path)
                     return principal_for_key_row(row)
         except TypeError:
             # Non-ASCII header byte reaches hashlib as-is (utf-8 encodable), so
