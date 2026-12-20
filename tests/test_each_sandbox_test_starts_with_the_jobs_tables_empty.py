@@ -63,7 +63,7 @@ async def test_a_test_does_not_see_the_rows_the_test_before_it_wrote(tmp_path):
                            "FOR EACH ROW EXECUTE FUNCTION iso_forbid()")
         (tmp_path / "_enginetest_isolation.py").write_text(srv.ISOLATION_PLUGIN)
         (tmp_path / "test_two.py").write_text(
-            "import asyncio, os, asyncpg\n"
+            "import asyncio, os, asyncpg\n"  # noqa: S608 — source of a throwaway test module this test runs; its SQL names its own table
             "async def _q(sql):\n"
             "    c = await asyncpg.connect(os.environ['ENGINETEST_DB_DSN'])\n"
             "    try:\n        return await c.fetchval(sql)\n    finally:\n        await c.close()\n"

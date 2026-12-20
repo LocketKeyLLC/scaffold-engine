@@ -54,7 +54,7 @@ def test_other_hosts_are_untouched(url):
 
 def test_request_to_live_engine_raises(_ensure_guard):
     with pytest.raises(LiveEngineWriteBlocked) as exc:
-        requests.post("http://scaffold-orchestrator:8000/assist/x/track", json={})
+        requests.post("http://scaffold-orchestrator:8000/assist/x/track", json={}, timeout=5)
     msg = str(exc.value)
     # The message has to be actionable on its own — it is what a future
     # engineer sees at 2am when a test they did not write starts failing.
@@ -69,7 +69,7 @@ def test_reads_are_blocked_too(_ensure_guard):
     corrupt a session, and /work is precisely how the router lane found the
     operator's live session."""
     with pytest.raises(LiveEngineWriteBlocked):
-        requests.get("http://scaffold-orchestrator:8000/work")
+        requests.get("http://scaffold-orchestrator:8000/work", timeout=5)
 
 
 def test_non_orchestrator_calls_still_dispatch(_ensure_guard):
@@ -78,7 +78,7 @@ def test_non_orchestrator_calls_still_dispatch(_ensure_guard):
     sentinel = MagicMock(name="response")
     with patch.object(_live_write_guard, "_original_request",
                       return_value=sentinel) as orig:
-        out = requests.get("http://searxng:8888/search")
+        out = requests.get("http://searxng:8888/search", timeout=5)
     assert out is sentinel
     assert orig.called
 

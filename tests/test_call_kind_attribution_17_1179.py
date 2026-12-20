@@ -83,6 +83,6 @@ def test_labels_are_a_closed_vocabulary_not_status_lines():
     the operator-facing progress string. Every label here must be a stable
     dotted call-site path with no step keys or prose in it."""
     import re
-    for (mod, fn), kind in EXPECTED.items():
+    for (_mod, fn), kind in EXPECTED.items():
         assert re.fullmatch(r"[a-z_]+(?:\.[a-z_]+)+", kind), f"{kind!r} is not a call-site path"
         assert "add" not in kind.split(".")[-1] or fn.startswith("add"), kind

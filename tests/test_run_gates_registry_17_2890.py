@@ -26,7 +26,7 @@ NOT_GATES = {"list", "dict", "str", "set", "len", "sorted", "any", "all", "isins
              "strip", "lower", "startswith", "split", "with_codes", "mask_secrets", "judge_each_gate",
              "acceptance_checks", "_inline_programs", "getattr", "enumerate", "zip", "format", "replace", "items",
              "values", "keys", "add", "extend", "search", "match", "findall", "sub", "group", "fill_what_the_engine_holds",
-             "len", "max", "min", "next", "iter", "range", "int", "bool", "tuple", "frozenset", "repr", "type"}
+             "max", "min", "next", "iter", "range", "int", "bool", "tuple", "frozenset", "repr", "type"}
 
 
 def _fn(path: str) -> ast.AST:

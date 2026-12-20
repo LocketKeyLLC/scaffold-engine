@@ -24,7 +24,7 @@ def test_guard_is_installed_in_this_lane():
 
 def test_pipeline_cannot_reach_the_orchestrator():
     with pytest.raises(_live_write_guard.LiveEngineWriteBlocked):
-        requests.get("http://scaffold-orchestrator:8000/work")
+        requests.get("http://scaffold-orchestrator:8000/work", timeout=5)
 
 
 @pytest.mark.parametrize("attr,expected", [

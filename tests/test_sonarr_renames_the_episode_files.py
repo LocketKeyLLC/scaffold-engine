@@ -92,7 +92,7 @@ def _run(monkeypatch, argv, naming, series, command_status="completed"):
     code = 0
     with contextlib.redirect_stdout(buf):
         try:
-            exec(_SONARR_RENAME_PY, {"__name__": "__main__"})
+            exec(_SONARR_RENAME_PY, {"__name__": "__main__"})  # noqa: S102 — runs the engine's own helper script (repo source) as __main__ to test it
         except SystemExit as e:
             code = e.code
     return buf.getvalue(), calls, code

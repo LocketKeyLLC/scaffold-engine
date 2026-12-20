@@ -44,7 +44,7 @@ async def _seed_independent(job_id: str, count: int) -> None:
     )
     async with async_session() as db:
         await db.execute(text(
-            "INSERT INTO dag_nodes (job_id, node_key, title, node_type, status, "
+            "INSERT INTO dag_nodes (job_id, node_key, title, node_type, status, "  # noqa: S608 — SQL built from this test's own literals, not input
             f"depends_on, execution_order, tool) VALUES {rows}"
         ), {"j": job_id})
         await db.commit()

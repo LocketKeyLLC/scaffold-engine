@@ -83,7 +83,7 @@ def test_the_selection_searches_small_gaps_and_holds_a_large_one(monkeypatch):
     monkeypatch.setattr("sys.argv", ["-c", "thekey", str(_QUEUE_HOLD_THRESHOLD)])
     buf = io.StringIO()
     with contextlib.redirect_stdout(buf):
-        exec(_QUEUE_MISSING_PY, {"__name__": "__main__"})
+        exec(_QUEUE_MISSING_PY, {"__name__": "__main__"})  # noqa: S102 — runs the engine's own helper script (repo source) as __main__ to test it
     out = buf.getvalue()
     assert "COMPLETE: The Big Bang Theory" in out
     assert "SEARCHING: How I Met Your Mother (9 episodes)" in out

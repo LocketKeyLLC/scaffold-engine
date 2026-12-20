@@ -83,7 +83,7 @@ def _run_stub(indexers, status):
         sys.argv = ["-c", "thekey"]
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
-            exec(_PROWLARR_INVENTORY_PY, {"__name__": "__main__"})
+            exec(_PROWLARR_INVENTORY_PY, {"__name__": "__main__"})  # noqa: S102 — runs the engine's own helper script (repo source) as __main__ to test it
         return buf.getvalue(), calls
 
 
@@ -117,7 +117,7 @@ def test_a_missing_indexerstatus_does_not_crash_the_inventory():
         sys.argv = ["-c", "k"]
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
-            exec(_PROWLARR_INVENTORY_PY, {"__name__": "__main__"})
+            exec(_PROWLARR_INVENTORY_PY, {"__name__": "__main__"})  # noqa: S102 — runs the engine's own helper script (repo source) as __main__ to test it
     out = buf.getvalue()
     assert "INDEXERS: 1 configured" in out and "0 failing" in out and "Nyaa" in out
 

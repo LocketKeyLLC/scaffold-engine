@@ -135,7 +135,7 @@ async def _insert_order(db, approval_id: int, proposal_id: int, broker_order_id:
 
 
 async def _fetch_one(db, table: str, id_: int):
-    result = await db.execute(text(f"SELECT * FROM {table} WHERE id = :id"), {"id": id_})
+    result = await db.execute(text(f"SELECT * FROM {table} WHERE id = :id"), {"id": id_})  # noqa: S608 — SQL built from this test's own literals, not input
     return result.fetchone()
 
 

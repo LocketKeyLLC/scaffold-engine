@@ -127,7 +127,7 @@ async def clean_tables():
             "ingested_item",
             "pnl",
         ]:
-            await db.execute(text(f"DELETE FROM {table}"))
+            await db.execute(text(f"DELETE FROM {table}"))  # noqa: S608 — SQL built from this test's own literals, not input
         await db.commit()
     yield
 

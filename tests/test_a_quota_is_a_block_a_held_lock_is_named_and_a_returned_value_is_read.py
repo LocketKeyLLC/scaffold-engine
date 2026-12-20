@@ -221,7 +221,7 @@ async def test_a_leaked_transaction_is_named_terminated_and_the_run_goes_on(tmp_
         (tmp_path / "_enginetest_isolation.py").write_text(
             srv.ISOLATION_PLUGIN.replace('_LOCK_WAIT = "3s"', '_LOCK_WAIT = "1s"'))
         (tmp_path / "test_leak.py").write_text(
-            "import asyncio, os, asyncpg\n"
+            "import asyncio, os, asyncpg\n"  # noqa: S608 — source of a throwaway test module this test runs; its SQL names its own table
             "_KEEP = []\n"
             "async def _leak():\n"
             "    c = await asyncpg.connect(os.environ['ENGINETEST_DB_DSN'])\n"
@@ -241,7 +241,7 @@ async def test_a_leaked_transaction_is_named_terminated_and_the_run_goes_on(tmp_
         assert "the test before it (test_leak.py::test_a_leaks) left a transaction open" in out, out
         assert "idle in transaction" in out and f'INSERT INTO "{table}"' in out, out
         assert "1 error" in out and "2 passed" in out and run.returncode != 0, out   # a, c ran; b was the report
-        assert await conn.fetchval(f'SELECT count(*) FROM "{table}"') == 0  # the holder was ended, the table emptied
+        assert await conn.fetchval(f'SELECT count(*) FROM "{table}"') == 0  # noqa: S608 — SQL built from this test's own literals, not input; the holder was ended, the table emptied
     finally:
         await conn.execute(f'DROP TABLE IF EXISTS "{table}"')
         await conn.close()

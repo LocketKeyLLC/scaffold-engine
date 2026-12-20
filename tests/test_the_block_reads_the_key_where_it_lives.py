@@ -183,7 +183,7 @@ def test_every_python_example_in_the_rules_parses():
     is asserted here, separately."""
     blocks = re.findall(r"```python\n(.*?)```", FILE_RULES, re.S)
     assert len(blocks) >= 5
-    for i, b in enumerate(blocks):
+    for b in blocks:
         ast.parse(b)          # raises SyntaxError, naming the block, if it is broken
 
 

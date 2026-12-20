@@ -48,7 +48,11 @@ class _Spec:
     endpoint = "http://192.168.1.156:8790/mcp/"
 
 
-def _state(monkeypatch, *, spec=_Spec(), policy=None, raises=None, enabled=True, mcp=True):
+#: the registered runner by default; a test passes spec=None for "no runner registered" (so None is not the default)
+_A_RUNNER = _Spec()
+
+
+def _state(monkeypatch, *, spec=_A_RUNNER, policy=None, raises=None, enabled=True, mcp=True):
     import app.modules.assist_local_runner as lr
     import app.modules.assist_supervised as sw
 

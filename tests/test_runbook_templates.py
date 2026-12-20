@@ -486,7 +486,7 @@ async def test_the_draw_keeps_copies_and_a_cut_heredoc_counts_as_cut(monkeypatch
 # ───── §17.1317 — long in-guest work runs detached; SteamCMD bootstraps first
 
 def test_both_guest_templates_run_detached_and_wait_in_phases():
-    for tpl, node, truth, gid in ((rt.RUN_IN_VM_VIA_AGENT, ADD84, _truth("vm", agent=True), "106"), (rt.RUN_IN_CONTAINER, ADD100, _truth("ct"), "111")):
+    for tpl, node, truth, _gid in ((rt.RUN_IN_VM_VIA_AGENT, ADD84, _truth("vm", agent=True), "106"), (rt.RUN_IN_CONTAINER, ADD100, _truth("ct"), "111")):
         vals = rt.values_for(tpl, node, truth, ENV, {"REMOTE_COMMANDS": "apt-get install -y curl", "VERIFY_INSIDE": "which curl"})
         assert vals["STEP"] == node["node_key"]
         rb = rt.render(tpl, vals)

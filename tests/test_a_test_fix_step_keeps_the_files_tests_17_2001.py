@@ -218,6 +218,6 @@ async def test_a_round_of_a_step_with_no_tool_config_keeps_its_history():
     finally:
         async with async_session() as db:
             for tbl in ("execution_logs", "dag_node_edits", "dag_nodes"):
-                await db.execute(text(f"DELETE FROM {tbl} WHERE job_id = :j"), {"j": jid})
+                await db.execute(text(f"DELETE FROM {tbl} WHERE job_id = :j"), {"j": jid})  # noqa: S608 — SQL built from this test's own literals, not input
             await db.execute(text("DELETE FROM jobs WHERE id = :j"), {"j": jid})
             await db.commit()
