@@ -4,6 +4,7 @@ rewritten (no --add-noqa, no RUF100 autofix: §17.1059)."""
 from __future__ import annotations
 
 import importlib.util
+import json
 import shutil
 import tomllib
 from pathlib import Path
@@ -36,9 +37,28 @@ def test_measure_counts_per_file_and_rule_skips_test_asserts_and_the_fixtures(tm
     (tmp_path / "tests" / "fixtures").mkdir(parents=True)
     (tmp_path / "tests" / "test_m.py").write_text("def test_m():\n    assert 1\n")
     (tmp_path / "tests" / "fixtures" / "bad.py").write_text("import subprocess\nsubprocess.run(x)\n")
-    (tmp_path / "pyproject.toml").write_text("[tool.ruff]\nline-length = 100\n")
+    # §17.3330 — the test-idiom ignores come from the repo's own pyproject table (copied, not restated)
+    pfi = tomllib.loads((ROOT / "pyproject.toml").read_text())["tool"]["ruff"]["lint"]["extend-per-file-ignores"]
+    (tmp_path / "pyproject.toml").write_text(
+        "[tool.ruff]\nline-length = 100\n[tool.ruff.lint.extend-per-file-ignores]\n"
+        + "".join(f'"{k}" = {json.dumps(v)}\n' for k, v in pfi.items()))
     got = rr.measure(tmp_path, scope=("app", "tests"))
     assert got == {"app/m.py::B904": 1, "app/m.py::S603": 2}
+
+
+def test_test_idioms_are_ignored_for_tests_only_never_for_code_that_runs_on_the_operators_machine():
+    """§17.3330 — tests/** may use `assert`, made-up secrets, /tmp literals and fixed argv; scripts/, cli/ and sdk/
+    code may not (no glob outside a tests/ tree ignores an S rule), and no B rule (real test-quality bugs) is
+    ignored anywhere but the replayed-defect fixtures."""
+    lint = tomllib.loads((ROOT / "pyproject.toml").read_text())["tool"]["ruff"]["lint"]
+    epfi = lint["extend-per-file-ignores"]
+    assert {"S101", "S105", "S106", "S108", "S603", "S607"} <= set(epfi["tests/**"])
+    for glob, rules in {**lint["per-file-ignores"], **epfi}.items():
+        if not glob.startswith(("tests/", "cli/tests/", "sdk/tests/")):
+            assert not [r for r in rules if r[0] == "S"], glob
+        if glob != "tests/fixtures/**":
+            assert not [r for r in rules if r[0] == "B"], glob
+    assert "--config" not in rr.ruff_command("ruff", ["tests"])    # an inline table would replace pyproject's
 
 
 def test_the_rules_stay_out_of_the_commit_hook_and_the_engine_lint():
