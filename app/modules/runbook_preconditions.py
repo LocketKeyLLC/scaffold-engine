@@ -260,7 +260,7 @@ def ssh_runs_inside_a_guest(line: str) -> bool:
             return True
     return False
 #: §17.1288f — `VM 106`, `container 111`, `CT 120`: the guest a step is ABOUT.
-_SUBJECT_RE = re.compile(r"\b(?:VM|CT|LXC|container|guest)\s*#?\s*(\d{3,5})\b", re.I)
+_SUBJECT_RE = re.compile(r"\b(?:VM|CT|LXC|container|guest)\s*(?:#\s*)?(\d{3,5})\b", re.I)
 #: a bare `ssh` (not `ssh-copy-id`, not a path)
 _SSH_RE = re.compile(r"(?<![\w./-])ssh(?![\w-])")
 #: §17.1299 — an unattended install with cloud-init seeds this host's key too (`--sshkeys`)

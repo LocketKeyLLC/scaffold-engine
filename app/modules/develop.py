@@ -1273,7 +1273,7 @@ def parse_status_answer(body: str) -> tuple[str, Optional[float]]:
 
 
 #: §17.1596 — a path literal in code: `'/v1/status'`, `"/health"`
-_PATH_LITERAL_RE = re.compile(r"""['"`](/(?:[A-Za-z0-9_.-]+/?)*)['"`]""")
+_PATH_LITERAL_RE = re.compile(r"""['"`](/(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]*)['"`]""")
 
 
 def paths_called(files: dict[str, str], service) -> list[str]:

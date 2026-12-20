@@ -53,13 +53,14 @@ _KV_RE = re.compile(r"^([a-z][a-z0-9_]{1,20}):\s*(.+?)\s*$", re.IGNORECASE)
 _QM_LIST_ROW_RE = re.compile(r"^[ \t]*(\d{2,5})[ \t]+(\S+)[ \t]+(running|stopped|paused|suspended)\b", re.IGNORECASE | re.MULTILINE)
 _PCT_LIST_ROW_RE = re.compile(r"^[ \t]*(\d{2,5})[ \t]+(running|stopped)[ \t]+(?:\S+[ \t]+)?(\S+)[ \t]*$", re.IGNORECASE | re.MULTILINE)
 _NET_SET_ECHO_RE = re.compile(
-    r"(?:^|\n)[^\n]*[$#]\s[^\n]*\b(pct|qm)\s+(?:create|set)\s+(\d{2,5})\b[^\n]*?--?net0[= ]+(\S+)", re.IGNORECASE)
+    r"(?:^|\n)(?:[^\n]*[$#](?=\n)\s|(?:[^\n$#]|[$#](?![^\S\n]))*[$#][^\S\n])"
+    r"[^\n]*\b(pct|qm)\s+(?:create|set)\s+(\d{2,5})\b[^\n]*?--?net0[= ]+(\S+)", re.IGNORECASE)
 _EXEC_IPADDR_RE = re.compile(
     r"\bpct\s+exec\s+(\d{2,5})\s+--\s+ip\s+(?:-4\s+)?(?:addr|address|a)\b[^\n]*\n((?:[^\n]*\n?){1,6})", re.IGNORECASE)
 _HOST_IPADDR_RE = re.compile(
     r"(?:^|\n)[^\n]*\bip\s+(?:-4\s+)?(?:addr|address|a)\s+show\s+vmbr0[^\n]*\n(?:[^\n]*\n){0,3}?[^\n]*\binet\s+(\d{1,3}(?:\.\d{1,3}){3})/\d+", re.IGNORECASE)
 _IFACE_STATIC_RE = re.compile(
-    r"iface\s+vmbr0\s+inet\s+static\s*\n\s*address\s+(\d{1,3}(?:\.\d{1,3}){3})(?:/\d+)?", re.IGNORECASE)
+    r"iface\s+vmbr0\s+inet\s+static[^\S\n]*\n\s*address\s+(\d{1,3}(?:\.\d{1,3}){3})(?:/\d+)?", re.IGNORECASE)
 _QM_LIST_HEAD_RE = re.compile(r"^\s*VMID\s+NAME\s+STATUS", re.IGNORECASE | re.MULTILINE)
 _PCT_LIST_HEAD_RE = re.compile(r"^\s*VMID\s+Status\s+Lock\s+Name", re.IGNORECASE | re.MULTILINE)
 

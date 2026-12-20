@@ -1574,7 +1574,7 @@ async def _run_turn_inner(
     if confident and action in ("set_env", "set_verbosity"):
         import re as _re2
         from app.routers.assist import AssistEnvInput, assist_set_env
-        subs = dict(_re2.findall(r"([A-Za-z_]\w*)=(\S+)", text_))
+        subs = dict(_re2.findall(r"(?<!\w)[^\W_A-Za-z]*([A-Za-z_]\w*)=(\S+)", text_))
         verb = ("terse" if "terse" in text_.lower() else
                 "detailed" if "detail" in text_.lower() else
                 "normal" if action == "set_verbosity" else None)

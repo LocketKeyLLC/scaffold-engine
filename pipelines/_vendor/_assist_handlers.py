@@ -2142,8 +2142,8 @@ _SHELL_ERROR_RE = re.compile(
     r"|permission denied"
     r"|operation not permitted"
     r"|traceback \(most recent call last\)"
-    r"|(?:^|\n)\s*(?:error|fatal|panic|e)[:!]"      # error:/fatal:/E: at line start
-    r"|(?:^|\n)\s*error\b"
+    r"|^[^\S\n]*(?:error|fatal|panic|e)[:!]"      # error:/fatal:/E: at line start
+    r"|^[^\S\n]*error\b"
     r"|cannot (?:open|access|stat|create|remove|find|execute|connect|locate)"
     r"|could not (?:open|find|resolve|connect|create|load)"
     r"|unable to "
@@ -2236,7 +2236,7 @@ _HOWTO_QUESTION_RE = re.compile(
     r"how\s+(?:do|can|would|should|to)\b|"
     r"am\s+i\s+(?:supposed|meant)\s+to\b|are\s+we\s+(?:supposed|meant)\s+to\b|"
     r"should\s+i\b|should\s+we\b|do\s+i\s+(?:need|have)\s+to\b|"
-    r"which\s+(?:one|option|selection|.*\bshould)\b|"
+    r"which\s+(?:one|option|selection|.{0,200}\bshould)\b|"
     r"what\s+(?:do|should)\s+(?:i|we)\b|what'?s\s+the\s+best\s+way\b|"
     r"best\s+way\s+to\b|is\s+it\s+better\s+to\b|is\s+there\s+a\s+way\b|"
     # NB: no bare "what does … mean" — that's usually a "clarify THIS step"

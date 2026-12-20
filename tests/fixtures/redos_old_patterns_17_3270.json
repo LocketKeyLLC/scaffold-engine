@@ -1,0 +1,49 @@
+{
+ "_about": "§17.3270 — the pre-fix patterns, kept as the oracle for tests/test_regex_scans_stay_linear_17_3270.py. They live here, not in the test source, because they ARE the inefficient regexes the fix removed.",
+ "patterns": {
+  "prompt": {
+   "pattern": "^\\s*(?:\\[?(?P<user>[A-Za-z_][\\w.-]*)@(?P<host>[\\w.-]+)[^$#>\\n]*\\]?\\s*(?P<sym>[$#>])|PS\\s+[A-Z]:\\\\[^>\\n]*(?P<ps>>)|(?P<bare>\\$))\\s?(?P<cmd>.*)$",
+   "flags": ""
+  },
+  "bare_prompt": {
+   "pattern": "^\\s*(?:\\[?[A-Za-z_][\\w.-]*@[\\w.-]+[^$#>\\n]*\\]?\\s*[$#]|PS\\s+[A-Z]:\\\\[^>\\n]*>|\\$)\\s*$",
+   "flags": ""
+  },
+  "memory_prompt": {
+   "pattern": "^\\s*(?:\\[?[\\w.-]+@[\\w.-]+[^\\n$#>]*\\]?\\s*[$#>]|\\$)\\s+(.+?)\\s*$",
+   "flags": ""
+  },
+  "files_prompt": {
+   "pattern": "^\\s*(?:\\[?[A-Za-z_][\\w.-]*@[\\w.-]+[^$#>\\n]*\\]?\\s*[$#]|\\$|PS\\s+[A-Z]:\\\\[^>\\n]*>)(?:\\s|$)",
+   "flags": ""
+  },
+  "guest_wrapper": {
+   "pattern": "^\\s*(?:sudo\\s+)?(?:pct\\s+exec\\s+\\d+|qm\\s+guest\\s+exec\\s+\\d+|lxc-attach\\s+-n\\s+\\d+)(?:\\s+--?[\\w-]+(?:\\s+\\S+)?)*\\s+--\\s+",
+   "flags": "I"
+  },
+  "park": {
+   "pattern": "(?i)^\\s*(?:please\\s+|ok(?:ay)?[,\\s]+|yes[,\\s]+)*park\\s+(?:this|it|that|the\\s+step|this\\s+step)(?:\\s+(?:step|one|for\\s+now))*\\s*[.!]*(?:\\s*(?:—|–|-{1,2}|:|;|,\\s*because|\\s+because)\\s*(?P<reason>\\S.{0,399}?))?\\s*$",
+   "flags": "S"
+  },
+  "net_set_echo": {
+   "pattern": "(?:^|\\n)[^\\n]*[$#]\\s[^\\n]*\\b(pct|qm)\\s+(?:create|set)\\s+(\\d{2,5})\\b[^\\n]*?--?net0[= ]+(\\S+)",
+   "flags": "I"
+  },
+  "drop_fenced": {
+   "pattern": "(?:\\[UNTRUSTED DATA[^\\]\\n]*\\]\\n)?<<<(UNTRUSTED-[0-9a-f]+)\\n.*?\\n\\1>>>",
+   "flags": "S"
+  },
+  "mask_quoted": {
+   "pattern": "'[^']*'|\\\"(?:[^\\\"\\\\]|\\\\.)*\\\"",
+   "flags": ""
+  },
+  "trailing_rules": {
+   "pattern": "(?:\\n\\s*---\\s*)+(?=\\n\\s*---\\s*$|\\s*$)",
+   "flags": ""
+  },
+  "ssh_literal_user": {
+   "pattern": "(?<![\\w./-])(?:ssh|ssh-copy-id|scp|sftp)(?![\\w-])[^\\n]*?\\s(?:-o\\s+\\S+\\s+|-\\w\\s+\\S+\\s+)*(?:-i\\s+\\S+\\s+)?([a-z_][a-z0-9_-]{0,31})@(\\S+)",
+   "flags": ""
+  }
+ }
+}

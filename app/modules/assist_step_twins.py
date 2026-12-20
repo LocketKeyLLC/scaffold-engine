@@ -50,8 +50,15 @@ def canon_words(title: str, alias: Optional[dict] = None) -> set[str]:
     return set(re.findall(r"[a-z0-9]{3,}", _resolved(title, alias)))
 
 
+#: §17.3275 — a step title is a line, not a document. ``_SPECIFIC_RE`` restarts at every character of a long
+#: run that ends in neither ``/`` nor ``.ext`` (quadratic: 0.2 s at 4 kB of ``-``), so the scan reads the first
+#: 1,000 characters — far past any real title.
+_SPECIFICS_SCAN_MAX = 1000
+
+
 def _specifics(title: str, alias: Optional[dict]) -> set[str]:
-    return {m.strip(".~").lower() for m in _SPECIFIC_RE.findall(_resolved(title, alias).replace("~", ""))}
+    text = _resolved(title, alias).replace("~", "")[:_SPECIFICS_SCAN_MAX]
+    return {m.strip(".~").lower() for m in _SPECIFIC_RE.findall(text)}
 
 
 def are_twins(a: str, b: str, alias: Optional[dict] = None) -> bool:

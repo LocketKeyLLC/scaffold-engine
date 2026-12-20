@@ -1725,7 +1725,7 @@ def concludes_no_action_required(text_out: str) -> bool:
 # any heading or bolded lead-in that states a completion condition counts, so a
 # model that phrases it its own way is not double-footered.
 _DONE_WHEN_RE = re.compile(
-    r"(?:^|\n)\s*(?:#{1,4}\s*|\*\*)\s*(?:✅\s*)?"
+    r"(?:^\s*|\n[^\S\n]*)(?:#{1,4}|\*\*)\s*(?:✅\s*)?"
     r"(?:done\s+when|step\s+is\s+(?:done|complete)|"
     r"you(?:'?re| are)\s+done\s+when|success\s+looks\s+like|"
     r"how\s+you(?:'?ll| will)\s+know)\b",
@@ -1749,6 +1749,6 @@ def extract_done_criterion(text_out: str) -> str:
         return ""
     start = m.start()
     # stop at the next top-level (## or ---) section after the header
-    nxt = re.search(r"\n\s*(?:#{1,4}\s|\s*---\s*\n)", t[m.end():])
+    nxt = re.search(r"\n[^\S\n]*(?:#{1,4}\s|---[^\S\n]*\n)", t[m.end():])
     end = m.end() + nxt.start() if nxt else len(t)
     return t[start:end].strip()

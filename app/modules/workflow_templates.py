@@ -253,7 +253,7 @@ def parameterize(shape: dict, env: Optional[dict]) -> tuple[dict, list[dict]]:
         if str(sid).isdigit() and str(sid) not in claimed:
             # the id is this guest's when the text names it as one ("CT 214"); then every whole-token use of it is
             # (`pct status 214`, `pct exec 214 -- …`)
-            rx = re.compile(r"\b(?:VM|CT|LXC|container|guest)\s*#?\s*" + re.escape(str(sid)) + r"\b", re.I)
+            rx = re.compile(r"\b(?:VM|CT|LXC|container|guest)\s*(?:#\s*)?" + re.escape(str(sid)) + r"\b", re.I)
             if any(rx.search(s) for s in _shape_texts(shape)):
                 name = _free_name(f"{label}_VMID", set(params))
                 shape, _ = _replace_value(shape, str(sid), name)

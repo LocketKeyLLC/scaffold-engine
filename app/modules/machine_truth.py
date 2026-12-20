@@ -30,7 +30,7 @@ from typing import Any, Optional
 
 logger = logging.getLogger("scaffold")
 
-_SUBJECT_RE = re.compile(r"\b(?:VM|CT|LXC|container|guest)\s*#?\s*(\d{3,5})\b", re.I)
+_SUBJECT_RE = re.compile(r"\b(?:VM|CT|LXC|container|guest)\s*(?:#\s*)?(\d{3,5})\b", re.I)
 _SSH_RE = re.compile(r"(?<![\w./-])ssh(?![\w-])")
 _NET0_LINE_RE = re.compile(r"^net0:\s*(.+)$", re.M)
 _MAC_RE = re.compile(r"\b(?:virtio|e1000e?|vmxnet3|rtl8139|hwaddr|macaddr)=([0-9A-Fa-f:]{17})")
@@ -540,14 +540,14 @@ def known_guest(gid: str, inventory: Optional[dict], text: str = "") -> bool:
 
 #: §17.1581 — a PLACE phrase: `LXC 111:` opening a title, or "on/in/inside/into/within/to container 111"
 _PLACE_RE = re.compile(
-    r"(?:^|\n)\s*(?:LXC|CT|VM|container|guest)\s*#?\s*(\d{3,5})\s*:"
-    r"|\b(?:on|in|inside|into|within|to)\s+(?:the\s+)?(?:LXC|CT|VM|container|guest)\s*#?\s*(\d{3,5})\b", re.I)
+    r"(?:^|\n)\s*(?:LXC|CT|VM|container|guest)\s*(?:#\s*)?(\d{3,5})\s*:"
+    r"|\b(?:on|in|inside|into|within|to)\s+(?:the\s+)?(?:LXC|CT|VM|container|guest)\s*(?:#\s*)?(\d{3,5})\b", re.I)
 
 
 #: §17.1959 — a guest the step's words EXCLUDE: "(not on CT 111)", "never inside VM 106", "instead of container 120"
 _NEGATED_GUEST_RE = re.compile(
     r"\b(?:not|never|nor|except|excluding|rather\s+than|instead\s+of|other\s+than|outside(?:\s+of)?)\s+"
-    r"(?:(?:on|in|inside|into|at|from|to|within)\s+)?(?:the\s+)?(?:VM|CT|LXC|container|guest)\s*#?\s*\d{3,5}\b", re.I)
+    r"(?:(?:on|in|inside|into|at|from|to|within)\s+)?(?:the\s+)?(?:VM|CT|LXC|container|guest)\s*(?:#\s*)?\d{3,5}\b", re.I)
 
 
 #: §17.1959b — "via Caddy", "through the caddy proxy": the route a request takes, named by its service
@@ -1040,7 +1040,7 @@ async def after_step_done(job_id: str, node: Optional[dict]) -> list[str]:
 def guest_name_from_plan(plan: list[dict], gid: str) -> str:
     """§17.1315 — the guest's name as the plan writes it: "Start VM 106 (palworld-server)"."""
     for n in plan or []:
-        m = re.search(rf"\b(?:VM|CT|LXC|container|guest)\s*#?\s*{re.escape(gid)}\s*\(([^)]{{2,40}})\)", str(n.get("title") or ""), re.I)
+        m = re.search(rf"\b(?:VM|CT|LXC|container|guest)\s*(?:#\s*)?{re.escape(gid)}\s*\(([^)]{{2,40}})\)", str(n.get("title") or ""), re.I)
         if m:
             return m.group(1).strip()
     return ""

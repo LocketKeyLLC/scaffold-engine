@@ -56,7 +56,7 @@ _MARKER_ECHO_RE = re.compile(r"echo\s+[\"']?==\s*[A-Z]:[A-Za-z0-9_.-]+\s*==[\"']
 #: §17.1138 — "finish with what you have": the operator declines to paste the rest.
 STATE_CHECK_SKIP_RE = re.compile(   # never a bare "skip": that is the step command
     r"(?i)^\s*(?:skip|finish|stop|end)\s+(?:the\s+)?(?:rest|remaining(?:\s+checks?)?|checks?|state\s*check)\b"
-    r"|^\s*(?:that'?s|thats)\s+(?:all|everything)(?:\s+i\s+have)?\s*[.!]?\s*$")
+    r"|^\s*(?:that'?s|thats)\s+(?:all|everything)(?:\s+i\s+have)?\s*(?:[.!]\s*)?$")
 STATE_CHECK_PHRASE_RE = re.compile(
     r"(?i)^\s*(?:/assist\s+)?(?:verify|check|confirm)\s+(?:the\s+)?(?:current\s+)?(?:state|build|system|where\s+we\s+are)\b"
     r"|^\s*state\s*check\b|^\s*🩺")
@@ -1856,7 +1856,7 @@ _NEG_LOG_RE = re.compile(
 #: §17.1597 — an error body that quotes an upstream 3xx as the failure
 _NEG_REDIRECT_MISREAD_RE = re.compile(r"\"(?:detail|error|message)\"\s*:\s*\"[^\"]*\bHTTP\s*3\d\d\b")
 #: §17.1593 — a done-condition that accepts an error answer ("return real data or a clear JSON error")
-_ACCEPTS_ERROR_RE = re.compile(r"\b(?:or\s+(?:an?\s+)?(?:clear|structured|proper)?\s*(?:json\s+)?error(?:\s+(?:message|body|response|json))?)\b", re.I)
+_ACCEPTS_ERROR_RE = re.compile(r"\b(?:or\s+(?:an?\s+)?(?:(?:clear|structured|proper)\s*)?(?:json\s+)?error(?:\s+(?:message|body|response|json))?)\b", re.I)
 
 
 def _accepts_a_clear_error(claim: str) -> bool:

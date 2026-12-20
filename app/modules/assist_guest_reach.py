@@ -43,7 +43,7 @@ GUEST_MARK = "Engine guest check:"
 _SSH_FAIL_RE = re.compile(
     r"(?im)^\s*ssh:\s*connect to host\s+(?P<ip>[0-9a-f.:]+)\s+port\s+(?P<port>\d+):\s*(?P<why>No route to host|Connection refused|Connection timed out|Network is unreachable)")
 _SSH_CMD_RE = re.compile(r"\bssh\s+(?:-\S+\s+)*(?:(?P<user>[a-z_][a-z0-9_-]*)@)?(?P<host>[0-9]{1,3}(?:\.[0-9]{1,3}){3})\b", re.I)
-_GUEST_ID_RE = re.compile(r"\b(?:VM|CT|LXC|container|vmid)\s*#?\s*(\d{3,4})\b", re.I)
+_GUEST_ID_RE = re.compile(r"\b(?:VM|CT|LXC|container|vmid)\s*(?:#\s*)?(\d{3,4})\b", re.I)
 _IPV4_RE = re.compile(r"\b(?!127\.)(\d{1,3}(?:\.\d{1,3}){3})\b")
 _SYMPTOM = {"No route to host": "no_route", "Connection refused": "refused", "Connection timed out": "timeout",
             "Network is unreachable": "no_route"}

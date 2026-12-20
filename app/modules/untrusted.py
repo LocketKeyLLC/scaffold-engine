@@ -19,6 +19,7 @@ grounding gates credit).
 """
 from __future__ import annotations
 
+import bisect
 import re
 import secrets
 
@@ -68,14 +69,51 @@ def fence(text: str, source: str, *, boundary: str | None = None) -> str:
     )
 
 
-_FENCED_REGION_RE = re.compile(
-    r"(?:\[UNTRUSTED DATA[^\]\n]*\]\n)?<<<(UNTRUSTED-[0-9a-f]+)\n.*?\n\1>>>", re.DOTALL)
+#: §17.3270 — a fence's two markers. ``drop_fenced`` used to be one regex,
+#: ``(?:\[UNTRUSTED DATA[^\]\n]*\]\n)?<<<(UNTRUSTED-[0-9a-f]+)\n.*?\n\1>>>`` (DOTALL), and
+#: that regex was quadratic: every ``[UNTRUSTED DATA`` restarted a scan to the end of its line
+#: and every unclosed opener a scan to the end of the text — 0.5 s on 50 kB of a fetched page
+#: that repeats the header. It now finds each opener once, its closer by a lookup table built
+#: in one pass, and the header by looking back along the opener's own line.
+_FENCE_OPEN_RE = re.compile(r"<<<(UNTRUSTED-[0-9a-f]+)\n")
+_FENCE_CLOSE_RE = re.compile(r"\n(UNTRUSTED-[0-9a-f]+)>>>")
+_FENCE_HEADER = "[UNTRUSTED DATA"
+
+
+def _fence_header_start(text: str, lo: int, opener: int) -> int:
+    """Where the ``[UNTRUSTED DATA …]`` line right above ``opener`` begins (at or after ``lo``), or -1.
+
+    The header is ``[UNTRUSTED DATA`` + anything but ``]``/newline + ``]`` + newline, ending at the
+    opener; the leftmost such start wins, as it did for the regex."""
+    if opener < 2 or text[opener - 1] != "\n" or text[opener - 2] != "]":
+        return -1
+    close = opener - 2
+    seg = max(text.rfind("]", lo, close), text.rfind("\n", lo, close)) + 1
+    return text.find(_FENCE_HEADER, max(lo, seg), close)
 
 
 def drop_fenced(text: str) -> str:
     """``text`` with every complete fence (header, markers and body) removed —
-    the part of a prompt that is NOT fetched material."""
-    return _FENCED_REGION_RE.sub(" ", text or "")
+    the part of a prompt that is NOT fetched material. Each fence becomes one space."""
+    text = text or ""
+    if "<<<UNTRUSTED-" not in text:
+        return text
+    closers: dict[str, list[int]] = {}
+    for c in _FENCE_CLOSE_RE.finditer(text):
+        closers.setdefault(c.group(1), []).append(c.start())
+    out: list[str] = []
+    pos = i = 0
+    while (m := _FENCE_OPEN_RE.search(text, i)) is not None:
+        ends = closers.get(m.group(1)) or []
+        k = bisect.bisect_left(ends, m.end())
+        if k == len(ends):                     # never closed: not a fence
+            i = m.start() + 1
+            continue
+        h = _fence_header_start(text, pos, m.start())
+        out += [text[pos:m.start() if h < 0 else h], " "]
+        pos = i = ends[k] + len(m.group(1)) + 4   # past "\n" + id + ">>>"
+    out.append(text[pos:])
+    return "".join(out)
 
 
 def is_fenced(text: str) -> bool:

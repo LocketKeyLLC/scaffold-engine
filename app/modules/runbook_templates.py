@@ -55,7 +55,7 @@ _HOST_SIDE_RE = re.compile(
     # times by its own preconditions. `pct exec` / `qm guest exec` are excluded: those are how the
     # host reaches INSIDE a guest, and the in-guest signal decides those steps.
     r"|(?:qm|pct|pvesm|pvesh|pveum)\s+(?!exec\b|guest\b)[a-z][a-z-]{1,14}\b)", re.I)
-_SUBJECT_RE = re.compile(r"\b(?:VM|CT|LXC|container|guest)\s*#?\s*(\d{3,5})\b", re.I)
+_SUBJECT_RE = re.compile(r"\b(?:VM|CT|LXC|container|guest)\s*(?:#\s*)?(\d{3,5})\b", re.I)
 #: §17.1291 — a step about the guest's CONSOLE is host-side work on its serial socket, not an ssh
 #: §17.1298 — the console is the TASK ("read VM 106's serial console", "peek at the console"), not a word in
 #: the step's history: ADD82's description says "done at the console" (stale, corrected) and was templated as a
@@ -1355,7 +1355,7 @@ FREE_PARAM_SYSTEM = (
 
 #: §17.1311 — the host-side wrapper the template ALREADY supplies around the guest's commands.
 _GUEST_WRAPPER_RE = re.compile(
-    r"^\s*(?:sudo\s+)?(?:pct\s+exec\s+\d+|qm\s+guest\s+exec\s+\d+|lxc-attach\s+-n\s+\d+)(?:\s+--?[\w-]+(?:\s+\S+)?)*\s+--\s+", re.I)
+    r"^\s*(?:sudo\s+)?(?:pct\s+exec\s+\d+|qm\s+guest\s+exec\s+\d+|lxc-attach\s+-n\s+\d+)(?:\s+-[\w-]+(?:\s+(?!-[\w-]+(?!\S))\S+)?)*\s+--\s+", re.I)
 _SHELL_C_RE = re.compile(r"^\s*(?:bash|sh)\s+-c\s+(['\"])(.*)\1\s*$", re.S)
 
 
@@ -1421,7 +1421,7 @@ _OVERWRITE_RE = re.compile(
     r"^\s*(?:sudo\s+)?(?:tee\s+(?!-a\b)(?P<tee>/[^\s<>|;&]+)\s*(?:<<|<)"
     r"|cat\s*>\s*(?P<cat>/[^\s<>|;&]+)"
     r"|(?:cp|mv)\s+(?:-\S+\s+)*\S+\s+(?P<cpmv>/[^\s<>|;&]+)\s*$"
-    r"|install\s+(?:-\S+\s+\S+\s+|-\S+\s+)*\S+\s+(?P<inst>/[^\s<>|;&]+)\s*$"
+    r"|install\s+(?:-\S+\s+(?:[^-\s]\S*\s+)?)*\S+\s+(?P<inst>/[^\s<>|;&]+)\s*$"
     # §17.1341 — an edit IN PLACE is an overwrite too. Live, ADD130's draft changed
     # the live qBittorrent config with `sed -i "s|^${KEY}=.*|${KEY}=/media/downloads|"
     # "$CONF"` and appended to it, with no copy kept: the rule only knew lines that

@@ -36,16 +36,16 @@ _NOT_POSSIBLE_RE = re.compile(
     r"|(?:i|we)\s+(?:do\s*n[o']?t|don'?t)\s+have\s+(?:access|the\s+option|that\s+option|permission)"
     r")")
 #: a pasted shell prompt line: the message is evidence, and "does not have a value" is the program talking
-_PROMPT_LINE_RE = re.compile(r"^\S+@\S+?:[^\n]*[#$]", re.M)
+_PROMPT_LINE_RE = re.compile(r"^\S[^\s@]*@\S[^\s:]*:[^\n]*[#$]", re.M)
 #: the engine's own runner report rides in the operator's slot (§17.1446)
 _OWN_REPORT_RE = re.compile(r"^\s*\[local-runner\]")
 _PARK_RE = re.compile(r"(?i)^\s*(?:please\s+|ok(?:ay)?[,\s]+|yes[,\s]+)*park\s+(?:this|it|that|the\s+step|this\s+step)"
-                      r"(?:\s+(?:step|one|for\s+now))*\s*[.!]*"
+                      r"(?:\s+(?:step|one|for\s+now))*\s*(?:[.!]+\s*)?"
                       # §17.2204 — an optional reason after a separator ("park this — the router only lets me set
                       # DNS"); the ⋯ More → Park this step… dialog sends that shape. Without a separator a longer
                       # message is not a park request (it may be a question about parking).
-                      r"(?:\s*(?:—|–|-{1,2}|:|;|,\s*because|\s+because)\s*(?P<reason>\S.{0,399}?))?\s*$", re.S)
-_UNPARK_RE = re.compile(r"(?i)^\s*(?:please\s+)?(?:un-?park|resume)\s+(?:step\s+)?([A-Za-z]+\d+)\s*[.!]*\s*$")
+                      r"(?:(?:—|–|-{1,2}|:|;|,\s*because|(?<=\s)because)\s*(?P<reason>\S(?:.{0,398}\S)?)\s*)?$", re.S)
+_UNPARK_RE = re.compile(r"(?i)^\s*(?:please\s+)?(?:un-?park|resume)\s+(?:step\s+)?([A-Za-z]+\d+)\s*(?:[.!]+\s*)?$")
 
 REPEAT_RATIO = 0.9
 
@@ -58,7 +58,7 @@ def _is_command(msg: str) -> bool:
     from app.modules import assist_policy
     m = (msg or "").strip()
     return bool(_PARK_RE.match(m) or _UNPARK_RE.match(m) or assist_policy.looks_like_add_step_request(m)
-                or re.match(r"(?i)^\s*(?:confirm|skip|different approach|pause|resume|next)\s*[.!]*\s*$", m))
+                or re.match(r"(?i)^\s*(?:confirm|skip|different approach|pause|resume|next)\s*(?:[.!]+\s*)?$", m))
 
 
 def says_not_possible(msg: str) -> bool:
@@ -119,11 +119,18 @@ def park_offer(node_key: str) -> str:
             f"reply **unpark {node_key}** when it's unblocked.")
 
 
+_FIRST_FENCE_RE = re.compile(r"```[^\n]*\n(.*?)```", re.S)
+
+
 def lead_action(reply: str) -> str:
     """The first thing a reply tells the operator to do: its first fenced block, else its first bold
     instruction. Normalised, for comparing two replies."""
     t = reply or ""
-    m = re.search(r"```[^\n]*\n(.*?)```", t, re.S)
+    # §17.3273 — only the FIRST ``` can start the match: when it fails, every later one fails too (its line
+    # ends at the same or a later newline, and no ``` follows that newline). A plain search retried at each
+    # of them, rescanning to the end every time (1.4 s on 50 kB of backticks).
+    first = t.find("```")
+    m = _FIRST_FENCE_RE.match(t, first) if first >= 0 else None
     if m and m.group(1).strip():
         return _norm(m.group(1))
     m = re.search(r"\*\*([^*]{6,200})\*\*", t)

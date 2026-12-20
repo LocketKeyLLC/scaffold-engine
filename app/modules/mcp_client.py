@@ -582,7 +582,7 @@ def without_lookup_builtins(command: str) -> str:
 
     Live (ADD155, 2026-10-11): the step's checks `command -v ipmitool` and `command -v ras-mc-ctl` came back
     "sudo: command: command not found" after both were installed, and the step was failed "the work did not land"."""
-    parts = re.split(r"(\s*(?:&&|\|\||;)\s*)", command or "")
+    parts = re.split(r"((?:(?<!\s)\s+)?(?:&&|\|\||;)\s*)", command or "")
     return "".join(_LOOKUP_BUILTIN_RE.sub(lambda m: f"{m.group(1)}which {m.group(2)}", p) if i % 2 == 0 else p
                    for i, p in enumerate(parts))
 

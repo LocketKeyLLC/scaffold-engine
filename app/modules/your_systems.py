@@ -30,7 +30,7 @@ _LISTEN = re.compile(r"^LISTEN\s+\S+\s+\S+\s+(?P<local>\S+)\s+\S+\s*(?:users:\((
 _PROC = re.compile(r'\("(?P<proc>[^"]+)",pid=\d+')
 _IPV4 = re.compile(r"\b(?!127\.)(\d{1,3}(?:\.\d{1,3}){3})\b")
 _NOISE = {"sshd", "master", "systemd", "systemd-resolve", "rpcbind", "chronyd", "exim4", "dhclient"}
-_NAMES_A_GUEST = re.compile(r"\b(?:container|ct|lxc|vm|guest)\s*#?\s*(\d{3,5})\b|\b(?:pct|qm)\s+\w+\s+(\d{3,5})\b", re.I)
+_NAMES_A_GUEST = re.compile(r"\b(?:container|ct|lxc|vm|guest)\s*(?:#\s*)?(\d{3,5})\b|\b(?:pct|qm)\s+\w+\s+(\d{3,5})\b", re.I)
 
 
 def parse_guests(pct: str, qm: str) -> list[dict]:
