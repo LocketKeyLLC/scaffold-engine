@@ -528,7 +528,7 @@ async def _finalize_session(
                     summary = COALESCE(:summary, summary),
                     error_message = COALESCE(:error_message, error_message),
                     updated_at = NOW()
-                WHERE id = :sid""" + guard),
+                WHERE id = :sid""" + guard),  # noqa: S608 — literal guard
             {
                 "sid": session_id,
                 "status": status,

@@ -482,7 +482,7 @@ async def edit_node(
     # the §17.1793 split could not be undone from the ledger)
     _cols = [c for c in updates if c in EDITABLE_FIELDS]
     _cur = (await db.execute(text(
-        f"SELECT {', '.join(_cols)} FROM dag_nodes WHERE job_id = :j AND node_key = :k"),
+        f"SELECT {', '.join(_cols)} FROM dag_nodes WHERE job_id = :j AND node_key = :k"),  # noqa: S608 — EDITABLE_FIELDS allow-list
         {"j": job_id, "k": node_key})).mappings().first() if _cols else None
     before = {k: (_cur[k] if _cur is not None and k in _cur else node.get(k)) for k in updates}
 
@@ -543,7 +543,7 @@ async def edit_node(
             params[k] = v
     await db.execute(
         text(
-            f"UPDATE dag_nodes SET {', '.join(set_parts)}, updated_at = now() "
+            f"UPDATE dag_nodes SET {', '.join(set_parts)}, updated_at = now() "  # noqa: S608 — EDITABLE_FIELDS allow-list
             f"WHERE job_id = :j AND node_key = :nk"
         ),
         params,

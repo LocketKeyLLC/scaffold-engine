@@ -166,7 +166,7 @@ async def _finished_jobs_or_422(db, ids, principal: Principal) -> list[str]:
     out: list[str] = []
     for jid in ids or []:
         own, params = owner_filter(principal)
-        status = (await db.execute(text(f"SELECT status FROM jobs WHERE id = :j{own}"),
+        status = (await db.execute(text(f"SELECT status FROM jobs WHERE id = :j{own}"),  # noqa: S608 — owner_filter OWNER_COLUMNS
                                    {"j": str(jid), **params})).scalar()
         if status != "completed":
             raise HTTPException(status_code=422, detail=BUILDS_ON_REFUSED.format(jid=jid))
@@ -437,7 +437,7 @@ async def get_dag(
     # the same "Job not found" as a missing job.
     owner_clause, owner_params = owner_filter(principal, column="owner")
     row = await db.execute(
-        text(f"SELECT status FROM jobs WHERE id = :id{owner_clause}"),
+        text(f"SELECT status FROM jobs WHERE id = :id{owner_clause}"),  # noqa: S608 — owner_filter OWNER_COLUMNS
         {"id": job_id, **owner_params},
     )
     job = row.mappings().first()

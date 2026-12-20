@@ -625,7 +625,7 @@ async def build_health_response(app, migration_state, *, detail: bool) -> dict:
                 # §17.611 (audit #40) — per-query timeout (see _check_calibration).
                 rows = await asyncio.wait_for(db.execute(
                     text(
-                        "SELECT payload->>'container_name' AS container, "
+                        "SELECT payload->>'container_name' AS container, "  # noqa: S608 — int()-cast setting
                         "COUNT(*) AS count, MAX(created_at) AS most_recent "
                         "FROM system_alerts "
                         "WHERE kind = 'container.oom_killed' "
@@ -669,7 +669,7 @@ async def build_health_response(app, migration_state, *, detail: bool) -> dict:
             async with async_session() as db:
                 rows = await asyncio.wait_for(db.execute(
                     text(
-                        "SELECT payload->>'provider' AS provider, payload->>'model' AS model, "
+                        "SELECT payload->>'provider' AS provider, payload->>'model' AS model, "  # noqa: S608 — int()-cast setting
                         "payload->>'klass' AS klass, MAX(created_at) AS most_recent, "
                         "MAX((payload->>'count')::int) AS count "
                         "FROM system_alerts "
@@ -712,7 +712,7 @@ async def build_health_response(app, migration_state, *, detail: bool) -> dict:
                 # §17.611 (audit #40) — per-query timeout (see _check_calibration).
                 rows = await asyncio.wait_for(db.execute(
                     text(
-                        "SELECT payload->>'comm' AS comm, "
+                        "SELECT payload->>'comm' AS comm, "  # noqa: S608 — int()-cast setting
                         "COUNT(*) AS count, MAX(created_at) AS most_recent "
                         "FROM system_alerts "
                         "WHERE kind = 'host.oom_killed' "

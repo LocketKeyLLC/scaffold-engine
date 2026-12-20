@@ -553,10 +553,10 @@ def unknown_schema_refs(output: str, tables: Tables, job_tables: set[str] | froz
                     continue
                 missing = [c.lower() for c in _SET_COL.findall(m.group(2)) if c.lower() not in known[t.lower()]]
                 if missing:
-                    note(f"`UPDATE {t} SET …`: `{t}` has no column {', '.join('`' + c + '`' for c in missing)} "
+                    note(f"`UPDATE {t} SET …`: `{t}` has no column {', '.join('`' + c + '`' for c in missing)} "  # noqa: S608 — finding message, not SQL
                          f"(it has {', '.join(sorted(known[t.lower()]))})")
             for m in _DELETE.finditer(sql):
-                table_ok(m.group(1), f"DELETE FROM {m.group(1)}")
+                table_ok(m.group(1), f"DELETE FROM {m.group(1)}")  # noqa: S608 — finding message, not SQL
             for m in _FROM.finditer(sql):
                 if m.group(2) and m.group(2).strip('".').lower() != "public":
                     continue                                 # information_schema.x, pg_catalog.y
@@ -571,7 +571,7 @@ def unknown_schema_refs(output: str, tables: Tables, job_tables: set[str] | froz
             # table, no JOIN / subquery / CTE / UNION; bare names in the select list, and `col <op>` in WHERE / ORDER BY.
             for col, t in _plain_select_columns(sql, ctes):
                 if _known(t, known) and known[t.lower()] is not None and col not in known[t.lower()]:
-                    note(f"`SELECT … {col} … FROM {t}`: `{t}` has no column `{col}` "
+                    note(f"`SELECT … {col} … FROM {t}`: `{t}` has no column `{col}` "  # noqa: S608 — finding message, not SQL
                          f"(it has {', '.join(sorted(known[t.lower()]))})" + where_a_column_is(col, t.lower(), known, fks))
     return found
 

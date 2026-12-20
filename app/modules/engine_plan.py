@@ -111,7 +111,7 @@ _STALE_TESTS_RE = re.compile(r"In this same step also write `tests/test_(\w+)\.p
 
 
 def _tests_note(mod: str) -> str:
-    return (f"In this same step also write `tests/test_{mod}.py`: pytest tests of what `{mod}.py` must do (its "
+    return (f"In this same step also write `tests/test_{mod}.py`: pytest tests of what `{mod}.py` must do (its "  # noqa: S608 — prompt text, not SQL
             "rules, its edge cases, its failure paths). They run before the step passes, with no network or secrets; "
             "`async_session` is a scratch database with this job's tables, so SQL is tested for real (each test starts "
             "with them empty and inserts the rows it needs; never DELETE from them yourself -- an append-only table "
@@ -2171,6 +2171,7 @@ async def answer_unmet(db, job_id: str, title: str) -> dict | None:
 
     from app import labs
     from app.modules import engine_source
+    from app.utils.sql_safe import ident
     kind = answered_by_the_engine(title)
     if kind is None:
         return None
@@ -2204,7 +2205,8 @@ async def answer_unmet(db, job_id: str, title: str) -> dict | None:
         for t in tables:
             try:
                 async with db.begin_nested():
-                    n = (await db.execute(_text_sql(f'SELECT count(*) FROM "{t}"'))).scalar_one()
+                    # §17.3260 — the name came out of the job's (model-written) revision: quoted only when plain
+                    n = (await db.execute(_text_sql(f"SELECT count(*) FROM {ident(t)}"))).scalar_one()  # noqa: S608 — ident()-checked
             except Exception as exc:
                 verdicts.append(f"table `{t}` cannot be read: {type(exc).__name__}")
                 continue

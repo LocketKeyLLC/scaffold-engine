@@ -229,12 +229,12 @@ async def _db_rows(db: AsyncSession) -> list:
     from sqlalchemy.exc import DBAPIError
     try:
         async with db.begin_nested():
-            return list((await db.execute(text(f"SELECT {_SELECT_COLS_TLS} FROM mcp_servers"))).mappings().all())
+            return list((await db.execute(text(f"SELECT {_SELECT_COLS_TLS} FROM mcp_servers"))).mappings().all())  # noqa: S608 — column-list constant
     except DBAPIError as exc:
         if "tls_fingerprint" not in str(exc):
             raise
         logger.warning("mcp_servers.tls_fingerprint missing (alembic 0017 not applied): reading without pins")
-    return list((await db.execute(text(f"SELECT {_SELECT_COLS} FROM mcp_servers"))).mappings().all())
+    return list((await db.execute(text(f"SELECT {_SELECT_COLS} FROM mcp_servers"))).mappings().all())  # noqa: S608 — column-list constant
 
 
 def _row_fingerprint(r: Any) -> str | None:

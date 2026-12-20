@@ -140,7 +140,7 @@ async def resume_orphaned_executions(*, spawn: bool = True) -> dict[str, Any]:
              WHERE j.status IN ({mid_run})
                AND EXISTS (SELECT 1 FROM dag_nodes n WHERE n.job_id = j.id)
              ORDER BY j.updated_at ASC
-        """))).mappings().all()
+        """))).mappings().all()  # noqa: S608 — sql_status_list allow-list
 
         for row in candidates:
             job_id = str(row["id"])
@@ -168,7 +168,7 @@ async def resume_orphaned_executions(*, spawn: bool = True) -> dict[str, Any]:
                            updated_at = NOW()
                      WHERE id = :jid AND status IN ({mid_run})
                      RETURNING id
-                """), {"jid": job_id, "summary": CRASH_RESUME_BUDGET_SUMMARY})).first()
+                """), {"jid": job_id, "summary": CRASH_RESUME_BUDGET_SUMMARY})).first()  # noqa: S608 — sql_status_list allow-list
                 if failed is not None:
                     budget_failed.append(job_id)
                     logger.warning(
@@ -190,7 +190,7 @@ async def resume_orphaned_executions(*, spawn: bool = True) -> dict[str, Any]:
                        updated_at = NOW()
                  WHERE id = :jid AND status IN ({mid_run})
                  RETURNING id
-            """), {
+            """), {  # noqa: S608 — sql_status_list allow-list
                 "jid": job_id, "attempts": attempts, "marker": done_count,
             })).first()
             if claimed is None:

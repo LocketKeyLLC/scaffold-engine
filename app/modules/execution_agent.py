@@ -320,7 +320,7 @@ async def _cleanup_stuck_running_job(job_id: str, exit_reason: str | None) -> No
                     return
                 # the write re-asserts the job's status itself: a resume landing in between keeps its steps
                 res = await db.execute(text(
-                    "UPDATE dag_nodes SET status = 'failed', completed_at = NOW() "
+                    "UPDATE dag_nodes SET status = 'failed', completed_at = NOW() "  # noqa: S608 — sql_status_list allow-list
                     "WHERE job_id = :jid AND status = 'running' AND EXISTS (SELECT 1 FROM jobs "
                     f"  WHERE id = :jid AND status IN ({sql_status_list(CLEANUP_SETTLES_STEPS_UNDER)}))"),
                     {"jid": job_id})
@@ -446,7 +446,7 @@ async def _park_job_awaiting_assist(
     )
     await db.execute(
         text(
-            "UPDATE jobs SET compiled_output = :co, "
+            "UPDATE jobs SET compiled_output = :co, "  # noqa: S608 — PARTIAL_COMPILE_OF_KEY constant
             "compiled_output_synthesized = FALSE, "
             # §17.2069b — the plan is not a cached partial: drop any partial's record of what it was compiled from
             f"metadata = COALESCE(metadata, '{{}}'::jsonb) - '{PARTIAL_COMPILE_OF_KEY}', "
@@ -565,7 +565,7 @@ async def _orphan_diagnostic(db: AsyncSession, job_id: str) -> dict:
 
     rows = await db.execute(
         text(
-            "SELECT node_key, started_at, "                     # §17.2135 — the reaper reads the last beat
+            "SELECT node_key, started_at, "                     # noqa: S608 — last_beat_sql() constant  # §17.2135 — the reaper reads the last beat
             f"       EXTRACT(EPOCH FROM ({node_liveness.last_beat_sql()} + make_interval(mins => :thresh) - NOW())) "
             "         AS seconds_until_reap "
             "  FROM dag_nodes "
@@ -882,7 +882,7 @@ async def _set_node_status(
                                THEN NOW() ELSE completed_at END
             {where}
             RETURNING id
-        """),
+        """),  # noqa: S608 — sql_status_list allow-list
         {
             "id": str(node_id),
             "status": status,
@@ -1046,7 +1046,7 @@ async def _store_completion_deliverable(db: AsyncSession, job_id: str) -> None:
     kind = await compute_deliverable_kind(job_id, db)  # §17.519
     await db.execute(
         text(
-            "UPDATE jobs SET compiled_output = :co, "
+            "UPDATE jobs SET compiled_output = :co, "  # noqa: S608 — PARTIAL_COMPILE_OF_KEY constant
             "compiled_output_synthesized = :syn, "
             "deliverable_kind = :dk, "
             f"metadata = COALESCE(metadata, '{{}}'::jsonb) - '{PARTIAL_COMPILE_OF_KEY}' WHERE id = :jid"
@@ -1482,7 +1482,7 @@ _TC_WITHOUT_ROUNDS = ("CASE WHEN jsonb_typeof(e.{side}->'tool_config') = 'object
 #: 2026-11-22 15:35:08 and 15:48:01 UTC) each §17.1923 round edit closed it, so the round's first attempt was shown
 #: no refusal and no draft and repeated the refusal the round before it had ended on. A text or tool edit still cuts.
 _SINCE_THE_STEP_CHANGED = (
-    "AND l.created_at > COALESCE((SELECT max(e.created_at) FROM dag_node_edits e JOIN dag_nodes d "
+    "AND l.created_at > COALESCE((SELECT max(e.created_at) FROM dag_node_edits e JOIN dag_nodes d "  # noqa: S608 — code constants only
     "  ON d.job_id = e.job_id AND d.node_key = e.node_key WHERE d.id = CAST(:n AS uuid) "
     "  AND (e.op IN ('replan', 'restore') OR (e.op = 'edit' "
     "       AND (COALESCE(e.after, '{}'::jsonb) ?| array['prompt_template', 'tool'] "
@@ -1514,7 +1514,7 @@ async def prior_refusals(db, job_id: str, node_id: str, limit: int = 8) -> list[
     attempts went back to importing `paper_entry_batch`, the module the step no longer writes. §17.1815b — a plain
     reset (a retry of the same step), a reorder or a dependency change does not cut it: those refusals still apply."""
     rows = (await db.execute(text(
-        "SELECT l.details->>'reason' FROM execution_logs l WHERE l.job_id = :j AND l.node_id = :n "
+        "SELECT l.details->>'reason' FROM execution_logs l WHERE l.job_id = :j AND l.node_id = :n "  # noqa: S608 — _SINCE_THE_STEP_CHANGED constant
         "AND l.message LIKE :failed AND l.details->>'reason' IS NOT NULL "
         + _SINCE_THE_STEP_CHANGED + " ORDER BY l.created_at, l.id"),
         {"j": job_id, "n": node_id, "failed": "%-> failed"})).scalars().all()
@@ -1541,7 +1541,7 @@ async def prior_draft(db, job_id: str, node_id: str) -> str:
     "1week" -> "1 week", `exchange_date`'s signature changed) and drew a new set of findings. Nothing when that
     attempt left no draft: the refusal's line numbers point at it and no other. A long draft keeps head and tail."""
     row = (await db.execute(text(
-        "SELECT l.details->>'draft' FROM execution_logs l WHERE l.job_id = :j AND l.node_id = :n "
+        "SELECT l.details->>'draft' FROM execution_logs l WHERE l.job_id = :j AND l.node_id = :n "  # noqa: S608 — _SINCE_THE_STEP_CHANGED constant
         "AND l.message LIKE :failed AND l.details->>'reason' IS NOT NULL "
         + _SINCE_THE_STEP_CHANGED + " ORDER BY l.created_at DESC, l.id DESC LIMIT 1"),
         {"j": job_id, "n": node_id, "failed": "%-> failed"})).scalars().first()
@@ -1557,7 +1557,7 @@ async def newest_refusal(db, job_id: str, node_id: str) -> str:
     """§17.1997 — the reason this step's LAST refused attempt was given, over the `prior_refusals` window: the
     refusal a new round's first attempt answers (its row's own reason was cleared by the round's reset)."""
     row = (await db.execute(text(
-        "SELECT l.details->>'reason' FROM execution_logs l WHERE l.job_id = :j AND l.node_id = :n "
+        "SELECT l.details->>'reason' FROM execution_logs l WHERE l.job_id = :j AND l.node_id = :n "  # noqa: S608 — _SINCE_THE_STEP_CHANGED constant
         "AND l.message LIKE :failed AND l.details->>'reason' IS NOT NULL "
         + _SINCE_THE_STEP_CHANGED + " ORDER BY l.created_at DESC, l.id DESC LIMIT 1"),
         {"j": job_id, "n": node_id, "failed": "%-> failed"})).scalars().first()
@@ -1631,7 +1631,7 @@ async def prior_tests(db, job_id: str, node_id: str) -> dict[str, list[str]]:
     `prior_refusals`: a retry clears the attempt's output, and the next attempt must keep every one of them. Live
     (5b4880c0 T5, 2026-10-29): 23 tests, then 11, 6, 5 across four attempts, the passing ones dropped with the rest."""
     rows = (await db.execute(text(
-        "SELECT l.details->>'tests' FROM execution_logs l WHERE l.job_id = :j AND l.node_id = :n "
+        "SELECT l.details->>'tests' FROM execution_logs l WHERE l.job_id = :j AND l.node_id = :n "  # noqa: S608 — _SINCE_THE_STEP_CHANGED_OR_RESET constant
         "AND l.message LIKE :failed AND l.details->>'tests' IS NOT NULL "
         + _SINCE_THE_STEP_CHANGED_OR_RESET + " ORDER BY l.created_at, l.id"),
         {"j": job_id, "n": node_id, "failed": "%-> failed"})).scalars().all()
@@ -1660,7 +1660,7 @@ async def prior_passing_tests(db, job_id: str, node_id: str) -> dict[str, dict[s
     # its last attempt were kept tests -- each had passed once under an earlier draft's fixtures, failed in every
     # attempt since, and was spliced back into each new draft (the merge only ever added); 21 -> 24 -> 17 -> 22 failing
     rows = (await db.execute(text(
-        "SELECT l.details->>'passed_tests', l.details->>'tests', l.details->>'reason' FROM execution_logs l "
+        "SELECT l.details->>'passed_tests', l.details->>'tests', l.details->>'reason' FROM execution_logs l "  # noqa: S608 — _SINCE_THE_STEP_CHANGED constant
         "WHERE l.job_id = :j AND l.node_id = :n AND l.message LIKE :failed "
         "AND (l.details->>'passed_tests' IS NOT NULL OR l.details->>'tests' IS NOT NULL) "
         + _SINCE_THE_STEP_CHANGED + " ORDER BY l.created_at, l.id"),
@@ -1741,7 +1741,7 @@ async def prior_imports(db, job_id: str, node_id: str) -> list[str]:
     (since the step itself last changed): a retry clears the attempt's output, so this is how the next attempt is
     shown what the functions it ran through say they do."""
     rows = (await db.execute(text(
-        "SELECT l.details->>'imports' FROM execution_logs l WHERE l.job_id = :j AND l.node_id = :n "
+        "SELECT l.details->>'imports' FROM execution_logs l WHERE l.job_id = :j AND l.node_id = :n "  # noqa: S608 — _SINCE_THE_STEP_CHANGED constant
         "AND l.message LIKE :failed AND l.details->>'imports' IS NOT NULL "
         + _SINCE_THE_STEP_CHANGED + " ORDER BY l.created_at, l.id"),
         {"j": job_id, "n": node_id, "failed": "%-> failed"})).scalars().all()
@@ -2246,7 +2246,7 @@ async def execute_next_node(
             partial_result = None
             try:
                 cached_row = (await db.execute(
-                    text(f"SELECT compiled_output, metadata->>'{PARTIAL_COMPILE_OF_KEY}' AS fp "
+                    text(f"SELECT compiled_output, metadata->>'{PARTIAL_COMPILE_OF_KEY}' AS fp "  # noqa: S608 — PARTIAL_COMPILE_OF_KEY constant
                          "FROM jobs WHERE id = :jid"),
                     {"jid": job_id},
                 )).mappings().first() or {}
@@ -2268,7 +2268,7 @@ async def execute_next_node(
                         # guarded helper (skips a terminal/still-running job).
                         await db.execute(
                             text(
-                                "UPDATE jobs SET compiled_output = :co, "
+                                "UPDATE jobs SET compiled_output = :co, "  # noqa: S608 — PARTIAL_COMPILE_OF_KEY constant
                                 "compiled_output_synthesized = :syn, "
                                 "deliverable_kind = :dk, "
                                 "metadata = COALESCE(metadata, '{}'::jsonb) || "
@@ -3325,7 +3325,7 @@ async def execute_next_node(
                                  {"role": "user", "content": exec_prompt},
                                  {"role": "assistant", "content": _current},
                                  {"role": "user", "content": (
-                                     "Your module passed every check; your test file did not. The verifier refused "
+                                     "Your module passed every check; your test file did not. The verifier refused "  # noqa: S608 — prompt text, not SQL
                                      "these lines of it:\n" + _refusal + _what +
                                      "for a finished module becomes a call to the real one (insert the rows it reads "
                                      "first, with the writer named, or `INSERT INTO` through `text`, and assert on "

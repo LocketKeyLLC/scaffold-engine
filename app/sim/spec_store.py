@@ -273,7 +273,7 @@ async def list_pending_confirmations(
             WHERE {where_sql}
             ORDER BY s.created_at ASC
             LIMIT :lim
-            """
+            """  # noqa: S608 — literal clauses, values bound
         ),
         params,
     )

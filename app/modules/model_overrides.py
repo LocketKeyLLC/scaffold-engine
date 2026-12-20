@@ -84,13 +84,13 @@ _INSERT_CHANGE_SET = text(
     "RETURNING id::text AS id, created_at"
 )
 _CS_COLS = "id::text AS id, created_at, actor, scope, changes, undo_of::text AS undo_of"
-_SELECT_CHANGE_SET = text(f"SELECT {_CS_COLS} FROM model_change_sets WHERE id = CAST(:id AS uuid)")
+_SELECT_CHANGE_SET = text(f"SELECT {_CS_COLS} FROM model_change_sets WHERE id = CAST(:id AS uuid)")  # noqa: S608 — column-list constant
 _SELECT_LATEST_BY_ACTOR = text(
-    f"SELECT {_CS_COLS} FROM model_change_sets WHERE actor = :actor "
+    f"SELECT {_CS_COLS} FROM model_change_sets WHERE actor = :actor "  # noqa: S608 — column-list constant
     "ORDER BY created_at DESC, id DESC LIMIT 1"
 )
 _SELECT_HISTORY = text(
-    f"SELECT {_CS_COLS} FROM model_change_sets ORDER BY created_at DESC, id DESC LIMIT :limit"
+    f"SELECT {_CS_COLS} FROM model_change_sets ORDER BY created_at DESC, id DESC LIMIT :limit"  # noqa: S608 — column-list constant
 )
 
 #: §17.2921 — the change-set scopes an undo may restore (an allow-list). A

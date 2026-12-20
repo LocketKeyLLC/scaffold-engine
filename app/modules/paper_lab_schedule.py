@@ -296,7 +296,7 @@ async def _latest_strategy_question(db: Any) -> Optional[str]:
     """The newest strategy question the operator was asked. §17.2107: one the engine withdrew (asked on a backtest
     that never ran) is not one -- the answer before it stands, as if it had never been asked."""
     row = (await db.execute(text(
-        "SELECT id FROM jobs WHERE metadata->>'on_answer' = :h "
+        "SELECT id FROM jobs WHERE metadata->>'on_answer' = :h "  # noqa: S608 — STRATEGY_WITHDRAWN_MARK constant
         f"AND metadata->'{STRATEGY_WITHDRAWN_MARK}' IS NULL ORDER BY created_at DESC LIMIT 1"),
         {"h": STRATEGY_HANDLER})).first()
     return str(row[0]) if row else None
@@ -465,7 +465,7 @@ async def withdraw_false_premise_questions(db: Any, superseded_by: str) -> list[
     `metadata.strategy_question_withdrawn` (`_latest_strategy_question` then skips it). Idempotent: a withdrawn
     question is no longer open. One INFO line per job. Returns the withdrawn job ids; commits each."""
     rows = (await db.execute(text(
-        "SELECT j.id, n.title, n.tool_config, j.metadata->'awaiting_decision' AS asked, "
+        "SELECT j.id, n.title, n.tool_config, j.metadata->'awaiting_decision' AS asked, "  # noqa: S608 — WITHDRAWN_KEY + sql_status_list
         f"       j.metadata->'{WITHDRAWN_KEY}' AS gone "
         "FROM jobs j JOIN dag_nodes n ON n.job_id = j.id AND n.node_key = :k "
         f"WHERE j.metadata->>'on_answer' = :h AND j.status NOT IN ({sql_status_list(TERMINAL_JOB_STATUSES)}) "
@@ -521,7 +521,7 @@ async def withdraw_false_premise_questions_on_startup() -> list[str]:
             if not missing:
                 return []
             pending = (await db.execute(text(
-                "SELECT 1 FROM jobs WHERE metadata->>'on_answer' = :h "
+                "SELECT 1 FROM jobs WHERE metadata->>'on_answer' = :h "  # noqa: S608 — sql_status_list allow-list
                 f"AND status NOT IN ({sql_status_list(TERMINAL_JOB_STATUSES)}) LIMIT 1"),
                 {"h": STRATEGY_HANDLER})).first()
             if pending is None:

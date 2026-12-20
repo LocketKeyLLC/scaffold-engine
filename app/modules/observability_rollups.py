@@ -95,7 +95,7 @@ async def llm_rollup(
     try:
         frag, oparams = _scope(principal, "j.owner")
         owner_clause = (
-            f"AND job_id IN (SELECT j.id FROM jobs j WHERE TRUE{frag})" if frag else ""
+            f"AND job_id IN (SELECT j.id FROM jobs j WHERE TRUE{frag})" if frag else ""  # noqa: S608 — owner_filter OWNER_COLUMNS
         )
         rows = await db.execute(
             text(_LLM_ROLLUP_SQL.format(owner_clause=owner_clause)),

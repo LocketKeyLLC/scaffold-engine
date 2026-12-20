@@ -84,7 +84,7 @@ async def retract_deliverable(
     elif expected_from is not None:
         raise ValueError("retract_deliverable: expected_from guards a status move; pass `to`")
     res = await db.execute(
-        text(f"UPDATE jobs SET {DELIVERABLE_RETRACT_SET}, updated_at = now() WHERE id = :jid RETURNING id"),
+        text(f"UPDATE jobs SET {DELIVERABLE_RETRACT_SET}, updated_at = now() WHERE id = :jid RETURNING id"),  # noqa: S608 — DELIVERABLE_RETRACT_SET constant
         {"jid": job_id},
     )
     if res.fetchone() is None:

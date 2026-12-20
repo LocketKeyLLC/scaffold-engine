@@ -123,7 +123,7 @@ async def list_keys(session: AsyncSession, *, include_revoked: bool = False) -> 
                   FROM api_keys
                   {where}
               ORDER BY id
-                """
+                """  # noqa: S608 — literal WHERE choice
             )
         )
     ).mappings().all()
@@ -150,7 +150,7 @@ async def revoke_key(
             UPDATE api_keys
                SET revoked_at = now()
              WHERE {clause} AND revoked_at IS NULL
-            """
+            """  # noqa: S608 — literal column choice
         ),
         params,
     )

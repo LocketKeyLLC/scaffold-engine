@@ -393,7 +393,7 @@ async def generate_signals(
             where.append("source IN :sources")
             params["sources"] = stmt_sources
         stmt = text(
-            "SELECT id, source, payload, published_ts FROM ingested_item WHERE "
+            "SELECT id, source, payload, published_ts FROM ingested_item WHERE "  # noqa: S608 — literal clauses, values bound
             + " AND ".join(where) + " ORDER BY id"
         )
         if stmt_sources is not None:

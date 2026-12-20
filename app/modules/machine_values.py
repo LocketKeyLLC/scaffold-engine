@@ -57,7 +57,7 @@ _ARR_EXTRACT = (r'sed -n "s:.*<ApiKey>\(.*\)</ApiKey>.*:\1:p" | head -n 1')
 #: a wrong key rather than a missing one (§17.1342's measured failure).
 _JELLYFIN_DB = "/var/lib/jellyfin/data/jellyfin.db"
 _JELLYFIN_READ = (
-    "python3 -c 'import sqlite3,sys;"
+    "python3 -c 'import sqlite3,sys;"  # noqa: S608 — guest shell command, constants
     f"r=sqlite3.connect(\"file:{_JELLYFIN_DB}?mode=ro\",uri=True)"
     ".execute(\"SELECT AccessToken FROM ApiKeys WHERE Name=? ORDER BY rowid DESC LIMIT 1\",(\"scaffold-engine\",)).fetchone();"
     "print(r[0]) if r else sys.exit(\"jellyfin has no scaffold-engine key: create one, and never read a key belonging to another service\")'"
@@ -798,7 +798,7 @@ def authenticates_instead_of_reading_the_key(
 #: with the service stopped and the service restarted after, because a running
 #: Jellyfin need not re-read the table.
 _JELLYFIN_CREATE = (
-    "python3 -c '"
+    "python3 -c '"  # noqa: S608 — guest shell command, constants
     "import secrets,sqlite3,subprocess,sys;"
     f"p=\"{_JELLYFIN_DB}\";"
     "c=sqlite3.connect(p);"

@@ -98,7 +98,7 @@ async def owned_running(db: AsyncSession, job_id: str, keys: list[str] | set[str
     from app.modules import run_broker
     run_live = run_broker.is_running(str(job_id))
     rows = (await db.execute(text(
-        "SELECT n.node_key FROM dag_nodes n JOIN jobs j ON j.id = n.job_id "
+        "SELECT n.node_key FROM dag_nodes n JOIN jobs j ON j.id = n.job_id "  # noqa: S608 — last_beat_sql() constant
         "WHERE n.job_id = :j AND n.node_key = ANY(:keys) AND n.status = 'running' "
         f"  AND (:run_live OR j.status = 'running' OR {last_beat_sql('n')} > NOW() - make_interval(secs => :fresh)) "
         "ORDER BY n.node_key"),

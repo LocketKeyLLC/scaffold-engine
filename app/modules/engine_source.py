@@ -2278,7 +2278,7 @@ async def code_rows(db, job_id: str) -> list[dict]:
     `write_proposal(proposal)` after T6U5 had finished with `write_proposal(*, signal_id, …)`."""
     from sqlalchemy import text
     rows = (await db.execute(text(
-        "SELECT * FROM ("
+        "SELECT * FROM ("  # noqa: S608 — _DELIVERED_MARK constant
         " SELECT 0 AS src, d.execution_order AS ord, left(d.job_id::text, 8) || ':' || d.node_key AS node_key,"
         "        d.title, d.description, d.prompt_template, d.output_text, d.status, d.id AS node_id, d.completed_at,"
         "        d.tool, d.tool_config,"
@@ -4367,7 +4367,7 @@ def _render_job_tables(tables: dict, fks: dict | None = None, rules: dict | None
             + _rules(t) for t, c in sorted(tables.items()) if c]
     if not rows:
         return ""
-    return ("### This job's tables (from its migration -- exact names; where this step's text names a table or column "
+    return ("### This job's tables (from its migration -- exact names; where this step's text names a table or column "  # noqa: S608 — prompt text, not SQL
             "differently, these win)\n" + "\n".join(rows) + "\n"
             + ("    (`col→table.id` is a foreign key: insert the parent row first -- in tests too, the scratch database "
                "enforces it)\n" if any(fks.values()) else "")
