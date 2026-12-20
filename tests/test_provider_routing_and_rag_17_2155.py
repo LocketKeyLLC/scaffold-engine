@@ -9,6 +9,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from fastapi import HTTPException
 
 from app import config, model_router
 from app.config import Settings, settings
@@ -481,6 +482,7 @@ async def test_the_reranker_sidecar_never_loads_on_the_event_loop(monkeypatch):
         return None
 
     monkeypatch.setattr(rs.asyncio, "to_thread", _to_thread)
-    with pytest.raises(Exception):
+    with pytest.raises(HTTPException) as ei:
         await rs.rerank(rs.RerankRequest(query="q", texts=["a"]))
+    assert ei.value.status_code == 503    # the model is still loading: "not loaded", not a 500
     assert seen["fn"] is loader

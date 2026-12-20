@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import pytest
 from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
 
 from app.database import async_session
 from app.modules import runner_secrets as rs
@@ -80,7 +81,7 @@ async def test_a_bad_name_is_refused_by_the_column_not_only_the_helper(clean):
         with pytest.raises(ValueError):
             await rs.set_secret(db, "ITEST_OK", "   ")
         # and the database refuses it too, so a future caller cannot slip past
-        with pytest.raises(Exception):
+        with pytest.raises(IntegrityError, match="runner_secrets_name_check"):
             await db.execute(text("INSERT INTO runner_secrets (name, value_enc) VALUES ('lower', 'x')"))
         await db.rollback()
 
