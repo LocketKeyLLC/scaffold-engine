@@ -369,7 +369,7 @@ def reconcile_system_state(state: dict | None) -> tuple[dict, list[dict]]:
     # id keeps it; any other holder loses the device line.
     holders: dict[str, list[str]] = {}
     for rid, rec in st.items():
-        for k, v in (rec.get("devices") or {}).items():
+        for v in (rec.get("devices") or {}).values():
             for mac in _MAC_IN_DEV_RE.findall(str(v)):
                 holders.setdefault(mac.upper(), []).append(rid)
     for mac, rids in holders.items():

@@ -74,7 +74,7 @@ def block(node: Optional[dict], services: Optional[list]) -> Optional[tuple[list
     user, group = str(getattr(svc, "user", "") or app), str(getattr(svc, "group", "") or getattr(svc, "user", "") or app)
     unit, gid = str(getattr(svc, "unit", "") or f"{app}.service"), str(svc.guest)
     url_t, port, api = RELEASES[app]
-    url, tgz = url_t.format(v=version), f"/tmp/scaffold-{app}-{version}.tar.gz"
+    url, tgz = url_t.format(v=version), f"/tmp/scaffold-{app}-{version}.tar.gz"  # noqa: S108 — a path in command text run on a remote machine, not a file the engine opens
     bak = f"/var/backups/{app}"
     fetch = (f'[ "$(uname -m)" = x86_64 ] || {{ echo "FAILED: not an x86_64 guest"; exit 1; }}; '
              f"curl -fsSL -o {tgz} {url} && tar -tzf {tgz} >/dev/null && echo FETCHED {version}")

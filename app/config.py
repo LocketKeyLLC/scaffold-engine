@@ -233,7 +233,7 @@ _URL_SECRET_QUERY_RE = re.compile(
 )
 _URL_BASE_RE = re.compile(r"^(?P<base>[a-z][a-z0-9+.\-]*://[^/\s?#]+)(?P<rest>[/?#].*)?$", re.I)
 MASK = "***"
-SECRET_MASK = "**********"
+SECRET_MASK = "**********"  # noqa: S105 — a display mask, not a credential
 
 
 def _mask_userinfo(m: re.Match[str]) -> str:
@@ -445,9 +445,10 @@ class Settings(BaseSettings):
     def sync_database_url(self) -> str:
         """Sync DSN for APScheduler's SQLAlchemyJobStore (no asyncpg)."""
         prefix = "postgresql+asyncpg://"
-        assert self.database_url.startswith(prefix), (
-            f"database_url must start with {prefix!r}, got: {mask_url_credentials(self.database_url)!r}"
-        )
+        if not self.database_url.startswith(prefix):     # §17.3327 — a raise, not an assert (gone under -O)
+            raise ValueError(
+                f"database_url must start with {prefix!r}, got: {mask_url_credentials(self.database_url)!r}"
+            )
         return self.database_url.replace(prefix, "postgresql+psycopg2://", 1)
 
     def research_max_urls_for_depth(self, depth: str) -> int:

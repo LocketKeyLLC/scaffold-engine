@@ -2184,7 +2184,7 @@ _TURN_MEMORY_SYSTEM = (
 # kept the WAN address and the model number and dropped "download the app to
 # change settings" — the one line that decided the next four turns).
 _SURFACE_PASS_SUFFIX = (
-    "\n\nThis message is a SCREEN the operator is looking at, not command output. "
+    "\n\nThis message is a SCREEN the operator is looking at, not command output. "  # noqa: S105 — prompt text ('PASS' suffix), not a credential
     "Record, as facts: (1) which surface it is and where (URL, address or app "
     "name); (2) the settings and actions it OFFERS; (3) the settings it does NOT "
     "offer and where it sends the operator for them instead. Quote the surface's "

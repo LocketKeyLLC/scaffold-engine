@@ -27,8 +27,8 @@ from app.modules.paper_audit_trail_writer import write_fill
 logger = logging.getLogger("scaffold")
 
 PAPER_STREAM_URL: str = "wss://paper-api.alpaca.markets/stream"
-ALPACA_API_KEY_ID_SECRET_NAME: str = "ALPACA_API_KEY_ID"
-ALPACA_API_SECRET_KEY_SECRET_NAME: str = "ALPACA_API_SECRET_KEY"
+ALPACA_API_KEY_ID_SECRET_NAME: str = "ALPACA_API_KEY_ID"  # noqa: S105 — the NAME of a secret, not its value
+ALPACA_API_SECRET_KEY_SECRET_NAME: str = "ALPACA_API_SECRET_KEY"  # noqa: S105 — the NAME of a secret, not its value
 TRADE_UPDATES_STREAM: str = "trade_updates"
 
 MAX_BUFFERED_FILLS: int = 100

@@ -42,7 +42,7 @@ NODE_FAILED = "node_failed"
 # node_token_streaming_enabled, default off). One NODE_TOKEN per stream_chat
 # chunk carrying {job_id, node_key, delta}; the terminal output still arrives
 # in NODE_DONE, so a consumer that ignores NODE_TOKEN renders unchanged.
-NODE_TOKEN = "node_token"
+NODE_TOKEN = "node_token"  # noqa: S105 — an SSE field name, not a credential
 
 
 # ---------------------------------------------------------------------------

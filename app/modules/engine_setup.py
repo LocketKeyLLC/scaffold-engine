@@ -1342,12 +1342,13 @@ def recipe_version(recipe: "Recipe") -> str:
     """A short hash of the recipe's step templates: steps stamped with an older
     version are stale (§17.1146 — the first-cut steps carried placeholders)."""
     import hashlib
-    return hashlib.sha1("\n".join(f"{t}\n{w}" for t, w in recipe.steps).encode()).hexdigest()[:8]
+    return hashlib.sha1("\n".join(f"{t}\n{w}" for t, w in recipe.steps).encode(),
+                        usedforsecurity=False).hexdigest()[:8]  # §17.3326 — a staleness stamp stored on steps
 LOCAL_RUNNER_MARK = "[scaffold local runner]"   # description tag on the mcp_servers row the assist registers
 RUNNER_NAME = "pve-runner"
 RUNNER_PORT = 8790
 #: §17.2440 — how a brief or a drafted step names the registered runner token; the engine fills the value
-RUNNER_TOKEN_PLACEHOLDER = "<RUNNER_TOKEN>"
+RUNNER_TOKEN_PLACEHOLDER = "<RUNNER_TOKEN>"  # noqa: S105 — a placeholder the engine fills, not a credential
 # §17.1171 — the unprivileged account scripts/local_runner_mcp.py installs the
 # service under. Kept in step with that module's RUNNER_USER by a ci-tier-0 gate.
 RUNNER_USER = "scaffold-runner"
@@ -1432,7 +1433,7 @@ def _url_is_local(url: str) -> bool:
     import ipaddress
     from urllib.parse import urlparse
     host = (urlparse(url or "").hostname or "").lower()
-    if host in ("", "localhost", "127.0.0.1", "::1", "0.0.0.0"):
+    if host in ("", "localhost", "127.0.0.1", "::1", "0.0.0.0"):  # noqa: S104 — an address compared, not a bind
         return True
     try:
         ip = ipaddress.ip_address(host)

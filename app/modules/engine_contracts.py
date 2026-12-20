@@ -538,7 +538,7 @@ def internal_fakes(files: dict[str, str], modules: dict[str, str], own: set[str]
         # files and named the first line only, so a retry fixed that line and kept the rest (the §17.2010 shape)
         seen: set[tuple[str, str]] = set()
         targets = [(m, n, ln, _origin(reach, m, n) if m in reach else None) for m, n, ln in _patch_targets(code)]
-        for mod, name, line, origin in targets:
+        for _mod, name, line, origin in targets:
             if not origin or origin in own or origin not in modules or (origin, name) in seen:
                 continue
             if reaches_outside(modules[origin], job, reach, frozenset({origin})):
@@ -2255,7 +2255,7 @@ def _dict_literal_misuse(lit: ast.Dict, keys: dict, where: str) -> tuple[str, st
         return None
     # §17.1881 — `data.get("results") or data.get("data")`: what is read under the first is read under the others
     keys = dict(keys)
-    for k, node in list(keys.items()):
+    for node in list(keys.values()):
         for alt in node.get("same_as") or []:
             if alt in keys and not (keys[alt].get("as") or keys[alt].get("keys")):
                 keys[alt] = node

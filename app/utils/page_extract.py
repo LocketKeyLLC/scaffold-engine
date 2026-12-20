@@ -122,7 +122,8 @@ async def _kill(proc: asyncio.subprocess.Process) -> None:
 
 
 async def _ask(proc: asyncio.subprocess.Process, op: str, html: str):
-    assert proc.stdin is not None and proc.stdout is not None
+    if proc.stdin is None or proc.stdout is None:       # §17.3327 — spawned with PIPE for both
+        raise RuntimeError("the extractor process has no stdin/stdout pipe")
     data = json.dumps({"op": op, "html": html}).encode("utf-8")
     proc.stdin.write(_HEADER.pack(len(data)) + data)
     await proc.stdin.drain()

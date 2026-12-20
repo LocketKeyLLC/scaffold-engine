@@ -85,7 +85,8 @@ async def _redraw_until(call, is_usable, *, draws, label, detail,
         rescued = await rescue()
         if rescued.success and is_usable(rescued):
             return rescued
-    assert resp is not None  # §17.1060 — draws >= 1 at every call site; the loop ran
+    if resp is None:                                    # §17.1060/§17.3327 — draws >= 1 at every call site
+        raise RuntimeError("no model call was made (draws < 1)")
     return resp
 
 

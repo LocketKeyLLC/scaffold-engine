@@ -19,7 +19,7 @@ from app.modules.paper_run_evidence import why_not_run
 logger = logging.getLogger("scaffold")
 
 SPY_PRICE_URL = "https://data.alpaca.markets/v2/stocks/bars"
-SPY_SECRET_NAME = "SPY_PRICE_API_KEY"
+SPY_SECRET_NAME = "SPY_PRICE_API_KEY"  # noqa: S105 — the NAME of a secret, not its value
 TRADING_DAYS_PER_YEAR = 252
 RISK_FREE_RATE = 0.0
 COST_PER_TRADE = 0.0001  # 1 bp per trade, applied to buy and sell

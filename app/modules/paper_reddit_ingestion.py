@@ -30,7 +30,7 @@ from app.modules.runner_secrets import values_for
 logger = logging.getLogger("scaffold")
 
 # Fixed values that must never change at runtime (module constants).
-REDDIT_TOKEN_URL: str = "https://www.reddit.com/api/v1/access_token"
+REDDIT_TOKEN_URL: str = "https://www.reddit.com/api/v1/access_token"  # noqa: S105 — a public OAuth endpoint URL, not a credential
 REDDIT_OAUTH_API_BASE: str = "https://oauth.reddit.com"
 
 # Reddit rate limit: 100 queries per minute per OAuth client id.
@@ -46,9 +46,9 @@ REDDIT_USER_AGENT_PLATFORM: str = "linux"
 REDDIT_USER_AGENT_VERSION: str = "v0.1.0"
 
 # Operator secret names.
-REDDIT_CLIENT_ID_SECRET_NAME: str = "REDDIT_CLIENT_ID"
-REDDIT_CLIENT_SECRET_SECRET_NAME: str = "REDDIT_CLIENT_SECRET"
-REDDIT_USERNAME_SECRET_NAME: str = "REDDIT_USERNAME"
+REDDIT_CLIENT_ID_SECRET_NAME: str = "REDDIT_CLIENT_ID"  # noqa: S105 — the NAME of a secret, not its value
+REDDIT_CLIENT_SECRET_SECRET_NAME: str = "REDDIT_CLIENT_SECRET"  # noqa: S105 — the NAME of a secret, not its value
+REDDIT_USERNAME_SECRET_NAME: str = "REDDIT_USERNAME"  # noqa: S105 — the NAME of a secret, not its value
 OPERATOR_SECRET_NAMES: list[str] = [
     REDDIT_CLIENT_ID_SECRET_NAME,
     REDDIT_CLIENT_SECRET_SECRET_NAME,

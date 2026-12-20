@@ -169,7 +169,7 @@ def _mypy_findings(programs: list[tuple]) -> list[tuple] | None:
                 names[name] = str(label)
                 with open(os.path.join(tmp, name), "w", encoding="utf-8") as fh:
                     fh.write(src if src.endswith("\n") else src + "\n")
-            proc = subprocess.run(
+            proc = subprocess.run(  # noqa: S603 — fixed argv: this interpreter running mypy on files it wrote
                 [sys.executable, "-m", "mypy",
                  "--no-error-summary", "--no-color-output", "--no-pretty",
                  "--hide-error-context", "--show-error-codes",

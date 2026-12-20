@@ -43,7 +43,7 @@ TOOL_NAME = "symbiyosys"
 
 # Verdicts that the sidecar may return. Kept here as a constant so
 # call sites can pattern-match against the same set.
-VERDICT_PASS = "PASS"
+VERDICT_PASS = "PASS"  # noqa: S105 — a verdict word, not a credential
 VERDICT_FAIL = "FAIL"
 VERDICT_UNKNOWN = "UNKNOWN"
 VERDICT_TIMEOUT = "TIMEOUT"

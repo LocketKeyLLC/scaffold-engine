@@ -273,7 +273,8 @@ class GuardedNetworkBackend(httpcore.AsyncNetworkBackend):
                                                      socket_options=socket_options)
             except (httpcore.ConnectError, httpcore.ConnectTimeout, OSError) as exc:
                 last = exc
-        assert last is not None
+        if last is None:                                # §17.3327 — `raise None` is a TypeError under -O
+            raise httpcore.ConnectError(f"{REFUSED_PREFIX}: no address to connect to")
         raise last
 
     async def connect_unix_socket(self, path: str, timeout: float | None = None,

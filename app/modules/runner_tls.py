@@ -36,7 +36,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 #: The header that marks a registry row as the host runner (the helper's token guard).
-RUNNER_TOKEN_HEADER = "X-Runner-Token"
+RUNNER_TOKEN_HEADER = "X-Runner-Token"  # noqa: S105 — an HTTP header name, not a credential
 
 _HANDSHAKE_TIMEOUT_S = 10.0
 _HEX64 = re.compile(r"^[0-9a-f]{64}$")

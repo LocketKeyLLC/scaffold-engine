@@ -29,12 +29,12 @@ import hashlib
 import json
 import logging
 import re
-import defusedxml.ElementTree as ET  # §17.1057 — semgrep use-defused-xml: feeds are untrusted XML (XXE / entity expansion)
 from typing import Any
 
 import httpx
 
 from app.config import settings
+from app.utils import safe_xml  # §17.1057/§17.3320 — feeds are untrusted XML (XXE / entity expansion)
 from app.utils.fetch_cache import get_fetch_cache
 from app.utils.http_clients import get_generic_http_client
 
@@ -449,8 +449,8 @@ _ATOM_NS = {"atom": "http://www.w3.org/2005/Atom"}
 def _parse_arxiv_atom(xml_text: str, limit: int) -> list[dict[str, Any]]:
     """Parse arXiv Atom-feed XML → list of entry dicts."""
     try:
-        root = ET.fromstring(xml_text)
-    except ET.ParseError as exc:
+        root = safe_xml.fromstring(xml_text)   # §17.3320 — a refused entity is a ParseError too
+    except safe_xml.ParseError as exc:
         logger.warning("arxiv_atom_parse_failed: %s", exc)
         return []
     out: list[dict[str, Any]] = []
