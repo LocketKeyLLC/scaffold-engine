@@ -18,7 +18,7 @@ from tests.test_routine_events_are_not_warnings_17_2061 import _bash, _spec
 
 pytestmark = pytest.mark.smoke
 
-PASSWORD = "S3cr3tPassw0rd!"
+PASSWORD = "S3cr3tPassw0rd!"  # noqa: S105 — a made-up value the redactor must hide
 KEY = "sk-scaffold-" + "a1b2c3d4" * 6
 
 
