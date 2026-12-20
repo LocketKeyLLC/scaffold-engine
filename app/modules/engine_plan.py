@@ -231,7 +231,7 @@ def _restate_open_fixes(tasks: list[dict], key: str, now: dict[str, list[str]]) 
         leaf, notes = fm.group(1), str(t.get("notes") or "")
         lines = now.get(leaf, [])
 
-        def _one(m: re.Match) -> str:
+        def _one(m: re.Match, *, lines: list[str] = lines) -> str:
             if m.group(1) != key:
                 return m.group(0)
             if not lines:
@@ -326,7 +326,7 @@ def add_review_fixes(tasks: list[dict], reviews: dict[str, str], carried: list[s
         upstream = _upstream_of(tasks, key)
         at = (reviewed_at or {}).get(key)
 
-        def _stale(t: dict) -> bool:
+        def _stale(t: dict, *, at=at) -> bool:
             # §17.1928 — a step that finished before this review's latest reading cannot have fixed what it finds now
             # (the review read again: its research asked again, or refreshed, §17.1908)
             return bool(at and t.get("status") == "done" and t.get("_done_at") and t["_done_at"] < at)
@@ -631,7 +631,7 @@ def complete_engine_plan(tasks: list[dict], brief: dict | None, carried: list[st
             for u in tasks:
                 for k in ("name", "notes", "description"):
                     if u.get(k):
-                        u[k] = pat.sub(lambda m: m.group(0).replace(mod, new), str(u[k]))
+                        u[k] = pat.sub(lambda m, mod=mod, new=new: m.group(0).replace(mod, new), str(u[k]))
             changes.append(f"engine_module_renamed: {t.get('id')} `{mod}.py` → `{new}.py` "
                            f"(app.modules.{mod} is the engine's own)")
 

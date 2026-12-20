@@ -270,7 +270,7 @@ def _parse_13f_xml(content: bytes | str) -> list[dict[str, Any]]:
     ns = {"t": XML_NAMESPACE}
     holdings: list[dict[str, Any]] = []
     for info in root.findall(".//t:infoTable", ns):
-        def txt(path: str) -> str | None:
+        def txt(path: str, info: ET.Element = info) -> str | None:
             el = info.find(path, ns)
             if el is not None and el.text:
                 return el.text.strip()

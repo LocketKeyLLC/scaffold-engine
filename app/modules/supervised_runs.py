@@ -7482,7 +7482,7 @@ def _held_refs_in_js_strings(commands: list[str], files: Optional[list[dict]], v
             continue
         toks = _js_tokens(src)
 
-        def tpl_expr(k: int) -> bool:   # toks[k] is the whole of a `${…}`
+        def tpl_expr(k: int, toks: list = toks) -> bool:   # toks[k] is the whole of a `${…}`
             return 0 < k < len(toks) - 1 and toks[k - 1][:2] == ("p", "${") and toks[k + 1][:2] == ("p", "}")
         bound = {t[1] for k, t in enumerate(toks) if t[0] == "id" and not tpl_expr(k)
                  and not (k and toks[k - 1][0] == "p" and toks[k - 1][1] in (".", "?."))}

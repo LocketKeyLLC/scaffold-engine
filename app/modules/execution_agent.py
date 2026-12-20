@@ -5949,7 +5949,7 @@ async def execute_all_nodes(
             keepalive_stop = asyncio.Event()
             _node_start_t = time.monotonic()
 
-            async def _keepalive_loop():
+            async def _keepalive_loop(keepalive_stop=keepalive_stop, node=node, _node_start_t=_node_start_t):
                 # §17.261 — progress watchdog. Each keepalive tick, log a
                 # "still_running" line carrying job_id + node_key + elapsed
                 # so a hung exec_task is visible in logs without waiting
@@ -5971,7 +5971,7 @@ async def execute_all_nodes(
 
             keepalive_queue: asyncio.Queue[str] = asyncio.Queue()
 
-            async def _heartbeat_producer():
+            async def _heartbeat_producer(keepalive_stop=keepalive_stop, keepalive_queue=keepalive_queue):
                 while not keepalive_stop.is_set():
                     try:
                         await asyncio.wait_for(

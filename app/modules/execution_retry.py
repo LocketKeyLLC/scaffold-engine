@@ -132,7 +132,7 @@ def _superseded(earlier: str, newest: str) -> str:
     for (mod, name), how in gone.items():
         note = f" (no longer: `{mod}` has no `{name}` now -- {how})"
         earlier = re.sub(rf"`(?:app\.modules\.)?{re.escape(mod)}\.{re.escape(name)}(?:\(…\)|\(\))?`(?! \(no longer)",
-                         lambda x: x.group(0) + note, earlier)
+                         lambda x, note=note: x.group(0) + note, earlier)
     return earlier
 
 

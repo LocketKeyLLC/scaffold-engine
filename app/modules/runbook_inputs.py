@@ -116,7 +116,7 @@ def _step_ips(text: str, words: list[str]) -> list[str]:
     near: list[str] = []
     for w in words:
         for wm in re.finditer(rf"(?<![a-z0-9]){re.escape(w.lower())}(?![a-z0-9])", low):
-            gap = lambda sp: max(0, wm.start() - sp[1], sp[0] - wm.end())   # noqa: E731
+            gap = lambda sp, wm=wm: max(0, wm.start() - sp[1], sp[0] - wm.end())   # noqa: E731
             best = min(spans, key=gap)
             if gap(best) <= 40 and best[2] not in near:
                 near.append(best[2])

@@ -521,7 +521,7 @@ def unknown_schema_refs(output: str, tables: Tables, job_tables: set[str] | froz
                 continue
             ctes = {m.group(1).lower() for m in _CTE.finditer(sql)}
 
-            def table_ok(t: str, where: str) -> bool:
+            def table_ok(t: str, where: str, *, ctes: set[str] = ctes) -> bool:
                 if "{" in t or t.lower() in ctes:
                     return False
                 if not _known(t, known):
