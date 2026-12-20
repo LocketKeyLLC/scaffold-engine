@@ -73,6 +73,12 @@ STEP_TEXT_EXPR = ("(CASE WHEN COALESCE(prompt_template, '') <> '' THEN prompt_te
 STEP_TEXT_SQL = STEP_TEXT_EXPR + " AS prompt_template"
 STEP_TEXT_SET = ("prompt_template = CASE WHEN COALESCE(prompt_template, '') <> '' THEN :pt ELSE prompt_template END, "
                  "description = CASE WHEN COALESCE(prompt_template, '') = '' THEN :pt ELSE description END")
+#: §17.3260 — the step read and the pending-step write every trigger below shares, built once at import from the
+#: constants above (no runtime text reaches them: values are bound as :jid / :nk / :pt / :after).
+READ_STEPS_SQL = ("SELECT node_key, status, " + STEP_TEXT_SQL  # noqa: S608 — code constants only
+                  + " FROM dag_nodes WHERE job_id = :jid ORDER BY execution_order")
+UPDATE_PENDING_STEP_TEXT_SQL = ("UPDATE dag_nodes SET " + STEP_TEXT_SET  # noqa: S608 — code constants only
+                                + ", updated_at = NOW() WHERE job_id = :jid AND node_key = :nk AND status = 'pending'")
 
 
 def values_in(text_value: str) -> list[dict]:
@@ -442,10 +448,7 @@ async def _decision_trigger(*, db, session_id: str, job_id: str, node_key: str,
     changes.update({"trigger": "decision", "source_node_key": node_key, "chosen": chosen,
                     "rejected": rejected, "replan_proposal": None})
     for u in changes["node_updates"]:
-        await db.execute(text(f"""
-            UPDATE dag_nodes SET {STEP_TEXT_SET}, updated_at = NOW()
-             WHERE job_id = :jid AND node_key = :nk AND status = 'pending'
-        """), {"pt": u["prompt_template"], "jid": job_id, "nk": u["node_key"]})
+        await db.execute(text(UPDATE_PENDING_STEP_TEXT_SQL), {"pt": u["prompt_template"], "jid": job_id, "nk": u["node_key"]})
     for nk in changes["guidance_resets"]:
         await db.execute(text("""
             UPDATE assist_steps
@@ -568,10 +571,7 @@ async def reconcile_after_note(*, db, session_id: str, job_id: str, note_text: s
     if not settings.plan_reconcile_enabled:
         return None
     try:
-        nodes = [dict(r) for r in (await db.execute(text(f"""
-            SELECT node_key, status, {STEP_TEXT_SQL} FROM dag_nodes
-             WHERE job_id = :jid ORDER BY execution_order
-        """), {"jid": job_id})).mappings().all()]
+        nodes = [dict(r) for r in (await db.execute(text(READ_STEPS_SQL), {"jid": job_id})).mappings().all()]
         steps = [dict(r) for r in (await db.execute(text("""
             SELECT node_key, status, guidance FROM assist_steps WHERE session_id = :sid
         """), {"sid": session_id})).mappings().all()]
@@ -597,10 +597,7 @@ async def reconcile_after_note(*, db, session_id: str, job_id: str, note_text: s
                         [(c["old"], c["new"]) for c in corrections])
             return None
         for u in changes["node_updates"]:
-            await db.execute(text(f"""
-                UPDATE dag_nodes SET {STEP_TEXT_SET}, updated_at = NOW()
-                 WHERE job_id = :jid AND node_key = :nk AND status = 'pending'
-            """), {"pt": u["prompt_template"], "jid": job_id, "nk": u["node_key"]})
+            await db.execute(text(UPDATE_PENDING_STEP_TEXT_SQL), {"pt": u["prompt_template"], "jid": job_id, "nk": u["node_key"]})
         for nk in changes["guidance_resets"]:
             await db.execute(text("""
                 UPDATE assist_steps
@@ -694,10 +691,7 @@ async def reconcile_after_substitution(*, db, session_id: str, job_id: str,
         corrections, new_keys = substitution_corrections(old_subs, new_subs)
         if not corrections and not new_keys:
             return None
-        nodes = [dict(r) for r in (await db.execute(text(f"""
-            SELECT node_key, status, {STEP_TEXT_SQL} FROM dag_nodes
-             WHERE job_id = :jid ORDER BY execution_order
-        """), {"jid": job_id})).mappings().all()]
+        nodes = [dict(r) for r in (await db.execute(text(READ_STEPS_SQL), {"jid": job_id})).mappings().all()]
         steps = [dict(r) for r in (await db.execute(text("""
             SELECT node_key, status, guidance FROM assist_steps WHERE session_id = :sid
         """), {"sid": session_id})).mappings().all()]
@@ -714,10 +708,7 @@ async def reconcile_after_substitution(*, db, session_id: str, job_id: str,
                         session_id, [c["key"] for c in corrections] + new_keys)
             return None
         for u in changes["node_updates"]:
-            await db.execute(text(f"""
-                UPDATE dag_nodes SET {STEP_TEXT_SET}, updated_at = NOW()
-                 WHERE job_id = :jid AND node_key = :nk AND status = 'pending'
-            """), {"pt": u["prompt_template"], "jid": job_id, "nk": u["node_key"]})
+            await db.execute(text(UPDATE_PENDING_STEP_TEXT_SQL), {"pt": u["prompt_template"], "jid": job_id, "nk": u["node_key"]})
         for nk in changes["guidance_resets"]:
             await db.execute(text("""
                 UPDATE assist_steps
@@ -803,10 +794,7 @@ async def reconcile_after_address_change(*, db, session_id: str, job_id: str,
         # rolls back only this reconcile and the caller's session stays usable.
         async with savepoint(db):
             corrections = [{"kind": "ip", "old": c["old"], "new": c["new"], "key": c["label"]} for c in changes]
-            nodes = [dict(r) for r in (await db.execute(text(f"""
-                SELECT node_key, status, {STEP_TEXT_SQL} FROM dag_nodes
-                 WHERE job_id = :jid ORDER BY execution_order
-            """), {"jid": job_id})).mappings().all()]
+            nodes = [dict(r) for r in (await db.execute(text(READ_STEPS_SQL), {"jid": job_id})).mappings().all()]
             steps = [dict(r) for r in (await db.execute(text("""
                 SELECT node_key, status, guidance FROM assist_steps WHERE session_id = :sid
             """), {"sid": session_id})).mappings().all()]
@@ -819,10 +807,7 @@ async def reconcile_after_address_change(*, db, session_id: str, job_id: str,
                             [(c["label"], c["old"], c["new"]) for c in changes])
                 return None
             for u in changes_out["node_updates"]:
-                await db.execute(text(f"""
-                    UPDATE dag_nodes SET {STEP_TEXT_SET}, updated_at = NOW()
-                     WHERE job_id = :jid AND node_key = :nk AND status = 'pending'
-                """), {"pt": u["prompt_template"], "jid": job_id, "nk": u["node_key"]})
+                await db.execute(text(UPDATE_PENDING_STEP_TEXT_SQL), {"pt": u["prompt_template"], "jid": job_id, "nk": u["node_key"]})
             for nk in changes_out["guidance_resets"]:
                 await db.execute(text("""
                     UPDATE assist_steps
@@ -910,9 +895,7 @@ async def list_reconciliation(*, db, job_id: str) -> list[dict]:
         except (ValueError, TypeError):
             raw = []
     entries = list(raw or []) if isinstance(raw, list) else []
-    nodes = [dict(r) for r in (await db.execute(text(f"""
-        SELECT node_key, status, {STEP_TEXT_SQL} FROM dag_nodes WHERE job_id = :jid
-    """), {"jid": job_id})).mappings().all()]
+    nodes = [dict(r) for r in (await db.execute(text(READ_STEPS_SQL), {"jid": job_id})).mappings().all()]
     out = []
     for i, e in enumerate(entries):
         if not isinstance(e, dict):
@@ -949,9 +932,7 @@ async def revert_reconciliation(*, db, job_id: str, index: int) -> dict:
     entry = entries[index]
     if entry.get("reverted_at"):
         return {"index": index, "reverted": [], "already_reverted_at": entry["reverted_at"]}
-    nodes = [dict(r) for r in (await db.execute(text(f"""
-        SELECT node_key, status, {STEP_TEXT_SQL} FROM dag_nodes WHERE job_id = :jid
-    """), {"jid": job_id})).mappings().all()]
+    nodes = [dict(r) for r in (await db.execute(text(READ_STEPS_SQL), {"jid": job_id})).mappings().all()]
     rv = revertable(entry, nodes)
     reverted: list[str] = []
     for ch in rv:
@@ -959,7 +940,7 @@ async def revert_reconciliation(*, db, job_id: str, index: int) -> dict:
             UPDATE dag_nodes SET {STEP_TEXT_SET}, updated_at = NOW()
              WHERE job_id = :jid AND node_key = :nk AND status = 'pending'
                AND {STEP_TEXT_EXPR} = :after
-        """), {"pt": ch["before"], "jid": job_id, "nk": ch["node_key"], "after": ch["after"]})
+        """), {"pt": ch["before"], "jid": job_id, "nk": ch["node_key"], "after": ch["after"]})  # noqa: S608 — STEP_TEXT_* constants
         if res.rowcount:
             reverted.append(ch["node_key"])
     if reverted:
@@ -1152,9 +1133,7 @@ async def apply_rewrite_proposals(*, db, session_id: str, job_id: str, proposals
                 and (p.get("current_assumption") or "").strip() and (p.get("proposed_change") or "").strip()]
     if not rewrites:
         return []
-    nodes = [dict(r) for r in (await db.execute(text(f"""
-        SELECT node_key, status, {STEP_TEXT_SQL} FROM dag_nodes WHERE job_id = :jid ORDER BY execution_order
-    """), {"jid": job_id})).mappings().all()]
+    nodes = [dict(r) for r in (await db.execute(text(READ_STEPS_SQL), {"jid": job_id})).mappings().all()]
     steps = [dict(r) for r in (await db.execute(text("""
         SELECT node_key, status, guidance FROM assist_steps WHERE session_id = :sid
     """), {"sid": session_id})).mappings().all()]
@@ -1168,10 +1147,7 @@ async def apply_rewrite_proposals(*, db, session_id: str, job_id: str, proposals
         ch = plan_changes(target, steps, corr, source_node_key=source_node_key,
                           source_label=f"the confirmed fix at {source_node_key} (change you approved)")
         for u in ch["node_updates"]:
-            await db.execute(text(f"""
-                UPDATE dag_nodes SET {STEP_TEXT_SET}, updated_at = NOW()
-                 WHERE job_id = :jid AND node_key = :nk AND status = 'pending'
-            """), {"pt": u["prompt_template"], "jid": job_id, "nk": u["node_key"]})
+            await db.execute(text(UPDATE_PENDING_STEP_TEXT_SQL), {"pt": u["prompt_template"], "jid": job_id, "nk": u["node_key"]})
             all_updates.append(u)
             corrections_done.append({**corr[0], "node_key": u["node_key"], "reason": p.get("reason", "")})
             for n in nodes:  # keep the in-memory copy current for the diff and later proposals
@@ -1275,7 +1251,7 @@ async def reconcile_after_commit(*, db, session_id: str, job_id: str, node_key: 
         nodes = [dict(r) for r in (await db.execute(text(f"""
             SELECT node_key, status, node_type, title, {STEP_TEXT_SQL} FROM dag_nodes
              WHERE job_id = :jid ORDER BY execution_order
-        """), {"jid": job_id})).mappings().all()]
+        """), {"jid": job_id})).mappings().all()]  # noqa: S608 — STEP_TEXT_SQL constant
         steps = [dict(r) for r in (await db.execute(text("""
             SELECT node_key, status, guidance FROM assist_steps WHERE session_id = :sid
         """), {"sid": session_id})).mappings().all()]
@@ -1317,10 +1293,7 @@ async def reconcile_after_commit(*, db, session_id: str, job_id: str, node_key: 
         changes["corrections"] = corrections
         changes["trigger"] = "fix_confirmed"
         for u in changes["node_updates"]:
-            await db.execute(text(f"""
-                UPDATE dag_nodes SET {STEP_TEXT_SET}, updated_at = NOW()
-                 WHERE job_id = :jid AND node_key = :nk AND status = 'pending'
-            """), {"pt": u["prompt_template"], "jid": job_id, "nk": u["node_key"]})
+            await db.execute(text(UPDATE_PENDING_STEP_TEXT_SQL), {"pt": u["prompt_template"], "jid": job_id, "nk": u["node_key"]})
         for nk in changes["guidance_resets"]:
             await db.execute(text("""
                 UPDATE assist_steps

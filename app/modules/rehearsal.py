@@ -467,6 +467,6 @@ async def remember_best(db, job_id: str, node_key: str, entry: Optional[dict]) -
         expr, params = f"{sub} - CAST(:nk AS text)", {"nk": node_key}
     else:
         expr, params = f"{sub} || CAST(:patch AS jsonb)", {"patch": json.dumps({node_key: entry})}
-    await db.execute(text("UPDATE jobs SET metadata = COALESCE(metadata, '{}'::jsonb) || "
+    await db.execute(text("UPDATE jobs SET metadata = COALESCE(metadata, '{}'::jsonb) || "  # noqa: S608 — _BEST_KEY constant, values bound
                           f"jsonb_build_object('{_BEST_KEY}', {expr}) WHERE id = :jid"), {**params, "jid": job_id})
     await db.commit()

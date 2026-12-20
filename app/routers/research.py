@@ -156,7 +156,7 @@ async def research_run_reply(
     await _require_valid_models(body.model_overrides)
     owner_clause, owner_params = owner_filter(principal, column="owner")
     row = (await db.execute(text(
-        f"SELECT id FROM research_sessions WHERE id = :id{owner_clause}"
+        f"SELECT id FROM research_sessions WHERE id = :id{owner_clause}"  # noqa: S608 — owner_filter OWNER_COLUMNS
     ), {"id": body.session_id, **owner_params})).first()
     if not row:
         raise HTTPException(status_code=404, detail=f"research_session not found: {body.session_id}")
@@ -265,7 +265,7 @@ async def get_research_session(
                total_entries_rejected, total_urls_searched, total_queries,
                coverage_pct, duration_ms, created_at, completed_at
         FROM research_sessions WHERE id = :id{owner_clause}
-    """), {"id": session_id, **owner_params})).mappings().first()
+    """), {"id": session_id, **owner_params})).mappings().first()  # noqa: S608 — owner_filter OWNER_COLUMNS
     if not row:
         raise HTTPException(status_code=404, detail=f"research_session not found: {session_id}")
     return dict(row)
@@ -449,7 +449,7 @@ async def list_research_sessions(
     # validation first.
     where_sql = ("WHERE " + " AND ".join(where_clauses)) if where_clauses else ""
 
-    total_row = await db.execute(text(f"SELECT COUNT(*) FROM research_sessions {where_sql}"), params)
+    total_row = await db.execute(text(f"SELECT COUNT(*) FROM research_sessions {where_sql}"), params)  # noqa: S608 — literal clauses, values bound
     total = total_row.scalar() or 0
 
     params["limit"] = limit
@@ -461,7 +461,7 @@ async def list_research_sessions(
         {where_sql}
         ORDER BY updated_at DESC
         LIMIT :limit OFFSET :offset
-    """), params)
+    """), params)  # noqa: S608 — literal clauses, values bound
     sessions = [
         ResearchSessionSummary(
             id=str(r.id),
@@ -496,7 +496,7 @@ async def delete_research_session(
     # §17.810 — owner predicate: a non-owner deletes zero rows → 404.
     owner_clause, owner_params = owner_filter(principal, column="owner")
     r = await db.execute(
-        text(f"DELETE FROM research_sessions WHERE id = :id{owner_clause} RETURNING id"),
+        text(f"DELETE FROM research_sessions WHERE id = :id{owner_clause} RETURNING id"),  # noqa: S608 — owner_filter OWNER_COLUMNS
         {"id": session_id, **owner_params},
     )
     if r.fetchone() is None:
@@ -525,7 +525,7 @@ async def rename_research_session(
         WHERE id = :id{owner_clause}
         RETURNING id, topic, status, depth, domain, iterations_completed,
                   total_entries_ingested, coverage_pct, created_at, updated_at
-    """), {"id": session_id, "topic": body.topic, **owner_params})
+    """), {"id": session_id, "topic": body.topic, **owner_params})  # noqa: S608 — owner_filter OWNER_COLUMNS
     row = r.fetchone()
     if not row:
         raise HTTPException(status_code=404, detail=f"research_session not found: {session_id}")

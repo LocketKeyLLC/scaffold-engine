@@ -50,7 +50,12 @@ def test_every_trigger_reads_and_writes_the_steps_text():
     src = pathlib.Path("app/modules/plan_reconcile.py").read_text()
     assert "UPDATE dag_nodes SET prompt_template = :pt" not in src
     assert "status, prompt_template FROM dag_nodes" not in src and "title, prompt_template FROM dag_nodes" not in src
-    assert src.count("{STEP_TEXT_SET}") == 7 and "AND {STEP_TEXT_EXPR} = :after" in src
+    # §17.3260 — the six trigger writes share UPDATE_PENDING_STEP_TEXT_SQL (and the reads READ_STEPS_SQL); the revert
+    # keeps its own write, guarded on the text it replaces
+    assert src.count("text(UPDATE_PENDING_STEP_TEXT_SQL)") == 6 and src.count("{STEP_TEXT_SET}") == 1
+    assert "AND {STEP_TEXT_EXPR} = :after" in src
+    assert pr.STEP_TEXT_SET in pr.UPDATE_PENDING_STEP_TEXT_SQL and pr.STEP_TEXT_SQL in pr.READ_STEPS_SQL
+    assert src.count("text(READ_STEPS_SQL)") >= 6
 
 
 class _DB:

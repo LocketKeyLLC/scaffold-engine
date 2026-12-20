@@ -222,7 +222,7 @@ async def get_status(
     _count_where = f"WHERE {_oc.removeprefix(' AND ')}" if _oc else ""
     # 1. Status counts
     count_result = await db.execute(
-        text(f"SELECT status, COUNT(*) AS cnt FROM jobs {_count_where} GROUP BY status"),
+        text(f"SELECT status, COUNT(*) AS cnt FROM jobs {_count_where} GROUP BY status"),  # noqa: S608 — owner_filter OWNER_COLUMNS
         _op,
     )
     counts = {row.status: row.cnt for row in count_result}
@@ -343,7 +343,7 @@ async def get_work(
             ) s ON TRUE
             WHERE j.status NOT IN ('completed', 'failed', 'cancelled'){_oc}
             ORDER BY j.updated_at DESC
-        """),
+        """),  # noqa: S608 — owner_filter OWNER_COLUMNS
         _op,
     )
     jobs = [
@@ -372,7 +372,7 @@ async def get_work(
             JOIN jobs j ON j.id = s.job_id
             WHERE s.status IN ('active', 'paused'){_oc}
             ORDER BY s.last_activity_at DESC
-        """),
+        """),  # noqa: S608 — owner_filter OWNER_COLUMNS
         _op,
     )
     sessions = [
@@ -420,7 +420,7 @@ async def get_logs(
     _oc, _op = owner_filter(principal, column="owner")
     # 1. Verify job exists, get status + (optional) compiled output
     job_result = await db.execute(
-        text(f"SELECT status, compiled_output, deliverable_kind "
+        text(f"SELECT status, compiled_output, deliverable_kind "  # noqa: S608 — owner_filter OWNER_COLUMNS
              f"FROM jobs WHERE id = :job_id{_oc}"),
         {"job_id": job_id, **_op},
     )

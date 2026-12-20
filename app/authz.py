@@ -26,6 +26,8 @@ from fastapi import Depends, HTTPException, Request, status
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.utils.sql_safe import ident, one_of
+
 # The identity stamped on jobs created by the master/admin key (and by any
 # admin-role scoped key that has no owner tag). Admins bypass the owner
 # predicate entirely, so this value is only ever the *written* owner, never a
@@ -35,6 +37,15 @@ ADMIN_IDENTITY = "admin"
 ROLE_ADMIN = "admin"
 ROLE_USER = "user"
 VALID_ROLES = frozenset({ROLE_ADMIN, ROLE_USER})
+
+#: §17.3260 — the owner columns ``owner_filter`` may scope by (bare, or qualified by the ``j`` alias of ``jobs``).
+OWNER_COLUMNS = frozenset({"owner", "j.owner"})
+#: §17.3260 — the (table, id column, owner column) triples ``assert_visible`` may read; anything else raises.
+VISIBLE_TABLES = frozenset({
+    ("jobs", "id", "owner"),
+    ("research_sessions", "id", "owner"),
+    ("scheduled_jobs", "id", "owner"),
+})
 
 
 @dataclass(frozen=True)
@@ -150,6 +161,8 @@ def owner_filter(
     begins with `` AND `` so it can be appended to an existing WHERE clause; use
     ``visibility_where`` when the query has no WHERE yet.
     """
+    one_of(column, OWNER_COLUMNS, "owner column")    # §17.3260 — checked for admins too: a bad name fails everywhere
+    ident(param)
     if principal.is_admin:
         return "", {}
     return f" AND {column} = :{param}", {param: principal.identity}
@@ -173,15 +186,16 @@ async def assert_visible(
     row OR isn't its owner gets an identical 404, so the endpoint never leaks
     the existence of another user's resource (opacity — 404, not 403).
 
-    ``table``/``id_col``/``owner_col`` are always code-supplied constants (never
-    user input), so the f-string interpolation is injection-safe; ``row_id``
-    flows through a bind parameter.
+    ``table``/``id_col``/``owner_col`` must be one of ``VISIBLE_TABLES`` (§17.3260:
+    checked, not just promised -- anything else raises ValueError, admins included);
+    ``row_id`` flows through a bind parameter.
     """
+    one_of((table, id_col, owner_col), VISIBLE_TABLES, "visibility target")
     if principal.is_admin:
         return
     row = (
         await db.execute(
-            text(f"SELECT {owner_col} AS owner FROM {table} WHERE {id_col} = :rid"),
+            text(f"SELECT {owner_col} AS owner FROM {table} WHERE {id_col} = :rid"),  # noqa: S608 — VISIBLE_TABLES member
             {"rid": row_id},
         )
     ).first()

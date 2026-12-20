@@ -98,7 +98,7 @@ async def list_schedules(
     owner_clause, owner_params = owner_filter(principal, column="owner")
     where_sql = f"WHERE {owner_clause.removeprefix(' AND ')}" if owner_clause else ""
     total = (await db.execute(
-        text(f"SELECT COUNT(*) FROM scheduled_jobs {where_sql}"), owner_params
+        text(f"SELECT COUNT(*) FROM scheduled_jobs {where_sql}"), owner_params  # noqa: S608 — owner_filter OWNER_COLUMNS
     )).scalar() or 0
     rows = (await db.execute(text(f"""
         SELECT id, topic, depth, cron_expression, timezone, domain, enabled,
@@ -108,7 +108,7 @@ async def list_schedules(
         {where_sql}
         ORDER BY created_at DESC
         LIMIT :limit OFFSET :offset
-    """), {"limit": limit, "offset": offset, **owner_params})).mappings().all()
+    """), {"limit": limit, "offset": offset, **owner_params})).mappings().all()  # noqa: S608 — owner_filter OWNER_COLUMNS
     return {
         "schedules": [dict(r) for r in rows],
         "total": total,

@@ -687,7 +687,7 @@ async def list_jobs(
     # enum/whitelist validation first.
     where_sql = ("WHERE " + " AND ".join(where_clauses)) if where_clauses else ""
 
-    total_row = await db.execute(text(f"SELECT COUNT(*) FROM jobs j {where_sql}"), params)
+    total_row = await db.execute(text(f"SELECT COUNT(*) FROM jobs j {where_sql}"), params)  # noqa: S608 — literal clauses, values bound
     total = total_row.scalar() or 0
 
     params["limit"] = limit
@@ -702,7 +702,7 @@ async def list_jobs(
         {where_sql}
         ORDER BY j.updated_at DESC
         LIMIT :limit OFFSET :offset
-    """), params)
+    """), params)  # noqa: S608 — literal clauses, values bound
     jobs = [
         JobSummary(
             id=str(r.id),
@@ -769,7 +769,7 @@ async def get_job(
                    (SELECT COUNT(*) FROM dag_nodes WHERE job_id = j.id) AS node_count
             FROM jobs j
             WHERE j.id = :id{owner_clause}
-        """),
+        """),  # noqa: S608 — owner_filter OWNER_COLUMNS
         {"id": job_id, **owner_params},
     )).mappings().first()
     if not row:
@@ -893,12 +893,12 @@ async def delete_job(
         await assert_visible(db, principal, job_id, detail=f"job not found: {job_id}")
         raise HTTPException(status_code=409, detail=_still_working(job_id, "running"))
     r = await db.execute(
-        text(f"DELETE FROM jobs WHERE id = :id{owner_clause} "
+        text(f"DELETE FROM jobs WHERE id = :id{owner_clause} "  # noqa: S608 — owner_filter + sql_status_list
              f"AND status NOT IN ({sql_status_list(WORKING_STATUSES)}) RETURNING id"),
         params,
     )
     if r.fetchone() is None:
-        row = (await db.execute(text(f"SELECT status FROM jobs WHERE id = :id{owner_clause}"), params)).fetchone()
+        row = (await db.execute(text(f"SELECT status FROM jobs WHERE id = :id{owner_clause}"), params)).fetchone()  # noqa: S608 — owner_filter OWNER_COLUMNS
         await db.rollback()
         if row is None:
             raise HTTPException(status_code=404, detail=f"job not found: {job_id}")
@@ -932,7 +932,7 @@ async def rename_job(
         RETURNING id, title, status, created_at, updated_at, completed_at,
                   parent_job_id, component_index,
                   (SELECT COUNT(*) FROM dag_nodes WHERE job_id = :id) AS node_count
-    """), {"id": job_id, "title": body.title, **owner_params})
+    """), {"id": job_id, "title": body.title, **owner_params})  # noqa: S608 — owner_filter OWNER_COLUMNS
     row = r.fetchone()
     if not row:
         raise HTTPException(status_code=404, detail=f"job not found: {job_id}")
@@ -1035,7 +1035,7 @@ async def set_job_synthesis_override(
                updated_at = NOW()
          WHERE id = :id{owner_clause}
         RETURNING id, compile_synthesis_override
-    """), {"id": job_id, "override": body.override, **owner_params})
+    """), {"id": job_id, "override": body.override, **owner_params})  # noqa: S608 — owner_filter OWNER_COLUMNS
     row = r.fetchone()
     if not row:
         raise HTTPException(status_code=404, detail=f"job not found: {job_id}")
@@ -1097,7 +1097,7 @@ async def set_job_budget(
         params = {**sets, "id": job_id}
         r = await db.execute(
             text(
-                f"UPDATE jobs SET {assignments}, updated_at = NOW() "
+                f"UPDATE jobs SET {assignments}, updated_at = NOW() "  # noqa: S608 — literal budget columns
                 f"WHERE id = :id RETURNING id"
             ),
             params,
@@ -1138,7 +1138,7 @@ async def _visible_job_or_404(job_id: str, db: AsyncSession, principal: Principa
         raise HTTPException(status_code=422, detail="job_id must be a valid UUID")
     owner_clause, owner_params = owner_filter(principal, column="j.owner")
     row = (await db.execute(
-        text(f"SELECT j.id FROM jobs j WHERE j.id = :id{owner_clause}"),
+        text(f"SELECT j.id FROM jobs j WHERE j.id = :id{owner_clause}"),  # noqa: S608 — owner_filter OWNER_COLUMNS
         {"id": job_id, **owner_params},
     )).first()
     if not row:

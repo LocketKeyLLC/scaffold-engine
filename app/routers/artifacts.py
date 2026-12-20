@@ -59,7 +59,7 @@ async def list_job_artifacts(
     await assert_visible(db, principal, job_id, detail="Job not found")
     rows = (await db.execute(
         text(
-            f"SELECT {_ARTIFACT_LIST_COLS} FROM artifacts "
+            f"SELECT {_ARTIFACT_LIST_COLS} FROM artifacts "  # noqa: S608 — column-list constant
             "WHERE job_id = :jid "
             "ORDER BY node_id NULLS FIRST, created_at"
         ),
@@ -79,7 +79,7 @@ async def get_artifact(
     """Fetch a single artifact, including its full content."""
     artifact_id = _require_uuid(artifact_id, "artifact_id")
     row = (await db.execute(
-        text(f"SELECT {_ARTIFACT_COLS} FROM artifacts WHERE id = :aid"),
+        text(f"SELECT {_ARTIFACT_COLS} FROM artifacts WHERE id = :aid"),  # noqa: S608 — column-list constant
         {"aid": artifact_id},
     )).mappings().first()
     if not row:

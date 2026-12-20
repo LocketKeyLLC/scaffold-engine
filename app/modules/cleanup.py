@@ -49,7 +49,7 @@ _REAP_ORPHAN_NODES_SQL = f"""
       AND started_at IS NOT NULL
       AND {last_beat_sql()} < NOW() - make_interval(mins => :threshold_min)
     RETURNING id, job_id, node_key
-"""
+"""  # noqa: S608 — last_beat_sql() constant
 
 _REFRESH_PARENT_JOBS_SQL = """
     UPDATE jobs

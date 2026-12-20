@@ -1812,7 +1812,7 @@ async def get_pending_setup_offer(*, session_id: str, db) -> Optional[dict]:
 async def clear_pending_setup_offer(*, session_id: str, db) -> None:
     try:
         await db.execute(text(
-            "UPDATE assist_sessions SET metadata = COALESCE(metadata, '{}'::jsonb) - "
+            "UPDATE assist_sessions SET metadata = COALESCE(metadata, '{}'::jsonb) - "  # noqa: S608 — SETUP_OFFER_KEY constant
             f"'{SETUP_OFFER_KEY}', updated_at = NOW() WHERE id = :sid"), {"sid": session_id})
         await db.commit()
     except Exception as exc:

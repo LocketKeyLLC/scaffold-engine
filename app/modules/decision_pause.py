@@ -717,11 +717,11 @@ def with_review(step_text: str, note: str, when: str) -> str:
 
 async def add_review(db: AsyncSession, job_id: str, node_key: str, note: str, when: str) -> None:
     from app.modules.plan_reconcile import STEP_TEXT_SET, STEP_TEXT_SQL
-    row = (await db.execute(text(f"SELECT {STEP_TEXT_SQL} FROM dag_nodes WHERE job_id = :jid AND node_key = :nk"),
+    row = (await db.execute(text(f"SELECT {STEP_TEXT_SQL} FROM dag_nodes WHERE job_id = :jid AND node_key = :nk"),  # noqa: S608 — STEP_TEXT_SQL constant
                             {"jid": job_id, "nk": node_key})).mappings().first()
     if not row:
         return
-    await db.execute(text(f"UPDATE dag_nodes SET {STEP_TEXT_SET}, updated_at = NOW() "
+    await db.execute(text(f"UPDATE dag_nodes SET {STEP_TEXT_SET}, updated_at = NOW() "  # noqa: S608 — STEP_TEXT_SET constant
                           "WHERE job_id = :jid AND node_key = :nk AND status = 'pending'"),
                      {"jid": job_id, "nk": node_key, "pt": with_review(str(row["prompt_template"] or ""), note, when)})
 

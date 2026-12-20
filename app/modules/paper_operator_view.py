@@ -67,14 +67,14 @@ async def _get_view(db: Any) -> dict[str, Any]:
                     ELSE 'submitted' END AS status
         FROM broker_order_id b JOIN proposal p ON p.id = b.proposal_id
         ORDER BY b.submitted_ts DESC LIMIT {RECENT_ROWS}
-        """))).fetchall()]
+        """))).fetchall()]  # noqa: S608 — int constant
 
     fills = [dict(r._mapping) for r in (await db.execute(text(
         f"""
         SELECT f.id, f.fill_id, f.filled_ts, f.side, f.quantity, f.price, f.commission, p.ticker
         FROM fill f JOIN broker_order_id b ON b.id = f.broker_order_id JOIN proposal p ON p.id = b.proposal_id
         ORDER BY f.filled_ts DESC LIMIT {RECENT_ROWS}
-        """))).fetchall()]
+        """))).fetchall()]  # noqa: S608 — int constant
 
     proposals = [{**dict(r._mapping), "sources": [r.signal_type] if r.signal_type else []}
                  for r in (await db.execute(text(
@@ -85,7 +85,7 @@ async def _get_view(db: Any) -> dict[str, Any]:
                         'pending') AS decision
         FROM proposal p JOIN signal s ON s.id = p.signal_id
         ORDER BY p.id DESC LIMIT {RECENT_ROWS}
-        """))).fetchall()]
+        """))).fetchall()]  # noqa: S608 — int constant
 
     # who/when/what of every recorded step: the screen's verdicts, the operator's answers, the orders sent
     audit = [dict(r._mapping) for r in (await db.execute(text(
@@ -102,7 +102,7 @@ async def _get_view(db: Any) -> dict[str, Any]:
             SELECT b.submitted_ts, 'order sent', p.ticker, 'broker order ' || b.broker_order_id
             FROM broker_order_id b JOIN proposal p ON p.id = b.proposal_id
         ) events ORDER BY data_ts DESC LIMIT {AUDIT_ROWS}
-        """))).fetchall()]
+        """))).fetchall()]  # noqa: S608 — int constant
 
     # Equity curve vs SPY from pnl rows.
     equity_query = text(

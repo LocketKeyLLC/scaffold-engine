@@ -2694,7 +2694,7 @@ async def list_assist_candidates(
              WHERE j.status = ANY(:statuses){owner_clause}
              ORDER BY j.created_at DESC
              LIMIT :lim
-        """),
+        """),  # noqa: S608 — literal owner clause
         {"statuses": list(statuses), "lim": limit,
          **({"owner": owner} if owner is not None else {})},
     )).mappings().all()

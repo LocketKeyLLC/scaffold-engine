@@ -5146,7 +5146,7 @@ async def persist_guidance(
                        ELSE guidance_generated_at END,
                    updated_at = NOW()
              WHERE session_id = :sid AND node_key = :nk
-        """ + ("   AND status = 'pending'" if only_if_pending else "")),
+        """ + ("   AND status = 'pending'" if only_if_pending else "")),  # noqa: S608 — literal suffix
         {
             "g": guidance or None,
             "m": json.dumps(guidance_meta),

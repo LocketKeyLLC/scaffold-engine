@@ -181,7 +181,7 @@ async def ingest_turn(
                     (session_id, job_id, node_key, role, kind, content, evidence_kind)
                 SELECT :sid, s.job_id, :nk, :role, :kind, :content, :ek
                   FROM assist_sessions s WHERE s.id = :sid
-            """ + (" RETURNING id" if turn_message else "")),
+            """ + (" RETURNING id" if turn_message else "")),  # noqa: S608 — literal suffix
             {"sid": session_id, "nk": node_key, "role": role, "kind": kind,
              "content": content or "", "ek": evidence_kind},
         )

@@ -147,7 +147,7 @@ async def carry(db, job_id: str, node_key: str, moved: list[dict], guests: dict[
     plan = [dict(r) for r in (await db.execute(text(f"""
         SELECT node_key, title, status, output_text, execution_order, depends_on, {_pr.STEP_TEXT_SQL}
           FROM dag_nodes WHERE job_id = :jid ORDER BY execution_order
-    """), {"jid": job_id})).mappings().all()]
+    """), {"jid": job_id})).mappings().all()]  # noqa: S608 — STEP_TEXT_SQL constant
     changes, facts, stale = [], [], []
     for m in moved:
         label = _label(m["id"], guests.get(m["id"], False), guest_name_from_plan(plan, m["id"]))

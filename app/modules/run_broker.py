@@ -556,12 +556,12 @@ async def reconcile_on_startup(*, exclude: Iterable[str] = ()) -> None:
         async with async_session() as db:
             if excluded:
                 rows = (await db.execute(text(
-                    f"SELECT id FROM jobs WHERE status IN ({mid_run}) "
+                    f"SELECT id FROM jobs WHERE status IN ({mid_run}) "  # noqa: S608 — sql_status_list allow-list
                     "AND NOT (id = ANY(:exclude))"
                 ), {"exclude": excluded})).scalars().all()
             else:
                 rows = (await db.execute(text(
-                    f"SELECT id FROM jobs WHERE status IN ({mid_run})"
+                    f"SELECT id FROM jobs WHERE status IN ({mid_run})"  # noqa: S608 — sql_status_list allow-list
                 ))).scalars().all()
             if not rows:
                 return
@@ -575,7 +575,7 @@ async def reconcile_on_startup(*, exclude: Iterable[str] = ()) -> None:
                            updated_at = NOW()
                      WHERE id = ANY(:ids)
                        AND status IN ({mid_run})
-                """),
+                """),  # noqa: S608 — sql_status_list allow-list
                 {"ids": job_ids},
             )
             await db.execute(

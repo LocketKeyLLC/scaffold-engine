@@ -585,7 +585,7 @@ async def sweep_zombie_runs(*, older_than_minutes: int | None = None) -> int:
         params["mins"] = int(older_than_minutes)
     async with async_session() as db:
         res = await db.execute(
-            _sqltext("UPDATE assist_turn_runs SET status = 'error', finished_at = now(), "
+            _sqltext("UPDATE assist_turn_runs SET status = 'error', finished_at = now(), "  # noqa: S608 — literal WHERE, int bound
                      "frames = frames || CAST(:f AS jsonb) " + where),
             params,
         )

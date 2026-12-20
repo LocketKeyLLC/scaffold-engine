@@ -167,7 +167,7 @@ async def transition(
     # snapshot a concurrent writer may already have replaced.
     row = (await db.execute(
         text(
-            "UPDATE jobs "
+            "UPDATE jobs "  # noqa: S608 — SETTABLE_COLUMNS + sql_status_list
             f"SET {', '.join(sets)} "
             "FROM (SELECT id AS prior_id, status AS prior_status, error_summary AS prior_error "
             "        FROM jobs WHERE id = :id FOR UPDATE) prior "
