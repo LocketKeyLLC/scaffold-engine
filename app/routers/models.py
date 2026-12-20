@@ -268,7 +268,7 @@ async def put_connection(
             enabled=body.enabled, label=body.label, db=db,
         )
     except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc))
+        raise HTTPException(status_code=422, detail=str(exc)) from None
     return {"connections": await pconn.list_connections(db)}
 
 
@@ -280,7 +280,7 @@ async def delete_connection(
     try:
         await pconn.delete_connection(provider, db)
     except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc))
+        raise HTTPException(status_code=422, detail=str(exc)) from None
     return {"connections": await pconn.list_connections(db)}
 
 
@@ -308,7 +308,7 @@ async def put_default_provider(
     try:
         await pconn.set_default_provider(body.provider.strip(), db)
     except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc))
+        raise HTTPException(status_code=422, detail=str(exc)) from None
     return {"default_provider": settings.model_default_provider}
 
 
@@ -380,7 +380,7 @@ async def put_model_role(
                 detail=(f"cannot reach provider {provider!r}: "
                         f"{pconn._explain(exc)} — connect it in Settings → "
                         f"Connections first."),
-            )
+            ) from exc
         if available and model not in available:
             raise HTTPException(
                 status_code=422,
@@ -391,7 +391,7 @@ async def put_model_role(
     try:
         cs = await set_override(role, model, db, provider=provider, actor=principal.identity)
     except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc))
+        raise HTTPException(status_code=422, detail=str(exc)) from None
     overrides = await list_overrides(db)
     return {**_role_row(role, overrides), "change_set_id": cs["id"] if cs else None}
 
@@ -404,7 +404,7 @@ async def delete_model_role(
     try:
         cs = await clear_override(role, db, actor=principal.identity)
     except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc))
+        raise HTTPException(status_code=422, detail=str(exc)) from None
     overrides = await list_overrides(db)
     return {**_role_row(role, overrides), "change_set_id": cs["id"] if cs else None}
 
@@ -420,7 +420,7 @@ async def delete_all_model_roles(
     try:
         cs = await _mo.clear_all_overrides(db, actor=principal.identity)
     except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc))
+        raise HTTPException(status_code=422, detail=str(exc)) from None
     cleared = {role: ch["before"] for role, ch in (cs or {}).get("changes", {}).items()}
     overrides = await list_overrides(db)
     return {"cleared": cleared, "change_set_id": cs["id"] if cs else None,
@@ -456,9 +456,9 @@ async def undo_model_change(
     except _mo.UndoError as exc:
         raise HTTPException(status_code=exc.status, detail={
             "message": exc.message, "drifted": exc.drifted,
-            "change_set": exc.change_set})
+            "change_set": exc.change_set}) from None
     except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc))
+        raise HTTPException(status_code=422, detail=str(exc)) from None
     overrides = await list_overrides(db)
     return {**out, "roles": [_role_row(r, overrides) for r in sorted(ROLE_FIELDS)]}
 

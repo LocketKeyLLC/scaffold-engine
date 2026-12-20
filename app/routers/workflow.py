@@ -319,7 +319,7 @@ async def ideate_revise_endpoint(
     try:
         UUID(body.job_id)
     except (ValueError, TypeError):
-        raise HTTPException(status_code=422, detail="job_id must be a valid UUID")
+        raise HTTPException(status_code=422, detail="job_id must be a valid UUID") from None
     await assert_visible(db, principal, body.job_id, detail=f"job not found: {body.job_id}")
 
     row = (await db.execute(
@@ -432,7 +432,7 @@ async def get_dag(
     try:
         UUID(job_id)
     except (ValueError, AttributeError, TypeError):
-        raise HTTPException(status_code=400, detail="Invalid job_id format")
+        raise HTTPException(status_code=400, detail="Invalid job_id format") from None
     # §17.810 — owner predicate folded into the status probe; a non-owner sees
     # the same "Job not found" as a missing job.
     owner_clause, owner_params = owner_filter(principal, column="owner")
@@ -512,7 +512,7 @@ async def advance_job_endpoint(
     try:
         UUID(job_id)
     except (ValueError, TypeError):
-        raise HTTPException(status_code=400, detail="Invalid job_id format")
+        raise HTTPException(status_code=400, detail="Invalid job_id format") from None
     async with async_session() as _s:
         await assert_visible(_s, principal, job_id, detail=f"job not found: {job_id}")
     overrides = await resolve_job_overrides(job_id, body.model_overrides)
@@ -589,7 +589,7 @@ async def approve_job_endpoint(
     try:
         UUID(job_id)
     except (ValueError, TypeError):
-        raise HTTPException(status_code=400, detail="Invalid job_id format")
+        raise HTTPException(status_code=400, detail="Invalid job_id format") from None
     require_admin_for(principal, body.push_to_github, "push to GitHub")   # §17.2124
     async with async_session() as _s:
         await assert_visible(_s, principal, job_id, detail=f"job not found: {job_id}")
@@ -612,7 +612,7 @@ async def approve_job_state_endpoint(
     try:
         UUID(job_id)
     except (ValueError, TypeError):
-        raise HTTPException(status_code=400, detail="Invalid job_id format")
+        raise HTTPException(status_code=400, detail="Invalid job_id format") from None
     async with async_session() as _s:
         await assert_visible(_s, principal, job_id, detail=f"job not found: {job_id}")
     from app.modules.advance_chain import chain_state
@@ -668,7 +668,7 @@ async def exec_status(
     try:
         parsed_id = UUID(job_id)
     except ValueError:
-        raise HTTPException(status_code=400, detail="Invalid job_id format")
+        raise HTTPException(status_code=400, detail="Invalid job_id format") from None
     # §17.810 — ownership gate before revealing execution state.
     await assert_visible(db, principal, str(parsed_id), detail=f"job not found: {job_id}")
     result = await execution_status(parsed_id, db)
@@ -707,7 +707,7 @@ async def exec_events(
     try:
         parsed_id = UUID(job_id)
     except ValueError:
-        raise HTTPException(status_code=400, detail="Invalid job_id format")
+        raise HTTPException(status_code=400, detail="Invalid job_id format") from None
     await assert_visible(db, principal, str(parsed_id), detail=f"job not found: {job_id}")
     frames = await run_broker.replay(str(parsed_id))
     return {
@@ -735,7 +735,7 @@ async def exec_nodes(
     try:
         parsed_id = UUID(job_id)
     except ValueError:
-        raise HTTPException(status_code=400, detail="Invalid job_id format")
+        raise HTTPException(status_code=400, detail="Invalid job_id format") from None
     # §17.810 — ownership gate before revealing per-node outputs.
     await assert_visible(db, principal, str(parsed_id), detail=f"job not found: {job_id}")
     result = await node_outputs(parsed_id, db)
@@ -756,7 +756,7 @@ async def exec_retry(
     try:
         parsed_id = UUID(body.job_id)
     except ValueError:
-        raise HTTPException(status_code=400, detail="Invalid job_id format")
+        raise HTTPException(status_code=400, detail="Invalid job_id format") from None
     # §17.810 — only the owner (or admin) may retry a node on the job.
     await assert_visible(db, principal, str(parsed_id), detail=f"job not found: {body.job_id}")
     result = await retry_failed_node(parsed_id, body.node_key, db)
@@ -847,7 +847,7 @@ async def execute_all_endpoint(
     try:
         UUID(body.job_id)
     except (ValueError, TypeError):
-        raise HTTPException(status_code=400, detail="Invalid job_id format")
+        raise HTTPException(status_code=400, detail="Invalid job_id format") from None
     # §17.810 — ownership gate BEFORE we start streaming (own short-lived session
     # so no connection is held across the whole SSE run).
     async with async_session() as _s:

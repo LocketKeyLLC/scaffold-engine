@@ -44,7 +44,7 @@ def _require_uuid(raw: str, field: str) -> str:
     try:
         return str(UUID(raw))
     except (ValueError, AttributeError, TypeError):
-        raise HTTPException(status_code=422, detail=f"{field} must be a UUID")
+        raise HTTPException(status_code=422, detail=f"{field} must be a UUID") from None
 
 
 @router.get("/jobs/{job_id}/artifacts")

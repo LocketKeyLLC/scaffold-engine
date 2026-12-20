@@ -73,7 +73,7 @@ def bootstrap_valves(pipelines_dir: str, pipeline_id: str) -> None:
             with open(live, "r") as f:
                 content = f.read().strip()
         except OSError as e:
-            raise RuntimeError(f"[{pipeline_id}] cannot read valves.json: {e}")
+            raise RuntimeError(f"[{pipeline_id}] cannot read valves.json: {e}") from e
         if content not in ("", "{}"):
             return
     with open(tmpl, "r") as f:

@@ -1301,7 +1301,7 @@ async def patch_log_level(body: _LogLevelPatchIn):
     try:
         return set_runtime_level(body.level)
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
+        raise HTTPException(status_code=400, detail=str(exc)) from None
 
 
 @app.post("/config/log-level/reset", tags=["ops"],

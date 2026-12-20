@@ -127,7 +127,7 @@ async def post_advance(
     try:
         await get_design_state(job_id, db=db)
     except DesignJobNotFoundError as exc:
-        raise HTTPException(status_code=404, detail=str(exc))
+        raise HTTPException(status_code=404, detail=str(exc)) from None
 
     return StreamingResponse(
         advance_design_stage(job_id, stage, db=db),
@@ -157,7 +157,7 @@ async def get_state(
     try:
         state = await get_design_state(job_id, db=db)
     except DesignJobNotFoundError as exc:
-        raise HTTPException(status_code=404, detail=str(exc))
+        raise HTTPException(status_code=404, detail=str(exc)) from None
     return DesignStateRead(
         job_id=state.job_id,
         job_type=state.job_type,

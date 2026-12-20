@@ -201,7 +201,7 @@ def _require_uuid(raw: str, field: str = "job_id") -> str:
     try:
         return str(UUID(raw))
     except (ValueError, AttributeError, TypeError):
-        raise HTTPException(status_code=400, detail=f"{field} must be a UUID")
+        raise HTTPException(status_code=400, detail=f"{field} must be a UUID") from None
 
 
 # ── Endpoints ──────────────────────────────────────────────────────────

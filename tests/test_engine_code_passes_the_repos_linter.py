@@ -58,6 +58,21 @@ async def test_a_loop_closure_reading_its_loop_variable_late_is_refused_a_bound_
         "`app/modules/paper_cb.py:2` ruff B023: Function definition does not bind loop variable `x`"]
 
 
+
+@pytest.mark.skipif(shutil.which("ruff") is None, reason="ruff is not installed in this image")
+@pytest.mark.asyncio
+async def test_a_raise_in_except_without_from_is_refused_from_exc_and_from_none_are_not():
+    """§17.3300 — B904 is one of the repo's rules (pyproject select): a raise inside ``except`` must say whether the
+    caught error is its cause (``from exc``) or deliberately replaced (``from None``); a bare one is refused."""
+    files = {"app/modules/paper_rf.py": ("def f(s):\n    try:\n        return int(s)\n"
+                                         "    except ValueError:\n        raise KeyError(s)\n"),
+             "app/modules/paper_rf_ok.py": ("def g(s):\n    try:\n        return int(s)\n"
+                                            "    except ValueError as exc:\n        raise KeyError(s) from exc\n\n\n"
+                                            "def h(s):\n    try:\n        return int(s)\n"
+                                            "    except ValueError:\n        raise KeyError(s) from None\n")}
+    got = await es.lint_findings(files)
+    assert [g.split(" -- ")[0].split(":")[0:2] for g in got] == [["`app/modules/paper_rf.py", "5` ruff B904"]]
+
 @pytest.mark.asyncio
 async def test_no_ruff_is_no_finding(monkeypatch):
     monkeypatch.setattr(shutil, "which", lambda _n: None)

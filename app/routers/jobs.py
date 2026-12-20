@@ -123,7 +123,7 @@ async def resume_job_endpoint(
     try:
         parsed_id = UUID(job_id)
     except (ValueError, AttributeError, TypeError):
-        raise HTTPException(status_code=400, detail="Invalid job_id format")
+        raise HTTPException(status_code=400, detail="Invalid job_id format") from None
 
     # §17.810 — ownership gate. Non-owner (and non-admin) → 404, so another
     # user's job is indistinguishable from a missing one.
@@ -186,7 +186,7 @@ async def reask_endpoint(
     try:
         parsed_id = UUID(job_id)
     except (ValueError, AttributeError, TypeError):
-        raise HTTPException(status_code=400, detail="Invalid job_id format")
+        raise HTTPException(status_code=400, detail="Invalid job_id format") from None
     await assert_visible(db, principal, str(parsed_id), detail=f"Job {job_id} not found")
     out = await decision_pause.reask(db, str(parsed_id))
     if out["outcome"] == "not_found":
@@ -449,7 +449,7 @@ async def decide_endpoint(
     try:
         parsed_id = UUID(job_id)
     except (ValueError, AttributeError, TypeError):
-        raise HTTPException(status_code=400, detail="Invalid job_id format")
+        raise HTTPException(status_code=400, detail="Invalid job_id format") from None
     await assert_visible(db, principal, str(parsed_id), detail=f"Job {job_id} not found")
     # §17.1989 — an answer to a question the engine withdrew (its step was rewritten, settled or deleted) is refused
     # with why, before anything reads it as an answer to whatever is parked now
@@ -579,7 +579,7 @@ async def cancel_job_endpoint(
     try:
         parsed_id = UUID(job_id)
     except (ValueError, AttributeError, TypeError):
-        raise HTTPException(status_code=422, detail="job_id must be a valid UUID")
+        raise HTTPException(status_code=422, detail="job_id must be a valid UUID") from None
     # §17.810 — ownership gate (404 for non-owner, matching the not-found shape).
     # §17.2120 — BEFORE the broker cancel: a non-owner must not stop another
     # owner's in-flight run and only then be told 404.
@@ -754,7 +754,7 @@ async def get_job(
     try:
         UUID(job_id)
     except (ValueError, AttributeError, TypeError):
-        raise HTTPException(status_code=422, detail="job_id must be a valid UUID")
+        raise HTTPException(status_code=422, detail="job_id must be a valid UUID") from None
 
     # §17.810 — ownership predicate folded into the WHERE so a non-owner gets an
     # identical 404 to a missing job (no existence leak).
@@ -820,7 +820,7 @@ async def update_brief(
     try:
         UUID(job_id)
     except (ValueError, AttributeError, TypeError):
-        raise HTTPException(status_code=422, detail="job_id must be a valid UUID")
+        raise HTTPException(status_code=422, detail="job_id must be a valid UUID") from None
     await assert_visible(db, principal, job_id, detail=f"job not found: {job_id}")
     row = (await db.execute(
         text("SELECT refined_brief, research_data FROM jobs WHERE id = :id"),
@@ -881,7 +881,7 @@ async def delete_job(
     try:
         UUID(job_id)
     except (ValueError, AttributeError, TypeError):
-        raise HTTPException(status_code=422, detail="job_id must be a valid UUID")
+        raise HTTPException(status_code=422, detail="job_id must be a valid UUID") from None
 
     # §17.810 — owner predicate in the DELETE: a non-owner deletes zero rows and
     # gets the same 404 as a missing job.
@@ -922,7 +922,7 @@ async def rename_job(
     try:
         UUID(job_id)
     except (ValueError, AttributeError, TypeError):
-        raise HTTPException(status_code=422, detail="job_id must be a valid UUID")
+        raise HTTPException(status_code=422, detail="job_id must be a valid UUID") from None
 
     # §17.810 — owner predicate: a non-owner updates zero rows → 404.
     owner_clause, owner_params = owner_filter(principal, column="owner")
@@ -971,7 +971,7 @@ async def get_job_costs_endpoint(
     try:
         UUID(job_id)
     except (ValueError, AttributeError, TypeError):
-        raise HTTPException(status_code=422, detail="job_id must be a valid UUID")
+        raise HTTPException(status_code=422, detail="job_id must be a valid UUID") from None
 
     # §17.810 — ownership gate before reading another user's cost breakdown.
     await assert_visible(db, principal, job_id, detail=f"job not found: {job_id}")
@@ -1025,7 +1025,7 @@ async def set_job_synthesis_override(
     try:
         UUID(job_id)
     except (ValueError, AttributeError, TypeError):
-        raise HTTPException(status_code=422, detail="job_id must be a valid UUID")
+        raise HTTPException(status_code=422, detail="job_id must be a valid UUID") from None
 
     # §17.810 — owner predicate: non-owner updates zero rows → 404.
     owner_clause, owner_params = owner_filter(principal, column="owner")
@@ -1077,7 +1077,7 @@ async def set_job_budget(
     try:
         UUID(job_id)
     except (ValueError, AttributeError, TypeError):
-        raise HTTPException(status_code=422, detail="job_id must be a valid UUID")
+        raise HTTPException(status_code=422, detail="job_id must be a valid UUID") from None
 
     # §17.810 — ownership gate up front; every SQL path below then operates on a
     # job the caller is allowed to touch.
@@ -1135,7 +1135,7 @@ async def _visible_job_or_404(job_id: str, db: AsyncSession, principal: Principa
     try:
         UUID(job_id)
     except (ValueError, AttributeError, TypeError):
-        raise HTTPException(status_code=422, detail="job_id must be a valid UUID")
+        raise HTTPException(status_code=422, detail="job_id must be a valid UUID") from None
     owner_clause, owner_params = owner_filter(principal, column="j.owner")
     row = (await db.execute(
         text(f"SELECT j.id FROM jobs j WHERE j.id = :id{owner_clause}"),  # noqa: S608 — owner_filter OWNER_COLUMNS

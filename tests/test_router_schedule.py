@@ -288,3 +288,47 @@ def test_delete_schedule_commit_failure_returns_502(client, mock_db):
     assert r.status_code == 502
     assert "commit failed" in r.json()["detail"].lower()
     mock_db.rollback.assert_awaited_once()
+
+
+# ---------------------------------------------------------------------------
+# §17.3301 — a 502 names the failure's type, never its text
+# ---------------------------------------------------------------------------
+
+# Shaped like a real SQLAlchemy DBAPIError string: the statement, its bound values and a connection URL.
+_DB_ERROR_TEXT = ("(psycopg.OperationalError) connection to server failed\n"
+                  "[SQL: INSERT INTO scheduled_jobs (topic, owner) VALUES (%(topic)s, %(owner)s)]\n"
+                  "[parameters: {'topic': 'quarterly-secret-topic', 'owner': 'key-owner-7f3a'}]\n"
+                  "postgresql://scaffold:pw-made-up-91@db-host-made-up:5432/scaffold")
+_LEAK_MARKERS = ("INSERT INTO", "quarterly-secret-topic", "key-owner-7f3a", "pw-made-up-91", "db-host-made-up")
+
+
+def _assert_no_leak(detail: str) -> None:
+    for marker in _LEAK_MARKERS:
+        assert marker not in detail, (marker, detail)
+
+
+def test_create_schedule_502_does_not_echo_the_error_text(client, mock_db, patch_models_ok, caplog):
+    res = MagicMock()
+    res.mappings.return_value.first.return_value = _row_for_insert()
+    mock_db.execute = AsyncMock(return_value=res)
+    mock_db.commit = AsyncMock(side_effect=RuntimeError(_DB_ERROR_TEXT))
+    with patch("app.scheduler.add_schedule", new_callable=AsyncMock, return_value=None), \
+         patch("app.scheduler.remove_schedule", new_callable=AsyncMock), \
+         caplog.at_level("WARNING", logger="scaffold"):
+        r = client.post("/schedule", json=_VALID_BODY)
+    assert r.status_code == 502
+    assert r.json()["detail"] == "scheduler registration failed (RuntimeError)"
+    _assert_no_leak(r.json()["detail"])
+    # the failure is still said, in the log, once
+    assert sum('event="schedule_registration_failed"' in rec.getMessage() for rec in caplog.records) == 1
+
+
+def test_delete_schedule_502_does_not_echo_the_error_text(client, mock_db, caplog):
+    mock_db.commit = AsyncMock(side_effect=RuntimeError(_DB_ERROR_TEXT))
+    with patch("app.scheduler.delete_schedule", new_callable=AsyncMock, return_value=True), \
+         caplog.at_level("WARNING", logger="scaffold"):
+        r = client.delete("/schedule/42")
+    assert r.status_code == 502
+    assert r.json()["detail"] == "schedule delete commit failed (RuntimeError)"
+    _assert_no_leak(r.json()["detail"])
+    assert sum('event="schedule_delete_commit_failed"' in rec.getMessage() for rec in caplog.records) == 1

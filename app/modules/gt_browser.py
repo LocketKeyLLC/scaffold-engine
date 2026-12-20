@@ -38,7 +38,7 @@ def _milvus_safe(fn):
             raise HTTPException(
                 status_code=503,
                 detail=f"milvus unavailable: {exc.__class__.__name__}",
-            )
+            ) from exc
     return wrapper
 
 

@@ -243,7 +243,7 @@ async def connect_machine(body: ConnectInput, db: AsyncSession = Depends(get_db)
         try:
             pin = runner_tls.normalize_fingerprint(body.tls_fingerprint) if body.tls_fingerprint.strip() else None
         except ValueError as exc:
-            raise HTTPException(status_code=422, detail=str(exc))
+            raise HTTPException(status_code=422, detail=str(exc)) from None
     spec = McpServerSpec(
         name=body.name.strip(), transport="streamable_http",
         endpoint=runner_tls.runner_endpoint(host, body.port, pin),
@@ -254,7 +254,7 @@ async def connect_machine(body: ConnectInput, db: AsyncSession = Depends(get_db)
     try:
         spec.validate()
     except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc))
+        raise HTTPException(status_code=422, detail=str(exc)) from None
     await upsert_server(db, spec)
     await db.commit()
     try:
@@ -378,7 +378,7 @@ async def put_secret(name: str, body: SecretInput, db: AsyncSession = Depends(ge
         out = await _rs.set_secret(db, name, body.value, runner=body.runner, hint=body.hint,
                                    for_operator=body.for_operator if "for_operator" in body.model_fields_set else None)
     except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc))
+        raise HTTPException(status_code=422, detail=str(exc)) from None
     # §17.2083 — a job parked on "is this stored?" re-reads the store now (by name), and runs on when it is met.
     # The value is stored whatever this does; a failure is logged, and the next run re-reads it anyway.
     try:
@@ -397,7 +397,7 @@ async def reveal_secret(name: str, db: AsyncSession = Depends(get_db)) -> dict:
     try:
         out = await _rs.reveal(db, name)
     except _rs.NotForOperator:
-        raise HTTPException(status_code=403, detail=f"{name} is not a login of yours: it never comes back out")
+        raise HTTPException(status_code=403, detail=f"{name} is not a login of yours: it never comes back out") from None
     if out is None:
         raise HTTPException(status_code=404, detail=f"nothing is stored as {name}")
     return out

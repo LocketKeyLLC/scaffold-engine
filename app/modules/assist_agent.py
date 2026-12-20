@@ -106,7 +106,7 @@ async def start_assist_session(
         raise ValueError(
             f"invalid job_id {job_id!r}: not a job id (expected a UUID). "
             f"Job titles aren't accepted — find the id with /jobs."
-        )
+        ) from None
 
     # 1. Validate job state.
     row = (await db.execute(

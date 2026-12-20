@@ -10,6 +10,7 @@ Routes:
   GET    /schedule                  — list_schedules
   DELETE /schedule/{schedule_id}    — delete_schedule
 """
+import logging
 from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, Query
 from app.modules.audit import AuditedRoute  # §17.3030 — every mutating route is audited
@@ -25,6 +26,7 @@ from app.authz import (
 from app.database import get_db
 from app.schemas import ScheduleCreate, ScheduleResponse
 from app.utils.model_validation import _require_valid_models
+from app.utils.best_effort import note_swallowed
 from app.utils.ids import Int32Path
 
 router = APIRouter(route_class=AuditedRoute)
@@ -43,7 +45,7 @@ async def create_schedule(
     try:
         CronTrigger.from_crontab(body.cron_expression, timezone=body.timezone)
     except Exception as exc:
-        raise HTTPException(status_code=422, detail=f"invalid cron expression or timezone: {exc}")
+        raise HTTPException(status_code=422, detail=f"invalid cron expression or timezone: {exc}") from None
 
     await _require_valid_models(body.model_overrides)
 
@@ -81,12 +83,12 @@ async def create_schedule(
             await remove_schedule(row["id"])
         except Exception as rm_exc:  # reconciliation backstop will prune it on next restart
             # §17.3290 — until then a schedule with no row stays registered: said.
-            import logging
-
-            from app.utils.best_effort import note_swallowed
             note_swallowed("schedule_registration_rollback_failed", rm_exc, level=logging.WARNING,
                            schedule_id=str(row["id"]))
-        raise HTTPException(status_code=502, detail=f"scheduler registration failed: {exc}")
+        # §17.3301 — the raw error (a DB error carries its SQL and bound values) is logged redacted, never sent.
+        note_swallowed("schedule_registration_failed", exc, level=logging.WARNING, schedule_id=str(row["id"]))
+        raise HTTPException(status_code=502,
+                            detail=f"scheduler registration failed ({type(exc).__name__})") from exc
     response = dict(row)
     response["next_run_at"] = next_run
     return response
@@ -148,5 +150,7 @@ async def delete_schedule(
         await db.commit()
     except Exception as exc:
         await db.rollback()
-        raise HTTPException(status_code=502, detail=f"schedule delete commit failed: {exc}")
+        note_swallowed("schedule_delete_commit_failed", exc, level=logging.WARNING, schedule_id=schedule_id)
+        raise HTTPException(status_code=502,
+                            detail=f"schedule delete commit failed ({type(exc).__name__})") from exc
     return {"deleted": schedule_id}
