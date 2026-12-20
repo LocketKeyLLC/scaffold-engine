@@ -121,7 +121,8 @@ async def _live_models(base_url: str) -> list[str]:
                     f"{base_url}/api/chat",
                     json={"model": tag, "messages": [{"role": "user", "content": "hi"}],
                           "stream": False, "options": {"num_predict": 1}})
-            except Exception:
+            except httpx.HTTPError as exc:
+                print(f"  skip {tag}: {exc!r}")
                 continue
             if resp.status_code == 200:
                 keep.append(tag)

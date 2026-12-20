@@ -31,6 +31,7 @@ import argparse
 import datetime as _dt
 import json
 import logging
+import shutil
 import subprocess
 import sys
 import time
@@ -131,7 +132,9 @@ def _run_emit_with_retry(argv: list[str]) -> bool:
     delay = EMIT_BACKOFF_BASE_S
     for attempt in range(1, EMIT_MAX_RETRIES + 1):
         try:
-            r = subprocess.run(argv, capture_output=True, text=True, timeout=15)
+            # argv is build_emit_argv's fixed list (no shell); argv[0] resolved on PATH (FileNotFoundError below)
+            r = subprocess.run([shutil.which(argv[0]) or argv[0], *argv[1:]],  # noqa: S603
+                               capture_output=True, text=True, timeout=15)
         except (subprocess.TimeoutExpired, FileNotFoundError, OSError) as exc:
             log.warning("emit_failed attempt=%d err=%r", attempt, exc)
         else:
@@ -170,8 +173,10 @@ def _event_source(args: argparse.Namespace) -> Iterable[str]:
         "--filter", "event=oom",
         "--format", "{{json .}}",
     ]
-    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, text=True, bufsize=1)
-    assert proc.stdout is not None
+    cmd[0] = shutil.which(cmd[0]) or cmd[0]
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, text=True, bufsize=1)  # noqa: S603 — fixed docker events argv
+    if proc.stdout is None:                    # stdout=PIPE always gives one; said, not asserted (python -O)
+        raise RuntimeError("docker events: no stdout pipe")
     try:
         for line in proc.stdout:
             yield line

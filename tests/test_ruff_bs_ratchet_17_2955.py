@@ -77,3 +77,11 @@ def test_the_repo_adds_no_b_or_s_violation_and_the_baseline_is_tight():
     assert not fixed, ("§17.2955: violations fixed, the baseline still allows them: run "
                        "`python3 scripts/ruff_ratchet.py --write` and commit tests/fixtures/ruff_bs_baseline.json:\n"
                        + "\n".join(fixed))
+
+
+def test_the_baseline_is_empty_so_the_ratchet_is_a_plain_no_b_or_s_rule():
+    """§17.3335 — as of 2026-12-20 the repo has no B/S finding left (app/ + pipelines/ by #1439; tests/, scripts/,
+    cli/ and sdk/ here). An empty baseline makes the check above a plain "ruff --select B,S is clean" rule; a
+    `--write` that recorded a new violation (the one way to admit one) fails here instead of passing quietly."""
+    assert rr.load_baseline() == {}, ("§17.3335: the B/S baseline must stay empty -- fix the finding, or say why "
+                                      "the pattern is right with `# noqa: <rule> — <reason>` on its line")

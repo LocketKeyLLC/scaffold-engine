@@ -12,6 +12,8 @@ Why a count ratchet and not `ruff --add-noqa` or a per-file-ignores table in pyp
 This touches no source line; the counts ignore line numbers, so moving code never trips it. A count that goes UP
 (or a new (file, rule)) fails; a count that goes DOWN also fails until the baseline is re-written, so the
 recorded slack can only shrink.
+§17.3335 — since 2026-12-20 the baseline is EMPTY (a test holds it so): the check is a plain "ruff --select B,S
+is clean" rule; a pattern that is genuinely right says so with `# noqa: <rule> — <reason>` on its line.
 
     python3 scripts/ruff_ratchet.py            # check (exit 1 on any difference)
     python3 scripts/ruff_ratchet.py --write    # re-record after FIXING violations (never to admit new ones)
@@ -51,7 +53,8 @@ def measure(root: Path = ROOT, exe: str | None = None, scope=SCOPE) -> dict[str,
     if not exe:
         raise RuntimeError("ruff is not installed")
     paths = [p for p in scope if (root / p).exists()]
-    out = subprocess.run(ruff_command(exe, paths), cwd=root, capture_output=True, text=True, check=True).stdout
+    out = subprocess.run(ruff_command(exe, paths), cwd=root, capture_output=True, text=True,  # noqa: S603 — resolved ruff, argv list
+                         check=True).stdout
     counts: Counter[str] = Counter()
     for item in json.loads(out or "[]"):
         rel = Path(item["filename"]).resolve().relative_to(root.resolve()).as_posix()

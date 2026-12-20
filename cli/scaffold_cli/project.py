@@ -72,7 +72,7 @@ def make_nickname(idea_text: str, job_id: str) -> str:
     to the same string.
     """
     slug = slugify(idea_text)
-    short_hash = hashlib.sha1(job_id.encode("utf-8")).hexdigest()[:4]
+    short_hash = hashlib.sha1(job_id.encode("utf-8"), usedforsecurity=False).hexdigest()[:4]   # a name suffix
     return f"{slug}-{short_hash}"
 
 

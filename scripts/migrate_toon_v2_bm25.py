@@ -35,7 +35,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -129,10 +131,16 @@ def main() -> int:
         print(f"dumping all rows from {name!r} (per-domain fan-out)…")
         rows = dump_all(client, name)
         print(f"dumped {len(rows)} rows")
-        # Default to /tmp — the app user can't write /code. Operators wanting a
+        # Default to a temp file — the app user can't write /code. Operators wanting a
         # persistent backup should pass --backup-file pointing at a mounted volume.
-        backup = args.backup_file or f"/tmp/toon_v2_bm25_backup_{int(time.time())}.json"
-        Path(backup).write_text(json.dumps(rows))
+        # §17.3334 — mkstemp (O_EXCL, 0600), not a guessable /tmp name another local user could pre-create.
+        if args.backup_file:
+            backup = args.backup_file
+            Path(backup).write_text(json.dumps(rows))
+        else:
+            fd, backup = tempfile.mkstemp(prefix=f"toon_v2_bm25_backup_{int(time.time())}_", suffix=".json")
+            with os.fdopen(fd, "w") as fh:
+                fh.write(json.dumps(rows))
         print(f"backup written: {backup} ({len(rows)} rows)")
 
     if not args.apply:
