@@ -108,7 +108,7 @@ def _mentions_guest(title: str, gid: str, name: str) -> bool:
         return True
     # §17.1315 — "Configure PalWorld service" names guest `palworld-server` by its first word;
     # a distinctive token (5+ chars, not a generic noun) counts.
-    head = re.split(r"[-_. ]", str(name or ""), 1)[0]
+    head = re.split(r"[-_. ]", str(name or ""), maxsplit=1)[0]
     return len(head) >= 5 and head.lower() not in _GENERIC_NAME_WORDS and bool(re.search(rf"\b{re.escape(head)}\b", title, re.I))
 
 

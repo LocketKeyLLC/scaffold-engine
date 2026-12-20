@@ -219,7 +219,7 @@ async def destructive_rewrites(commands: list[str], spec, files: Optional[list[d
         targets = ([m.group(2) for m in _TEE_RE.finditer(cmd)] + [m.group(1) for m in _REDIRECT_RE.finditer(cmd)]
                    + list(heredocs))
         for path in dict.fromkeys(targets):
-            if path.startswith(("/tmp/", "/dev/", "/proc/")):
+            if path.startswith(("/tmp/", "/dev/", "/proc/")):  # noqa: S108 — a path prefix/pattern matched in drafted text, not a file the engine opens
                 continue
             new = heredocs.get(path) if path in heredocs else _printf_lines(cmd)
             if new is None:
@@ -235,7 +235,7 @@ async def destructive_rewrites(commands: list[str], spec, files: Optional[list[d
                     f"every line it keeps.")})
     for f in files or []:
         path, content = str((f or {}).get("path") or ""), str((f or {}).get("content") or "")
-        if not path.startswith("/") or path.startswith(("/tmp/", "/dev/", "/proc/")):
+        if not path.startswith("/") or path.startswith(("/tmp/", "/dev/", "/proc/")):  # noqa: S108 — a path prefix/pattern matched in drafted text, not a file the engine opens
             continue
         ok, existing = await _probe(spec, f"cat {path}")
         if not ok or _absent(existing):

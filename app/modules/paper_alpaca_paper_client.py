@@ -27,8 +27,8 @@ logger = logging.getLogger("scaffold")
 PAPER_BASE_URL: str = "https://paper-api.alpaca.markets"
 PAPER_DATA_URL: str = "https://data.alpaca.markets"
 PAPER_STREAM_URL: str = "wss://paper-api.alpaca.markets/stream"
-ALPACA_API_KEY_SECRET_NAME: str = "ALPACA_API_KEY_ID"
-ALPACA_SECRET_KEY_SECRET_NAME: str = "ALPACA_API_SECRET_KEY"
+ALPACA_API_KEY_SECRET_NAME: str = "ALPACA_API_KEY_ID"  # noqa: S105 — the NAME of a secret, not its value
+ALPACA_SECRET_KEY_SECRET_NAME: str = "ALPACA_API_SECRET_KEY"  # noqa: S105 — the NAME of a secret, not its value
 
 # Valid order types and time-in-force values for Alpaca paper trading.
 VALID_ORDER_TYPES: frozenset[str] = frozenset({"market", "limit", "stop", "stop_limit", "trailing_stop"})

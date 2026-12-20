@@ -291,7 +291,7 @@ def _get_cross_encoder():
                     # cold-loads against the HF cache when multiple processes
                     # restart in lockstep (e.g. compose recreate).
                     capped = _BASE_DELAY_S * (2 ** (attempt - 1))
-                    delay = random.uniform(0.0, capped)
+                    delay = random.uniform(0.0, capped)  # noqa: S311 — retry jitter, not a secret
                     logger.warning(
                         "crossencoder_load_retry: attempt=%d/%d error=%s retry_in=%.1fs",
                         attempt, _MAX_ATTEMPTS, e, delay,

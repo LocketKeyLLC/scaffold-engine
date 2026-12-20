@@ -24,7 +24,7 @@ from app.config import settings
 
 _PRIVATE_HOSTNAMES = frozenset({
     "localhost", "localhost.localdomain",
-    "0.0.0.0", "::", "ip6-localhost", "ip6-loopback",
+    "0.0.0.0", "::", "ip6-localhost", "ip6-loopback",  # noqa: S104 — an address refused as private, not a bind
 })
 
 

@@ -258,7 +258,8 @@ async def post_topology_select(
             },
         )
 
-    assert result.selection_id is not None
+    if result.selection_id is None:                     # §17.3327 — persisted above, so it has an id
+        raise RuntimeError("topology selection was not persisted")
     return TopologySelectionRead(
         id=result.selection_id,
         spec_id=result.spec_id,  # type: ignore[arg-type]
@@ -380,7 +381,8 @@ async def post_size_device(
             ) from None
         except CandidateIndexError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from None
-        assert result.sizing_id is not None
+        if result.sizing_id is None:                    # §17.3327 — persisted above, so it has an id
+            raise RuntimeError("device sizing was not persisted")
         created_at = await _fetch_device_sizing_created_at(db, result.sizing_id)
         return DeviceSizingRead(
             id=result.sizing_id,
@@ -413,7 +415,8 @@ async def post_size_device(
             ) from None
         except CandidateIndexError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from None
-        assert d_result.sizing_id is not None
+        if d_result.sizing_id is None:                  # §17.3327 — persisted above, so it has an id
+            raise RuntimeError("digital sizing was not persisted")
         created_at = await _fetch_digital_sizing_created_at(db, d_result.sizing_id)
         return DigitalSizingRead(
             id=d_result.sizing_id,

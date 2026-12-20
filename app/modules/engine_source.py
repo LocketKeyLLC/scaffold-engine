@@ -2563,7 +2563,7 @@ def static_file_findings(output: str, row: dict) -> list[str]:
         if ext == "html":
             import jinja2
             try:
-                jinja2.Environment(extensions=["jinja2.ext.do"]).parse(body)
+                jinja2.Environment(extensions=["jinja2.ext.do"]).parse(body)  # noqa: S701 — parse() only checks syntax; nothing is rendered
             except jinja2.TemplateSyntaxError as exc:
                 found.append(f"`{path}:{exc.lineno}`: not a template that parses: {str(exc.message).rstrip('.')}.")
             else:
@@ -2578,10 +2578,10 @@ def static_file_findings(output: str, row: dict) -> list[str]:
         if ext == "js" and _JS_REMOTE_RE.search(body):
             found.append(f"`{path}`: `{_JS_REMOTE_RE.search(body).group(0)[:80]}` loads from another origin.")
         if ext == "svg":
-            import xml.etree.ElementTree as ET
+            from app.utils import safe_xml                     # §17.3320 — a model-drafted SVG is untrusted XML
             try:
-                ET.fromstring(body)
-            except ET.ParseError as exc:
+                safe_xml.fromstring(body)
+            except safe_xml.ParseError as exc:
                 found.append(f"`{path}`: not well-formed SVG: {exc}.")
         if ext == "json":
             import json as _json
@@ -3384,7 +3384,7 @@ _ENGINE_TREE_LOCK = threading.Lock()
 def _engine_tree_key(engine_app: Path) -> str:
     """What the engine's app/ is now: every file's path, size and mtime (a stat walk, no read)."""
     import hashlib
-    h = hashlib.sha1()
+    h = hashlib.sha1(usedforsecurity=False)                     # §17.3326 — a cache key, not a signature
     for p in sorted(engine_app.rglob("*")):
         if "__pycache__" in p.parts or "static" in p.relative_to(engine_app).parts or p.suffix == ".pyc":
             continue
@@ -4085,7 +4085,8 @@ async def surface_inherited(job_id: str, inherited: list[dict]) -> int:
     from app.observability import alerts
     n = 0
     for t in inherited:
-        key = hashlib.sha1(f"{t['path']}|{t['line']}|{_finding_text(t['finding'])}".encode()).hexdigest()[:16]
+        key = hashlib.sha1(f"{t['path']}|{t['line']}|{_finding_text(t['finding'])}".encode(),  # §17.3326 — alert dedup key
+                           usedforsecurity=False).hexdigest()[:16]
         since = f"; changed since by {', '.join(t['changed_by'])}, not delivered yet" if t.get("changed_by") else ""
         res = await alerts.emit(
             kind="engine_code.inherited_defect", severity="warning",

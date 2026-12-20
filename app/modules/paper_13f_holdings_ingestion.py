@@ -23,6 +23,7 @@ import xml.etree.ElementTree as ET
 from sqlalchemy import text
 
 from app.modules.runner_secrets import values_for
+from app.utils import safe_xml
 
 logger = logging.getLogger("scaffold")
 
@@ -32,7 +33,7 @@ SUBMISSIONS_URL_TEMPLATE = SUBMISSIONS_BASE + "/CIK{}.json"
 ARCHIVES_BASE = "https://www.sec.gov/Archives/edgar/data"
 INDEX_URL_TEMPLATE = "https://www.sec.gov/Archives/edgar/data/{cik}/{accession}/index.json"
 RATE_LIMIT_SECONDS = 0.5  # well under SEC's 10 req/s limit
-SEC_USER_AGENT_SECRET = "SEC_CONTACT_EMAIL"
+SEC_USER_AGENT_SECRET = "SEC_CONTACT_EMAIL"  # noqa: S105 — the NAME of a secret, not its value
 SEC_USER_AGENT_TEMPLATE = "PaperTradingScaffold Research {email}"
 FORM_13F_TYPES = frozenset({"13F-HR", "13F-HR/A"})
 XML_NAMESPACE = "http://www.sec.gov/edgar/document/thirteenf/informationtable"
@@ -165,7 +166,7 @@ def _is_information_table_xml(content: bytes | str) -> bool:
     if not content:
         return False
     try:
-        root = ET.fromstring(content)
+        root = safe_xml.fromstring(content)   # §17.3320 — a filing is untrusted XML
     except ET.ParseError:
         return False
     return _local_name(root.tag) == INFORMATION_TABLE_LOCAL_NAME
@@ -262,7 +263,7 @@ def _parse_13f_xml(content: bytes | str) -> list[dict[str, Any]]:
     if isinstance(content, str):
         content = content.encode("utf-8")
     try:
-        root = ET.fromstring(content)
+        root = safe_xml.fromstring(content)   # §17.3320 — a filing is untrusted XML
     except ET.ParseError as exc:
         logger.warning("Malformed 13F XML: %s", exc)
         return []

@@ -750,7 +750,7 @@ _STOPS_RE = re.compile(r"\bsystemctl\s+stop\s+(?P<unit>[\w@.-]+)", re.I)
 _HOST_PORT_RE = re.compile(
     r"(?:(?P<scheme>[a-z][a-z0-9+.-]*)://)?(?P<host>\[[0-9a-fA-F:]+\]|[A-Za-z0-9_.-]+):(?P<port>\d{2,5})\b")
 #: addresses that mean "this machine"
-_LOCAL_HOSTS = frozenset({"127.0.0.1", "localhost", "0.0.0.0", "::1", "[::1]", "", "*"})
+_LOCAL_HOSTS = frozenset({"127.0.0.1", "localhost", "0.0.0.0", "::1", "[::1]", "", "*"})  # noqa: S104 — an address compared, not a bind
 #: §17.1358 — `"host": "…"` as a JSON field, with or without shell escaping
 _JSON_HOST_RE = re.compile(r'\\?"(?:host|hostname|server|address|url)\\?"\s*:\s*\\?"(?P<host>[^"\\]+)')
 
@@ -1011,7 +1011,7 @@ def where_each_line_runs(text: str) -> dict:
                 where[i] = prev
         if where.get(i) and _quote_char(ln):
             open_from = i                      # the wrapper's argument runs on
-    for name, span, gid in _dispatch_calls(text):
+    for _name, span, gid in _dispatch_calls(text):
         for i in range(span[0], span[1] + 1):
             if where.get(i) in (None, SOME_GUEST):
                 where[i] = gid

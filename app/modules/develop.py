@@ -43,7 +43,7 @@ logger = logging.getLogger("scaffold.develop")
 #: versions the model may write before the best one is shown
 ROUNDS = int(os.environ.get("DEVELOP_ROUNDS", "8"))
 #: where the delivery stages files on the host before pushing them into the guest
-STAGE_ROOT = "/tmp/scaffold-dev"
+STAGE_ROOT = "/tmp/scaffold-dev"  # noqa: S108 — the staging path on the delivery host (runner write_file), not the engine's own /tmp
 
 _SKIP_RE = re.compile(r"/node_modules/|/\.git/|/(?:venv|\.venv|site-packages|__pycache__|dist|build)/|\.bak(?:\.|$)|\.log$|/package-lock\.json$|\.tgz$")
 #: §17.1600 — files a browser fetches as-is: read last, if the budget allows
@@ -286,7 +286,7 @@ def allowed_path(path: str, host: Host, node: Optional[dict]) -> bool:
 #: in `prompt_view` instead of the whole file being withheld
 SECRET_FILE_RE = re.compile(r"(?:token|secret|passw(?:or)?d|credential|api[-_]?key|private[-_]?key)[^/]*$|\.key$"
                             r"|^\.npmrc$|^\.pgpass$", re.I)
-SECRET_MASK = "@@MASKED: kept on the machine@@"
+SECRET_MASK = "@@MASKED: kept on the machine@@"  # noqa: S105 — a display mask, not a credential
 #: §17.2437 — a `KEY=value` line (a .env file, `Environment=KEY=value` in a unit, `export KEY=value`)
 _ASSIGN_LINE_RE = re.compile(r"^(?P<pre>\s*(?:export\s+|Environment=[\"']?)?(?P<key>[A-Za-z_][A-Za-z0-9_.-]*)\s*=\s*)"
                              r"(?P<val>.*?)(?P<post>[\"']?\s*)$", re.M)
@@ -991,7 +991,7 @@ def kit_doc(host: Host, kit: dict[str, str]) -> str:
 
 # ── §17.1415: credentials the engine reads on the machine, filled in at delivery ──
 
-SECRET_MARK = "@@SCAFFOLD:{name}@@"
+SECRET_MARK = "@@SCAFFOLD:{name}@@"  # noqa: S105 — a placeholder template the host fills, not a credential
 _MARK_RE = re.compile(r"@@SCAFFOLD:([A-Z][A-Z0-9_]{2,60})@@")
 
 
@@ -1301,7 +1301,7 @@ def paths_called(files: dict[str, str], service) -> list[str]:
         own = {m.group(1).rstrip("/") for m in _ANY_ROUTE_DEF_RE.finditer(c)}
         for m in _PATH_LITERAL_RE.finditer(c):
             p = m.group(1).rstrip("/") or "/"
-            if p == "/" or p in own or p.startswith(("/opt/", "/etc/", "/tmp/", "/var/", "/usr/", "/home/", "/root/")):
+            if p == "/" or p in own or p.startswith(("/opt/", "/etc/", "/tmp/", "/var/", "/usr/", "/home/", "/root/")):  # noqa: S108 — a path prefix/pattern matched in drafted text, not a file the engine opens
                 continue
             if p not in out:
                 out.append(p)
@@ -1595,7 +1595,7 @@ async def addresses_that_do_not_answer(spec, files: dict[str, str], workspace: O
         for ip in dict.fromkeys(re.findall(r"(?<![\d.])((?:\d{1,3}\.){3}\d{1,3})(?![\d.])", c)):
             last = ip.rsplit(".", 1)[1]
             if (not _valid_ipv4(ip) or ip in held_set or ip.startswith("127.") or last in ("0", "1", "255")
-                    or ip in ("0.0.0.0",) or not ip.startswith(("10.", "172.", "192.168."))):
+                    or ip in ("0.0.0.0",) or not ip.startswith(("10.", "172.", "192.168."))):  # noqa: S104 — an address skipped while reading text, not a bind
                 continue
             ports = ports_for_address(c, ip)
             if not ports:
@@ -1845,7 +1845,7 @@ def served_dirs(workspace: dict[str, str]) -> list[str]:
             dirs.append((d if d.startswith("/") else posixpath.normpath(posixpath.join(base, d))).rstrip("/"))
         for m in re.finditer(r"\broot\s+([^\s;*]+)\s*;", content or ""):
             dirs.append(m.group(1).rstrip("/"))
-    return [d for d in dict.fromkeys(dirs) if d.startswith("/") and d not in ("/", "/tmp")]
+    return [d for d in dict.fromkeys(dirs) if d.startswith("/") and d not in ("/", "/tmp")]  # noqa: S108 — a path prefix/pattern matched in drafted text, not a file the engine opens
 
 
 def widen_to_served(host: Host, workspace: dict[str, str]) -> tuple[Host, list[str]]:

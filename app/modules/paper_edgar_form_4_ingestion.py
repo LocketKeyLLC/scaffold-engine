@@ -26,6 +26,7 @@ from sqlalchemy import text
 
 from app.database import async_session
 from app.modules.runner_secrets import values_for
+from app.utils import safe_xml
 
 logger = logging.getLogger("scaffold")
 
@@ -34,7 +35,7 @@ SEC_SUBMISSIONS_URL_TEMPLATE = "https://data.sec.gov/submissions/CIK{cik:010d}.j
 SEC_EDGAR_ARCHIVE_BASE = "https://www.sec.gov/Archives/edgar/data"
 SEC_USER_AGENT_TEMPLATE = "PaperTradingScaffold Research {email}"
 SEC_MIN_REQUEST_INTERVAL_SECONDS = 0.5
-SEC_USER_AGENT_SECRET = "SEC_CONTACT_EMAIL"
+SEC_USER_AGENT_SECRET = "SEC_CONTACT_EMAIL"  # noqa: S105 — the NAME of a secret, not its value
 FORM_4_SUBMISSION_TYPE = "4"
 
 
@@ -80,7 +81,7 @@ def _raw_document_name(primary_document: str) -> str:
 def _is_ownership_document(xml_bytes: bytes | str) -> bool:
     """§17.2046 — a Form 4's XML has the ``ownershipDocument`` root; a rendered page (XHTML or HTML) does not."""
     try:
-        root = ET.fromstring(xml_bytes)
+        root = safe_xml.fromstring(xml_bytes)   # §17.3320 — a filing is untrusted XML
     except ET.ParseError:
         return False
     return _local_name(root.tag) == "ownershipDocument"
@@ -207,7 +208,7 @@ def _element_text(elem: ET.Element) -> str | None:
 def _parse_form4_xml(xml_bytes: bytes | str) -> dict:
     """Parse a Form 4 XML document and return transaction metadata."""
     try:
-        root = ET.fromstring(xml_bytes)
+        root = safe_xml.fromstring(xml_bytes)   # §17.3320 — a filing is untrusted XML
     except ET.ParseError:
         logger.warning("Could not parse Form 4 XML")
         return {}

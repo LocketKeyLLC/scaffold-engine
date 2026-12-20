@@ -71,9 +71,8 @@ def _prints_here(s: str, at: int) -> bool:
     if re.search(r"\bpython3?\s+-c\b", head):
         return False
     seg = re.split(r"\|\||&&|;|\||\$\(|\bsh\s+-c\s+['\"]|\bbash\s+-c\s+['\"]", head)[-1]
-    m = None
-    for m in _READER_RE.finditer(seg):
-        pass
+    readers = list(_READER_RE.finditer(seg))
+    m = readers[-1] if readers else None                     # the LAST reader in the segment
     if m is None:
         return False
     if m.group(1) == "grep" and re.search(r"-[A-Za-z]*[cqlL]|--(?:count|quiet|files-with-matches)", m.group("flags") or ""):

@@ -1289,7 +1289,8 @@ async def query_rag_multi(
             errors.append(str(resp.get("error") or "error")[:200])
             continue
         for d in (resp.get("results") or []):
-            key = d.get("entry_id") or hashlib.sha1((d.get("content") or "").encode("utf-8")).hexdigest()
+            key = d.get("entry_id") or hashlib.sha1((d.get("content") or "").encode("utf-8"),
+                                                     usedforsecurity=False).hexdigest()  # §17.3326 — a fusion key
             rrf = float((d.get("scores") or {}).get("rrf", 0.0) or 0.0)
             fused_rrf[key] = fused_rrf.get(key, 0.0) + rrf
             hits[key] = hits.get(key, 0) + 1

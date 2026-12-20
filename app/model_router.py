@@ -328,7 +328,7 @@ def _backoff_seconds(attempt: int) -> float:
     """Full-jitter exponential backoff. ``attempt`` is 0-indexed: 0 is the
     delay *after* the first failed call, before the second call."""
     capped = min(_BACKOFF_BASE_SEC * (2 ** attempt), _BACKOFF_CAP_SEC)
-    return random.uniform(0.0, capped)
+    return random.uniform(0.0, capped)  # noqa: S311 — retry jitter, not a secret
 
 
 async def _sleep_for_attempt(attempt: int) -> None:
@@ -393,7 +393,8 @@ async def _write_telemetry(resp: ModelResponse) -> None:
 
 async def _telemetry_writer() -> None:
     q = _telemetry_q
-    assert q is not None
+    if q is None:                                       # §17.3327 — started only after the queue is made
+        raise RuntimeError("telemetry writer started before its queue was created")
     while True:
         ctx, resp = await q.get()
         try:
@@ -1538,7 +1539,8 @@ async def _tool_call_draws(
                 "(§17.1053)",
                 role or model or settings.model_general, d + 1, attempts,
             )
-    assert resp is not None  # attempts >= 1, so the loop ran at least once
+    if resp is None:                                    # §17.3327 — attempts >= 1, so the loop ran at least once
+        raise RuntimeError("no model call was made (attempts < 1)")
     return resp
 
 

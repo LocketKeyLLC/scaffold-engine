@@ -96,7 +96,7 @@ def main() -> None:
     _install_h11_keepalive_patch()
     uvicorn.run(
         "app.main:app",
-        host="0.0.0.0",
+        host="0.0.0.0",  # noqa: S104 — the container's bind; compose and the LAN overlay publish the port
         port=8000,
         log_level="info",
     )

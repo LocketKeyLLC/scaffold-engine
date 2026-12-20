@@ -135,7 +135,6 @@ ALLOW_LIST: frozenset[str] = frozenset(
         "LNT",
         "PNW",
         "OGE",
-        "WEC",
     }
 )
 

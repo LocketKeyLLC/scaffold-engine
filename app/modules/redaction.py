@@ -90,8 +90,8 @@ _OVERLAP = 512
 #: of `ghp_…`, `glpat` of `glpat-…`, a JWT without its signature), so the
 #: replace left the token body in clear. The value is grown to the whole token
 #: it sits in before it is replaced.
-_TOKEN_LEFT = r"[A-Za-z0-9_-]*"
-_TOKEN_RIGHT = r"[A-Za-z0-9._~+/=-]*"
+_TOKEN_LEFT = r"[A-Za-z0-9_-]*"  # noqa: S105 — a regex fragment, not a credential
+_TOKEN_RIGHT = r"[A-Za-z0-9._~+/=-]*"  # noqa: S105 — a regex fragment, not a credential
 
 
 def _windows(line: str) -> list[str]:

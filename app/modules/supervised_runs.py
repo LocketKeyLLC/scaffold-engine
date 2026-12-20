@@ -1768,7 +1768,7 @@ _TEE_SCRIPT = re.compile(r"\btee\s+(?:-a\s+)?(\S+\.(?:py|sh|pl|rb|js|bash))\b", 
 #: the wrapper the runner executes, the payload it pushes, and the path it lands on
 #: inside the guest. None of these is the step's result.
 _SCAFFOLD_PATH_RE = re.compile(
-    r"/tmp/in_(?:ct|vm|host)_\d{2,5}(?:_remote)?\.sh|/root/\.scaffold_step(?:\.\w+)?")
+    r"/tmp/in_(?:ct|vm|host)_\d{2,5}(?:_remote)?\.sh|/root/\.scaffold_step(?:\.\w+)?")  # noqa: S108 — a path prefix/pattern matched in drafted text, not a file the engine opens
 #: a path at a command position: `bash P`, `sh -x P`, `source P`, `. P`, or P itself
 def _invokes(text: str, path: str) -> bool:
     esc = re.escape(path)
@@ -2734,7 +2734,7 @@ def read_head_redirects_into_system(commands: list[str], policy: Optional[dict])
     out: list[dict] = []
     for c in commands or []:
         m = _READ_HEAD_REDIRECT_RE.match(str(c))
-        if not m or m.group(2).startswith(("/tmp/", "/dev/", "/proc/")):
+        if not m or m.group(2).startswith(("/tmp/", "/dev/", "/proc/")):  # noqa: S108 — a path prefix/pattern matched in drafted text, not a file the engine opens
             continue
         out.append({"command": str(c), "why": (
             f"`{m.group(1)} > {m.group(2)}` is run as a READ, unprivileged: the runner elevates a line by its "
@@ -3163,7 +3163,7 @@ def a_login_read(seg: str) -> bool:
         seg_ = [x for x in (u.group("path") or "").split("/") if x]
         if not seg_ or seg_[-1].lower() not in _AUTH_VERBS:
             return False
-    return all(f.group("path").startswith(("/tmp/", "/dev/null")) for f in _LOGIN_FILE_RE.finditer(s))
+    return all(f.group("path").startswith(("/tmp/", "/dev/null")) for f in _LOGIN_FILE_RE.finditer(s))  # noqa: S108 — a path prefix/pattern matched in drafted text, not a file the engine opens
 
 
 def writes_in_a_read_only_step(commands: list[str], node: Optional[dict], runbook: str = "",
@@ -3432,7 +3432,7 @@ def loops_the_network_without_a_budget(commands: list[str], files: Optional[list
                       and getattr(c.func, "attr", None) == "sleep"]
             via = sorted({_callee(c) for c in calls if _callee(c) in wrappers})
             is_file = label.startswith("the file ")
-            path = label[len("the file "):] if is_file else "/tmp/x.py"
+            path = label[len("the file "):] if is_file else "/tmp/x.py"  # noqa: S108 — an example path in advice text, not a file the engine opens
             # §17.1276 — the remedy has to fit the channel. Told "send several
             # commands", the live redraft batched INSIDE one script (`for i in
             # range(0, len(public), 10)`) -- still one command, still one budget.
@@ -4086,7 +4086,7 @@ def pve_config_written_inside_a_guest(commands: list[str]) -> list[dict]:
 
 #: §17.1473 — what exists only on the Proxmox host: its cluster filesystem and its own tools.
 _HOST_ONLY_RE = re.compile(r"(?<![\w.-])(/etc/pve/[^\s'\"|;&)]*|\b(?:pvesh|pvesm|pve-firewall|pveversion|pvecm|qm|pct)\s+[a-z])")
-_IN_GUEST_SCRIPT_RE = re.compile(r"/tmp/in_(ct|vm)_(\d{3,5})(?:_agent)?\.sh$")
+_IN_GUEST_SCRIPT_RE = re.compile(r"/tmp/in_(ct|vm)_(\d{3,5})(?:_agent)?\.sh$")  # noqa: S108 — a path prefix/pattern matched in drafted text, not a file the engine opens
 from app.modules.remote_cmd import REMOTE_HEREDOC_RE as _REMOTE_BLOCK_RE  # §17.2356 — one copy, suffixed delimiters too
 
 
@@ -4810,7 +4810,7 @@ def file_writes(text_out: str) -> list[dict]:
     out: list[dict] = []
     heads = list(_FILE_HEAD_RE.finditer(body))
     bounds = [m.start() for m in _ANY_HEAD3_RE.finditer(body)]      # §17.1288k — any `###` ends a file
-    for i, h in enumerate(heads):
+    for h in heads:
         end = next((b for b in bounds if b > h.start()), len(body))
         fences = _FENCE_RE.findall(body[h.end():end])
         if not fences:
@@ -4848,7 +4848,7 @@ def unterminated_heredoc(body: str) -> Optional[str]:
 
 _MKDIR_RE = re.compile(r"\b(?:mkdir|install\s+-d)\s+(?:-\S+(?:\s+\d{3,4})?\s+)*(?P<dirs>(?:[\"']?/[^\s;&|\"']+[\"']?\s*)+)")
 #: folders every machine has: a file there lands whatever the step creates beneath it
-_STANDING_DIRS = frozenset({"", "/tmp", "/root", "/opt", "/etc", "/usr", "/usr/local", "/var", "/var/tmp", "/home", "/srv"})
+_STANDING_DIRS = frozenset({"", "/tmp", "/root", "/opt", "/etc", "/usr", "/usr/local", "/var", "/var/tmp", "/home", "/srv"})  # noqa: S108 — a path prefix/pattern matched in drafted text, not a file the engine opens
 
 
 def a_file_in_a_folder_the_step_makes(commands: list[str], files: list[dict]) -> list[dict]:
@@ -4877,7 +4877,7 @@ def a_file_in_a_folder_the_step_makes(commands: list[str], files: list[dict]) ->
                 "written BEFORE its commands run, and the runner's write creates no directory, so the write is refused "
                 "and the step fails before anything runs (§17.1960). Write the file flat into a directory that already "
                 f"exists (`/tmp/{path.rsplit('/', 1)[1]}`), then put it in place in a command: `install -D -m 0644 "
-                f"/tmp/{path.rsplit('/', 1)[1]} {path}`.")})
+                f"/tmp/{path.rsplit('/', 1)[1]} {path}`.")})  # noqa: S108 — an example path in advice text, not a file the engine opens
     return out
 
 
@@ -4921,11 +4921,11 @@ def file_writes_will_not_work(files: list[dict]) -> list[dict]:
         if path.endswith(".sh"):                      # §17.1286 — a bash script is checked the way python is
             import subprocess
             try:
-                r = subprocess.run(["bash", "-n"], input=body.encode(), capture_output=True, timeout=5)
+                r = bash_syntax(body)
                 if r.returncode != 0:
                     out.append({"command": what, "why": (
                         f"{path} is not valid bash and would fail the moment it ran: "
-                        f"{r.stderr.decode(errors='replace').strip()[:200]}")})
+                        f"{r.stderr.strip()[:200]}")})
                     continue
             except (OSError, subprocess.SubprocessError) as exc:   # no bash here (or it hung): nothing to say
                 from app.utils.best_effort import note_swallowed
@@ -5440,7 +5440,7 @@ def a_command_that_does_not_parse(commands: list[str]) -> list[dict]:
             continue
         probe = re.sub(r"<[A-Z][A-Z0-9_]{1,60}>", "x", c)    # a <PLACEHOLDER> is filled before anything runs
         try:
-            r = subprocess.run(["bash", "-n"], input=probe, text=True, capture_output=True, timeout=5)
+            r = bash_syntax(probe)
         except (OSError, subprocess.SubprocessError) as exc:   # no bash to ask (or it hung): judge nothing
             from app.utils.best_effort import note_swallowed
             note_swallowed("command_bash_check_unavailable", exc, log=logger)
@@ -5468,7 +5468,7 @@ def _compile_sed(flags: list[str], progs: list[str]):
         return None
     try:
         with tempfile.TemporaryDirectory(prefix="sedprobe-") as d:
-            return subprocess.run([sed, "--sandbox", "-n", *flags, *sum((["-e", p] for p in progs), [])],
+            return subprocess.run([sed, "--sandbox", "-n", *flags, *sum((["-e", p] for p in progs), [])],  # noqa: S603 — fixed argv, absolute sed, --sandbox, private cwd
                                   input="", text=True, capture_output=True, timeout=5, cwd=d,
                                   env={"LC_ALL": "C"})
     except Exception:
@@ -5917,7 +5917,7 @@ def a_secret_sent_to_an_unconfirmed_machine(commands: list[str], policy: Optiona
             if not names:
                 continue
             unknown = [ip for ip in dict.fromkeys(_TARGET_IP_RE.findall(line))
-                       if not ip.startswith("127.") and ip not in ("0.0.0.0",) and ip not in known]
+                       if not ip.startswith("127.") and ip not in ("0.0.0.0",) and ip not in known]  # noqa: S104 — an address skipped while reading text, not a bind
             for t in _login_targets(line):
                 if t.startswith("$"):
                     # §17.2893 — a variable target is judged as what it stands for: a literal or ledger binding is
@@ -6117,7 +6117,7 @@ def _guest_word(subject: str, gid: str, env: Optional[dict] = None) -> str:
     attrs = (ent or {}).get("attrs") if isinstance(ent, dict) else None
     label = str((attrs or {}).get("name") or (attrs or {}).get("hostname") or "")
     if label:
-        return re.split(r"[^a-z0-9]", label.lower(), 1)[0].upper() or f"VM{gid}"
+        return re.split(r"[^a-z0-9]", label.lower(), maxsplit=1)[0].upper() or f"VM{gid}"
     anchor = re.search(rf"\b{gid}\b", subject)
     names = [(abs(m.start() - (anchor.start() if anchor else 0)), m.group(1)) for m in _GUEST_NAME_RE.finditer(subject)
              if m.group(1).lower() not in ("qemu", "guest", "apt", "ssh", "ip", "ssh-copy")]
@@ -6202,7 +6202,7 @@ def invented_email_in_files(commands: list[str], files: Optional[list[dict]], en
 
 
 _IPV4_LITERAL_RE = re.compile(r"(?<![\d.])((?:\d{1,3}\.){3}\d{1,3})(?![\d.])")
-_UNSOURCED_SKIP = {"0.0.0.0", "127.0.0.1", "255.255.255.0", "255.255.0.0", "255.0.0.0", "8.8.8.8", "8.8.4.4", "1.1.1.1", "1.0.0.1", "9.9.9.9"}
+_UNSOURCED_SKIP = {"0.0.0.0", "127.0.0.1", "255.255.255.0", "255.255.0.0", "255.0.0.0", "8.8.8.8", "8.8.4.4", "1.1.1.1", "1.0.0.1", "9.9.9.9"}  # noqa: S104 — an address skipped while reading text, not a bind
 
 
 #: §17.1327 — `systemctl <verb> <unit>`: the unit a block acts on.
@@ -6370,7 +6370,7 @@ def secret_is_file_content(script: str, name: str) -> bool:
 
 
 #: §17.1488 — a stored secret named inside a script that runs INSIDE a guest
-_IN_GUEST_SECRET_MARKER = "is read inside the guest, where the runner never sends it"
+_IN_GUEST_SECRET_MARKER = "is read inside the guest, where the runner never sends it"  # noqa: S105 — a message marker, not a credential
 
 
 def secret_inside_a_guest_script(files: Optional[list[dict]], secret_names: set[str]) -> list[dict]:
@@ -6777,11 +6777,24 @@ def repair_ignored_failures_under_set_e(files: Optional[list[dict]]) -> tuple[li
     return out, repairs
 
 
+def bash_syntax(text: str):
+    """§17.3325 — ``bash -n`` on ``text`` (stdin), the one place the engine asks bash whether a script parses.
+    bash is resolved to its absolute path (never whatever ``bash`` a changed PATH finds first) and ``-n`` only parses:
+    nothing in ``text`` runs. Raises FileNotFoundError when there is no bash, SubprocessError when it hangs."""
+    import shutil
+    import subprocess
+    bash = shutil.which("bash")
+    if not bash:
+        raise FileNotFoundError("bash")
+    return subprocess.run([bash, "-n"], input=text, text=True, errors="replace",  # noqa: S603 — fixed argv, absolute bash, `-n` parses only
+                          capture_output=True, timeout=5)
+
+
 def _bash_compiles(text: str) -> bool:
     """§17.1972 — ``bash -n`` on a script; True when bash is not there to ask (the repair is then judged by shape)."""
     import subprocess
     try:
-        return subprocess.run(["bash", "-n"], input=text.encode(), capture_output=True, timeout=5).returncode == 0
+        return bash_syntax(text).returncode == 0
     except (OSError, subprocess.SubprocessError):
         return True
 
@@ -7879,7 +7892,7 @@ def reads_a_value_and_asks_for_it(commands: list[str], verify: list[str],
 
 def is_develop_delivery(files: Optional[list[dict]]) -> bool:
     """§17.1589 — the block delivers files the develop flow staged (`/tmp/scaffold-dev-<step>--…`)."""
-    return any(str((f or {}).get("path") or "").startswith("/tmp/scaffold-dev") for f in files or [])
+    return any(str((f or {}).get("path") or "").startswith("/tmp/scaffold-dev") for f in files or [])  # noqa: S108 — a path prefix/pattern matched in drafted text, not a file the engine opens
 
 
 def secrets_in_files(files: Optional[list[dict]], inputs: list[dict], resolved: Optional[list[str]] = None) -> list[dict]:
@@ -11301,7 +11314,7 @@ def _arr_guest(app: str, services: Optional[list], inventory: Optional[dict]) ->
     first, then the inventory names. None when neither names it."""
     for s in services or []:
         if app in str(getattr(s, "name", "") or "").lower() and getattr(s, "guest", ""):
-            return str(getattr(s, "guest"))
+            return str(s.guest)
     names = (inventory or {}).get("names") or {}
     hits = [str(g) for g, nm in names.items() if app in re.sub(r"[^a-z0-9]", "", str(nm or "").lower())]
     return hits[0] if len(hits) == 1 else None
@@ -12131,7 +12144,7 @@ def _detached_install_start(vmid: str, stem: str, marker: str, unit: str, log: s
     guest_prefix(vmid)                                   # digits, or raise
     if not all(safe_name(w) for w in (stem, marker, unit)) or not safe_path(log) or "'" in body:
         raise ValueError(f"{stem!r} / {marker!r} / {unit!r} / {log!r}")
-    script = "/tmp/" + stem + "_install.sh"
+    script = "/tmp/" + stem + "_install.sh"  # noqa: S108 — a path in command text run on a remote machine, not a file the engine opens
     inside = "/root/." + stem + "_install.sh"
     guest = ("systemctl stop " + unit + " 2>/dev/null; systemctl reset-failed " + unit + " 2>/dev/null; rm -f " + log
              + "; systemd-run --unit " + unit + " -p StandardOutput=append:" + log + " -p StandardError=append:" + log
@@ -13094,7 +13107,7 @@ def _named_guest_by_name(text: str, services: Optional[list], inventory: Optiona
     for s in services or []:
         nm = str(getattr(s, "name", "") or "").lower()
         if nm and re.search(rf"\b{re.escape(nm)}\b", text, re.I) and getattr(s, "guest", ""):
-            return nm, str(getattr(s, "guest")), str(getattr(s, "unit", "") or "")
+            return nm, str(s.guest), str(getattr(s, "unit", "") or "")
     return "", "", ""
 
 
@@ -13442,7 +13455,7 @@ def _guest_by_name_fragment(text: str, services: Optional[list], inventory: Opti
     for s in services or []:
         nm = str(getattr(s, "name", "") or "").lower()
         if nm and getattr(s, "guest", "") and any(t in words for t in re.split(r"[^a-z0-9]+", nm) if len(t) >= 4):
-            return nm, str(getattr(s, "guest")), str(getattr(s, "unit", "") or "")
+            return nm, str(s.guest), str(getattr(s, "unit", "") or "")
     for g, nm in ((inventory or {}).get("names") or {}).items():
         nm_s = str(nm or "").lower()
         if nm_s and any(t in words for t in re.split(r"[^a-z0-9]+", nm_s) if len(t) >= 4):
