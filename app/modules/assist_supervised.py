@@ -36,6 +36,8 @@ import secrets
 import time
 from typing import Any, Optional
 
+from app.modules.redaction import redact_secrets as _redact_secrets
+
 logger = logging.getLogger("scaffold")
 
 
@@ -892,8 +894,9 @@ async def run_block(spec, commands: list[str], *, on_progress=None,
         # §17.2061 — a command that ran clean (or a read / guard whose non-zero exit is an answer) is routine:
         # INFO. Only a refused, unreachable or failed command is a WARNING.
         logger.log(logging.INFO if (ok or informational) else logging.WARNING,
-                   "supervised_run runner=%s approval=%s exit=%s refused=%s informational=%s cmd=%r",
-                   getattr(spec, "name", "?"), ap["id"], code, refused, informational, cmd[:120])
+                   "supervised_run runner=%s approval=%s exit=%s refused=%s informational=%s cmd=%s",
+                   getattr(spec, "name", "?"), ap["id"], code, refused, informational,
+                   _redact_secrets(repr(cmd[:120]))[0])   # §17.3310 — a command may carry a typed-in password
         if on_progress is not None:
             from app.utils.best_effort import best_effort
             with best_effort("supervised_run_progress_failed", log=logger):   # §17.3290 — a status line only

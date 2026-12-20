@@ -1362,8 +1362,9 @@ async def _record_sourced_values(*, session_id: str, node_key: str | None,
     try:
         from app.modules.assist_environment import set_environment
         await set_environment(session_id=session_id, sourced_values=items, db=db)
-        logger.info("assist_sourced_values_recorded session_id=%s node_key=%s values=%r",
-                    session_id, node_key, [i["value"] for i in items][:6])
+        from app.modules.redaction import redact_secrets   # §17.3310 — a sourced value may be a default password
+        logger.info("assist_sourced_values_recorded session_id=%s node_key=%s values=%s",
+                    session_id, node_key, redact_secrets(repr([i["value"] for i in items][:6]))[0])
     except Exception as exc:
         logger.warning("assist_sourced_values_record_failed: %s", exc)
 
