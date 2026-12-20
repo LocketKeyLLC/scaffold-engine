@@ -30,6 +30,14 @@ _LOG = logging.getLogger("scaffold")
 _MAX_ERR = 300
 
 
+def _redacted(text: str) -> str:
+    try:
+        from app.modules.redaction import redact_secrets
+        return redact_secrets(text)[0]
+    except Exception:  # noqa: BLE001 — a redactor failure logs nothing rather than the raw text
+        return "<unloggable>"
+
+
 def _err_text(exc: BaseException) -> str:
     try:
         from app.utils.exc_text import describe_exc
@@ -50,7 +58,7 @@ def note_swallowed(event: str, exc: BaseException, *, level: int = logging.DEBUG
     lg = log or _LOG
     if not lg.isEnabledFor(level):
         return
-    extra = "".join(f" {k}={v!r}" for k, v in fields.items())
+    extra = _redacted("".join(f" {k}={v!r}" for k, v in fields.items()))   # fields are redacted like the error
     lg.log(level, 'event="%s"%s error=%s', event, extra, _err_text(exc))
 
 

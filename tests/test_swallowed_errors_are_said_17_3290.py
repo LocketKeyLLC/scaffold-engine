@@ -260,3 +260,11 @@ async def test_submit_learn_step_failure_is_logged_and_the_commit_stands(caplog)
     warns = _events(caplog, logging.WARNING)
     assert any("assist_submit_learn_substitutions_failed" in m and "extractor down" in m for m in warns)
     assert any("assist_submit_grounding_check_failed" in m and "memory gone" in m for m in warns)
+
+
+def test_note_swallowed_redacts_its_fields_too(caplog):
+    caplog.set_level(logging.DEBUG, logger="scaffold")
+    secret = "sk-scaffold-" + "a1b2c3d4" * 6
+    be.note_swallowed("probe_failed", ValueError("x"), level=logging.WARNING, node_key="T3", detail=f"key={secret}")
+    assert "probe_failed" in caplog.text and "T3" in caplog.text
+    assert secret not in caplog.text
