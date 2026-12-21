@@ -901,7 +901,11 @@ def render_delivery(node: Optional[dict], host: Host, files: dict[str, str], che
                   f"{{ echo {shlex.quote(staged(path) + ' is not the file the runner wrote -- refusing')} >&2; exit 1; }}")
     for path, content in carried.items():
         b64 = base64.b64encode(content.encode()).decode()
-        sh.append(f"echo {b64} | base64 -d > {priv(path)}")
+        # §17.3351 — a carried file with no secret keeps the mode it had before (the caller's umask, not 077):
+        # `pct push` may copy the source's mode, and a 0600 page in the guest is one the web server cannot read.
+        # It still lands inside the 0700 private dir, so no one else can read it there.
+        umask = "" if path in secret_files else '(umask "$SCAFFOLD_UMASK"; '
+        sh.append(f"{umask}echo {b64} | base64 -d > {priv(path)}" + (")" if umask else ""))
     # §17.1415 — a file carrying a credential MARKER gets the real key on the host, read where the service
     # keeps it; the copy that holds the key lives only in the private dir, removed on exit whatever happens.
     if secret_files:

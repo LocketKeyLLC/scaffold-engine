@@ -35,7 +35,7 @@ echo "pct $*" >> "$STUB_LOG"
 grep -rl -F -- "$LEAK_NEEDLE" "$STUB_SHARED" >> "$STUB_LEAKS" 2>/dev/null || true
 case "$1" in
   status) echo "status: running";;
-  push) echo "$3" >> "$STUB_SRCS"; cp "$3" "$STUB_PUSHED/$(basename "$4")";;
+  push) echo "$3" >> "$STUB_SRCS"; echo "$(basename "$4") $(stat -c %a "$3")" >> "${STUB_MODES:-/dev/null}"; cp "$3" "$STUB_PUSHED/$(basename "$4")";;
   exec) shift 2; [ "$1" = "--" ] && shift
         if [ "$1" = "systemctl" ] && [ "$2" = "restart" ] && [ -n "${STUB_FAIL_RESTART:-}" ]; then exit 1; fi
         if [ "$1" = "systemctl" ] && [ "$2" = "is-active" ]; then echo active; fi;;
@@ -58,7 +58,7 @@ esac
 
 
 class Rig:
-    def __init__(self, tmp_path: pathlib.Path, monkeypatch, vm: bool):
+    def __init__(self, tmp_path: pathlib.Path, monkeypatch, vm: bool, files: dict | None = None):
         self.shared = tmp_path / "shared-tmp"            # stands in for the host's world-writable /tmp
         self.private_root = tmp_path / "mktemp"         # where mktemp -d puts the private dir
         self.pushed = tmp_path / "guest"
@@ -75,7 +75,7 @@ class Rig:
             (self.bin / f).chmod(0o755)
         self.host = (dv.Host(guest="106", vm=True, workdir="/opt/app", unit="app.service") if vm else
                      dv.Host(guest="111", vm=False, workdir="/opt/app", unit="app.service"))
-        rb = dv.render_delivery(NODE, self.host, FILES, ["true"], [], CREDS)
+        rb = dv.render_delivery(NODE, self.host, files or FILES, ["true"], [], CREDS)
         self.writes = {f["path"]: f["content"] for f in sr.file_writes(rb)}
         self.script = str(self.shared / "scaffold-dev-T9--deliver.sh")
         assert sr.runbook_commands(rb) == [f'APP_TOKEN="$APP_TOKEN" bash {self.script}']
@@ -168,3 +168,24 @@ def test_the_private_stage_passes_the_engines_own_shape_gates(tmp_path, monkeypa
     assert sr.a_pipe_the_guest_agent_never_reads(cmds, files) == []
     assert not sr.is_develop_delivery([]) and sr.is_develop_delivery(
         [{"path": "/tmp/scaffold-dev-T9--deliver.sh", "content": ""}])
+
+
+def test_a_carried_file_without_a_secret_keeps_its_old_mode(tmp_path, monkeypatch):
+    """§17.3351 — umask 077 is for what holds the key: a carried page with no secret is decoded under the caller's
+    umask (0644 under 022, as before), since `pct push` may copy the source's mode into the guest; the secret-
+    holding copy is still 0600."""
+    page = "<p>docs</p>\n```\n## a heading line\n"                 # a fence -> carried, no marker
+    rig = Rig(tmp_path, monkeypatch, vm=False, files={**FILES, "/opt/app/page.md": page})
+    rig.write_staged()
+    modes = tmp_path / "modes.log"
+    old = os.umask(0o022)
+    try:
+        r = rig.run(STUB_MODES=str(modes))
+    finally:
+        os.umask(old)
+    assert r.returncode == 0, r.stderr
+    got = dict(line.split() for line in modes.read_text().splitlines())
+    assert got["page.md"] == "644", got
+    assert got["README.md"] == "600" and got["c.json"] == "600", got
+    assert (rig.pushed / "page.md").read_text() == page
+    assert list(rig.private_root.iterdir()) == [], "the private dir outlived the run"
