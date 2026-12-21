@@ -859,20 +859,58 @@ def render_delivery(node: Optional[dict], host: Host, files: dict[str, str], che
     carried: dict[str, str] = {}
     for path, content in files.items():
         (carried if _UNSAFE_RE.search(content or "") else visible)[path] = content or ""
+    secret_files = [p for p, c in files.items() if _MARK_RE.search(c or "")]
+    # §17.3350 — what deliver.sh decodes or fills goes to a PRIVATE directory, never to a predictable /tmp name.
+    # A carried file was decoded with `base64 -d > /tmp/scaffold-dev-…` and a secret file was filled in place at
+    # its /tmp name: a shell `>` follows a symlink another local user planted at that name, and truncates a file
+    # that user owns, who can then read what lands there -- the real credential included. Only the kernel's
+    # fs.protected_symlinks / fs.protected_regular stood in the way. Now: umask 077 and a `mktemp -d` dir (0700,
+    # root's) hold every carried file and every secret-holding copy; the visible /tmp originals the runner wrote
+    # keep only the marker; and each one is checked to be the runner's own regular file before it is used.
+    private = {p for p in files if p in carried or p in secret_files}
+
+    def priv(path: str) -> str:
+        return '"$SCAFFOLD_STAGE"/' + shlex.quote(os.path.basename(staged(path)))
+
+    def src(path: str) -> str:
+        return priv(path) if path in private else shlex.quote(staged(path))
+    script = f"{stage}--deliver.sh"
+    # §17.1415 — the old trap removed the staged secret copies at their /tmp names; it is kept (those visible
+    # originals now hold only the marker) and merged with the private dir's removal: ONE trap, because a second
+    # `trap … EXIT` would replace the first.
+    on_exit = 'rm -rf -- "$SCAFFOLD_STAGE"'
+    if secret_files:
+        on_exit += "; rm -f " + " ".join(shlex.quote(staged(p)) for p in secret_files)
     sh: list[str] = ["#!/usr/bin/env bash",
                      "# §17.1412 — delivered by the engine's own template: back up, push, restart, check.",
-                     "set -euo pipefail"]
+                     "set -euo pipefail",
+                     "SCAFFOLD_UMASK=$(umask)",
+                     "umask 077",
+                     "SCAFFOLD_STAGE=$(mktemp -d)",
+                     "trap " + shlex.quote(on_exit) + " EXIT"]
+    # §17.3350 — the runner (helper write_file: mkstemp 0600 + os.replace, a symlink target refused) writes the
+    # visible files and this script as ITS user; this script runs as root through sudo. So "the runner's file" is
+    # one owned by whoever owns this script -- `[ -O ]` would refuse every live delivery. A symlink, a non-file,
+    # or a file another user swapped in stops the delivery before anything is backed up or pushed.
+    sh.append(f"[ -f {shlex.quote(script)} ] && [ ! -L {shlex.quote(script)} ] || "
+              f"{{ echo {shlex.quote(script + ' is not the file the runner wrote -- refusing')} >&2; exit 1; }}")
+    sh.append(f"SCAFFOLD_OWNER=$(stat -c %u -- {shlex.quote(script)})")
+    for path in visible:
+        f = shlex.quote(staged(path))
+        sh.append(f'[ -f {f} ] && [ ! -L {f} ] && [ "$(stat -c %u -- {f})" = "$SCAFFOLD_OWNER" ] || '
+                  f"{{ echo {shlex.quote(staged(path) + ' is not the file the runner wrote -- refusing')} >&2; exit 1; }}")
     for path, content in carried.items():
         b64 = base64.b64encode(content.encode()).decode()
-        sh.append(f"echo {b64} | base64 -d > {shlex.quote(staged(path))}")
+        sh.append(f"echo {b64} | base64 -d > {priv(path)}")
     # §17.1415 — a file carrying a credential MARKER gets the real key on the host, read where the service
-    # keeps it; the staged copy (now holding the key) is removed on exit whatever happens.
-    secret_files = [p for p, c in files.items() if _MARK_RE.search(c or "")]
+    # keeps it; the copy that holds the key lives only in the private dir, removed on exit whatever happens.
     if secret_files:
-        sh.append("trap " + shlex.quote("rm -f " + " ".join(shlex.quote(staged(p)) for p in secret_files)) + " EXIT")
-        # §17.1496 — the staged copy is about to hold the real key: owner-only BEFORE the fill, not
-        # only on the guest's copy after the push. /tmp is sticky, not private, and a SIGKILL skips the trap.
-        sh.append("chmod 600 " + " ".join(shlex.quote(staged(p)) for p in secret_files))
+        for p in secret_files:
+            if p in visible:                       # §17.3350 — the verified original stays marker-only
+                sh.append(f"cp -- {shlex.quote(staged(p))} {priv(p)}")
+        # §17.1496 — owner-only BEFORE the fill (umask 077 already makes it so; said explicitly). A SIGKILL skips
+        # the trap, and the private dir is root's 0700, so what it leaves behind is root's alone.
+        sh.append("chmod 600 " + " ".join(priv(p) for p in secret_files))
         for name in sorted({n for p in secret_files for n in _MARK_RE.findall(files[p])}):
             read = (credentials or {}).get(name)
             if not read:
@@ -896,7 +934,10 @@ def render_delivery(node: Optional[dict], host: Host, files: dict[str, str], che
                     # §17.1428 — python, not perl: a perl program's `$v` read as an unset SHELL variable to
                     # §17.1348 and refused ADD127 eight rounds; this program carries no `$` at all.
                     sh.append(f"SCAFFOLD_V=\"$V_{name}\" python3 -c {shlex.quote(_FILL_PROG)} "
-                              f"{shlex.quote(staged(p))} {shlex.quote(SECRET_MARK.format(name=name))}")
+                              f"{priv(p)} {shlex.quote(SECRET_MARK.format(name=name))}")
+    # §17.3350 — the caller's umask back before anything runs in the guest: `pct exec` (lxc-attach) inherits it,
+    # and 077 there would leave every directory `mkdir -p` creates readable by root alone.
+    sh.append('umask "$SCAFFOLD_UMASK"')
     # §17.1424 — back up EVERY path the delivery writes, not only the service directory. Live, ADD126 would
     # have overwritten /opt/control-panel-ui/index.html (the Vite app's entry from T34) with a backup of
     # /opt/control-panel-backend alone. `--ignore-failed-read`: a file the delivery creates is not there yet.
@@ -912,7 +953,7 @@ def render_delivery(node: Optional[dict], host: Host, files: dict[str, str], che
         for path in files:
             sh.append(f"{g} -- mkdir -p {shlex.quote(os.path.dirname(path))} >/dev/null")
             sh.append(f"{g} --pass-stdin 1 -- sh -c {shlex.quote('cat > ' + shlex.quote(path))} "
-                      f"< {shlex.quote(staged(path))} >/dev/null")
+                      f"< {src(path)} >/dev/null")
         own = f"{g} --"
     else:
         g = f"pct exec {host.guest} --"
@@ -921,7 +962,7 @@ def render_delivery(node: Optional[dict], host: Host, files: dict[str, str], che
                f"{g} {tar}"]
         for path in files:
             sh.append(f"{g} mkdir -p {shlex.quote(os.path.dirname(path))}")
-            sh.append(f"pct push {host.guest} {shlex.quote(staged(path))} {shlex.quote(path)}")
+            sh.append(f"pct push {host.guest} {src(path)} {shlex.quote(path)}")
         own = g
     for path in secret_files:                     # §17.1426 — a file holding a credential is its owner's alone
         sh.append(f"{own} chmod 600 {shlex.quote(path)}" + (" >/dev/null" if host.vm else ""))
