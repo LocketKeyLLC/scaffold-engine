@@ -84,7 +84,8 @@ def test_the_staged_copy_is_owner_only_before_the_key_lands_in_it():
     sh = {f["path"]: f["content"] for f in sr.file_writes(rb)}["/tmp/scaffold-dev-ADD127--deliver.sh"]
     m = re.search(r"^chmod 600 (\S*auth\.json)$", sh, re.M)
     assert m, sh
-    assert m.group(1).startswith("/tmp/"), "the STAGED copy on the host, not only the guest's file"
+    # §17.3350 — the staged copy that takes the key now lives in deliver.sh's private dir, not at a /tmp name
+    assert m.group(1).startswith('"$SCAFFOLD_STAGE"/'), "the STAGED copy on the host, not only the guest's file"
     assert sh.index("chmod 600 " + m.group(1)) < sh.index("SCAFFOLD_V="), "owner-only BEFORE the fill"
 
 
