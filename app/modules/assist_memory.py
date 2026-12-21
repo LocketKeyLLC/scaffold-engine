@@ -125,7 +125,13 @@ async def _sibling_facts(*, job_id: str, db) -> list[str]:
     return out
 
 
-_PROMPT_CMD_RE = re.compile(r"^\s*(?:\[?[\w.-]+@[\w.-][^\n$#>]*(?:\n\s*)?[$#>]|\$)\s+(.*?\S|.)\s*$")
+# §17.3340 — after the prompt, one lookahead decides whether anything but whitespace follows: if it does, `\s+` may
+# only stop right before a non-space and the command runs to the last non-space; if not, the command is the last
+# non-newline space (what the old `\s+(.+?)\s*$` picked). The §17.3270 tail `\s+(.*?\S|.)\s*$` let `\s+` give back
+# one space at a time when a newline sat inside the command, re-scanning the run each time: 0.9 s on 8k spaces.
+# Same matches as the old pattern (tests/test_regex_scans_stay_linear_17_3270.py), linear on every input.
+_PROMPT_CMD_RE = re.compile(r"^\s*(?:\[?[\w.-]+@[\w.-][^\n$#>]*(?:\n\s*)?[$#>]|\$)"
+                            r"(?:(?=\s*\S)\s+(?=\S)|(?!\s*\S)\s+(?=[^\S\n]))(\S(?:[^\n]*\S)?|[^\S\n])\s*$")
 _SUCCESS_LINE_RE = re.compile(
     r"(?i)^(?:.*\b(?:running|listening|started|active|enabled|up \d|is up|ok|success(?:ful(?:ly)?)?|done|"
     r"created|reachable|connected|healthy|ready|200 OK|HTTP/[\d.]+ (?:200|30[12])|LISTEN)\b.*)$")

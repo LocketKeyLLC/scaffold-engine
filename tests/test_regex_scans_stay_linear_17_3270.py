@@ -47,7 +47,7 @@ from app.modules import (
 
 N = 50_000
 BIG = 200_000                      # the cases that were "only" quadratic at 0.3-1.5 s on 50 kB
-TAILS = ("", "!", "\n", "x\n", "|", "@", "'", "\x00")
+TAILS = ("", "!", "\n", "x\n", "|", "@", "'", "\x00", "\nx\ny")   # §17.3340: a newline then more text
 BUDGET_S = 2.0                     # all tails together; the fixed code takes a few ms
 
 
@@ -116,6 +116,7 @@ CASES = [
     ("park_reason", _rx(assist_park, "_PARK_RE", "match"), "park it — x", " ", N),
     ("park_prompt_line", lambda s: assist_park.repeats_itself(s, ["x"]), "!@" * 295 + ":", " ", 1_000_000),
     ("memory_prompt", _rx(assist_memory, "_PROMPT_CMD_RE", "match"), "-@-", " ", N),
+    ("memory_prompt_after_symbol", _rx(assist_memory, "_PROMPT_CMD_RE", "match"), "-@-$", " ", N),  # §17.3340
     ("lone_guest_exec", lambda s: assist_local_runner.guest_did_not_answer(s, "x"), "qm guest exec 1 -- ", " ", N),
     ("mask_quoted", lambda s: assist_local_runner.guest_did_not_answer(s, "x"), '"', '\\"', N),
     ("evidence_prompt", _rx(assist_evidence, "_PROMPT_LINE_RE", "match"), "-@-", " ", N),
