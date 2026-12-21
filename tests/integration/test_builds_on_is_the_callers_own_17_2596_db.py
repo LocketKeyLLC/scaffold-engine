@@ -16,8 +16,6 @@ from sqlalchemy import text
 from app.authz import ADMIN_PRINCIPAL, Principal
 from app.routers.workflow import BUILDS_ON_REFUSED, _finished_jobs_or_422
 
-pytestmark = pytest.mark.asyncio
-
 ALICE = Principal(identity="alice-1212", role="user", key_id=9001)
 
 

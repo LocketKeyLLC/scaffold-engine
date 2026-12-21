@@ -13,8 +13,6 @@ import pytest
 
 from app.modules import assist_premise
 
-pytestmark = pytest.mark.asyncio
-
 _SID = "11111111-2222-3333-4444-555555555555"
 _STEP = {"node_key": "T8", "title": "Place the switch",
          "description": "Put the HP switch between modem and router."}

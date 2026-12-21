@@ -18,8 +18,6 @@ import pytest
 from app import model_router
 from app.modules import assist_state_check as sc
 
-pytestmark = pytest.mark.asyncio
-
 # ── build_claims: recap DONE lines win over evidence, ids/kinds/order, facts filter, pins ──
 
 _STEP_ROWS = [

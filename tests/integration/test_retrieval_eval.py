@@ -37,8 +37,6 @@ from app.utils.retrieval_metrics import (
 )
 from tests._milvus_helpers import skip_if_milvus_empty
 
-pytestmark = pytest.mark.asyncio
-
 # (query, domain, [relevant title substrings — OR-matched, case-insensitive])
 EVAL_GOLDENS = [
     ("How does function calling work in LLM tool use?", "prompt", ["function-calling", "function calling"]),

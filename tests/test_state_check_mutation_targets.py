@@ -19,8 +19,6 @@ import pytest
 from app import model_router
 from app.modules import assist_state_check as sc
 
-pytestmark = pytest.mark.asyncio
-
 
 def _tool_resp(name: str, args: dict):
     r = MagicMock(); r.success = True; r.tool_calls = [{"name": name, "arguments": args}]; return r

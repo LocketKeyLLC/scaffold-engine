@@ -14,7 +14,7 @@ from sqlalchemy import text
 
 from app.database import async_session
 
-pytestmark = [pytest.mark.asyncio, pytest.mark.integration, pytest.mark.timeout(900)]
+pytestmark = [pytest.mark.integration, pytest.mark.timeout(900)]
 
 
 async def test_a_tail_replays_then_follows_without_repeats(tracked_jobs):

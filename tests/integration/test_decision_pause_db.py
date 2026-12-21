@@ -15,8 +15,6 @@ from app.config import settings
 from app.modules import decision_pause as dp
 from app.modules import execution_agent as ea
 
-pytestmark = pytest.mark.asyncio
-
 
 async def _seed(db_session, job_id):
     await db_session.execute(text("""

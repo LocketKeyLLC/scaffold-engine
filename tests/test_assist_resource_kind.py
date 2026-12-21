@@ -23,8 +23,6 @@ import pytest
 from app.modules import assist_guide
 from app.modules.assist_directives import promote_inline_commands
 
-pytestmark = pytest.mark.asyncio
-
 
 # The confirmed-facts ledger as it actually stood in the live session.
 _LIVE_FACTS = {

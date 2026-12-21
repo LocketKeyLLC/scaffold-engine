@@ -33,8 +33,6 @@ from app.modules.execution_agent import execute_next_node
 from app.utils import http_clients
 from app.modules.codegen_golden_checks import check_golden
 
-pytestmark = pytest.mark.asyncio
-
 _FIXTURE = Path(__file__).parent.parent / "fixtures" / "codegen_goldens.json"
 _GOLDENS = [
     g for g in json.loads(_FIXTURE.read_text())["goldens"]

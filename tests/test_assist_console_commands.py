@@ -20,8 +20,6 @@ from app.modules.assist_guide import (
     repair_unavailable_tools,
 )
 
-pytestmark = pytest.mark.asyncio
-
 ROOT_ENV = {"profile": "Operator runs commands as root@pve in ONE interactive shell",
             "missing_tools": [{"tool": "sudo", "host": "root@pve"}]}
 

@@ -12,8 +12,6 @@ import pytest
 
 from app.modules.assist_agent import _BOLD_DIRECTIVE_RE as RE
 
-pytestmark = pytest.mark.asyncio
-
 LIVE_1362 = '**Select "Ubuntu Server" (the full version), NOT the minimized version.**'
 
 

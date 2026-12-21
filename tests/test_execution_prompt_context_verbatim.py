@@ -16,8 +16,6 @@ import pytest
 
 import app.modules.execution_agent  # noqa: F401 — load-bearing (real app.database)
 
-pytestmark = pytest.mark.asyncio
-
 
 def _session(db):
     f = MagicMock()

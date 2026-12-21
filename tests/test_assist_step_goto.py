@@ -20,8 +20,6 @@ import pytest
 
 from app.modules import assist_agent
 
-pytestmark = pytest.mark.asyncio
-
 
 def _db(*, session=("job-1", "active"), step=("pending", "pending", "Integrate media stack"),
         guidance="## 👉 Do this next\n```bash\ncurl -s localhost\n```"):

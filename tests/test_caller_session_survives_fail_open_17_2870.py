@@ -31,8 +31,6 @@ try:
 except Exception as _exc:  # noqa: BLE001
     _IMPORT_ERROR = repr(_exc)
 
-pytestmark = pytest.mark.asyncio
-
 JOB = "5e5e5e5e-1a1a-4b2b-8c3c-0d0d0d0d0d0d"
 SID = "6f6f6f6f-2b2b-4c3c-9d4d-1e1e1e1e1e1e"
 

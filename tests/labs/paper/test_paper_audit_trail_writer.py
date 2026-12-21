@@ -15,8 +15,6 @@ from sqlalchemy.exc import DBAPIError, IntegrityError
 from app.database import async_session
 from app.modules import paper_audit_trail_writer as writer
 
-pytestmark = pytest.mark.asyncio
-
 
 @pytest_asyncio.fixture(autouse=True)
 async def _clean_tables():

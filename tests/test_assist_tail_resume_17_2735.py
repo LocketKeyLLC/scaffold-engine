@@ -9,8 +9,6 @@ import pytest
 
 from app.modules import assist_turn
 
-pytestmark = pytest.mark.asyncio
-
 RUN = "5d1c2b3a-0000-4000-8000-00000000abcd"
 FRAMES = [
     {"e": "assist_turn_status", "d": {"text": "reading the step"}},

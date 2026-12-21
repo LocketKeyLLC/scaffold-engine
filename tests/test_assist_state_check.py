@@ -17,8 +17,6 @@ import pytest
 import app.modules.execution_agent  # noqa: F401 — load-bearing (real app.database)
 from app.modules import assist_state_check as sc
 
-pytestmark = pytest.mark.asyncio
-
 
 @pytest.mark.parametrize("cmd", [
     "pct status 111", "pct list", "qm status 110", "systemctl is-active control-panel",

@@ -19,8 +19,6 @@ import pytest
 from app.modules import assist_environment as E
 from app.modules import assist_guide
 
-pytestmark = pytest.mark.asyncio
-
 _BANNED = [{"value": "DarthSidious", "reason": "reserved for the HP switch"}]
 
 

@@ -11,7 +11,7 @@ from sqlalchemy import text
 
 from app.database import async_session
 
-pytestmark = [pytest.mark.asyncio, pytest.mark.integration, pytest.mark.timeout(900)]
+pytestmark = [pytest.mark.integration, pytest.mark.timeout(900)]
 
 
 async def test_the_rebuild_mark_is_set_by_the_note_and_cleared_once(tracked_jobs):

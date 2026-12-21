@@ -28,8 +28,6 @@ from app.modules import execution_agent as ea
 from app.modules import execution_compile as ec
 from app.modules import operator_ask
 
-pytestmark = pytest.mark.asyncio
-
 STRATEGY3 = "compile_strategy3_fallback"
 
 

@@ -46,7 +46,7 @@ from sqlalchemy import text
 
 from app.database import async_session
 
-pytestmark = [pytest.mark.asyncio, pytest.mark.integration, pytest.mark.timeout(900)]
+pytestmark = [pytest.mark.integration, pytest.mark.timeout(900)]
 
 ROOT = Path(__file__).resolve().parents[2]
 ENGINE_PORT = 8002

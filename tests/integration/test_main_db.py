@@ -10,8 +10,6 @@ import pytest
 from sqlalchemy import text
 
 
-pytestmark = pytest.mark.asyncio
-
 
 async def test_jobs_filter_uses_parameterized_search(db_session, insert_job):
     """A search term containing SQL syntax is treated as data, not SQL."""

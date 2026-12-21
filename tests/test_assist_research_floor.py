@@ -18,8 +18,6 @@ import pytest
 
 from app.modules.assist_research_lib import _floor_query as floor
 
-pytestmark = pytest.mark.asyncio
-
 LIVE_ADD5 = ("Install Ubuntu Server 22.04 on VM 106 (palworld-server) using the "
              "'ubuntu-22.04.3-live-server-amd64.iso'. The step is complete when "
              "the VM boots from its local disk.")

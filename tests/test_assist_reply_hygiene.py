@@ -11,8 +11,6 @@ import pytest
 
 from app.modules.assist_directives import strip_operator_meta_preamble as strip
 
-pytestmark = pytest.mark.asyncio
-
 
 LIVE_1399 = (
     'The operator\'s "anything" is a non-sequitur—they are likely expressing '

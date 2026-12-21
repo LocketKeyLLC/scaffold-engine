@@ -25,7 +25,7 @@ from sqlalchemy import text
 from app.database import async_session
 from app.modules.assist_replan import all_pending_node_keys
 
-pytestmark = [pytest.mark.asyncio, pytest.mark.integration, pytest.mark.timeout(900)]
+pytestmark = [pytest.mark.integration, pytest.mark.timeout(900)]
 
 #: what an executor has written so far when the racing reset lands
 IN_FLIGHT_OUTPUT = "partial output the executor was still streaming"

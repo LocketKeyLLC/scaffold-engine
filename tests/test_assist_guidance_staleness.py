@@ -15,8 +15,6 @@ import pytest
 
 from app.modules import assist_guide
 
-pytestmark = pytest.mark.asyncio
-
 
 def _sql() -> str:
     return inspect.getsource(assist_guide.cached_guidance_is_stale)

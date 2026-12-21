@@ -16,8 +16,6 @@ from sqlalchemy import text
 from app.database import async_session
 from app.modules.job_state import UNRECORDED_SKIP_REASON, transition
 
-pytestmark = pytest.mark.asyncio
-
 
 @pytest_asyncio.fixture(autouse=True)
 async def _drop_skip_edits(tracked_jobs):

@@ -15,8 +15,6 @@ import pytest
 
 from app.modules import assist_environment as E
 
-pytestmark = pytest.mark.asyncio
-
 
 def _db_with_metadata(metadata):
     res = MagicMock()

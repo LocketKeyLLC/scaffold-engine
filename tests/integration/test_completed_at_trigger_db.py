@@ -10,8 +10,6 @@ from __future__ import annotations
 import pytest
 from sqlalchemy import text
 
-pytestmark = pytest.mark.asyncio
-
 
 async def _completed_at(db_session, job_id):
     return (await db_session.execute(

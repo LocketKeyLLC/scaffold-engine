@@ -19,8 +19,6 @@ from app.modules.paper_signal_generator import (
     normalize_edgar_payload,
 )
 
-pytestmark = pytest.mark.asyncio
-
 
 def _form4(ticker, code="P"):
     """§17.2674 -- the payload `paper_edgar_form_4_ingestion` writes: the filing's fields plus its parsed XML."""

@@ -21,8 +21,6 @@ import pytest
 
 from app.modules.assist_guide import concludes_no_action_required, no_action_footer
 
-pytestmark = pytest.mark.asyncio
-
 LIVE_1497 = ("The operator has explicitly requested to remove this step from the "
              "project plan. No further action is required for the Markdown "
              "linter implementation.")

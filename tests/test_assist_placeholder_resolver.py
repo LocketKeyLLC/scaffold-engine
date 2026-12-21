@@ -13,8 +13,6 @@ import pytest
 
 from app.modules import assist_guide
 
-pytestmark = pytest.mark.asyncio
-
 
 def _env(subs=None, facts=None, profile=""):
     return {"substitutions": subs or {}, "facts": facts or [], "profile": profile}

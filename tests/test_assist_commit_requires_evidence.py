@@ -18,8 +18,6 @@ import pytest
 
 from app.modules.assist_policy import has_advancement_signal, is_completion_evidence
 
-pytestmark = pytest.mark.asyncio
-
 
 @pytest.mark.parametrize("msg", [
     "done",

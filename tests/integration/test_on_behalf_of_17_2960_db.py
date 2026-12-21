@@ -22,8 +22,6 @@ from app.database import async_session
 from app.modules import api_keys, on_behalf_of
 from app.routers import auth_info, jobs, workflow
 
-pytestmark = pytest.mark.asyncio
-
 MASTER = "master-key-made-up-2960"
 OBO = on_behalf_of.HEADER
 

@@ -22,8 +22,6 @@ from app.modules import idempotency
 from app.routers import assist as assist_router
 from app.routers import workflow
 
-pytestmark = pytest.mark.asyncio
-
 ALICE = Principal(identity="alice-2910", role="user", key_id=29101)
 BOB = Principal(identity="bob-2910", role="user", key_id=29102)
 #: the assist router's session-visibility guard reads the parent job's owner; an admin passes it without a session row

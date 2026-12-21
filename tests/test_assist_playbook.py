@@ -9,8 +9,6 @@ import pytest
 from app.modules import assist_memory, assist_render
 from app.modules.assist_agent import _fix_failure_streak
 
-pytestmark = pytest.mark.asyncio
-
 
 # ── playbook merge (set_environment) ─────────────────────────────────────
 

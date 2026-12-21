@@ -20,8 +20,6 @@ from app.database import async_session
 from app.modules.execution_agent import _claim_ready_nodes
 
 
-pytestmark = pytest.mark.asyncio
-
 
 async def _seed_diamond(job_id: str) -> None:
     """T1 → {T2, T3} → T4."""

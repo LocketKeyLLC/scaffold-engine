@@ -61,7 +61,7 @@ from sqlalchemy import text
 
 from app.database import async_session
 
-pytestmark = [pytest.mark.asyncio, pytest.mark.integration, pytest.mark.timeout(900)]
+pytestmark = [pytest.mark.integration, pytest.mark.timeout(900)]
 
 # §17.2053 — this module's OWN engine (see the module docstring), never the
 # running orchestrator: that one reads production, not the rows seeded here.

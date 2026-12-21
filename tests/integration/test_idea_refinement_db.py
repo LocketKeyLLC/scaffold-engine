@@ -22,8 +22,6 @@ from sqlalchemy import text
 from app.modules.idea_refinement import refine_idea
 
 
-pytestmark = pytest.mark.asyncio
-
 
 def _fake_tool_call_resp(args: dict | None = None, *, success: bool = True,
                          error: str | None = None) -> SimpleNamespace:

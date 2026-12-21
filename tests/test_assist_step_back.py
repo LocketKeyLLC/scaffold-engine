@@ -25,8 +25,6 @@ import pytest
 
 from app.modules import assist_agent
 
-pytestmark = pytest.mark.asyncio
-
 
 def _db(*, session=("job-1", "active", "T24"),
         target=("T23", "committed"), title="Install PalWorld server",

@@ -8,8 +8,6 @@ import pytest
 
 from app.utils.llm_retry import chat_until_nonempty, generate_until_nonempty
 
-pytestmark = pytest.mark.asyncio
-
 
 def _resp(text, *, success=True):
     return SimpleNamespace(text=text, success=success, error=None, model="m")

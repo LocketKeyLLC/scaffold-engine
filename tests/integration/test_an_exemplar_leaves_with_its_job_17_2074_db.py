@@ -20,8 +20,6 @@ from app.config import settings
 from app.modules import flywheel
 from tests.test_an_exemplar_leaves_with_its_job_17_2074 import FakeMilvus, _row
 
-pytestmark = pytest.mark.asyncio
-
 OTHER_JOB = "66666666-7777-4888-8999-aaaaaaaaaaaa"
 
 

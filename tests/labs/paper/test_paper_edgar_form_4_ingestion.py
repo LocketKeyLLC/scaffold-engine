@@ -15,8 +15,6 @@ from sqlalchemy import text
 from app.database import async_session
 from app.modules import paper_edgar_form_4_ingestion as mod
 
-pytestmark = pytest.mark.asyncio
-
 
 class FakeResponse:
     """A minimal fake httpx response for the module's client.get calls."""

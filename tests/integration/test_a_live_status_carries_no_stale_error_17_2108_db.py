@@ -11,8 +11,6 @@ from sqlalchemy import text
 
 from app.modules.job_state import transition
 
-pytestmark = pytest.mark.asyncio
-
 STALE = "[role=model_general provider=ollama] the model account's usage limit is reached (m:cloud): HTTP 429"
 
 

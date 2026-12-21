@@ -23,8 +23,6 @@ from app.config import settings
 from app.modules import execution_agent as ea
 from app.modules.artifacts import persist_job_artifacts
 
-pytestmark = pytest.mark.asyncio
-
 STALE = "Partial deliverable: alpha findings only (cached while the job was blocked)"
 CODE = "def mount_share():\n    return 'mounted'\n"
 
