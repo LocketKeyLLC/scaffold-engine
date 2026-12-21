@@ -11,7 +11,7 @@ import inspect
 
 from app.modules import supervised_runs as sr
 
-DRAFT = ("## Run this\n```bash\nfor item in ${T3}; do curl -s -H 'X-Emby-Token: ${T1}' \"http://192.168.1.20:8096/Items/$item\" | jq '.'; done\n```")
+DRAFT = ("## Run this\n```bash\nfor item in ${T3}; do curl -s -H 'X-Emby-Token: ${T1}' \"http://192.168.50.20:8096/Items/$item\" | jq '.'; done\n```")
 FRAME = {"runbook": DRAFT,
          "commands": ["pct exec 101 -- sh -c 'python3 -c \"census\" \"<JELLYFIN_API_KEY>\" \"report\"'"],
          "verify": ["pct exec 101 -- curl -s -o /dev/null -w \"jellyfin HTTP %{http_code}\" http://127.0.0.1:8096/System/Info/Public"],

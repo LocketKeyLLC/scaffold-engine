@@ -65,7 +65,7 @@ def test_a_stored_secret_variable_is_left_for_the_runner_to_inject():
 def test_a_host_side_command_is_left_alone():
     # The read only works inside the guest that owns the DB; a host-side $NAME is
     # not this transform's to rewrite (the host form fails unprivileged, §17.1342).
-    cmd = 'curl -H "X-Emby-Token: $JELLYFIN_API_KEY" http://192.168.1.20:8096/x'
+    cmd = 'curl -H "X-Emby-Token: $JELLYFIN_API_KEY" http://192.168.50.20:8096/x'
     out, _, notes = mv.read_a_readable_key_written_as_a_var([cmd], [], STORED)
     assert out == [cmd] and not notes
 

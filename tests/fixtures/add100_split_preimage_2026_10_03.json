@@ -9,14 +9,14 @@
  {
   "node_key": "ADD122",
   "title": "LXC 111: implement the Palworld settings capability (read/write the server's own settings file)",
-  "description": "On LXC 111, add a backend route that reads and writes the Palworld server's settings (switches etc.) by editing the Palworld config file at PALWORLD_IP 192.168.1.106 over SSH as PALWORLD_USER aedefruscio, exposing GET/PUT of the settings keys. No UI yet. On container 111. Done when `pct exec 111 -- grep -n 'palworld' /opt/control-panel-backend/server.js` shows it.\n\n[Engine split of ADD100 \u2014 2 of 8]",
+  "description": "On LXC 111, add a backend route that reads and writes the Palworld server's settings (switches etc.) by editing the Palworld config file at PALWORLD_IP 192.168.50.106 over SSH as PALWORLD_USER aedefruscio, exposing GET/PUT of the settings keys. No UI yet. On container 111. Done when `pct exec 111 -- grep -n 'palworld' /opt/control-panel-backend/server.js` shows it.\n\n[Engine split of ADD100 \u2014 2 of 8]",
   "status": "pending",
   "execution_order": 145
  },
  {
   "node_key": "ADD123",
   "title": "LXC 111: implement the media request capability (Radarr/Sonarr request path)",
-  "description": "On LXC 111, add a backend route that takes a movie/TV title and calls the Radarr (192.168.1.22:7878) and Sonarr lookup/add APIs to make the media server fetch it, using API keys read from a config file the operator's values populate. No UI yet. On container 111. Done when `pct exec 111 -- grep -n 'radarr\\|sonarr' /opt/control-panel-backend/server.js` shows it.\n\n[Engine split of ADD100 \u2014 3 of 8]",
+  "description": "On LXC 111, add a backend route that takes a movie/TV title and calls the Radarr (192.168.50.22:7878) and Sonarr lookup/add APIs to make the media server fetch it, using API keys read from a config file the operator's values populate. No UI yet. On container 111. Done when `pct exec 111 -- grep -n 'radarr\\|sonarr' /opt/control-panel-backend/server.js` shows it.\n\n[Engine split of ADD100 \u2014 3 of 8]",
   "status": "pending",
   "execution_order": 152
  },

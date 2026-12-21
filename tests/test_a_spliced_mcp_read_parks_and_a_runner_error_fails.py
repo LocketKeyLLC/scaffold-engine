@@ -25,7 +25,7 @@ def _mcp(tool, command, key="T7"):
             "tool_config": json.dumps({"server": "pve-runner", "tool": tool, "args": {"node": "101", "command": command}})}
 
 
-SPLICED = "for item in ${T3}; do curl -s -H 'X-Emby-Token: ${T1}' \"http://192.168.1.20:8096/Items/$item\"; done"
+SPLICED = "for item in ${T3}; do curl -s -H 'X-Emby-Token: ${T1}' \"http://192.168.50.20:8096/Items/$item\"; done"
 PLAIN = "curl -s http://127.0.0.1:8096/System/Info/Public"
 
 

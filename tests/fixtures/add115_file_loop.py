@@ -26,7 +26,7 @@ def api_post(url, key, body):
         return None, (e.code, err_body)
 
 prowlarr_key = get_key(102, "/var/lib/prowlarr/config.xml")
-base = "http://192.168.1.21:9696"
+base = "http://192.168.50.21:9696"
 
 # Fetch app profiles to get a real appProfileId
 profiles = api_get(f"{base}/api/v1/appprofile", prowlarr_key)

@@ -108,7 +108,7 @@ export default function machines(container, params, opts = {}) {
   // ── 1. the machine ─────────────────────────────────────────────────
   function connectCard(d) {
     const r = d.runner || {};
-    const host = el("input", { class: "input", type: "text", placeholder: "192.168.1.156 or a hostname", "aria-label": "Address", value: r.host || "" });
+    const host = el("input", { class: "input", type: "text", placeholder: "192.168.50.156 or a hostname", "aria-label": "Address", value: r.host || "" });
     const port = el("input", { class: "input input-sm", type: "number", "aria-label": "Port", value: String(r.port || 8790) });
     // §17.2900 — the certificate pin. The helper prints it at `--install --tls`; set, the engine talks https and only
     // to that certificate; empty, plain http (the token travels unencrypted, and the line below says so).

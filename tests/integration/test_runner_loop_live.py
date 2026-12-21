@@ -372,7 +372,7 @@ async def test_runner_loop_end_to_end(session, helper):
     # ── 8. an ssh failure to a guest is answered FROM THE HOST through the runner, before any model fix (§17.1154) ──
     #      (this box has no `qm`, so the honest verdict is `unknown` — the wiring and the probes are what is proven)
     helper_log_before = _helper_runs()
-    paste = "root@localhost:~# ssh aedefruscio@192.168.1.127 nvidia-smi\nssh: connect to host 192.168.1.127 port 22: No route to host\nroot@localhost:~#"
+    paste = "root@localhost:~# ssh aedefruscio@192.168.50.127 nvidia-smi\nssh: connect to host 192.168.50.127 port 22: No route to host\nroot@localhost:~#"
     async with httpx.AsyncClient(timeout=300) as client:
         r = await client.post(f"{BASE}/assist/{sid}/fix", headers=AUTH, json={"error": paste, "node_key": "T11", "history": []})
     assert r.status_code == 200, r.text

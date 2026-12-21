@@ -532,7 +532,7 @@ def service_port(host: Host, services: Optional[list]) -> str:
     return str(getattr(host, "port", "") or "")      # §17.1590 — the host remembers the port the picker saw
 
 
-#: §17.2434 — a WHOLE IPv4 token: not a piece of a longer dotted number (192.168.1.25 inside 192.168.1.250 or
+#: §17.2434 — a WHOLE IPv4 token: not a piece of a longer dotted number (192.168.50.25 inside 192.168.50.250 or
 #: 10.0.0.1.5); a sentence-ending period after it is allowed
 _ADDR_TOKEN_RE = re.compile(r"(?<!\d\.)(?<!\d)((?:\d{1,3}\.){3}\d{1,3})(?!\d)(?!\.\d)")
 #: §17.2434 — the text before a value under a key that names where a service IS (host, url, address, server, ...)
@@ -570,8 +570,8 @@ def host_addresses(text: str) -> list[str]:
 def rewrite_service_address(text: str, addr: str, ports) -> str:
     """§17.2434 — every stale copy of a service's address in `text` replaced by the measured `addr`, token by token.
 
-    Defect: `c.replace(ip, addr)` per stale ip turned {"host":"192.168.1.2","fallback":"192.168.1.25",
-    "bind":"0.0.0.0"} (Byparr at .27) into host .27, fallback "192.168.1.275", bind "192.168.1.277" — a substring
+    Defect: `c.replace(ip, addr)` per stale ip turned {"host":"192.168.50.2","fallback":"192.168.50.25",
+    "bind":"0.0.0.0"} (Byparr at .27) into host .27, fallback "192.168.50.275", bind "192.168.50.277" — a substring
     replace hits every longer address the short one prefixes, and the listen address was rewritten too. Now one
     `re.sub` over whole tokens: an address is rewritten only when it is a host address (`host_addresses`) other than
     the measured one AND sits where a service is named -- under a host/url/address-shaped key, inside a URL
@@ -601,9 +601,9 @@ def _service_named_by(path: str, services: Optional[list]):
 def stale_service_addresses(files: dict[str, str], services: Optional[list]) -> list[dict]:
     """§17.1590 — a delivered file points a measured service at an address it is not at.
 
-    Live (c2792d4b T7): byparr_route.js and config/byparr.json carried `192.168.1.25:8192` while Byparr sits on
-    192.168.1.27 (measured: `pct list` 108 byparr, its guest's IPv4, `ss` 8192) — the delivery's own check answered
-    `connect ECONNREFUSED 192.168.1.25:8192`. Two shapes: `<ip>:<port>` where the port is the service's and the ip
+    Live (c2792d4b T7): byparr_route.js and config/byparr.json carried `192.168.50.25:8192` while Byparr sits on
+    192.168.50.27 (measured: `pct list` 108 byparr, its guest's IPv4, `ss` 8192) — the delivery's own check answered
+    `connect ECONNREFUSED 192.168.50.25:8192`. Two shapes: `<ip>:<port>` where the port is the service's and the ip
     is not its address; and an IPv4 in a file NAMED after the service (byparr.json) that is not its address."""
     out: list[dict] = []
     for path, content in (files or {}).items():
@@ -1597,7 +1597,7 @@ def host_address(spec) -> str:
 
 def machines_doc(spec) -> str:
     """§17.1598 — the drafter is told where the Proxmox host is. Live, it was never told, and a route that lists the
-    host's guests was written against `192.168.1.2` -- a device on the LAN with no ssh -- not the host."""
+    host's guests was written against `192.168.50.2` -- a device on the LAN with no ssh -- not the host."""
     addr = host_address(spec)
     return (f"THE PROXMOX HOST: {addr} -- the machine where `pct` and `qm` run (and where the engine's runner is). "
             f"Code that reads the host's guests or the host's own state reaches it at {addr}.") if addr else ""
@@ -1610,8 +1610,8 @@ async def addresses_that_do_not_answer(spec, files: dict[str, str], workspace: O
     """§17.1598 — an address a server file reaches that NOTHING the engine measured names, and that does not accept
     a connection on any port the file reaches it on, asked just now from the Proxmox host.
 
-    Live (c2792d4b): network_ui_route.js sent `pct list`/`qm list` over ssh to `192.168.1.2`. That address is a device
-    on the LAN (REACHABLE in the host's neighbour table) with port 22 closed; the host is 192.168.1.156. §17.1312's
+    Live (c2792d4b): network_ui_route.js sent `pct list`/`qm list` over ssh to `192.168.50.2`. That address is a device
+    on the LAN (REACHABLE in the host's neighbour table) with port 22 closed; the host is 192.168.50.156. §17.1312's
     unsourced-address gate never ran: this job has no ledger of facts, and it stays silent without one. Here the
     machine is the source: a held address (a measured service, the host, the engine) is never probed, and an
     address is refused only on the evidence of a refused connection -- a probe that could not run says nothing."""

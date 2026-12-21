@@ -5,7 +5,7 @@ Live (T37, 2026-09-11 15:19). The operator wrote:
     "i am in the spectrum app under the router, which is where the DNS server
      forwarding is but it only lists Primary DNS Server and Secondary DNS server."
 
-and got generic advice back: "try 192.168.1.1, look for Port Forwarding /
+and got generic advice back: "try 192.168.50.1, look for Port Forwarding /
 Advanced / Firewall / NAT, default admin/admin, check the sticker on the
 router". Their router is a **Spectrum SAX1V1K**, and that string exists in
 exactly ONE place in the session — the NOTES. `render_research_grounding` is
@@ -60,7 +60,7 @@ def test_notes_are_optional_and_backward_compatible():
     "Operator updated the palworld.service unit to include RestartSec=30.",
     "See apt-secure for repository signing.",
     "Operator has decided to use Ubuntu 22.04 LTS as the guest OS.",
-    "Proxmox host IP is 192.168.1.25.",
+    "Proxmox host IP is 192.168.50.25.",
 ])
 def test_software_and_addresses_are_not_hardware(text):
     """Measured on the live 44-note ledger: 5 model-shaped tokens overall, of

@@ -1,7 +1,7 @@
 """§17.1481 — a step that documents or validates the build is given the build, read off the machines.
 
 Live (2026-10-11): T38, rewritten with every measured fact in reach, still documented Palworld as "deployment via
-Docker" on LAN-only ports (VM 106 runs it natively at 192.168.1.44, UDP 8211 open; fixture: its real `ss -tulnH`),
+Docker" on LAN-only ports (VM 106 runs it natively at 192.168.50.44, UDP 8211 open; fixture: its real `ss -tulnH`),
 claimed public reachability "confirmed from outside the LAN" (untested), and left out the host's address, Jellyfin,
 the download client, Pi-hole and the AI VM: nothing in its prompt was the inventory as it stands.
 """
@@ -26,13 +26,13 @@ def test_the_listeners_are_read_and_loopback_is_not():
 
 def test_the_block_carries_the_rule_and_the_machines():
     block = ir.inventory_block([
-        {"kind": "host", "id": "host", "name": "pve", "status": "running", "address": "192.168.1.156", "listens": "8006/tcp"},
-        {"kind": "vm", "id": "106", "name": "palworld-server", "status": "running", "address": "192.168.1.44",
+        {"kind": "host", "id": "host", "name": "pve", "status": "running", "address": "192.168.50.156", "listens": "8006/tcp"},
+        {"kind": "vm", "id": "106", "name": "palworld-server", "status": "running", "address": "192.168.50.44",
          "how": "DHCP", "devices": "", "listens": "8211/udp"},
         {"kind": "vm", "id": "110", "name": "ai-vm", "status": "running", "address": "unread", "how": "",
          "devices": "hostpci0=02:00.0,pcie=1", "listens": ""}])
-    assert "Proxmox host (pve) · running · address 192.168.1.156" in block
-    assert "VM 106 (palworld-server) · running · address 192.168.1.44 (DHCP) · listens on 8211/udp" in block
+    assert "Proxmox host (pve) · running · address 192.168.50.156" in block
+    assert "VM 106 (palworld-server) · running · address 192.168.50.44 (DHCP) · listens on 8211/udp" in block
     assert "address unread" in block and '"not verified"' in block and "never describe planned work as done" in block
 
 
@@ -58,8 +58,8 @@ def test_tailscale_is_read_off_its_own_status():
     """§17.1482 — T38 wrote the subnet route "pending" while it was approved and the phone had joined."""
     import json
     js = json.dumps({"BackendState": "Running", "TailscaleIPs": ["100.84.253.90"],
-                     "Self": {"PrimaryRoutes": ["192.168.1.0/24"]}, "Peer": {"k": {"HostName": "Adam's S24 Ultra"}}})
-    assert ir.tailscale_summary(js) == ("Running, 100.84.253.90; serving subnet route 192.168.1.0/24 (approved); "
+                     "Self": {"PrimaryRoutes": ["192.168.50.0/24"]}, "Peer": {"k": {"HostName": "Adam's S24 Ultra"}}})
+    assert ir.tailscale_summary(js) == ("Running, 100.84.253.90; serving subnet route 192.168.50.0/24 (approved); "
                                          "1 other device(s): Adam's S24 Ultra")
     assert ir.tailscale_summary("") == ""
 
@@ -80,7 +80,7 @@ def test_how_a_service_runs_is_read_off_the_machine():
 
 def test_no_docker_is_said_only_where_the_services_were_read():
     seen = ir.inventory_block([{"kind": "vm", "id": "106", "name": "palworld-server", "status": "running",
-                                "address": "192.168.1.44", "services": "palworld.service", "_inside": True}])
+                                "address": "192.168.50.44", "services": "palworld.service", "_inside": True}])
     blind = ir.inventory_block([{"kind": "vm", "id": "110", "name": "ai-vm", "status": "running", "address": "unread"}])
     assert "runs palworld.service · no Docker" in seen
     assert "no Docker" not in blind and "services not read (no way inside)" in blind

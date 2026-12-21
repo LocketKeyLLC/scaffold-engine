@@ -16,8 +16,8 @@ from app.modules.shell_ast import analyze
     "journalctl -u docker -n 50 --no-pager",
     "systemctl status caddy --no-pager",
     "ls -la /opt/Prowlarr | head -5; getent passwd prowlarr",
-    "curl -sS -o /dev/null -w '%{http_code}' http://192.168.1.20:8096",
-    "ping -c1 -W1 192.168.1.1 >/dev/null 2>&1 && echo up || echo down",
+    "curl -sS -o /dev/null -w '%{http_code}' http://192.168.50.20:8096",
+    "ping -c1 -W1 192.168.50.1 >/dev/null 2>&1 && echo up || echo down",
 ])
 def test_arguments_do_not_make_a_read_only_probe_a_mutation(cmd):
     assert sc.read_only_command(cmd), cmd

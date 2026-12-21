@@ -662,11 +662,11 @@ def test_pulse_event_is_registered_and_vendored():
 
 
 # §17.1450 — the live ADD128 message (turn 3165), routed set_env by /decide.
-_ADD128_CORRECTION = "caddy (ct 120) is at 192.168.1.127, not 192.168.1.26."
+_ADD128_CORRECTION = "caddy (ct 120) is at 192.168.50.127, not 192.168.50.26."
 
 
 async def test_a_prose_fact_routed_set_env_is_recorded_as_a_note():
-    corr = {"kind": "ip", "old": "192.168.1.26", "new": "192.168.1.127"}
+    corr = {"kind": "ip", "old": "192.168.50.26", "new": "192.168.50.127"}
     note_res = {"recorded": True,
                 "reconciliation": {"trigger": "note", "source_node_key": "ADD128", "guidance_resets": ["ADD128"],
                                    "node_updates": [{"node_key": "ADD128", "corrections": [corr]}]}}
@@ -684,7 +684,7 @@ async def test_a_prose_fact_routed_set_env_is_recorded_as_a_note():
     assert "assist_note_recorded" in _names(ev)
     bad = [d for _, d in ev if "Couldn't update the environment" in str(d.get("text"))]
     assert not bad, (bad, _names(ev))
-    assert any("`192.168.1.26` → `192.168.1.127` (ip) in ADD128" in str(d.get("text")) for _, d in ev), _names(ev)
+    assert any("`192.168.50.26` → `192.168.50.127` (ip) in ADD128" in str(d.get("text")) for _, d in ev), _names(ev)
     assert ev[-1][1]["handled"] == "set_env_as_note"
 
 
@@ -694,9 +694,9 @@ async def test_a_real_pin_still_sets_the_environment_with_a_dict():
          patch("app.modules.assist_decide.decide_turn",
                new=AsyncMock(return_value={"action": "set_env", "confidence": "high"})), \
          patch("app.routers.assist.assist_set_env", new=set_env):
-        ev = await _collect(message="CADDY_IP=192.168.1.127", node_key="ADD128")
+        ev = await _collect(message="CADDY_IP=192.168.50.127", node_key="ADD128")
     body = set_env.await_args.args[1]
-    assert body.substitutions == {"CADDY_IP": "192.168.1.127"}
+    assert body.substitutions == {"CADDY_IP": "192.168.50.127"}
     assert ev[-1][1]["handled"] == "set_env"
     from app.routers.assist import AssistEnvInput
     assert AssistEnvInput(substitutions={}, verbosity="terse").substitutions == {}
@@ -722,15 +722,15 @@ async def test_a_failed_pin_says_so_in_a_kept_reply():
                new=AsyncMock(return_value={"action": "set_env", "confidence": "high"})), \
          patch("app.routers.assist.assist_set_env", new=AsyncMock(side_effect=RuntimeError("db down"))), \
          patch("app.modules.assist_agent.capture_assistant_reply", new=capture):
-        ev = await _collect(message="CADDY_IP=192.168.1.127", node_key="ADD128")
+        ev = await _collect(message="CADDY_IP=192.168.50.127", node_key="ADD128")
     assert any("couldn't save that" in str(d.get("text")) for n, d in ev if n == "assist_answer")
     assert any("couldn't save that" in c.kwargs.get("content", "") for c in capture.await_args_list)
 
 
 async def test_a_correction_that_clears_this_steps_walkthrough_writes_the_new_one():
-    """§17.1452 — after "caddy (ct 120) is at 192.168.1.127, not 192.168.1.26." ADD128's walkthrough was
+    """§17.1452 — after "caddy (ct 120) is at 192.168.50.127, not 192.168.50.26." ADD128's walkthrough was
     cleared and nothing replaced it: the operator was left on a step with no walkthrough."""
-    corr = {"kind": "ip", "old": "192.168.1.26", "new": "192.168.1.127"}
+    corr = {"kind": "ip", "old": "192.168.50.26", "new": "192.168.50.127"}
     note_res = {"recorded": True,
                 "reconciliation": {"trigger": "note", "source_node_key": "ADD128", "guidance_resets": ["ADD128"],
                                    "node_updates": [{"node_key": "ADD128", "corrections": [corr]}]}}

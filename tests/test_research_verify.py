@@ -238,7 +238,7 @@ async def test_recheck_one_url_redirect_to_private_is_never_requested():
     from app.modules import research_verify as rv
     client, seen = _mt({
         ("HEAD", "/r"): httpx.Response(302, headers={"location": "http://10.0.0.9/admin"}),
-        ("GET", "/r"): httpx.Response(302, headers={"location": "http://192.168.1.1/"}),
+        ("GET", "/r"): httpx.Response(302, headers={"location": "http://192.168.50.1/"}),
     })
     with _ok_host():
         head = await rv._recheck_one_url(client, "https://example.com/r")

@@ -53,7 +53,7 @@ def test_a_loopback_or_bare_port_is_a_local_claim():
 
 
 def test_a_real_address_or_a_placeholder_is_a_remote_claim():
-    assert st._reaches_another_host("curl http://192.168.1.24:8080/api/v2/app/version", "8080")
+    assert st._reaches_another_host("curl http://192.168.50.24:8080/api/v2/app/version", "8080")
     assert st._reaches_another_host("curl http://download-client:8080/api", "8080")
     assert st._reaches_another_host("curl http://<QBITTORRENT_IP>:8080/api/v2/auth/login", "8080")
 
@@ -63,7 +63,7 @@ def test_the_json_fields_the_arr_apis_use_are_read():
     assert st._reaches_another_host(
         r'-d "{\"host\":\"<QBITTORRENT_IP>\",\"port\":8080}"', "8080")
     assert st._reaches_another_host(
-        r'-d "{\"host\":\"192.168.1.24\",\"port\":8080}"', "8080")
+        r'-d "{\"host\":\"192.168.50.24\",\"port\":8080}"', "8080")
     assert not st._reaches_another_host(
         r'-d "{\"host\":\"127.0.0.1\",\"port\":8080}"', "8080")
 
@@ -71,7 +71,7 @@ def test_the_json_fields_the_arr_apis_use_are_read():
 def test_another_services_port_in_the_same_body_is_not_this_port():
     """The port must be the one being judged."""
     assert not st._reaches_another_host(
-        r'-d "{\"host\":\"192.168.1.24\",\"port\":9117}"', "8080")
+        r'-d "{\"host\":\"192.168.50.24\",\"port\":9117}"', "8080")
 
 
 # ------------------------------------------------------------- the gate
@@ -109,7 +109,7 @@ def test_the_written_files_are_judged_the_same_way():
               "content": "pct exec 103 -- sh -c 'curl http://127.0.0.1:8080/api/v2/app/version'\n"}]
     assert values_from_another_guest([], files, SERVICES)
     ok = [{"path": "/tmp/x.sh",
-           "content": "pct exec 103 -- sh -c 'curl http://192.168.1.24:8080/api/v2/app/version'\n"}]
+           "content": "pct exec 103 -- sh -c 'curl http://192.168.50.24:8080/api/v2/app/version'\n"}]
     assert values_from_another_guest([], ok, SERVICES) == []
 
 

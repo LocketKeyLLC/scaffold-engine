@@ -1,9 +1,9 @@
 """§17.1421 — "Pi-hole" is Pi-hole: the step's service is measured, and the model is told which API answers.
 
 Live, 2026-10-08, ADD125 ("read-only Pi-hole API"): `names_in` knew `pihole` and `pihole-FTL` but not the
-spelling the step used, so Pi-hole was never measured for it. Round 1 wrote `192.168.1.130` (guest 130's
+spelling the step used, so Pi-hole was never measured for it. Round 1 wrote `192.168.50.130` (guest 130's
 ID as an address); refused, round 2 wrote `http://<PIHOLE_IP>` and Pi-hole v5's `/admin/api.php?summary`.
-Measured: CT 130 is 192.168.1.30, Pi-hole v6.4.3, `/api/stats/summary` 200 without a key, the v5 path 400.
+Measured: CT 130 is 192.168.50.30, Pi-hole v6.4.3, `/api/stats/summary` 200 without a key, the v5 path 400.
 """
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ FIX = pathlib.Path(__file__).parent / "fixtures"
 ADD125 = json.loads((FIX / "add125_node_2026_10_08.json").read_text())
 SS_130 = ('LISTEN 0      200          0.0.0.0:80        0.0.0.0:*    users:(("pihole-FTL",pid=200,fd=35))\n'
           'LISTEN 0      32           0.0.0.0:53        0.0.0.0:*    users:(("pihole-FTL",pid=200,fd=22))\n')
-PIHOLE = st.ServiceTruth(guest="130", name="pihole-FTL", address="192.168.1.30")
+PIHOLE = st.ServiceTruth(guest="130", name="pihole-FTL", address="192.168.50.30")
 
 
 def test_the_step_names_pihole():
@@ -49,7 +49,7 @@ def test_the_prompt_says_which_api_answers(monkeypatch):
 
     monkeypatch.setattr(st, "_probe", probe)
     text = asyncio.run(dv.read_apis(None, [PIHOLE]))
-    assert "pihole (192.168.1.30) GET /api/stats/summary without a key: HTTP 200" in text
+    assert "pihole (192.168.50.30) GET /api/stats/summary without a key: HTTP 200" in text
     assert "GET /admin/api.php?summary without a key: HTTP 400" in text
 
 

@@ -21,7 +21,7 @@ FX = pathlib.Path(__file__).parent / "fixtures"
 FRAME = json.loads((FX / "add88_frame_template_2026_10_03.json").read_text(encoding="utf-8"))
 ENV = {"profile": "root@pve", "facts": [
     "pct exec 101 -- getent hosts homelab-demo.duckdns.org returns 198.51.100.7 (DNS resolution works).",
-    "LXC container 120 (caddy-proxy) is currently stopped."], "substitutions": {"JELLYFIN_IP": "192.168.1.20"}}
+    "LXC container 120 (caddy-proxy) is currently stopped."], "substitutions": {"JELLYFIN_IP": "192.168.50.20"}}
 POLICY = {"allow": ["ANY"], "sudo": True, "helper": "19", "secrets": ["MASS_PASSWORD"], "can_write_files": True}
 NODE = {"node_key": "ADD88", "title": "Install Caddy and write the Caddyfile inside LXC 120",
         "description": "Install Caddy inside container 120 and create /etc/caddy/Caddyfile with the 17-line/406-byte content."}
@@ -48,17 +48,17 @@ def test_without_a_known_domain_the_remedy_is_a_placeholder_the_operator_fills()
 
 
 def test_real_values_and_operator_placeholders_are_not_placeholders():
-    files = [{"path": "/etc/caddy/Caddyfile", "content": "homelab-demo.duckdns.org {\n  handle_path /jellyfin/* {\n    reverse_proxy 192.168.1.20:8096\n  }\n}\n"}]
+    files = [{"path": "/etc/caddy/Caddyfile", "content": "homelab-demo.duckdns.org {\n  handle_path /jellyfin/* {\n    reverse_proxy 192.168.50.20:8096\n  }\n}\n"}]
     assert sr.placeholder_values_in_files(["pct exec 120 -- caddy validate"], files, ENV) == []
     assert sr.placeholder_values_in_files([], [{"path": "/etc/x", "content": "email <ADMIN_EMAIL>\n"}], ENV) == []
     assert sr.placeholder_values_in_files(["curl https://example.com/docs"], [], ENV), "a sample host in a command is one too"
 
 
 def test_the_template_draw_sees_the_upstream_outputs_and_the_facts():
-    ctx = rt.plan_context("ADD56 wrote: homelab-demo.duckdns.org { handle_path /jellyfin/* { reverse_proxy 192.168.1.20:8096 } }", ENV)
+    ctx = rt.plan_context("ADD56 wrote: homelab-demo.duckdns.org { handle_path /jellyfin/* { reverse_proxy 192.168.50.20:8096 } }", ENV)
     assert "WHAT EARLIER STEPS ESTABLISHED" in ctx and "handle_path /jellyfin" in ctx
     assert "KNOWN FACTS" in ctx and "homelab-demo.duckdns.org" in ctx
-    assert "PINNED VALUES" in ctx and "JELLYFIN_IP = 192.168.1.20" in ctx
+    assert "PINNED VALUES" in ctx and "JELLYFIN_IP = 192.168.50.20" in ctx
     assert rt.plan_context("", None) == ""
     assert "example.com" in rt.FREE_PARAM_SYSTEM and "truncating write" in rt.FREE_PARAM_SYSTEM
 

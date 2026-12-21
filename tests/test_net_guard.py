@@ -87,7 +87,7 @@ class TestIpRangeRejection:
     @pytest.mark.parametrize("ip,name", [
         ("10.0.0.1", "rfc1918_10"),
         ("172.18.0.1", "rfc1918_172_16"),  # the bridge gateway (Ollama on host)
-        ("192.168.1.1", "rfc1918_192_168"),
+        ("192.168.50.1", "rfc1918_192_168"),
         ("127.0.0.1", "loopback_v4"),
         ("169.254.169.254", "link_local_v4_metadata"),
         ("::1", "loopback_v6"),

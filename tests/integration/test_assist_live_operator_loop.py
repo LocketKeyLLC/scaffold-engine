@@ -117,7 +117,7 @@ async def test_operator_affirmed_commits_through_the_real_router(assist_session)
     # Verbatim from turn 1810, the message that kept being discarded.
     said = ("i think its complete due to the following:\n\n"
             'root@pve:~# pct exec 120 -- sh -c "cat /etc/caddy/Caddyfile"\n'
-            "jellyfin.local {\n  reverse_proxy 192.168.1.101:8096\n}")
+            "jellyfin.local {\n  reverse_proxy 192.168.50.101:8096\n}")
     with patch("app.modules.assist_agent.verify_submit_outcome",
                new=AsyncMock(return_value={"outcome": "incomplete",
                                            "reason": "no evidence of TLS"})):

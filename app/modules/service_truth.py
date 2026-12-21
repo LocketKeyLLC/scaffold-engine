@@ -557,7 +557,7 @@ async def read_services(spec, gid: str, units: Optional[list[str]] = None,
     # without the machine it is on. Live, a draft running ON THE HOST called
     # `http://127.0.0.1:7878` for Radarr, which is in container 103: measured,
     # `host->127.0.0.1:7878 = 000`, the host listens on none of those ports, and
-    # 103 is 192.168.1.22. The facts said "port 7878 on guest 103" and never said
+    # 103 is 192.168.50.22. The facts said "port 7878 on guest 103" and never said
     # where guest 103 is, so the only address the drafter had was loopback.
     _ok_addr, _addr_text = await _probe(spec, f"{in_guest(gid, vm)} hostname -I")
     _addr = ""
@@ -758,7 +758,7 @@ _JSON_HOST_RE = re.compile(r'\\?"(?:host|hostname|server|address|url)\\?"\s*:\s*
 def _reaches_another_host(seg: str, port: str) -> bool:
     """Is this port reached at some OTHER machine's address?
 
-    §17.1358 — `127.0.0.1:8989` is a claim that the service is HERE; `192.168.1.24:8080`
+    §17.1358 — `127.0.0.1:8989` is a claim that the service is HERE; `192.168.50.24:8080`
     or `<QBITTORRENT_IP>:8080` is a claim that it is somewhere else, which is what a
     step wiring two services together must say. A bare port with no host at all
     (`--port 8080`) is local.
@@ -1404,7 +1404,7 @@ def loopback_on_the_host(commands: list[str], files: Optional[list[dict]],
 
         host -> 127.0.0.1:7878 = 000      host -> 127.0.0.1:8989 = 000
         the host listens on none of those ports
-        container 103 = 192.168.1.22      container 104 = 192.168.1.23
+        container 103 = 192.168.50.22      container 104 = 192.168.50.23
 
     The frame carried `suggested: run` and no refusals.
     """
@@ -1713,7 +1713,7 @@ def a_redirect_sudo_does_not_cover(commands: list[str], files: Optional[list[dic
     texts = [str(c) for c in commands or []] + [str((f or {}).get("content") or "") for f in files or []]
     # §17.1405b — a program that ssh's to the service's guest as a user who neither
     # owns the config nor is root. Live, ADD122's next draft dropped sudo altogether:
-    # `ssh aedefruscio@192.168.1.106 'printf … > PalWorldSettings.ini'`, `cp DEFAULT
+    # `ssh aedefruscio@192.168.50.106 'printf … > PalWorldSettings.ini'`, `cp DEFAULT
     # CONFIG`, `systemctl stop palworld.service` -- every one refused on VM 106, and
     # the gate above (which needs a `sudo` somewhere to fire) said nothing.
     addrs = {str(getattr(svc, "address", "") or ""): svc for svc in services or [] if getattr(svc, "address", "")}
@@ -1844,7 +1844,7 @@ def names_in(node: Optional[dict]) -> list[str]:
 
     §17.1421 — "Pi-hole" is how people (and ADD125) spell it; the service listens as `pihole-FTL`. The
     hyphenated spelling matched nothing, so the step's Pi-hole was never measured: no guest, no address,
-    and the model wrote `192.168.1.130` (the guest ID) and then a `<PIHOLE_IP>`."""
+    and the model wrote `192.168.50.130` (the guest ID) and then a `<PIHOLE_IP>`."""
     # §17.1590 — the step's whole text: the planner wrote c2792d4b T7's "(… FlareSolverr)" into prompt_template, so
     # neither proxy was measured and the handlers kept a dead address
     # §17.2049 — but a service the body only MENTIONS inside a note of what a change carries is not one it acts on.

@@ -10,7 +10,7 @@ for i in 1 2 3 4 5 6 7 8 9 10 11 12; do
 done
 
 # Sweep the bridge subnet so the host learns the VM's MAC->IP mapping
-nmap -sn 192.168.1.0/24 >/dev/null 2>&1 || true
+nmap -sn 192.168.50.0/24 >/dev/null 2>&1 || true
 
 # Find the VM's address from its NIC MAC
 MAC=$(qm config 106 | grep -oP 'net0:.*?virtio=\K[0-9A-Fa-f:]+' | head -1)

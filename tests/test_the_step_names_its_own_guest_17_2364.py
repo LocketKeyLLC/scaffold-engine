@@ -54,7 +54,7 @@ def test_the_nameserver_id_is_the_titles_and_a_different_one_in_the_body_leaves_
 
 def test_the_gateway_is_read_off_the_hosts_default_route(tmp_path):
     cmd = sr.rewrite_set_container_nameserver({"title": "Give container 107 a working nameserver"}, ["x"], ["y"])[0][0]
-    assert "192.168.1.1" not in cmd
+    assert "192.168.50.1" not in cmd
     script = shlex.split(cmd)[2]
     gw_line = script.split("; ")[0]
     # a stand-in `ip` that prints the two route shapes the host has had (§17.2174)

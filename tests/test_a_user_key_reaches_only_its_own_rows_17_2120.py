@@ -329,7 +329,7 @@ async def test_one_address_locked_out_does_not_lock_the_operator(_fresh_throttle
             await oa.login(body=oa.LoginRequest(password="pw123456"), request=_req("203.0.113.66"),
                            db=_slow_account_db(acct))
         assert e.value.status_code == 429                       # the attacker's address is locked
-        out = await oa.login(body=oa.LoginRequest(password="pw123456"), request=_req("192.168.1.20"),
+        out = await oa.login(body=oa.LoginRequest(password="pw123456"), request=_req("192.168.50.20"),
                              db=_slow_account_db(acct))
     assert out["api_key"] == "sk-live"                          # the operator's is not
 
@@ -360,7 +360,7 @@ async def test_scrypt_runs_off_the_event_loop(_fresh_throttle):
         return real(pw, stored)
     with patch.object(oa, "settings", _settings_with_key("sk-live")), \
          patch.object(oa, "verify_password", _spy):
-        await oa.login(body=oa.LoginRequest(password="pw123456"), request=_req("192.168.1.20"),
+        await oa.login(body=oa.LoginRequest(password="pw123456"), request=_req("192.168.50.20"),
                        db=_slow_account_db(acct))
     assert seen["thread"] != threading.get_ident()
 
@@ -499,7 +499,7 @@ async def test_the_owner_still_reads_its_chat_map():
 # ── §17.2129 — setup runner, spec stages, docs, body cap ────────────────────
 async def test_a_user_key_sees_whether_a_runner_exists_but_not_where():
     from app.routers import setup
-    spec = SimpleNamespace(name="pve-runner", endpoint="http://192.168.1.10:8765/mcp")
+    spec = SimpleNamespace(name="pve-runner", endpoint="http://192.168.50.10:8765/mcp")
     with patch("app.modules.assist_local_runner.runner_spec", AsyncMock(return_value=spec)), \
          patch("app.modules.assist_supervised.write_policy",
                AsyncMock(return_value={"allow": ["qm set"], "sudo": True})), \

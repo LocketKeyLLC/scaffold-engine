@@ -50,8 +50,8 @@ def test_frame_gates_the_shape_and_asks_for_the_values():
 
 
 def test_values_are_checked_and_spliced():
-    clean, problems = sr.check_inputs(["HOST_IP", "DNS_IP"], {"HOST_IP": "192.168.1.129"})
-    assert clean == {"HOST_IP": "192.168.1.129"} and problems == [{"name": "DNS_IP", "why": "missing"}]
+    clean, problems = sr.check_inputs(["HOST_IP", "DNS_IP"], {"HOST_IP": "192.168.50.129"})
+    assert clean == {"HOST_IP": "192.168.50.129"} and problems == [{"name": "DNS_IP", "why": "missing"}]
     _, problems = sr.check_inputs(["HOST_IP"], {"HOST_IP": "1.2.3.4; rm -rf /"})
     assert problems[0]["name"] == "HOST_IP" and "no spaces" in problems[0]["why"]
     _, problems = sr.check_inputs(["HOST_IP"], {"HOST_IP": "$(hostname)"})
@@ -66,22 +66,22 @@ async def test_run_refuses_until_the_values_are_given_then_runs_the_filled_comma
                "verify": sr.verify_commands(RUNBOOK), "refused": [],
                "inputs": [{"name": "HOST_IP", "hint": "", "secret": False}, {"name": "DNS_IP", "hint": "", "secret": False}]}
     db = AsyncMock()
-    out = await sr.resolve_run(db, "j", "ADD26", "run", waiting, inputs={"HOST_IP": "192.168.1.129"})
+    out = await sr.resolve_run(db, "j", "ADD26", "run", waiting, inputs={"HOST_IP": "192.168.50.129"})
     assert out["outcome"] == "inputs_missing" and out["problems"] == [{"name": "DNS_IP", "why": "missing"}]
     db.execute.assert_not_awaited()
 
     claim = MagicMock(); claim.rowcount = 1
     done = MagicMock(); done.rowcount = 1
     db.execute = AsyncMock(side_effect=[claim, done])
-    executed = [{"command": "ssh-copy-id -i /root/.ssh/id_ed25519.pub aedefruscio@192.168.1.129", "output": "added", "exit": 0, "ok": True, "approval_id": "a", "refused": False},
-                {"command": "pct set 111 --nameserver 192.168.1.1", "output": "", "exit": 0, "ok": True, "approval_id": "b", "refused": False}]
+    executed = [{"command": "ssh-copy-id -i /root/.ssh/id_ed25519.pub aedefruscio@192.168.50.129", "output": "added", "exit": 0, "ok": True, "approval_id": "a", "refused": False},
+                {"command": "pct set 111 --nameserver 192.168.50.1", "output": "", "exit": 0, "ok": True, "approval_id": "b", "refused": False}]
     with patch.object(sr, "channel", new=AsyncMock(return_value=(_spec(), POLICY))), \
          patch("app.modules.assist_supervised.run_block", new=AsyncMock(return_value=executed)) as rb, \
-         patch("app.modules.assist_local_runner.run_probes", new=AsyncMock(return_value=("== V1 ==\naiserver\n", [{"id": "V1", "command": "ssh aedefruscio@192.168.1.129 hostname", "ok": True, "chars": 8}]))) as probes:
-        out = await sr.resolve_run(db, "j", "ADD26", "run", waiting, inputs={"HOST_IP": "192.168.1.129", "DNS_IP": "192.168.1.1"})
+         patch("app.modules.assist_local_runner.run_probes", new=AsyncMock(return_value=("== V1 ==\naiserver\n", [{"id": "V1", "command": "ssh aedefruscio@192.168.50.129 hostname", "ok": True, "chars": 8}]))) as probes:
+        out = await sr.resolve_run(db, "j", "ADD26", "run", waiting, inputs={"HOST_IP": "192.168.50.129", "DNS_IP": "192.168.50.1"})
     assert out["outcome"] == "ran"
-    assert rb.await_args.args[1] == ["ssh-copy-id -i /root/.ssh/id_ed25519.pub aedefruscio@192.168.1.129", "pct set 111 --nameserver 192.168.1.1"]
-    assert probes.await_args.args[1][0]["command"] == "ssh aedefruscio@192.168.1.129 hostname"      # verify filled too
+    assert rb.await_args.args[1] == ["ssh-copy-id -i /root/.ssh/id_ed25519.pub aedefruscio@192.168.50.129", "pct set 111 --nameserver 192.168.50.1"]
+    assert probes.await_args.args[1][0]["command"] == "ssh aedefruscio@192.168.50.129 hostname"      # verify filled too
     assert "<HOST_IP>" not in db.execute.await_args_list[1].args[1]["out"].split("## Executed")[1]
 
 

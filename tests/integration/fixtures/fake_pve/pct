@@ -9,7 +9,7 @@ fi
 case "$1" in
   list)   echo "VMID       Status     Lock         Name"; echo "111        running                 control-panel" ;;
   status) echo "status: running" ;;
-  config) echo "hostname: control-panel"; echo "net0: name=eth0,bridge=vmbr0,ip=192.168.1.25/24" ;;
+  config) echo "hostname: control-panel"; echo "net0: name=eth0,bridge=vmbr0,ip=192.168.50.25/24" ;;
   set|start|stop|reboot|exec) echo "ok" ;;
   *)      echo "Unknown command '$1'" >&2; exit 1 ;;
 esac

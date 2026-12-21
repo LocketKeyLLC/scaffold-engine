@@ -8,7 +8,7 @@ const { engineState } = await import("../../app/ui/static/views/assist.js");
 
 const ADD128_AFTER_NOTE = [
   { role: "assistant", kind: "fix", node_key: "ADD128", content: "## 👉 Do this next…" },
-  { role: "operator", kind: "note", node_key: "ADD128", content: "caddy (ct 120) is at 192.168.1.127, not 192.168.1.26." },
+  { role: "operator", kind: "note", node_key: "ADD128", content: "caddy (ct 120) is at 192.168.50.127, not 192.168.50.26." },
   { role: "assistant", kind: "note", node_key: "ADD128", content: "🔁 **Plan updated from your note** …" },
 ];
 

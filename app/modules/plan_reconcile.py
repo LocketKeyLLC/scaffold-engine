@@ -66,7 +66,7 @@ PROVENANCE_PREFIX = "🔁 Updated after"
 # §17.1449 — a step's text is `prompt_template`, or `description` when that is empty (a step the planner wrote
 # whole into its description, or one split off another: ADD128 and ADD100 on the homelab job, 2 of its 6
 # pending steps). Every trigger here read and rewrote `prompt_template` only, so a correction could never
-# reach those steps — ADD128 still named Caddy's old 192.168.1.26 after the router moved it to .127. Reads
+# reach those steps — ADD128 still named Caddy's old 192.168.50.26 after the router moved it to .127. Reads
 # take the step's text; a write lands in the column that holds it.
 STEP_TEXT_EXPR = ("(CASE WHEN COALESCE(prompt_template, '') <> '' THEN prompt_template "
                   "ELSE COALESCE(description, '') END)")
@@ -587,7 +587,7 @@ async def reconcile_after_note(*, db, session_id: str, job_id: str, note_text: s
         # §17.1451 — a note is about the step it was written on as much as the ones after it. The source
         # exclusion is for a FIX trigger (the step whose fix worked is not re-written by it); a note's step
         # is still pending and still carries the old value. Live (ADD128, turn 3166): "caddy (ct 120) is at
-        # 192.168.1.127, not 192.168.1.26." derived the right correction and applied it to no step
+        # 192.168.50.127, not 192.168.50.26." derived the right correction and applied it to no step
         # (`nodes=[]`) — ADD128, the only pending step naming .26, was the note's own step.
         changes = plan_changes(nodes, steps, corrections, source_node_key=src,
                                source_label=f"your note ({src})", include_source=True)
@@ -747,9 +747,9 @@ async def reconcile_after_substitution(*, db, session_id: str, job_id: str,
 # §17.1449 — a machine's address changed: the steps ahead that name the old one are corrected.
 #
 # Live (ADD4, 2026-10-10): the router app reserves only devices it leased an address to, so CT 120 went from a
-# fixed 192.168.1.26 to DHCP and was reserved at 192.168.1.127. The engine's record of CT 120 said .127 at once
-# (`pct config 120` + `ip a`); ADD128's text still said "Caddy in CT 120 (caddy-proxy, 192.168.1.26)" and its
-# done-check curled `--resolve …:443:192.168.1.26`. A measured value propagates deterministically, like an
+# fixed 192.168.50.26 to DHCP and was reserved at 192.168.50.127. The engine's record of CT 120 said .127 at once
+# (`pct config 120` + `ip a`); ADD128's text still said "Caddy in CT 120 (caddy-proxy, 192.168.50.26)" and its
+# done-check curled `--resolve …:443:192.168.50.26`. A measured value propagates deterministically, like an
 # environment pin: same rewrite, same provenance line, same revertable ledger entry.
 _IPV4_RE = re.compile(r"^\d{1,3}(?:\.\d{1,3}){3}$")
 

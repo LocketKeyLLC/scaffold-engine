@@ -13,7 +13,7 @@ ruled out by that, not by preference:
   - SSH needs an address, and the guest has no network presence the host can see.
 
 So this one is done at the console, by hand:
-  1. Open https://192.168.1.156:8006, select VM 106 (palworld-server), click Console.
+  1. Open https://192.168.50.156:8006, select VM 106 (palworld-server), click Console.
   2. Log in to the guest.
   3. Install and start the agent:
 

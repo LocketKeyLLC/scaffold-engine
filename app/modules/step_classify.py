@@ -68,7 +68,7 @@ _LEADING_OBSERVE_RE = re.compile(
 #: port, an absolute path, an exit code.
 _MACHINE_CRITERION_RE = re.compile(
     r"(?:\bdone when\b|\bapi\b|\bport\s+\d|/[a-z0-9_.-]+/|\bexits?\s+0\b)", re.I)
-# An UNQUOTED command in prose — "(pct set 101 --nameserver 192.168.1.1)",
+# An UNQUOTED command in prose — "(pct set 101 --nameserver 192.168.50.1)",
 # "via pct set, then reboot", "(iptables -L PVEFW-HOST-IN -n -v | grep 8790)".
 # Only a head from the state-check's subcommand table counts, and only when
 # its next token is an option or a verb the same tables know — "make sure

@@ -49,7 +49,7 @@ QBIT = ServiceTruth(guest="105", unit="qbittorrent-nox.service", name="qbittorre
 
 
 class _Spec:
-    endpoint = "http://192.168.1.156:8790/mcp/"
+    endpoint = "http://192.168.50.156:8790/mcp/"
 
 
 class _Res:

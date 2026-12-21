@@ -51,7 +51,7 @@ def test_the_engines_own_container_is_recovered(tmp_path):
 def test_a_new_container_takes_the_hosts_gateway(tmp_path):
     rc, _out, calls = _drive(tmp_path, _BP[0], hostname="", exists=False)
     create = next(c for c in calls if c.startswith("create 108"))
-    assert "gw=10.9.8.1," in create and "--nameserver 10.9.8.1 1.1.1.1" in create and "192.168.1.1" not in create
+    assert "gw=10.9.8.1," in create and "--nameserver 10.9.8.1 1.1.1.1" in create and "192.168.50.1" not in create
 
 
 def test_the_wait_phases_keep_their_shape_and_parse():

@@ -30,7 +30,7 @@ pct exec 105 -- systemctl start qbittorrent-nox.service
 
 # 3. Prove the login from the host
 sleep 2
-LOGIN=$(curl -s -d "username=admin&password=$MASS_PASSWORD" http://192.168.1.24:8080/api/v2/auth/login)
+LOGIN=$(curl -s -d "username=admin&password=$MASS_PASSWORD" http://192.168.50.24:8080/api/v2/auth/login)
 if [ "$LOGIN" != "Ok." ]; then
     echo "LOGIN FAILED: $LOGIN"
     exit 1
@@ -42,10 +42,10 @@ RADARR_KEY=$(pct exec 103 -- sh -c 'cat /var/lib/radarr/config.xml | sed -n "s:.
 SONARR_KEY=$(pct exec 104 -- sh -c 'cat /var/lib/sonarr/config.xml | sed -n "s:.*<ApiKey>\(.*\)</ApiKey>.*:\1:p" | head -n 1')
 
 # Radarr: update download client (id 1) with username/password
-pct exec 103 -- sh -c 'curl -s --fail-with-body -X PUT -H "X-Api-Key: '"$RADARR_KEY"'" -H "Content-Type: application/json" -d "{\"id\":1,\"name\":\"qBittorrent\",\"implementation\":\"QBittorrent\",\"enable\":true,\"host\":\"192.168.1.24\",\"port\":8080,\"movieCategory\":\"radarr\",\"username\":\"admin\",\"password\":\"'"$MASS_PASSWORD"'\"}" http://127.0.0.1:7878/api/v3/downloadclient/1'
+pct exec 103 -- sh -c 'curl -s --fail-with-body -X PUT -H "X-Api-Key: '"$RADARR_KEY"'" -H "Content-Type: application/json" -d "{\"id\":1,\"name\":\"qBittorrent\",\"implementation\":\"QBittorrent\",\"enable\":true,\"host\":\"192.168.50.24\",\"port\":8080,\"movieCategory\":\"radarr\",\"username\":\"admin\",\"password\":\"'"$MASS_PASSWORD"'\"}" http://127.0.0.1:7878/api/v3/downloadclient/1'
 
 # Sonarr: update download client (id 1) with username/password
-pct exec 104 -- sh -c 'curl -s --fail-with-body -X PUT -H "X-Api-Key: '"$SONARR_KEY"'" -H "Content-Type: application/json" -d "{\"id\":1,\"name\":\"qBittorrent\",\"implementation\":\"QBittorrent\",\"enable\":true,\"host\":\"192.168.1.24\",\"port\":8080,\"tvCategory\":\"tv-sonarr\",\"username\":\"admin\",\"password\":\"'"$MASS_PASSWORD"'\"}" http://127.0.0.1:8989/api/v3/downloadclient/1'
+pct exec 104 -- sh -c 'curl -s --fail-with-body -X PUT -H "X-Api-Key: '"$SONARR_KEY"'" -H "Content-Type: application/json" -d "{\"id\":1,\"name\":\"qBittorrent\",\"implementation\":\"QBittorrent\",\"enable\":true,\"host\":\"192.168.50.24\",\"port\":8080,\"tvCategory\":\"tv-sonarr\",\"username\":\"admin\",\"password\":\"'"$MASS_PASSWORD"'\"}" http://127.0.0.1:8989/api/v3/downloadclient/1'
 
 # 5. Test the connections
 echo "--- Radarr test ---"
@@ -63,7 +63,7 @@ MASS_PASSWORD="$MASS_PASSWORD" bash /tmp/set_qbit_auth.sh
 
 ## Verify
 
-- `curl -s -d "username=admin&password=$MASS_PASSWORD" http://192.168.1.24:8080/api/v2/auth/login` — output must be exactly `Ok.`
+- `curl -s -d "username=admin&password=$MASS_PASSWORD" http://192.168.50.24:8080/api/v2/auth/login` — output must be exactly `Ok.`
 - `pct exec 103 -- sh -c 'curl -s -H "X-Api-Key: $(cat /var/lib/radarr/config.xml | sed -n "s:.*<ApiKey>\(.*\)</ApiKey>.*:\1:p" | head -n 1)" http://127.0.0.1:7878/api/v3/downloadclient'` — output must show `"enable": true` and `"username": "admin"` for the qBittorrent entry
 - `pct exec 104 -- sh -c 'curl -s -H "X-Api-Key: $(cat /var/lib/sonarr/config.xml | sed -n "s:.*<ApiKey>\(.*\)</ApiKey>.*:\1:p" | head -n 1)" http://127.0.0.1:8989/api/v3/downloadclient'` — output must show `"enable": true` and `"username": "admin"` for the qBittorrent entry
 
@@ -263,7 +263,7 @@ If you see any line that says `failed`, stop and share that line.
 Run this to confirm the qBittorrent login still works (it already printed `Ok.` earlier, but this re-checks it):
 
 ```bash
-curl -s -d "username=admin&password=$MASS_PASSWORD" http://192.168.1.24:8080/api/v2/auth/login
+curl -s -d "username=admin&password=$MASS_PASSWORD" http://192.168.50.24:8080/api/v2/auth/login
 ```
 
 You should see exactly:

@@ -87,7 +87,7 @@ Then tell me what it shows — an IP line like `192.168.1.x dev vmbr0 lladdr bc:
 The script printed `MAC: BC:24:11:E8:9F:7A` and then exited with code 1. That means it found the VM's MAC address but could not find an IP address for it in the host's neighbor table (`ip neigh`). The VM has no network presence the host can see, so the script had nothing to connect to and stopped. The real blocker is that VM 106's network is not up or not configured — not the agent install itself.
 
 ## Fix
-First, find the VM's IP address. The command above pings every address on your local network (192.168.1.1–254), which forces the host to learn who is at each address. If the VM has an IP, it will appear in the output.
+First, find the VM's IP address. The command above pings every address on your local network (192.168.50.1–254), which forces the host to learn who is at each address. If the VM has an IP, it will appear in the output.
 
 1. If the command shows an IP, write it down (we'll call it `<VM_IP>` below).
 2. Make sure `sshpass` is installed on the host (it lets us log in with a password without typing it interactively):

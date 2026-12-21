@@ -1,14 +1,14 @@
 """§17.1401 — a literal address maps to its guest, and a quoted heredoc is the file's syntax.
 
 Live, 2026-10-06. ADD137 put the control panel's key on VM 106 — proven off the
-machine: `pct exec 111 -- ssh … aedefruscio@192.168.1.106 hostname` answered
+machine: `pct exec 111 -- ssh … aedefruscio@192.168.50.106 hostname` answered
 `palworld-server`. The very next step, ADD122 (a backend in CT 111 that ssh's to
-192.168.1.106), was handed back to the operator behind two refusals:
+192.168.50.106), was handed back to the operator behind two refusals:
 
 1. "Nothing has given that service a credential there". `_guest_for_target` maps a
    literal IP to a guest through `inventory["addresses"]`, which `read_inventory`
    never filled — so the "a finished step put a key there" skip could not fire for
-   ANY file that names an address. The engine held `PALWORLD_IP = 192.168.1.106`
+   ANY file that names an address. The engine held `PALWORLD_IP = 192.168.50.106`
    in its own substitutions; the draft wrote it.
 2. "`$PALWORLD_USER` is read here and nothing sets it". It sat in
    `` `${PALWORLD_USER}@${PALWORLD_IP}` `` — a JavaScript template literal inside
@@ -30,8 +30,8 @@ FIX = pathlib.Path(__file__).parent / "fixtures"
 LIVE = json.loads((FIX / "add122_runtime_ssh_and_js_template_2026_10_06.json").read_text())
 NAMES = {"101": "jellyfin", "102": "prowlarr", "106": "palworld-server", "110": "ai-vm", "111": "control-panel"}
 #: the job's own substitutions (2026-10-06), the *_IP ones
-SUBS = {"SWITCH_IP": "192.168.1.3", "JELLYFIN_IP": "192.168.1.20", "PALWORLD_IP": "192.168.1.106",
-        "PROWLARR_IP": "192.168.1.21", "MEDIA_VLAN_IP": "10.10.20.1", "TITLE": "Sintel"}
+SUBS = {"SWITCH_IP": "192.168.50.3", "JELLYFIN_IP": "192.168.50.20", "PALWORLD_IP": "192.168.50.106",
+        "PROWLARR_IP": "192.168.50.21", "MEDIA_VLAN_IP": "10.10.20.1", "TITLE": "Sintel"}
 PLAN = [{"node_key": "ADD137", "status": "done",
          "title": "Give the control panel an ssh key it can use on VM 106 (palworld-server)"}]
 HELD = {"held": ["MASS_PASSWORD"]}
@@ -41,11 +41,11 @@ HELD = {"held": ["MASS_PASSWORD"]}
 
 def test_the_engines_bindings_map_to_guests():
     assert addresses_the_engine_holds(SUBS, NAMES) == {
-        "106": ["192.168.1.106"], "101": ["192.168.1.20"], "102": ["192.168.1.21"]}
+        "106": ["192.168.50.106"], "101": ["192.168.50.20"], "102": ["192.168.50.21"]}
 
 
 def test_a_binding_naming_no_guest_or_no_address_is_ignored():
-    out = addresses_the_engine_holds({"SWITCH_IP": "192.168.1.3", "TITLE_IP": "Sintel"}, NAMES)
+    out = addresses_the_engine_holds({"SWITCH_IP": "192.168.50.3", "TITLE_IP": "Sintel"}, NAMES)
     assert out == {}
 
 

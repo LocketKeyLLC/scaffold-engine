@@ -23,5 +23,5 @@ def test_the_tailscale_address_is_not_vm_100():
 def test_a_real_mention_still_counts():
     for t in ("Start VM 100.", "VM 100 (gpu-vm) must stay off", "guest 100, then reboot", "qm start 100"):
         assert mt._mentions_guest(t, "100", "gpu-vm") is True, t
-    for t in ("version 1.100.2", "port 8100", "192.168.1.100", "10.100.0.1"):
+    for t in ("version 1.100.2", "port 8100", "192.168.50.100", "10.100.0.1"):
         assert mt._mentions_guest(t, "100", "gpu-vm") is False, t

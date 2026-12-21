@@ -18,7 +18,7 @@ def _reset_throttle():
     oa._throttle_reset()
 
 
-_REQ = SimpleNamespace(client=SimpleNamespace(host="192.168.1.20"))
+_REQ = SimpleNamespace(client=SimpleNamespace(host="192.168.50.20"))
 
 
 def _db_scalar(value):
@@ -147,7 +147,7 @@ async def test_login_throttles_after_five_failures_and_resets_on_success():
             await oa.login(body=oa.LoginRequest(password="pw123456"), request=_REQ, db=_db_scalar(acct))
         assert e.value.status_code == 429
         # After the lock expires, success resets the counter + lock duration.
-        bucket = oa._throttle["192.168.1.20"]
+        bucket = oa._throttle["192.168.50.20"]
         assert bucket["lock_secs"] == 60.0          # the next lock doubles
         bucket["locked_until"] = 0.0
         out = await oa.login(body=oa.LoginRequest(password="pw123456"), request=_REQ, db=_db_scalar(acct))

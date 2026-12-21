@@ -365,7 +365,7 @@ _LIVE_1800 = (
     "based on the previous commands i believe it is done, as well as the "
     "following:\n\n"
     'root@pve:~# pct exec 120 -- sh -c "cat /etc/caddy/Caddyfile"\n'
-    "# Reverse proxy\njellyfin.local {\n  reverse_proxy 192.168.1.101:8096\n}\n"
+    "# Reverse proxy\njellyfin.local {\n  reverse_proxy 192.168.50.101:8096\n}\n"
 )
 
 
@@ -525,7 +525,7 @@ def test_the_constructed_confirm_output_is_not_a_bare_claim():
     constructed = (
         "Operator confirmed this step is complete: i think its complete due to "
         'the following:\n\nroot@pve:~# pct exec 120 -- sh -c "cat /etc/caddy/'
-        'Caddyfile"\njellyfin.local {\n  reverse_proxy 192.168.1.101:8096\n}')
+        'Caddyfile"\njellyfin.local {\n  reverse_proxy 192.168.50.101:8096\n}')
     assert not looks_like_completion_claim(constructed)
 
 

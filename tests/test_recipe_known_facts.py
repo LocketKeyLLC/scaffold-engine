@@ -39,7 +39,7 @@ def _db(rows=None):
 
 LEDGER = {"metadata": {"environment": {
     "profile": "Operator runs commands as root@pve in ONE interactive shell.",
-    "system_state": {"host": {"kind": "host", "attrs": {"ip": "192.168.1.156"}}}}}}
+    "system_state": {"host": {"kind": "host", "attrs": {"ip": "192.168.50.156"}}}}}}
 
 
 @pytest.mark.asyncio

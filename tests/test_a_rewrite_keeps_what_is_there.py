@@ -18,16 +18,16 @@ CLUSTER_FW = """[OPTIONS]
 enable: 1
 policy_in: DROP
 [group management]
-IN ACCEPT -p tcp -dport 22 -source 192.168.1.0/24
-IN ACCEPT -p tcp -dport 8006 -source 192.168.1.0/24
+IN ACCEPT -p tcp -dport 22 -source 192.168.50.0/24
+IN ACCEPT -p tcp -dport 8006 -source 192.168.50.0/24
 IN DROP
 [group dmz]
-IN ACCEPT -p tcp -dport 80 -source 192.168.1.0/24
-IN ACCEPT -p tcp -dport 443 -source 192.168.1.0/24
+IN ACCEPT -p tcp -dport 80 -source 192.168.50.0/24
+IN ACCEPT -p tcp -dport 443 -source 192.168.50.0/24
 IN DROP
 """
 CONF = {
-    "pct config 101": "hostname: jellyfin\nnet0: name=eth0,bridge=vmbr0,gw=192.168.1.1,hwaddr=BC:24:11:CD:66:98,ip=192.168.1.20/24,type=veth\n",
+    "pct config 101": "hostname: jellyfin\nnet0: name=eth0,bridge=vmbr0,gw=192.168.50.1,hwaddr=BC:24:11:CD:66:98,ip=192.168.50.20/24,type=veth\n",
     "pct config 120": "net0: name=eth0,bridge=vmbr0,firewall=0,hwaddr=BC:24:11:AC:C9:06,ip=dhcp,type=veth\n",
     "qm config 106": "name: palworld-server\nnet0: virtio=BC:24:11:E8:9F:7A,bridge=vmbr0\n",
     "cat /etc/pve/firewall/cluster.fw": CLUSTER_FW,
@@ -60,14 +60,14 @@ def test_the_live_block_is_refused_where_it_would_lose_things(machine):
 
 
 def test_only_the_firewall_flag_changing_is_allowed(machine):
-    ok = ["pct set 101 -net0 name=eth0,bridge=vmbr0,firewall=1,gw=192.168.1.1,hwaddr=BC:24:11:CD:66:98,ip=192.168.1.20/24,type=veth",
+    ok = ["pct set 101 -net0 name=eth0,bridge=vmbr0,firewall=1,gw=192.168.50.1,hwaddr=BC:24:11:CD:66:98,ip=192.168.50.20/24,type=veth",
           "qm set 106 --net0 virtio=BC:24:11:E8:9F:7A,bridge=vmbr0,firewall=1"]
     assert _why(ok) == []
 
 
 def test_an_edited_line_is_not_a_lost_one(machine):
     full = ("printf '%s\\n' '[OPTIONS]' 'enable: 1' 'policy_in: DROP' '[group management]' "
-            "'IN ACCEPT -p tcp -dport 22 -source 192.168.1.0/24' 'IN ACCEPT -p tcp -dport 8006 -source 192.168.1.0/24' "
+            "'IN ACCEPT -p tcp -dport 22 -source 192.168.50.0/24' 'IN ACCEPT -p tcp -dport 8006 -source 192.168.50.0/24' "
             "'IN DROP' '[group dmz]' 'IN ACCEPT -p tcp -dport 80' 'IN ACCEPT -p tcp -dport 443' 'IN DROP' "
             "| tee /etc/pve/firewall/cluster.fw")
     assert _why([full]) == []
@@ -91,8 +91,8 @@ def test_a_memory_set_does_not_absorb_a_later_commands_net0(monkeypatch):
     # … --net0 …`. The memory-only `pct set` must NOT reach across the `;` and claim the `--net0`
     # of the later `pct create` (a different statement), or the guard refuses a rewrite that is not
     # there. (The `pct create` branch only runs when 107 does NOT exist — it has no prior net0.)
-    conf107 = ("net0: name=eth0,bridge=vmbr0,firewall=1,gw=192.168.1.1,"
-               "hwaddr=BC:24:11:2B:19:74,ip=192.168.1.26/24,type=veth\n")
+    conf107 = ("net0: name=eth0,bridge=vmbr0,firewall=1,gw=192.168.50.1,"
+               "hwaddr=BC:24:11:2B:19:74,ip=192.168.50.26/24,type=veth\n")
 
     async def _probe(spec, command):
         return (True, conf107) if command == "pct config 107" else (False, "")
@@ -102,7 +102,7 @@ def test_a_memory_set_does_not_absorb_a_later_commands_net0(monkeypatch):
     recover = ("sh -c 'if pct status 107 >/dev/null 2>&1; then echo exists; "
                "pct set 107 --memory 2048 --swap 1024; pct stop 107 || true; pct start 107; "
                "else pct create 107 tmpl --net0 name=eth0,bridge=vmbr0,firewall=1,"
-               "gw=192.168.1.1,ip=192.168.1.26/24,type=veth --start 1; fi'")
+               "gw=192.168.50.1,ip=192.168.50.26/24,type=veth --start 1; fi'")
     assert _why([recover]) == [], "a memory-only pct set must not be read as a net0 rewrite of a later create"
 
     # and a GENUINE net0 rewrite that drops the MAC is still refused
@@ -124,7 +124,7 @@ def test_it_is_wired_at_both_ends_and_registered():
 # §17.1460 — the third live ADD151 block: host-side heredoc writes, and a cluster.fw whose content was a note.
 BLOCK3 = json.loads(pathlib.Path("tests/fixtures/add151_block3_2026_10_11.json").read_text())
 CONF.update({
-    "pct config 102": "net0: name=eth0,bridge=vmbr0,gw=192.168.1.1,hwaddr=BC:24:11:D1:0B:06,ip=192.168.1.21/24,type=veth\n",
+    "pct config 102": "net0: name=eth0,bridge=vmbr0,gw=192.168.50.1,hwaddr=BC:24:11:D1:0B:06,ip=192.168.50.21/24,type=veth\n",
     "qm config 110": "net0: virtio=BC:24:11:B4:AF:15,bridge=vmbr0\n",
     "cat /etc/pve/firewall/120.fw": "[OPTIONS]\nenable: 1\n[RULES]\nGROUP dmz\n",
 })

@@ -3,7 +3,7 @@
 §17.1332 taught the engine to read an *arr API key off the machine instead of
 asking for it, and substituted the read inline on the HOST:
 
-    curl -H "X-Api-Key: $(pct exec 103 -- sh -c 'cat …' | sed …)" http://192.168.1.22:7878/…
+    curl -H "X-Api-Key: $(pct exec 103 -- sh -c 'cat …' | sed …)" http://192.168.50.22:7878/…
 
 Measured on pve-runner, 2026-10-04, that cannot work. The runner raises its own
 privileges for the LEADING command only, so a `pct` inside `$( … )` runs as the
@@ -32,7 +32,7 @@ from app.modules import supervised_runs as sr
 INV = {"names": {"102": "prowlarr", "103": "radarr", "104": "sonarr", "111": "control-panel"}}
 IN_GUEST = ("pct exec 103 -- sh -c 'curl -s -H \"X-Api-Key: <RADARR_API_KEY>\" "
             "http://127.0.0.1:7878/api/v3/rootfolder'")
-FROM_HOST = 'curl -s -H "X-Api-Key: <RADARR_API_KEY>" http://192.168.1.22:7878/api/v3/rootfolder'
+FROM_HOST = 'curl -s -H "X-Api-Key: <RADARR_API_KEY>" http://192.168.50.22:7878/api/v3/rootfolder'
 
 
 def test_the_in_guest_read_carries_no_pct():
@@ -73,7 +73,7 @@ def test_addresses_guest_reads_both_ways_in():
     assert mv.addresses_guest("pct exec 103 -- sh -c 'x'", "103") is True
     assert mv.addresses_guest("qm guest exec 106 -- sh -c 'x'", "106") is True
     assert mv.addresses_guest("pct exec 104 -- sh -c 'x'", "103") is False
-    assert mv.addresses_guest("curl http://192.168.1.22:7878", "103") is False
+    assert mv.addresses_guest("curl http://192.168.50.22:7878", "103") is False
     assert mv.addresses_guest("", "103") is False
 
 
@@ -103,7 +103,7 @@ pct exec 103 -- sh -c 'curl -s -H "X-Api-Key: <RADARR_API_KEY>" http://127.0.0.1
 
 
 def test_the_frame_asks_for_nothing_when_the_call_runs_in_the_guest():
-    spec = type("S", (), {"name": "pve-runner", "headers": {}, "endpoint": "http://192.168.1.156:8790/mcp/"})()
+    spec = type("S", (), {"name": "pve-runner", "headers": {}, "endpoint": "http://192.168.50.156:8790/mcp/"})()
     policy = {"allow": ["ANY"], "sudo": True, "secrets": ["MASS_PASSWORD"], "can_write_files": True}
     node = {"node_key": "ADD131", "title": "Set Radarr's root folder to /media/movies",
             "description": "Radarr runs in container 103 on port 7878."}

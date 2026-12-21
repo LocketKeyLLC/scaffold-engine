@@ -25,10 +25,10 @@ async def test_layer1_pinned_values_substitute_without_model():
     with patch.object(assist_guide.model_router, "tool_call", new=AsyncMock()) as tc:
         out, applied = await assist_guide.resolve_placeholders(
             text=text, session_id="s1",
-            environment=_env(subs={"PROXMOX_HOST_IP": "192.168.1.156"}),
+            environment=_env(subs={"PROXMOX_HOST_IP": "192.168.50.156"}),
         )
     tc.assert_not_awaited()  # fully deterministic — no model call
-    assert "192.168.1.156:8006" in out and "<PROXMOX_HOST_IP>" not in out
+    assert "192.168.50.156:8006" in out and "<PROXMOX_HOST_IP>" not in out
     assert applied["PROXMOX_HOST_IP"]["kind"] == "known"
     assert "Values filled in" in out
 
@@ -45,7 +45,7 @@ async def test_layer2_maps_against_facts_and_suggests_names():
     with patch.object(assist_guide.model_router, "tool_call", new=AsyncMock(return_value=resp)):
         out, applied = await assist_guide.resolve_placeholders(
             text=text, session_id="s1",
-            environment=_env(facts=["vmbr0 is static 192.168.1.156/24"]),
+            environment=_env(facts=["vmbr0 is static 192.168.50.156/24"]),
         )
     assert "--name jellyfin" in out and "--bridge vmbr0" in out
     assert "<VMID>" in out  # unknown stays a placeholder
@@ -129,17 +129,17 @@ async def test_autopin_persists_resolutions_node_scoped():
         pinned.update(kw.get("substitutions_by_node") or {})
         assert not kw.get("substitutions")  # never the global map
     resp = SimpleNamespace(success=True, tool_calls=[SimpleNamespace(arguments={
-        "resolutions": [{"token": "HOST_IP", "value": "192.168.1.156", "kind": "known"}],
+        "resolutions": [{"token": "HOST_IP", "value": "192.168.50.156", "kind": "known"}],
     })])
     from app.modules import assist_agent
     with patch.object(assist_guide.model_router, "tool_call", new=AsyncMock(return_value=resp)), \
          patch.object(assist_agent, "set_environment", new=AsyncMock(side_effect=fake_set_env)):
         out, applied = await assist_guide.resolve_placeholders(
-            text=text, session_id="s1", environment=_env(facts=["host is 192.168.1.156"]),
+            text=text, session_id="s1", environment=_env(facts=["host is 192.168.50.156"]),
             db=object(), node_key="T7",
         )
-    assert pinned == {"T7": {"HOST_IP": "192.168.1.156"}}
-    assert "root@192.168.1.156" in out
+    assert pinned == {"T7": {"HOST_IP": "192.168.50.156"}}
+    assert "root@192.168.50.156" in out
 
 
 async def test_autopin_skipped_without_node_key():

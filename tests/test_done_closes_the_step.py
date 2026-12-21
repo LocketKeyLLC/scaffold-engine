@@ -22,8 +22,8 @@ CLICK_PATH = """📍 On: your phone, in the My Spectrum app
 1. Open the My Spectrum app and tap **Services** → **Router** → **Advanced Settings**.
 2. Tap **Port Forwarding & IP Reservations**.
 ### Phase 2
-3. Tap **Add Port Assignment**: TCP, 80 → 192.168.1.26:80. Save.
-4. Again: TCP, 443 → 192.168.1.26:443. Save.
+3. Tap **Add Port Assignment**: TCP, 80 → 192.168.50.26:80. Save.
+4. Again: TCP, 443 → 192.168.50.26:443. Save.
 ## ✅ Done when
 Both rules are listed.
 """

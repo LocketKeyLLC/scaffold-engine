@@ -169,7 +169,7 @@ def address_by_mac(ip_neigh: str, macs: list[str]) -> list[str]:
     """§17.1286 — a VM with no guest agent still has a NIC the host has seen:
     its address is the `ip neigh` entry whose lladdr is the VM's MAC. Live, VM
     110's `bc:24:11:b4:af:15` sat in the host's neighbour table beside
-    192.168.1.129 while the engine told the operator it had "no way in"."""
+    192.168.50.129 while the engine told the operator it had "no way in"."""
     want = {m.lower() for m in macs}
     out: list[str] = []
     for m in _NEIGH.finditer(ip_neigh or ""):
@@ -315,8 +315,8 @@ async def _discover_guest_inputs(inputs: list[dict], spec) -> None:
     trade one problem for a worse one.
     """
     # §17.1477 — a suggestion merely scraped from the step's text is not evidence about the machine; anything else
-    # (a pin, the map, a fact) stands ahead of a fresh read. Live, T37's <PANEL_IP> carried "192.168.1.0" and the host's
-    # Tailscale address from its text, so CT 111 (control-panel, 192.168.1.25) was never measured.
+    # (a pin, the map, a fact) stands ahead of a fresh read. Live, T37's <PANEL_IP> carried "192.168.50.0" and the host's
+    # Tailscale address from its text, so CT 111 (control-panel, 192.168.50.25) was never measured.
     def _settled(i: dict) -> bool:
         # §17.1479 — and a VALUE prefilled from a step-text guess is that guess: live, T37's <PANEL_IP> and
         # <CADDY_IP> were both prefilled with the host's Tailscale address (100.84.253.90) from the step's text, so

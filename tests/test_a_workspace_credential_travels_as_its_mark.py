@@ -120,7 +120,7 @@ def test_a_value_that_is_the_credentials_own_name_is_a_copy_too():
 
 
 def test_a_generic_key_is_named_by_its_file():
-    cfg = {"/opt/control-panel-backend/config/scaffold-engine.json": '{\n  "engineAddress": "http://192.168.1.43:8000",\n  "apiKey": "sk-scaffold-0123456789abcdefABCDEF"\n}\n',
+    cfg = {"/opt/control-panel-backend/config/scaffold-engine.json": '{\n  "engineAddress": "http://192.168.50.43:8000",\n  "apiKey": "sk-scaffold-0123456789abcdefABCDEF"\n}\n',
            "/opt/control-panel-backend/config/media-request.json": '{"apiKey": "sk-scaffold-0123456789abcdefABCDEF"}'}
     ws, marked, creds = dv.mark_held_credentials(cfg, {}, ["SCAFFOLD_PANEL_KEY", "RADARR_API_KEY", "PANEL_PASSWORD"])
     assert marked == ["SCAFFOLD_PANEL_KEY"] and '"apiKey": "@@SCAFFOLD:SCAFFOLD_PANEL_KEY@@"' in ws["/opt/control-panel-backend/config/scaffold-engine.json"]

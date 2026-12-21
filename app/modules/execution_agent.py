@@ -522,7 +522,7 @@ def _job_environment(job: dict | None) -> dict:
 async def _node_ledger(job_id: str, job: dict | None) -> dict:
     """§17.1480 — the ledger a node's output is checked against: the assist session's (facts, decisions, pins),
     the same one the drafter reads, else the job row's. Live: T38's documentation was checked against the job row
-    (0 facts; the session held 40), so the measured Palworld address 192.168.1.44 was "unsupported" and stripped
+    (0 facts; the session held 40), so the measured Palworld address 192.168.50.44 was "unsupported" and stripped
     on regeneration. Fail-soft to the job row."""
     try:
         from app.modules.runbook_inputs import job_environment

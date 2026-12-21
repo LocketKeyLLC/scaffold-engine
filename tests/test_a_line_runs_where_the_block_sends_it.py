@@ -31,13 +31,13 @@ BODY = LIVE["files"][0]["content"]
 
 SERVICES = [
     ServiceTruth(guest="103", name="radarr", unit="radarr.service", state="active",
-                 address="192.168.1.22", ports=("7878",), data_dir="/var/lib/radarr",
+                 address="192.168.50.22", ports=("7878",), data_dir="/var/lib/radarr",
                  configs=("/var/lib/radarr/config.xml",)),
     ServiceTruth(guest="104", name="sonarr", unit="sonarr.service", state="active",
-                 address="192.168.1.23", ports=("8989",), data_dir="/var/lib/sonarr",
+                 address="192.168.50.23", ports=("8989",), data_dir="/var/lib/sonarr",
                  configs=("/var/lib/sonarr/config.xml",)),
     ServiceTruth(guest="105", name="qbittorrent-nox", unit="qbittorrent-nox.service",
-                 state="active", address="192.168.1.24", ports=("61661", "8080"),
+                 state="active", address="192.168.50.24", ports=("61661", "8080"),
                  data_dir="/var/lib/qbittorrent-nox"),
 ]
 
@@ -159,7 +159,7 @@ def test_a_host_side_urllib_call_is_still_refused():
     out = _judge(loopback_on_the_host, block)
     assert len(out) == 1, out
     assert "7878" in out[0]["why"] and "radarr" in out[0]["why"]
-    assert "192.168.1.22" in out[0]["why"]
+    assert "192.168.50.22" in out[0]["why"]
 
 
 def test_a_bare_host_side_curl_is_still_refused():

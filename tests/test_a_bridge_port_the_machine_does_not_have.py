@@ -10,7 +10,7 @@ the next attempt the operator asked for a measurement first, through the engine'
 read-only box, and it settled the step: there IS no `enp5s0f3`. Proxmox pins NIC
 names (`/usr/local/lib/systemd/network/50-pmx-nic3.link` binds MAC …:f0:7b to
 `nic3`); `nic3` is UP with carrier and is vmbr0's one port, carrying
-192.168.1.156, unchanged across that morning's reboot. The step had the stale
+192.168.50.156, unchanged across that morning's reboot. The step had the stale
 name backwards. Run, it leaves vmbr0 with no port and the host off its own
 network until someone reaches the console.
 

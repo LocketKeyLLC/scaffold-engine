@@ -879,9 +879,9 @@ def owned_hosts(environment: Optional[dict], operator_notes: Optional[list] = No
     text = "\n".join(parts).lower()
     owned = {h for h in _HOST_RE.findall(text) if not re.fullmatch(r"[\d.]+", h)}
     # §17.1175 — and the IP-ADDRESSED machines. `_HOST_RE` requires an alpha
-    # TLD, so `192.168.1.20` could never be owned however many times the
+    # TLD, so `192.168.50.20` could never be owned however many times the
     # operator's own ledger named it — and on a homelab whose machines ARE
-    # addressed by IP, every `http://192.168.1.20:8096` in a reply was
+    # addressed by IP, every `http://192.168.50.20:8096` in a reply was
     # "unverified" by construction. An address the operator's own facts, pins,
     # notes or profile state is theirs, exactly like a hostname.
     owned |= set(_LEDGER_IPV4_RE.findall(text))

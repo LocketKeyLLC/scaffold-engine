@@ -1,7 +1,7 @@
 r"""§17.1672 — "add <name> to Prowlarr as a Generic Torznab indexer at <url>" is the engine's own block.
 
 Live (job 3cc24343 T15 "Add bitmagnet to Prowlarr", 2026-10-19; text: "Add indexer in Prowlarr: Generic Torznab, URL
-http://192.168.1.29:3333/torznab. Does NOT modify anything else on CT 102."): the drafted in-guest script was one line,
+http://192.168.50.29:3333/torznab. Does NOT modify anything else on CT 102."): the drafted in-guest script was one line,
 `systemctl stop prowlarr.service` -- it would have stopped Prowlarr and added nothing (refused only for having no check).
 
 bitmagnet documents the settings as "Generic Torznab", URL `http://<host>:3333/torznab`, nothing else, then Test

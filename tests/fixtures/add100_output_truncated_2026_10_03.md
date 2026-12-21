@@ -34,11 +34,11 @@ from flask_cors import CORS
 app = Flask(__name__, static_folder='/opt/control-panel/frontend', static_url_path='')
 CORS(app)
 PALWORLD_CONF = '/opt/palworld/Pal/Saved/Config/LinuxServer/PalWorldSettings.ini'
-RADARR_URL = 'http://192.168.1.22:7878'
-SONARR_URL = 'http://192.168.1.23:8989'
-PIHOLE_URL = 'http://192.168.1.130'
+RADARR_URL = 'http://192.168.50.22:7878'
+SONARR_URL = 'http://192.168.50.23:8989'
+PIHOLE_URL = 'http://192.168.50.130'
 PIHOLE_API_TOKEN = os.environ.get('PIHOLE_API_TOKEN', '')
-SCAFFOLD_ENGINE_URL = 'http://192.168.1.110:8080'
+SCAFFOLD_ENGINE_URL = 'http://192.168.50.110:8080'
 def read_palworld_settings():
     if not os.path.exists(PALWORLD_CONF):
         return {}

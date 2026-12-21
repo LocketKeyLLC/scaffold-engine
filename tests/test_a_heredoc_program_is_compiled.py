@@ -107,9 +107,9 @@ def test_it_is_wired_into_the_frame_and_registered():
 from app.modules.service_truth import ServiceTruth, loopback_on_the_host, pushed_and_run_in  # noqa: E402
 
 SONARR = ServiceTruth(guest="104", unit="sonarr.service", name="sonarr", state="active",
-                      ports=("8989",), address="192.168.1.23")
+                      ports=("8989",), address="192.168.50.23")
 RADARR = ServiceTruth(guest="103", unit="radarr.service", name="radarr", state="active",
-                      ports=("7878",), address="192.168.1.22")
+                      ports=("7878",), address="192.168.50.22")
 # live, SG1's redraft (the parts that matter)
 PUSHED = ["pct push 104 /tmp/grab_s3.py /tmp/grab_s3.py", "pct exec 104 -- python3 /tmp/grab_s3.py"]
 GRAB_PY = {"path": "/tmp/grab_s3.py",

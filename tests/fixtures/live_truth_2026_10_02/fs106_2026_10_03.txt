@@ -1,7 +1,7 @@
 $ qm config 106 | grep -E "scsi0|ide2|ipconfig"
 boot: order=scsi0
 ide2: local-lvm:vm-106-cloudinit,media=cdrom
-ipconfig0: ip=192.168.1.106/24,gw=192.168.1.1
+ipconfig0: ip=192.168.50.106/24,gw=192.168.50.1
 scsi0: local-lvm:vm-106-disk-1,size=100G
 $ qm guest exec 106 -- lsblk -o NAME,SIZE,TYPE,MOUNTPOINT
 NAME      SIZE TYPE MOUNTPOINT

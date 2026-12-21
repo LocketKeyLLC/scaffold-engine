@@ -18,11 +18,11 @@ from a script the runner executes on the Proxmox host. The frame carried
 
     host -> 127.0.0.1:7878 = 000      host -> 127.0.0.1:8989 = 000
     the host's own `ss -tlnp` has nothing on those ports
-    container 103 = 192.168.1.22      container 104 = 192.168.1.23
+    container 103 = 192.168.50.22      container 104 = 192.168.50.23
 
 Two things were missing. The facts said *"port 7878 on guest 103"* and never said
 **where guest 103 is**, so the only address the drafter had was loopback — the
-measurement now reads `radarr on guest 103 (at 192.168.1.22) · port 7878 · …`.
+measurement now reads `radarr on guest 103 (at 192.168.50.22) · port 7878 · …`.
 And the judgment is over the whole BLOCK, because the loopback and the port are
 on different lines: a line-at-a-time rule saw a loopback with no port and a port
 with no loopback, and refused nothing.
@@ -32,11 +32,11 @@ from __future__ import annotations
 from app.modules.service_truth import ServiceTruth, loopback_on_the_host
 
 RADARR = ServiceTruth(guest="103", unit="radarr.service", name="radarr", state="active",
-                      ports=("7878",), address="192.168.1.22")
+                      ports=("7878",), address="192.168.50.22")
 SONARR = ServiceTruth(guest="104", unit="sonarr.service", name="sonarr", state="active",
-                      ports=("8989",), address="192.168.1.23")
+                      ports=("8989",), address="192.168.50.23")
 QBIT = ServiceTruth(guest="105", unit="qbittorrent-nox.service", name="qbittorrent-nox",
-                    state="active", ports=("61661", "8080"), address="192.168.1.24")
+                    state="active", ports=("61661", "8080"), address="192.168.50.24")
 SERVICES = [RADARR, SONARR, QBIT]
 #: the live script, reduced to the lines that matter
 LIVE = ['url = f"http://127.0.0.1:{port}/api/v3/downloadclient"',
@@ -48,7 +48,7 @@ LIVE = ['url = f"http://127.0.0.1:{port}/api/v3/downloadclient"',
 
 
 def test_the_measurement_now_says_where_the_guest_is():
-    assert RADARR.says().startswith("radarr on guest 103 (at 192.168.1.22) · port 7878")
+    assert RADARR.says().startswith("radarr on guest 103 (at 192.168.50.22) · port 7878")
     # and without an address the line is exactly what it was
     bare = ServiceTruth(guest="103", unit="radarr.service", name="radarr", ports=("7878",))
     assert bare.says().startswith("radarr on guest 103 · port 7878")
@@ -64,7 +64,7 @@ def test_the_live_script_is_refused_for_both_services():
     assert "port 7878 on loopback" in whys and "port 8989 on loopback" in whys
     assert "radarr in guest 103" in whys and "sonarr in guest 104" in whys
     # the remedy names the measured address AND the in-guest alternative
-    assert "Reach it at 192.168.1.22:7878" in whys
+    assert "Reach it at 192.168.50.22:7878" in whys
     assert "pct exec 103 -- sh -c '…'" in whys       # §17.1402 — exec_hint, kind-aware
     assert "answered `000`" in whys
 
@@ -73,7 +73,7 @@ def test_a_literal_port_on_the_loopback_line_is_enough():
     out = loopback_on_the_host(["curl -s http://127.0.0.1:8080/api/v2/app/version"], [], SERVICES)
     assert len(out) == 1
     assert "qbittorrent-nox in guest 105" in out[0]["why"]
-    assert "192.168.1.24:8080" in out[0]["why"]
+    assert "192.168.50.24:8080" in out[0]["why"]
 
 
 def test_a_call_inside_the_guest_is_not_this_mistake():
@@ -85,7 +85,7 @@ def test_a_call_inside_the_guest_is_not_this_mistake():
 
 def test_the_guests_real_address_is_fine():
     assert loopback_on_the_host(
-        ["curl -s http://192.168.1.22:7878/api/v3/health"], [], SERVICES) == []
+        ["curl -s http://192.168.50.22:7878/api/v3/health"], [], SERVICES) == []
 
 
 def test_a_loopback_port_nobody_measured_is_left_alone():

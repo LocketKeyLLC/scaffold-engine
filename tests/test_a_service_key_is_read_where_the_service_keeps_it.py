@@ -170,7 +170,7 @@ def test_an_unnamed_guest_leaves_it_an_input():
 def test_a_check_that_does_not_run_in_the_guest_is_left_alone():
     """§17.1342 — a `pct exec` inside `$( … )` on the host runs unprivileged and
     returns nothing, so a host-side call keeps the placeholder."""
-    host = 'curl -s "http://192.168.1.20:8096/Items?api_key=<JELLYFIN_API_KEY>"'
+    host = 'curl -s "http://192.168.50.20:8096/Items?api_key=<JELLYFIN_API_KEY>"'
     _, verify, notes = read_on_the_machine([], [host], INVENTORY)
     assert verify == [host] and notes == []
 

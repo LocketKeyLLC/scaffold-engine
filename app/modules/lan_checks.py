@@ -1,7 +1,7 @@
 r"""§17.1679 — a check the step says to make FROM THE LAN runs on the host, not inside the guest it checks.
 
-Live (job 3cc24343 T14 "Verify bitmagnet web UI", 2026-10-19; text: "curl http://192.168.1.29:3333 from LAN. Confirm HTTP
-200."): the drafted check was `pct exec 109 -- bash -c "curl … http://192.168.1.29:3333"` -- CT 109 calling its own
+Live (job 3cc24343 T14 "Verify bitmagnet web UI", 2026-10-19; text: "curl http://192.168.50.29:3333 from LAN. Confirm HTTP
+200."): the drafted check was `pct exec 109 -- bash -c "curl … http://192.168.50.29:3333"` -- CT 109 calling its own
 address, which proves nothing about the LAN (the guest's own firewall, the bridge, the kill-switch's OUTPUT rules on the
 reply path are all skipped). The step was settled by hand from the Proxmox host and the operator's laptop.
 

@@ -79,7 +79,7 @@ async def test_a_reboot_of_a_stopped_guest_is_refused_with_start_as_the_remedy()
     running, so the doomed command passed. (The test PR #678 shipped without
     is this one — added with §17.1301.)"""
     with patch("app.modules.mcp_client.call_tool", new=_host()):
-        out = await pc.unmet(["pct set 111 --net0 name=eth0,bridge=vmbr0,ip=192.168.1.25/24,gw=192.168.1.1",
+        out = await pc.unmet(["pct set 111 --net0 name=eth0,bridge=vmbr0,ip=192.168.50.25/24,gw=192.168.50.1",
                               "pct reboot 111", "pct status 111"], _spec())
     assert [r["command"] for r in out] == ["pct reboot 111"], out
     why = out[0]["why"]
@@ -194,7 +194,7 @@ QM_LIST_106_STOPPED = QM_LIST.replace("106 palworld-server      running    8192 
                                       "106 palworld-server      stopped    8192             100.00 0")
 ADD82 = {"node_key": "ADD82", "title": "Install and enable QEMU Guest Agent in VM 106",
          "description": "Install qemu-guest-agent inside the palworld-server guest (VM 106) and confirm it answers."}
-PLAN = [{"node_key": "ADD26", "title": "Install the SSH public key on the AI VM (192.168.1.129)", "status": "done"},
+PLAN = [{"node_key": "ADD26", "title": "Install the SSH public key on the AI VM (192.168.50.129)", "status": "done"},
         {"node_key": "ADD57", "title": "Start VM 106 (palworld-server)", "status": "skipped"}]
 RUN = 'MASS_PASSWORD="$MASS_PASSWORD" PALWORLD_USER="<PALWORLD_USER>" bash /tmp/install_agent_106.sh'
 
@@ -245,7 +245,7 @@ async def test_a_guest_a_finished_step_keyed_is_not_refused_for_a_key():
     """ADD26 put the key on the AI VM (110, `ai-vm`): the plan names it by name, qm list by id."""
     node = {"node_key": "ADD49", "title": "Make aiserver (VM 110) reachable on SSH port 22", "description": ""}
     with patch("app.modules.mcp_client.call_tool", new=_host(qm=QM_LIST.replace("110 ai-vm                stopped", "110 ai-vm                running"))):
-        out = await pc.unmet(["ssh -o BatchMode=yes aedefruscio@192.168.1.129 'sudo systemctl status ssh'"],
+        out = await pc.unmet(["ssh -o BatchMode=yes aedefruscio@192.168.50.129 'sudo systemctl status ssh'"],
                              _spec(), plan=PLAN, node=node)
     assert out == [], [o["why"][:80] for o in out]
     assert pc.key_known_for("110", "ai-vm", PLAN) and pc.key_known_for("106", "palworld-server", PLAN) is None
@@ -354,7 +354,7 @@ async def test_the_script_that_ran_twice_is_refused_for_the_empty_disk():
 async def test_a_written_disk_or_a_thick_one_is_not_refused():
     node110 = {"node_key": "ADD49", "title": "Make aiserver (VM 110) reachable on SSH port 22", "description": ""}
     with patch("app.modules.mcp_client.call_tool", new=_host_full(qm=QM_LIST.replace("110 ai-vm                stopped", "110 ai-vm                running"))):
-        out = await pc.unmet(["ssh -o BatchMode=yes aedefruscio@192.168.1.129 true"], _spec(), plan=PLAN_OS, node=node110)
+        out = await pc.unmet(["ssh -o BatchMode=yes aedefruscio@192.168.50.129 true"], _spec(), plan=PLAN_OS, node=node110)
     assert all("has never been written" not in o["why"] for o in out), [o["why"][:80] for o in out]
     with patch("app.modules.mcp_client.call_tool", new=_host_full()):
         out = await pc.unmet(["qm status 106 | grep -q running || qm start 106"], _spec(), plan=PLAN_OS, node=ADD82)
@@ -398,7 +398,7 @@ async def test_an_if_guard_in_a_script_counts_like_the_or_guard_on_a_line():
 
 # ───── §17.1303 — a measured address beats a written one
 
-def _truth106(address="192.168.1.106", agent=True):
+def _truth106(address="192.168.50.106", agent=True):
     from app.modules.machine_truth import GuestTruth
     return GuestTruth(gid="106", kind="vm", status="running", mac="bc:24:11:e8:9f:7a", address=address, agent=agent)
 
@@ -414,17 +414,17 @@ async def test_the_live_ssh_draft_reaches_another_guests_address_and_is_refused(
         out = await pc.unmet(ADD84_SSH["commands"], _spec(), node=ADD84_NODE, truth=_truth106())
     hits = [r for r in out if "'s address: the engine measured" in r["why"]]
     assert len(hits) == 1, out
-    assert "192.168.1.127" in hits[0]["command"] and "`192.168.1.106`" in hits[0]["why"] and "qm guest exec 106" in hits[0]["why"]
+    assert "192.168.50.127" in hits[0]["command"] and "`192.168.50.106`" in hits[0]["why"] and "qm guest exec 106" in hits[0]["why"]
     from app.modules.supervised_runs import shape_retry_note
-    assert "192.168.1.106" in shape_retry_note({"refused": hits, "commands": ADD84_SSH["commands"]}), "registered: the chain redrafts with the measured address"
+    assert "192.168.50.106" in shape_retry_note({"refused": hits, "commands": ADD84_SSH["commands"]}), "registered: the chain redrafts with the measured address"
 
 
 @pytest.mark.asyncio
 async def test_the_measured_address_itself_and_an_address_the_step_names_are_fine():
     with patch("app.modules.mcp_client.call_tool", new=_host()):
-        ok = await pc.unmet(['ssh -o BatchMode=yes <PALWORLD_USER>@192.168.1.106 "df -h /"'], _spec(), node=ADD84_NODE, truth=_truth106())
-        named = await pc.unmet(["ssh root@192.168.1.127 uptime"], _spec(),
-                               node={"node_key": "ADD49", "title": "Make aiserver (VM 110) reachable", "description": "aiserver at 192.168.1.127, VM 110"},
+        ok = await pc.unmet(['ssh -o BatchMode=yes <PALWORLD_USER>@192.168.50.106 "df -h /"'], _spec(), node=ADD84_NODE, truth=_truth106())
+        named = await pc.unmet(["ssh root@192.168.50.127 uptime"], _spec(),
+                               node={"node_key": "ADD49", "title": "Make aiserver (VM 110) reachable", "description": "aiserver at 192.168.50.127, VM 110"},
                                truth=_truth106())
         blind = await pc.unmet(ADD84_SSH["commands"], _spec(), node=ADD84_NODE, truth=_truth106(address=None))
     assert not any("'s address" in r["why"] for r in ok + named + blind)
@@ -462,7 +462,7 @@ async def test_an_exec_without_a_start_is_still_refused_and_the_order_matters():
 @pytest.mark.asyncio
 async def test_a_download_inside_a_guest_that_cannot_resolve_is_refused_with_the_resolver_fix():
     from app.modules.machine_truth import GuestTruth
-    t = GuestTruth(gid="120", kind="ct", status="running", resolves=False, dns_hint="192.168.1.30 1.1.1.1")
+    t = GuestTruth(gid="120", kind="ct", status="running", resolves=False, dns_hint="192.168.50.30 1.1.1.1")
     node = {"node_key": "ADD88", "title": "Install Caddy and write the Caddyfile inside LXC 120", "description": ""}
     files = [{"path": "/tmp/in_ct_120.sh", "content": "GID=120\ncat > /tmp/r.sh <<'REMOTE'\napt-get update\nREMOTE\npct push \"$GID\" /tmp/r.sh /root/r.sh\npct exec \"$GID\" -- bash /root/r.sh\n"}]
     with patch("app.modules.mcp_client.call_tool", new=_host(pct=PCT_LIST_120.replace("120        stopped", "120        running"))):
@@ -470,7 +470,7 @@ async def test_a_download_inside_a_guest_that_cannot_resolve_is_refused_with_the
         fine = await pc.unmet(["bash /tmp/in_ct_120.sh"], _spec(), node=node, files=files, truth=GuestTruth(gid="120", kind="ct", status="running", resolves=True))
         none = await pc.unmet(["pct exec 120 -- caddy validate --config /etc/caddy/Caddyfile"], _spec(), node=node, truth=t)
     hits = [r for r in out if "cannot resolve names" in r["why"]]
-    assert len(hits) == 1 and 'pct set 120 --nameserver "192.168.1.30 1.1.1.1"' in hits[0]["why"] and "apt-get update" in hits[0]["command"]
+    assert len(hits) == 1 and 'pct set 120 --nameserver "192.168.50.30 1.1.1.1"' in hits[0]["why"] and "apt-get update" in hits[0]["command"]
     from app.modules.supervised_runs import shape_retry_note
     assert shape_retry_note({"refused": hits, "commands": ["bash /tmp/in_ct_120.sh"]}), "registered"
     assert not any("cannot resolve names" in r["why"] for r in fine + none), "a resolving guest, or a block that downloads nothing, is fine"
@@ -483,8 +483,8 @@ async def test_the_truths_guest_counts_as_the_subject_for_the_address_rule():
     import json as _json
     fr = _json.loads((pathlib_mod.Path(__file__).parent / "fixtures" / "t23_frame_ssh_2026_10_03.json").read_text(encoding="utf-8"))
     node = {"node_key": "T23", "title": "Install PalWorld server", "description": ""}
-    cmds = [c.replace("<PALWORLD_IP>", "192.168.1.127").replace("<PALWORLD_USER>", "aedefruscio") for c in fr["commands"]]
+    cmds = [c.replace("<PALWORLD_IP>", "192.168.50.127").replace("<PALWORLD_USER>", "aedefruscio") for c in fr["commands"]]
     with patch("app.modules.mcp_client.call_tool", new=_host()):
         out = await pc.unmet(cmds, _spec(), node=node, truth=_truth106())
     hits = [r for r in out if "'s address: the engine measured" in r["why"]]
-    assert len(hits) == 1 and "`192.168.1.106`" in hits[0]["why"], [r["why"][:90] for r in out]
+    assert len(hits) == 1 and "`192.168.50.106`" in hits[0]["why"], [r["why"][:90] for r in out]

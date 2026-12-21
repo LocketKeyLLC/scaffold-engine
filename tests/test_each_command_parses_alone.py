@@ -42,10 +42,10 @@ def test_a_placeholder_is_not_a_redirect():
 # §17.1617 — a sed program sed rejects
 from app.modules.supervised_runs import a_sed_program_that_does_not_compile  # noqa: E402
 
-LIVE_SED = ("grep -q 'IN ACCEPT -p tcp -dport 3000 -source 192.168.1.0/24' /etc/pve/firewall/cluster.fw || sed -i "
-            "'/^\\[group ai\\]$/,/^$/ { /^IN DROP/ i IN ACCEPT -p tcp -dport 3000 -source 192.168.1.0/24' /etc/pve/firewall/cluster.fw")
+LIVE_SED = ("grep -q 'IN ACCEPT -p tcp -dport 3000 -source 192.168.50.0/24' /etc/pve/firewall/cluster.fw || sed -i "
+            "'/^\\[group ai\\]$/,/^$/ { /^IN DROP/ i IN ACCEPT -p tcp -dport 3000 -source 192.168.50.0/24' /etc/pve/firewall/cluster.fw")
 GOOD_SED = ("grep -q 'dport 3000' /etc/pve/firewall/cluster.fw || sed -i '/^\\[group ai\\]$/,/^IN DROP$/ "
-            "s|^IN DROP$|IN ACCEPT -p tcp -dport 3000 -source 192.168.1.0/24\\nIN DROP|' /etc/pve/firewall/cluster.fw")
+            "s|^IN DROP$|IN ACCEPT -p tcp -dport 3000 -source 192.168.50.0/24\\nIN DROP|' /etc/pve/firewall/cluster.fw")
 
 
 def test_the_live_sed_is_refused_and_the_working_form_passes():

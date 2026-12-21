@@ -2,7 +2,7 @@ r"""§17.1592 — the served UI directory joins the develop workspace; a proxy t
 
 Live (c2792d4b T8 "Fix UI fetch error handling"): `develop_no_derived_check port='3001' files=27 html=0` — the panel
 serves /opt/control-panel-ui (a sibling of its WorkingDirectory), the brief named no sibling dir, so the page the step is
-about was never read. And T7's text said FlareSolverr and never Byparr, so byparr.json kept 192.168.1.25:8192.
+about was never read. And T7's text said FlareSolverr and never Byparr, so byparr.json kept 192.168.50.25:8192.
 """
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ from app.modules import develop as dv
 
 HOST = dv.Host(guest="111", workdir="/opt/control-panel-backend", unit="control-panel.service", vm=False, port="3001")
 WS = {"/opt/control-panel-backend/server.js": "const path = require('path');\napp.use(express.static(path.join(__dirname, '..', 'control-panel-ui')));\n",
-      "/opt/control-panel-backend/config/byparr.json": '{"host": "192.168.1.25", "port": 8192}',
+      "/opt/control-panel-backend/config/byparr.json": '{"host": "192.168.50.25", "port": 8192}',
       "/opt/control-panel-backend/byparr_route.js": "// byparr"}
 
 

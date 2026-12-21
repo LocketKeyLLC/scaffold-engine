@@ -8,7 +8,7 @@ import pathlib
 
 from app.modules import decision_pause as dp
 
-ADR1_TAIL = ("…replace it with 192.168.1.44 and restart whatever reads it.\n\nDone when nothing those steps set up "
+ADR1_TAIL = ("…replace it with 192.168.50.44 and restart whatever reads it.\n\nDone when nothing those steps set up "
              "still names the old address — each of these prints nothing: `grep -rIl x /etc/hosts`")
 NOTE = ("VM 106's ssh host key did not change, only its address; a key read inside LXC 111 is the PANEL's own key, "
         "never VM 106's.")

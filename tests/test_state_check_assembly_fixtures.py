@@ -32,7 +32,7 @@ _ENV = {"facts": ["LXC container 105 (download-client) exists and is running",
                   "Worked at T37: pct status 120 → status: running",
                   "The attempt to write the Caddyfile failed with EOF",   # history → dropped
                   "cluster.fw security group 'game' has IN ACCEPT udp dport 8211"],
-        "substitutions": {"DOMAIN": "homelab-demo.duckdns.org", "PVE_IP": "192.168.1.156"}}
+        "substitutions": {"DOMAIN": "homelab-demo.duckdns.org", "PVE_IP": "192.168.50.156"}}
 
 
 def _res_first(row):

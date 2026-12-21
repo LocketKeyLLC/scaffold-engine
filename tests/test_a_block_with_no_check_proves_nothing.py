@@ -31,7 +31,7 @@ WITH_CHECK = NO_CHECK + """
 
 
 def _frame(runbook):
-    spec = type("S", (), {"name": "pve-runner", "headers": {}, "endpoint": "http://192.168.1.156:8790/mcp/"})()
+    spec = type("S", (), {"name": "pve-runner", "headers": {}, "endpoint": "http://192.168.50.156:8790/mcp/"})()
     return sr.frame_run(NODE, runbook, spec, POLICY, env={"profile": "root@pve"},
                         inventory={"cts": {"103": "running"}, "vms": {}, "names": {"103": "radarr"}})
 

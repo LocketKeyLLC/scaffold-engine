@@ -442,7 +442,7 @@ class TestWindowMessages:
         msgs = [
             {"role": "user", "content": "seed"},
             {"role": "assistant", "content": "scope0"},
-            {"role": "user", "content": "my IP is 192.168.1.156"},   # mid-convo fact
+            {"role": "user", "content": "my IP is 192.168.50.156"},   # mid-convo fact
             {"role": "assistant", "content": "scope1"},
             {"role": "assistant", "content": "scope2"},
             {"role": "assistant", "content": "scope3"},
@@ -452,7 +452,7 @@ class TestWindowMessages:
         out = pipe._window_messages(msgs)
         user_contents = [m["content"] for m in out if m["role"] == "user"]
         assert "seed" in user_contents
-        assert "my IP is 192.168.1.156" in user_contents      # the dropped-fact case, fixed
+        assert "my IP is 192.168.50.156" in user_contents      # the dropped-fact case, fixed
         assert "latest" in user_contents
         assert out[-2:] == msgs[-2:]                            # recency tail preserved
         # earlier user turns precede the tail (chronological)

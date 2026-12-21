@@ -32,7 +32,7 @@ HOST_PROSE = """## What to do
 Set the nameserver on each container.
 
 ```bash
-pct set 102 --nameserver 192.168.1.30
+pct set 102 --nameserver 192.168.50.30
 pct exec 102 -- getent hosts github.com
 ```
 """
@@ -40,7 +40,7 @@ PHONE_PROSE = """## What to do
 
 Open the My Spectrum app, tap Services, then WiFi, and change the DNS field.
 """
-RAN = HOST_PROSE + "\n## Executed on pve-runner\n$ pct set 102 --nameserver 192.168.1.30\n"
+RAN = HOST_PROSE + "\n## Executed on pve-runner\n$ pct set 102 --nameserver 192.168.50.30\n"
 NODE = {"title": "Give the containers working DNS", "tool": "LLM",
         "description": "set the nameserver on each container"}
 
@@ -56,7 +56,7 @@ async def test_prose_with_host_commands_is_not_done():
         r = await sr.wrote_instructions_instead_of_doing_it(HOST_PROSE, NODE, None)
     assert r
     assert "INSTRUCTIONS, not work" in r
-    assert "pct set 102 --nameserver 192.168.1.30" in r
+    assert "pct set 102 --nameserver 192.168.50.30" in r
     assert "would start from a false premise" in r
 
 
@@ -102,7 +102,7 @@ async def test_it_fails_soft_when_the_channel_cannot_be_read():
 
 
 def test_the_discriminator_knows_a_host_command_from_a_phone_tap():
-    assert sr._targets_this_host("pct set 102 --nameserver 192.168.1.30")
+    assert sr._targets_this_host("pct set 102 --nameserver 192.168.50.30")
     assert sr._targets_this_host("systemctl restart prowlarr")
     assert not sr._targets_this_host("Open the My Spectrum app")
     assert not sr._targets_this_host("tap Services")
@@ -209,7 +209,7 @@ async def test_a_successful_run_reports_what_it_executed():
     from app.modules import decision_pause as dp
 
     waiting = {"kind": "run", "node_key": "ADD116", "runbook": "r",
-               "commands": ["pct set 102 --nameserver \"192.168.1.30 1.1.1.1\""],
+               "commands": ["pct set 102 --nameserver \"192.168.50.30 1.1.1.1\""],
                "verify": [], "refused": []}
     db = AsyncMock()
     row = MagicMock()
@@ -237,7 +237,7 @@ async def test_a_failed_run_reports_its_reason_and_diagnosis():
     from app.modules import decision_pause as dp
 
     waiting = {"kind": "run", "node_key": "ADD116", "runbook": "r",
-               "commands": ["pct set 102 --nameserver 192.168.1.30 1.1.1.1"],
+               "commands": ["pct set 102 --nameserver 192.168.50.30 1.1.1.1"],
                "verify": [], "refused": []}
     db = AsyncMock()
     row = MagicMock()

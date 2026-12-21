@@ -26,7 +26,7 @@
    "kind": "vm",
    "attrs": {
     "name": "ai-vm",
-    "ip": "192.168.1.129",
+    "ip": "192.168.50.129",
     "_listed_name": "ai-vm"
    },
    "devices": {
@@ -38,7 +38,7 @@
    "kind": "ct",
    "attrs": {
     "hostname": "caddy-proxy",
-    "ip": "192.168.1.26",
+    "ip": "192.168.50.26",
     "_listed_name": "caddy-proxy"
    },
    "devices": {
@@ -49,14 +49,14 @@
   "host": {
    "kind": "host",
    "attrs": {
-    "ip": "192.168.1.156"
+    "ip": "192.168.50.156"
    },
    "devices": {},
    "source": "interfaces"
   }
  },
  "substitutions": {
-  "JELLYFIN_IP": "192.168.1.20"
+  "JELLYFIN_IP": "192.168.50.20"
  },
  "facts": [
   "Container listeners: CT 101 on 0.0.0.0:8096, CT 120 on *:443 and *:80.",

@@ -9,7 +9,7 @@ from app.modules import runbook_templates as rt
 from app.modules import supervised_runs as sr
 
 POLICY = {"allow": ["ANY"], "sudo": True, "helper": "24", "secrets": ["MASS_PASSWORD"], "can_write_files": True}
-ENV = {"profile": "root@pve", "system_state": {"host": {"kind": "host", "attrs": {"ip": "192.168.1.156"}},
+ENV = {"profile": "root@pve", "system_state": {"host": {"kind": "host", "attrs": {"ip": "192.168.50.156"}},
                                                 "106": {"kind": "vm", "attrs": {"name": "palworld-server"}},
                                                 "111": {"kind": "ct", "attrs": {"hostname": "control-panel"}}}}
 ADD117 = {"node_key": "ADD117", "title": "Install Ubuntu 22.04 on VM 106 unattended (cloud image + cloud-init)",
@@ -32,7 +32,7 @@ def _truth(kind, agent=False, key=None):
 def _frame(runbook, node):
     spec = type("S", (), {"name": "pve-runner", "headers": {}})()
     # §17.1312 — the gate compares every written address with the ledger; the live ledger pins PALWORLD_IP
-    return sr.frame_run(node, runbook, spec, POLICY, env={**ENV, "substitutions": {"PALWORLD_IP": "192.168.1.106", **(ENV.get("substitutions") or {})}})
+    return sr.frame_run(node, runbook, spec, POLICY, env={**ENV, "substitutions": {"PALWORLD_IP": "192.168.50.106", **(ENV.get("substitutions") or {})}})
 
 
 def test_every_template_passes_every_gate():
@@ -184,9 +184,14 @@ def test_the_waits_fit_the_commands_budget_and_a_pinned_address_becomes_static()
         "live: 12 sweeps + 12 × 10 s overran the 180 s budget and the boot phase timed out"
     assert 'wait_for_address "$MAC" 40' in body and 'while [ "$SECONDS" -lt 150 ]' in body
     assert '--ipconfig0 "ip=dhcp"' in body
-    pinned = {**ENV, "substitutions": {"PALWORLD_IP": "192.168.1.106"}}
+    pinned = {**ENV, "substitutions": {"PALWORLD_IP": "192.168.50.106"}}
     body2 = sr.file_writes(rt.render(rt.INSTALL_OS_CLOUDINIT, rt.values_for(rt.INSTALL_OS_CLOUDINIT, ADD117, _truth("vm"), pinned)))[0]["content"]
-    assert '--ipconfig0 "ip=192.168.1.106/24,gw=192.168.1.1"' in body2 and "ipconfig0: ip=192.168.1.106/24,gw=192.168.1.1" in body2
+    assert '--ipconfig0 "ip=192.168.50.106/24,gw=192.168.50.1"' in body2 and "ipconfig0: ip=192.168.50.106/24,gw=192.168.50.1" in body2
+    # §17.3361 — off the default gateway's /24, the nameserver follows the pinned subnet too
+    assert "--nameserver 192.168.50.1 " in body2, "a 192.168.50.x VM was handed the 192.168.1.1 nameserver"
+    on_default = {**ENV, "substitutions": {"PALWORLD_IP": "192.168.1.106"}}   # the default's own /24: unchanged
+    body3 = sr.file_writes(rt.render(rt.INSTALL_OS_CLOUDINIT, rt.values_for(rt.INSTALL_OS_CLOUDINIT, ADD117, _truth("vm"), on_default)))[0]["content"]
+    assert '--ipconfig0 "ip=192.168.1.106/24,gw=192.168.1.1"' in body3 and "--nameserver 192.168.1.1 " in body3
     frame = _frame(rt.render(rt.INSTALL_OS_CLOUDINIT, rt.values_for(rt.INSTALL_OS_CLOUDINIT, ADD117, _truth("vm"), pinned)), ADD117)
     assert frame["refused"] == [], [r["why"][:100] for r in frame["refused"]]
 
@@ -254,16 +259,16 @@ def test_the_wait_parses_nmaps_report_the_way_the_live_host_prints_it():
     """§17.1295 — the awk in wait_for_address, run on nmap's real output for VM 106."""
     import subprocess
     report = ("Starting Nmap 7.95 ( https://nmap.org ) at 2026-10-02 18:55 HDT\n"
-              "Nmap scan report for pve.lan (192.168.1.156)\nHost is up.\n"
-              "Nmap scan report for 192.168.1.106\nHost is up (0.00025s latency).\nMAC Address: BC:24:11:E8:9F:7A (Proxmox Server Solutions GmbH)\n"
-              "Nmap scan report for AdamsTV.lan (192.168.1.211)\nHost is up (0.12s latency).\nMAC Address: 0C:62:A6:77:7E:11 (Hui Zhou Gaoshengda Technology)\n"
+              "Nmap scan report for pve.lan (192.168.50.156)\nHost is up.\n"
+              "Nmap scan report for 192.168.50.106\nHost is up (0.00025s latency).\nMAC Address: BC:24:11:E8:9F:7A (Proxmox Server Solutions GmbH)\n"
+              "Nmap scan report for AdamsTV.lan (192.168.50.211)\nHost is up (0.12s latency).\nMAC Address: 0C:62:A6:77:7E:11 (Hui Zhou Gaoshengda Technology)\n"
               "Nmap done: 256 IP addresses (21 hosts up) scanned in 3.44 seconds\n")
     awk = r"""/^Nmap scan report for/ { ip=$NF; gsub(/[()]/, "", ip) }
                 tolower($0) ~ "mac address: " m { print ip; exit }"""
     out = subprocess.run(["awk", "-v", "m=bc:24:11:e8:9f:7a", awk], input=report, capture_output=True, text=True).stdout.strip()
-    assert out == "192.168.1.106", out
+    assert out == "192.168.50.106", out
     out2 = subprocess.run(["awk", "-v", "m=0c:62:a6:77:7e:11", awk], input=report, capture_output=True, text=True).stdout.strip()
-    assert out2 == "192.168.1.211", "a named host's ip is the parenthesised one"
+    assert out2 == "192.168.50.211", "a named host's ip is the parenthesised one"
 
 
 # ───── §17.1297 — the install intent is the OS, not the word
@@ -539,7 +544,7 @@ def test_identical_refusals_across_the_phases_are_said_once():
     """§17.1319 — ADD100's nine phase commands each earned the same 'reads secrets from
     its environment' refusal: eleven lines on the frame for two findings."""
     node = {"node_key": "ADD100", "title": "Rebuild the control panel in LXC 111", "description": ""}
-    vals = rt.values_for(rt.RUN_IN_CONTAINER, node, _truth("ct"), ENV, {"REMOTE_COMMANDS": "export KEY=$RADARR_API_KEY\ncurl -H \"X-Api-Key: $RADARR_API_KEY\" http://192.168.1.22:7878/api/v3/system/status", "VERIFY_INSIDE": "true"})
+    vals = rt.values_for(rt.RUN_IN_CONTAINER, node, _truth("ct"), ENV, {"REMOTE_COMMANDS": "export KEY=$RADARR_API_KEY\ncurl -H \"X-Api-Key: $RADARR_API_KEY\" http://192.168.50.22:7878/api/v3/system/status", "VERIFY_INSIDE": "true"})
     frame = _frame(rt.render(rt.RUN_IN_CONTAINER, vals), node)
     whys = [r["why"] for r in frame["refused"]]
     assert whys, "a script that reads a stored value the command never mentions is refused"
@@ -564,7 +569,7 @@ async def test_the_draw_carries_the_last_attempt_and_the_research(monkeypatch):
     monkeypatch.setattr(sr, "research_for_step", fake_research)
     node = {"node_key": "T23", "title": "Install PalWorld server", "description": "",
             "last_verification_reason": "supervised run stopped — `ssh … steamcmd.sh … +app_update 2394010` exited 8",
-            "output_text": "## Executed on pve-runner\n$ ssh -o BatchMode=yes aedefruscio@192.168.1.106 \"sudo -S -p '' bash -c '/opt/steamcmd/steamcmd.sh +force_install_dir /opt/palworld +login anonymous +app_update 2394010 validate +quit'\"\nFailed installing AppID 2394010 (Missing configuration)\n"}
+            "output_text": "## Executed on pve-runner\n$ ssh -o BatchMode=yes aedefruscio@192.168.50.106 \"sudo -S -p '' bash -c '/opt/steamcmd/steamcmd.sh +force_install_dir /opt/palworld +login anonymous +app_update 2394010 validate +quit'\"\nFailed installing AppID 2394010 (Missing configuration)\n"}
     vals = await rt.fill_free_params(rt.RUN_IN_VM_VIA_AGENT, node, "brief", upstream="", environment={"profile": "root@pve", "facts": []})
     assert vals["REMOTE_COMMANDS"].splitlines()[0].startswith("/opt/steamcmd/steamcmd.sh +quit"), "§17.1317 bootstrap still first"
     prompt = seen[0][1]

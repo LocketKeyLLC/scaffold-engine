@@ -20,7 +20,7 @@ from app.modules.service_truth import ServiceTruth
 RK1 = {"node_key": "RK1", "tool": "Shell", "title": "CT 103: rotate Radarr's API key and update every holder",
        "description": (
            "Measured 2026-10-18: Radarr's ApiKey in /var/lib/radarr/config.xml on CT 103 is the literal word "
-           "RADARR_API_KEY, and Prowlarr (CT 102) gets 401 Unauthorized on GET http://192.168.1.22:7878/api/v3/indexer. "
+           "RADARR_API_KEY, and Prowlarr (CT 102) gets 401 Unauthorized on GET http://192.168.50.22:7878/api/v3/indexer. "
            "Operator decision 2026-10-18: rotate the key. 1) Inside CT 103: generate a new random 32-character hex key, "
            "back up config.xml, stop radarr.service, set <ApiKey> to the new key, start radarr.service. 2) Inside CT 102: "
            "update Prowlarr's application named Radarr. 3) Inside CT 111: back up and update RADARR_API_KEY in the "

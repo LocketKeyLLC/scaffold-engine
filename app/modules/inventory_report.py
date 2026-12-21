@@ -2,7 +2,7 @@
 
 Live (2026-10-11): T38 "Document architecture and setup", rewritten after §17.1480 with every measured fact in reach,
 was correct wherever the engine had measured something and filled the rest from the original plan and general
-knowledge: Palworld "deployment via Docker" on LAN-only ports (it is native SteamCMD on VM 106 at 192.168.1.44 with
+knowledge: Palworld "deployment via Docker" on LAN-only ports (it is native SteamCMD on VM 106 at 192.168.50.44 with
 UDP 8211 open to all), "public reachability is confirmed from outside the LAN" (nobody had tested it), a "removal of
 old containers" procedure, and no host address, no Jellyfin, download client, Pi-hole or AI VM at all. Its prompt
 held the plan's text and the facts; nothing in it was the inventory as it stands.

@@ -21,8 +21,8 @@ SCRIPT = ROOT / "scripts/scaffold_lan_name.sh"
 
 _IP = """#!/bin/bash
 case "$*" in
-  "-4 route get 1.1.1.1") [ -s "$IPSTATE" ] && echo "1.1.1.1 via 192.168.7.1 dev wlx0 src $(cat "$IPSTATE") uid 1000";;
-  "-4 -o addr show dev wlx0") echo "3: wlx0    inet $(cat "$IPSTATE")/24 brd 192.168.7.255 scope global dynamic wlx0";;
+  "-4 route get 1.1.1.1") [ -s "$IPSTATE" ] && echo "1.1.1.1 via 192.168.57.1 dev wlx0 src $(cat "$IPSTATE") uid 1000";;
+  "-4 -o addr show dev wlx0") echo "3: wlx0    inet $(cat "$IPSTATE")/24 brd 192.168.57.255 scope global dynamic wlx0";;
 esac
 exit 0
 """
@@ -61,7 +61,7 @@ def rig(tmp_path):
     state = tmp_path / "lan"
     home = tmp_path / "home"
     home.mkdir()
-    (tmp_path / "ipstate").write_text("192.168.7.42")
+    (tmp_path / "ipstate").write_text("192.168.57.42")
     env = {**{k: v for k, v in os.environ.items() if not k.startswith("SCAFFOLD_LAN")},
            "PATH": f"{b}:{os.environ['PATH']}", "HOME": str(home), "XDG_CONFIG_HOME": str(home / ".config"),
            "SCAFFOLD_LAN_STATE_DIR": str(state), "SCAFFOLD_ENV_FILE": str(tmp_path / "no.env"),
@@ -103,22 +103,22 @@ def test_the_first_pass_publishes_the_name_for_the_default_route_address(rig):
     r = _sh(env, "tick")
     assert r.returncode == 0, r.stderr
     lan = _lan(state)
-    assert lan["name"] == "scaffold.local" and lan["address"] == "192.168.7.42" and lan["interface"] == "wlx0"
-    assert lan["network"] == "192.168.7.0/24" and lan["prefix"] == 24 and lan["connected"] is True
+    assert lan["name"] == "scaffold.local" and lan["address"] == "192.168.57.42" and lan["interface"] == "wlx0"
+    assert lan["network"] == "192.168.57.0/24" and lan["prefix"] == 24 and lan["connected"] is True
     assert lan["previous_address"] is None and lan["publisher"] == {"available": True, "running": True, "error": None}
-    assert (tmp / "publog").read_text().splitlines() == ["-a -R scaffold.local 192.168.7.42"]
+    assert (tmp / "publog").read_text().splitlines() == ["-a -R scaffold.local 192.168.57.42"]
 
 
 def test_an_address_change_moves_the_name_with_no_human_action(rig):
     tmp, env, state = rig
     _sh(env, "tick")
     first = _pid(state)
-    (tmp / "ipstate").write_text("192.168.7.45")                  # the router handed out a new address
+    (tmp / "ipstate").write_text("192.168.57.45")                  # the router handed out a new address
     r = _sh(env, "tick")
-    assert "moved from 192.168.7.42 to 192.168.7.45" in r.stdout
+    assert "moved from 192.168.57.42 to 192.168.57.45" in r.stdout
     lan = _lan(state)
-    assert lan["address"] == "192.168.7.45" and lan["previous_address"] == "192.168.7.42" and lan["changed_at"]
-    assert (tmp / "publog").read_text().splitlines()[-1] == "-a -R scaffold.local 192.168.7.45"
+    assert lan["address"] == "192.168.57.45" and lan["previous_address"] == "192.168.57.42" and lan["changed_at"]
+    assert (tmp / "publog").read_text().splitlines()[-1] == "-a -R scaffold.local 192.168.57.45"
     assert _pid(state) != first
     assert not _alive(first)                                       # the old publisher is gone
 
@@ -155,7 +155,7 @@ def test_without_avahi_the_address_is_still_recorded(rig):
     env["SCAFFOLD_LAN_AVAHI_PUBLISH"] = "avahi-publish-not-installed-here"
     _sh(env, "tick")
     lan = _lan(state)
-    assert lan["address"] == "192.168.7.42" and lan["publisher"]["available"] is False
+    assert lan["address"] == "192.168.57.42" and lan["publisher"]["available"] is False
     assert "avahi-utils" in lan["publisher"]["error"]
 
 
@@ -165,7 +165,7 @@ def test_offline_keeps_the_last_address_and_says_so(rig):
     (tmp / "ipstate").write_text("")
     _sh(env, "tick")
     lan = _lan(state)
-    assert lan["connected"] is False and lan["address"] == "192.168.7.42" and lan["previous_address"] is None
+    assert lan["connected"] is False and lan["address"] == "192.168.57.42" and lan["previous_address"] is None
 
 
 def test_lan_json_is_replaced_atomically(rig):
@@ -179,20 +179,20 @@ def test_lan_json_is_replaced_atomically(rig):
 def test_check_passes_when_the_name_resolves_to_the_current_address(rig):
     tmp, env, state = rig
     _sh(env, "tick")
-    (tmp / "resolved").write_text("192.168.7.42")
+    (tmp / "resolved").write_text("192.168.57.42")
     r = _sh(env, "check")
     assert r.returncode == 0, r.stdout
-    assert "PASS  scaffold.local resolves to 192.168.7.42" in r.stdout and "PASS  name service" in r.stdout
+    assert "PASS  scaffold.local resolves to 192.168.57.42" in r.stdout and "PASS  name service" in r.stdout
 
 
 def test_check_fails_on_a_stale_name_and_a_stopped_service(rig):
     tmp, env, state = rig
     _sh(env, "tick")
-    (tmp / "resolved").write_text("192.168.7.43")
+    (tmp / "resolved").write_text("192.168.57.43")
     env["UNIT_STATE"] = "inactive"
     r = _sh(env, "check")
     assert r.returncode != 0
-    assert "FAIL  scaffold.local resolves to 192.168.7.43, but this computer is at 192.168.7.42" in r.stdout
+    assert "FAIL  scaffold.local resolves to 192.168.57.43, but this computer is at 192.168.57.42" in r.stdout
     assert "FAIL  name service scaffold-lan-name: inactive" in r.stdout
 
 

@@ -8,7 +8,7 @@ The `pct set --firewall` option does not exist on this Proxmox version — that'
 Separately, the real blocker for Let's Encrypt TLS is that **no public domain, DNS A record, or router port forwarding for ports 80/443 has been set up yet**. That is a prerequisite for Caddy to obtain certificates, and it is still missing.
 
 ## Fix
-📍 In: the Proxmox web UI at `https://192.168.1.25:8006` (or your Proxmox host IP)
+📍 In: the Proxmox web UI at `https://192.168.50.25:8006` (or your Proxmox host IP)
 
 1. Log in to the Proxmox web interface.
 2. In the left panel, click **container 120 (caddy-proxy)**.
@@ -20,7 +20,7 @@ Separately, the real blocker for Let's Encrypt TLS is that **no public domain, D
 You should see the firewall enabled and the `dmz` group listed under the container's firewall rules.
 
 ## Then
-The firewall is now ready, but the domain/DNS/port-forwarding prerequisite is still not done. Caddy cannot get Let's Encrypt certificates without a public domain pointing to your server and ports 80/443 forwarded to `192.168.1.26`.
+The firewall is now ready, but the domain/DNS/port-forwarding prerequisite is still not done. Caddy cannot get Let's Encrypt certificates without a public domain pointing to your server and ports 80/443 forwarded to `192.168.50.26`.
 
 Reply **"add a step for this"** — the engine will insert a step to configure the public domain, DNS A record, and router port forwarding. After that is complete, we'll rewrite the Caddyfile correctly (it is currently corrupted — 21 lines on disk instead of 15) and enable TLS.
 

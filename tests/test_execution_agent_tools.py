@@ -270,7 +270,7 @@ class TestSystemPromptRouting:
     def test_runbook_prompt_has_placeholder_first_rule(self):
         from app.modules.execution_agent import EXECUTION_SYSTEM_RUNBOOK
         # §17.361 closes the §17.360 retry's residual: Shell runbooks were
-        # emitting `e.g., 192.168.1.10/24` example values in commands
+        # emitting `e.g., 192.168.50.10/24` example values in commands
         # instead of routing operator-supplied values through
         # <SCREAMING_SNAKE> placeholders.
         assert "Placeholder-first rule" in EXECUTION_SYSTEM_RUNBOOK

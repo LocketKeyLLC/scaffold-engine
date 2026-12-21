@@ -122,7 +122,7 @@ def test_an_ambiguous_service_name_picks_nothing():
 
 
 def test_the_ip_and_api_key_are_parsed_but_loopback_is_not_an_ip():
-    assert rd.first_ipv4(" 192.168.1.44 fd00::1 \n") == "192.168.1.44"
+    assert rd.first_ipv4(" 192.168.50.44 fd00::1 \n") == "192.168.50.44"
     assert rd.first_ipv4("127.0.0.1") is None
     assert rd.apikey_from_config("<Config><ApiKey>0a1b2c3d4e5f60718293a4b5</ApiKey></Config>") == "0a1b2c3d4e5f60718293a4b5"
     assert rd.apikey_from_config("<Config></Config>") is None
@@ -133,13 +133,13 @@ async def test_the_host_answers_the_ctid_the_ip_and_the_node_name():
     reads = {
         "hostname": "pve\n",
         "pct list": PCT_LIST,
-        "pct exec 105 -- hostname -I": "192.168.1.45 \n",
+        "pct exec 105 -- hostname -I": "192.168.50.45 \n",
     }
     inputs = [{"name": "PROXMOX_NODE_NAME"}, {"name": "PROWLARR_CTID"}, {"name": "PROWLARR_IP"}]
     with patch.object(rd, "_read", AsyncMock(side_effect=lambda spec, c: reads.get(c, ""))):
         await rd._discover_guest_inputs(inputs, SimpleNamespace(name="pve-runner"))
     got = {i["name"]: i.get("value") for i in inputs}
-    assert got == {"PROXMOX_NODE_NAME": "pve", "PROWLARR_CTID": "105", "PROWLARR_IP": "192.168.1.45"}
+    assert got == {"PROXMOX_NODE_NAME": "pve", "PROWLARR_CTID": "105", "PROWLARR_IP": "192.168.50.45"}
     assert all("pve-runner" in (i["suggestions"][0]["source"]) for i in inputs)
 
 
@@ -301,11 +301,11 @@ async def test_the_hosts_own_address_is_read_and_not_guessed_when_there_are_seve
     operator still picks."""
     inputs = [{"name": "PROXMOX_NODE_IP"}]
     with patch.object(rd, "_read", AsyncMock(side_effect=lambda spec, c:
-                      "192.168.1.26 192.168.1.127 127.0.0.1\n" if c == "hostname -I" else "")):
+                      "192.168.50.26 192.168.50.127 127.0.0.1\n" if c == "hostname -I" else "")):
         await rd._discover_guest_inputs(inputs, SimpleNamespace(name="pve-runner"))
     i = inputs[0]
     assert not i.get("value")                          # two candidates → no guess
-    assert [s["value"] for s in i["suggestions"]] == ["192.168.1.26", "192.168.1.127"]
+    assert [s["value"] for s in i["suggestions"]] == ["192.168.50.26", "192.168.50.127"]
     assert "hostname -I" in i["suggestions"][0]["source"]
 
 
@@ -348,14 +348,14 @@ async def test_a_service_HOST_placeholder_is_answered_with_the_guests_address():
     the ledger offered the bare name 'prowlarr' as if it resolved on this LAN."""
     reads = {
         "pct list": PCT_LIST,
-        "pct exec 105 -- hostname -I": "192.168.1.45\n",
-        "pct exec 107 -- hostname -I": "192.168.1.47\n",
+        "pct exec 105 -- hostname -I": "192.168.50.45\n",
+        "pct exec 107 -- hostname -I": "192.168.50.47\n",
     }
     inputs = [{"name": "PROWLARR_HOST"}, {"name": "RADARR_HOSTNAME"}]
     with patch.object(rd, "_read", AsyncMock(side_effect=lambda spec, c: reads.get(c, ""))):
         await rd._discover_guest_inputs(inputs, SimpleNamespace(name="pve-runner"))
-    assert inputs[0]["value"] == "192.168.1.45"
-    assert inputs[1]["value"] == "192.168.1.47"
+    assert inputs[0]["value"] == "192.168.50.45"
+    assert inputs[1]["value"] == "192.168.50.47"
 
 
 def test_every_shape_the_drafter_has_actually_used_is_covered():

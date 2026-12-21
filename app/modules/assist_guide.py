@@ -239,7 +239,7 @@ _DECISION_SUGGESTION_SYSTEM = (
 
 # ── §17.851 — code-enforced placeholder resolution ─────────────────────────
 # The §17.850 prompt rules alone did NOT stick (live evidence: the facts held
-# "https://192.168.1.156:8006" verbatim and the walkthrough still emitted
+# "https://192.168.50.156:8006" verbatim and the walkthrough still emitted
 # <PROXMOX_HOST_IP>) — the §17.668 lesson again: LLMs ignore prompt rules, so
 # enforce in code. After generation: Layer 1 substitutes pinned values
 # deterministically; Layer 2 maps leftovers against the facts ledger via one
@@ -1294,8 +1294,8 @@ _RECORD_FACTS_TOOL = model_router.Tool(
                 "description": (
                     "Short, standalone factual statements about the operator's "
                     "REAL system — e.g. 'Existing Proxmox VE 9.2.6 (not a fresh "
-                    "install)', 'Network: vmbr0 = 192.168.1.156/24, gw "
-                    "192.168.1.1', 'Two ZFS pools: rpool, tank'. Rules: (1) only "
+                    "install)', 'Network: vmbr0 = 192.168.50.156/24, gw "
+                    "192.168.50.1', 'Two ZFS pools: rpool, tank'. Rules: (1) only "
                     "state what the output actually shows; NEVER guess. (2) If a "
                     "command ERRORED or returned empty because a service was down "
                     "(e.g. 'Connection refused', 'command not found'), record that "
@@ -2111,7 +2111,7 @@ _RECORD_TURN_MEMORY_TOOL = model_router.Tool(
                 "items": {"type": "string"},
                 "description": (
                     "Durable facts about the operator's REAL system stated in this "
-                    "message (e.g. 'Router is a UniFi UDM at 192.168.1.1'). Only "
+                    "message (e.g. 'Router is a UniFi UDM at 192.168.50.1'). Only "
                     "what they actually said; never guess."
                 ),
             },
@@ -3396,7 +3396,7 @@ def _symptom_sentences(fact: str) -> str:
 
 
 # A machine's name as the ledger writes it beside its number: "container 111 (control-panel)",
-# "VM 106 (palworld-server)", "container 120 (caddy-proxy, 192.168.1.26)".
+# "VM 106 (palworld-server)", "container 120 (caddy-proxy, 192.168.50.26)".
 _MACHINE_NAME_RE = re.compile(r"\b(?:VM|CT|LXC|container)\s*'?\d{2,5}'?\s*\(\s*([A-Za-z][\w-]{2,})", re.IGNORECASE)
 # A fact about the ENGINE's own machinery is not something to search the web for ("The local runner
 # (pve-runner) refuses mutation verbs …" rode along on every step that mentioned apt or systemctl).

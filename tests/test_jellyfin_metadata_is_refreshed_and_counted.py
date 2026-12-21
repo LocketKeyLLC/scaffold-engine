@@ -44,16 +44,16 @@ def _mcp(key, title, prompt, command, tool="run_supervised"):
 
 T4 = _mcp("T4", "Trigger metadata refresh",
           "POST refresh with ReplaceAllMetadata=true for each library. Does not replace images yet.",
-          "for lib in ${T2}; do curl -s -X POST -H 'X-Emby-Token: ${T1}' \"http://192.168.1.20:8096/Items/$lib/Refresh\"; done")
+          "for lib in ${T2}; do curl -s -X POST -H 'X-Emby-Token: ${T1}' \"http://192.168.50.20:8096/Items/$lib/Refresh\"; done")
 T5 = _mcp("T5", "Trigger image refresh", "POST refresh with ReplaceAllImages=true for each library.",
-          "for lib in ${T2}; do curl -s -X POST -H 'X-Emby-Token: ${T1}' \"http://192.168.1.20:8096/Items/$lib/Refresh\"; done")
+          "for lib in ${T2}; do curl -s -X POST -H 'X-Emby-Token: ${T1}' \"http://192.168.50.20:8096/Items/$lib/Refresh\"; done")
 T6 = _mcp("T6", "Wait for refresh completion", "Poll /ScheduledTasks until RefreshLibrary state is Idle.",
-          "while true; do state=$(curl -s -H 'X-Emby-Token: ${T1}' 'http://192.168.1.20:8096/ScheduledTasks'); done")
+          "while true; do state=$(curl -s -H 'X-Emby-Token: ${T1}' 'http://192.168.50.20:8096/ScheduledTasks'); done")
 T7 = _mcp("T7", "Verify: Name", "Verify: Name. (split from T7: Verify item metadata completeness)",
-          "for item in ${T3}; do curl -s -H 'X-Emby-Token: ${T1}' \"http://192.168.1.20:8096/Items/$item?Fields=Name,Overview,ImageTags\"; done",
+          "for item in ${T3}; do curl -s -H 'X-Emby-Token: ${T1}' \"http://192.168.50.20:8096/Items/$item?Fields=Name,Overview,ImageTags\"; done",
           tool="run_readonly")
 T3 = _mcp("T3", "Enumerate all items", "Enumerate all series, seasons, episodes with current metadata state.",
-          "for lib in ${T2}; do curl -s -H 'X-Emby-Token: ${T1}' \"http://192.168.1.20:8096/Items?ParentId=$lib\"; done",
+          "for lib in ${T2}; do curl -s -H 'X-Emby-Token: ${T1}' \"http://192.168.50.20:8096/Items?ParentId=$lib\"; done",
           tool="run_readonly")
 ORGANIZE = {"title": "Configure Jellyfin libraries",
             "prompt_template": "Organize the Jellyfin library into Movies and TV Shows like a streaming "

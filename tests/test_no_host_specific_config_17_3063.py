@@ -111,10 +111,10 @@ def test_every_allow_entry_is_still_needed():
 
     home = "/home/" + "jdoe/searxng-config"
     outside = ".".join(["172", "32", "0", "1"])  # just past 172.16/12; built so this file holds no public literal
-    text = (f"OLLAMA=http://192.168.1.43:11434 lan 10.1.2.3 net 172.18.0.0/16 cgnat 100.64.0.9 dir={home} "
+    text = (f"OLLAMA=http://192.168.50.43:11434 lan 10.1.2.3 net 172.18.0.0/16 cgnat 100.64.0.9 dir={home} "
             f"ssh {_HOST_NAMES[0]}@{_HOST_NAMES[1]} doc 192.0.2.43 loop 127.0.0.1 any 0.0.0.0 public 1.1.1.1 "
             f"ver 1.2.3.4.5 /home/user/x pkg==26.7.19.0 {outside}")
-    assert host_specific_literals(text) == ["192.168.1.43", "10.1.2.3", "172.18.0.0/16", "100.64.0.9",
+    assert host_specific_literals(text) == ["192.168.50.43", "10.1.2.3", "172.18.0.0/16", "100.64.0.9",
                                             "/home/jdoe", _HOST_NAMES[0], _HOST_NAMES[1]]
 
 

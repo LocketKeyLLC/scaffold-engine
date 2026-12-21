@@ -15,7 +15,7 @@ Controlled A/B on the deployed build, same question, same session, note toggled:
 
   note present -> "Spectrum app -> Services -> Router -> Advanced Settings ->
                    Port Forwarding", cited, with the exact fields
-  note absent  -> "open 192.168.1.1 ... check the sticker on the router",
+  note absent  -> "open 192.168.50.1 ... check the sticker on the router",
                    and asserts "Port forwarding is NOT in the app" (false)
 """
 import pytest
@@ -27,7 +27,7 @@ REAL_NOTE = {"text": ("Decision (established in conversation, 2026-08-29): aband
                       "cannot trunk tagged VLANs and the ES2251 modem has no usable "
                       "LAN port.")}
 BRIEF = {"title": "Secure Home Lab & Media/Game/AI Server"}
-ENV = {"substitutions": {"JELLYFIN_IP": "192.168.1.20"}}
+ENV = {"substitutions": {"JELLYFIN_IP": "192.168.50.20"}}
 
 
 def test_the_model_number_reaches_the_retrieval_hint():
@@ -48,7 +48,7 @@ def test_the_existing_hint_content_is_preserved():
     hint = _kb_hint_from(BRIEF, ENV, [REAL_NOTE])
     assert "Secure Home Lab" in hint          # brief goal (§17.650)
     assert "JELLYFIN_IP" in hint              # substitution KEYS, not values
-    assert "192.168.1.20" not in hint, "values must never leak into the query"
+    assert "192.168.50.20" not in hint, "values must never leak into the query"
 
 
 def test_notes_are_optional():

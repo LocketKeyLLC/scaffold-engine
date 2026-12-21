@@ -94,7 +94,7 @@ def test_no_unlisted_public_ipv4_in_tracked_files():
 def test_the_scan_bites_and_spares_documentation_addresses():
     # Built at runtime so this file holds no unlisted literal of its own.
     real = ".".join(["11", "22", "33", "44"])
-    text = (f"exit {real} home 198.51.100.20 vpn 203.0.113.10 lan 192.168.1.10 "
+    text = (f"exit {real} home 198.51.100.20 vpn 203.0.113.10 lan 192.168.50.10 "
             f"dns 8.8.8.8 ver 1.2.3.4.5 cidr 10.0.0.0/8")
     found = public_ipv4_literals(text)
     assert found == [real, "8.8.8.8"], found

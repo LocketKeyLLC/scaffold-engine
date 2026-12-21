@@ -155,7 +155,7 @@ sections. The synthesizer's job is rewriting, not filling in.
 - Preserve placeholders VERBATIM — strings like `<PROXMOX_HOST_IP>`, \
 `<TAILSCALE_AUTH_KEY>`, `${VAR_NAME}`, `{{value}}`, `<...>`, `your-host-here` \
 must appear in the output exactly as they appear in the source. Do not replace \
-them with example-looking values (`192.168.1.10`, `tskey-abc123…`, \
+them with example-looking values (`192.168.50.10`, `tskey-abc123…`, \
 `pve01.internal`); those are fabrication, not synthesis.
 - If a section says "Inputs needed: X" or marks a value as unknown, propagate \
 that "needed/unknown" status into the narrative. Never invent the value to \

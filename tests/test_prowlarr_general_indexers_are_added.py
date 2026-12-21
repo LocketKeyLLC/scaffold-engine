@@ -190,7 +190,7 @@ def test_an_existing_flaresolverr_proxy_is_repointed_to_byparr():
     out, seen = _run({
         ("GET", "/api/v1/tag"): [{"id": 3, "label": "flaresolverr"}],
         ("GET", "/api/v1/indexerproxy"): [{"id": 1, "implementation": "FlareSolverr", "tags": [],
-                                            "fields": [{"name": "host", "value": "http://192.168.1.26:8191/"}]}],
+                                            "fields": [{"name": "host", "value": "http://192.168.50.26:8191/"}]}],
         ("PUT", "/api/v1/indexerproxy/1"): {"id": 1},
         ("GET", "/api/v1/indexer/schema"): [{"name": "EZTV", "fields": [], "implementation": "Cardigann"}],
         ("GET", "/api/v1/indexer"): [],

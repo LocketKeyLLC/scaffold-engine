@@ -3,7 +3,7 @@ import sys
 import urllib.request
 import urllib.error
 
-PROWLARR_URL = "http://192.168.1.21:9696"
+PROWLARR_URL = "http://192.168.50.21:9696"
 CTID = 102
 
 def get_key(ctid, config_path):

@@ -1,6 +1,6 @@
 // A CORRECT settings route, used only to prove the rehearsal says yes to good work.
 const { execFileSync } = require('child_process');
-const TARGET = 'aedefruscio@192.168.1.106';
+const TARGET = 'aedefruscio@192.168.50.106';
 const LIVE = '/opt/palworld/Pal/Saved/Config/LinuxServer/PalWorldSettings.ini';
 const TEMPLATE = '/opt/palworld/DefaultPalWorldSettings.ini';
 const HEADER = '[/Script/Pal.PalGameWorldSettings]';

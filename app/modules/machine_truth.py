@@ -135,8 +135,8 @@ async def _probe(spec, command: str) -> tuple[Optional[bool], str]:
         return None, ""
 
 
-#: `ESTAB 0 0 192.168.1.156:8790 192.168.1.43:35764`, and the v4-mapped form
-#: `[::ffff:192.168.1.156]:8006 [::ffff:192.168.1.43]:42048`
+#: `ESTAB 0 0 192.168.50.156:8790 192.168.50.43:35764`, and the v4-mapped form
+#: `[::ffff:192.168.50.156]:8006 [::ffff:192.168.50.43]:42048`
 _SS_LINE_RE = re.compile(r"^\s*ESTAB\s+\S+\s+\S+\s+(\S+)\s+(\S+)", re.M)
 
 
@@ -169,7 +169,7 @@ def peers_of_port(ss_output: str, port: str) -> list[str]:
 
 
 def port_of(endpoint: str) -> str:
-    """The port an MCP endpoint speaks on (`http://192.168.1.156:8790/mcp/` → 8790)."""
+    """The port an MCP endpoint speaks on (`http://192.168.50.156:8790/mcp/` → 8790)."""
     m = re.search(r"://[^/]*?:(\d{2,5})\b", str(endpoint or ""))
     return m.group(1) if m else ""
 
@@ -180,8 +180,8 @@ async def engine_address(spec) -> Optional[str]:
     The engine cannot see it from inside its own container (its interfaces are
     the docker bridge, `172.18.x`), so it asks the machine it drives where it
     sees the engine coming from: `ss -tn` on that host, the peer of its own
-    runner port. Live, 2026-10-03, `pve-runner` on 192.168.1.156 answered
-    `192.168.1.156:8790 <- 192.168.1.43`, which is this host on `wlp3s0`.
+    runner port. Live, 2026-10-03, `pve-runner` on 192.168.50.156 answered
+    `192.168.50.156:8790 <- 192.168.50.43`, which is this host on `wlp3s0`.
 
     None when the read fails or more than one peer holds that port — a value
     this engine is not sure of is not a value it states (§17.1289).
@@ -214,8 +214,8 @@ _NEIGH_CURRENT = {"REACHABLE", "DELAY", "PROBE", "PERMANENT", "NOARP"}
 def pick_neigh_v4(lines: list[str]) -> str:
     """§17.2172 — the one IPv4 `ip neigh` line for a MAC to take as the guest's address, or "" when undecided.
 
-    A guest that moved leaves its old entry behind: live, VM 106 listed `192.168.1.106 … STALE` before
-    `192.168.1.44 … REACHABLE`, and "first line wins" made .106 its address. One address is taken as it is (a
+    A guest that moved leaves its old entry behind: live, VM 106 listed `192.168.50.106 … STALE` before
+    `192.168.50.44 … REACHABLE`, and "first line wins" made .106 its address. One address is taken as it is (a
     lone STALE entry is still the best reading there is); among several, the entries in a current state decide,
     and when they do not name exactly one address the address is unknown rather than guessed."""
     lines = [ln for ln in lines or [] if ln.strip()]

@@ -99,7 +99,7 @@ def test_every_way_a_shell_binds_a_name_counts():
 
 def test_awk_fields_are_not_shell_variables():
     """`awk '{print $NF}'` lives inside the address sweep; `$NF` is awk's."""
-    assert _vars(["""nmap -sn 192.168.1.0/24 | awk '/^Nmap scan report/ {ip=$NF} tolower($0) ~ "mac" {print ip}'"""]) == []
+    assert _vars(["""nmap -sn 192.168.50.0/24 | awk '/^Nmap scan report/ {ip=$NF} tolower($0) ~ "mac" {print ip}'"""]) == []
     assert _vars(['awk "{print \\$1, \\$NR, \\$FS}" /tmp/x']) == []
 
 

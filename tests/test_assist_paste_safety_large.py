@@ -49,7 +49,7 @@ def test_pm2_logs_is_flagged_before_repair():
     ("kubectl logs -f pod", "kubectl logs --tail=50 pod"),
     ("git log --oneline", "git --no-pager log --oneline"),
     ("watch -n 2 df -h", "df -h"),
-    ("ping 192.168.1.1", "ping -c 4 192.168.1.1"),
+    ("ping 192.168.50.1", "ping -c 4 192.168.50.1"),
 ])
 def test_the_whole_class_returns_to_a_prompt(cmd, expected):
     out, _ = repair_nonterminating_commands(f"```bash\n{cmd}\n```")
@@ -58,7 +58,7 @@ def test_the_whole_class_returns_to_a_prompt(cmd, expected):
 
 @pytest.mark.parametrize("cmd", [
     "journalctl -n 50 --no-pager -u nginx",
-    "ping -c 4 192.168.1.1",
+    "ping -c 4 192.168.50.1",
     "pm2 logs --nostream app",
     "systemctl status --no-pager nginx",
 ])
@@ -68,7 +68,7 @@ def test_already_safe_commands_are_untouched(cmd):
 
 
 @pytest.mark.parametrize("cmd", [
-    "curl -s http://192.168.1.25:3001/status",
+    "curl -s http://192.168.50.25:3001/status",
     "pct exec 111 -- cat /opt/app/server.js",
     "ls -la /opt",
     "npm install",
@@ -256,8 +256,8 @@ def test_a_bare_interpreter_is_still_flagged():
 
 
 @pytest.mark.parametrize("cmd", [
-    "pct exec 102 -- ping -c1 192.168.1.1",     # `-c1`, no space
-    "ping -c 1 192.168.1.1",
+    "pct exec 102 -- ping -c1 192.168.50.1",     # `-c1`, no space
+    "ping -c 1 192.168.50.1",
     "ping -c4 -W1 10.0.0.1",
 ])
 def test_an_already_bounded_ping_is_not_double_flagged(cmd):

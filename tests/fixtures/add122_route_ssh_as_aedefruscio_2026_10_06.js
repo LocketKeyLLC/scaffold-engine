@@ -2,7 +2,7 @@ const express = require('express');
 const { execSync } = require('child_process');
 const fs = require('fs');
 
-const PALWORLD_IP = '192.168.1.106';
+const PALWORLD_IP = '192.168.50.106';
 const PALWORLD_USER = 'aedefruscio';
 const PALWORLD_CONFIG = '/opt/palworld/Pal/Saved/Config/LinuxServer/PalWorldSettings.ini';
 const PALWORLD_DEFAULTS = '/opt/palworld/DefaultPalWorldSettings.ini';

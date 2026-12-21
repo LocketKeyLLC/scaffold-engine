@@ -132,7 +132,7 @@ def test_the_live_kb_hint_no_longer_leads_with_trace_words():
 
 @pytest.mark.parametrize("text,paste", [
     (PASTE_ASK, True), (RUNNER_ASK, True), (TRACE_NOTE, True),
-    (PROSE_ASK, False), ("192.168.1.127/24 i believe is the ip", False),
+    (PROSE_ASK, False), ("192.168.50.127/24 i believe is the ip", False),
     ("i was able to do the port forwarding for the proxmox. however the container doesn't appear to be "
      "able to reserve ip addrress which is needed to  do port forwardingg.", False),
 ])

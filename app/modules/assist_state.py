@@ -121,8 +121,8 @@ def parse_system_state(operator_text: str) -> dict[str, dict[str, Any]]:
             }
     # §17.1083 — `pct exec N -- ip -4 addr show eth0` → the container's IP, as
     # STRUCTURE. The prose distiller dropped exactly this (the live ledger held
-    # "ip neigh | grep 192.168.1.26 returns nothing" and never "CT 120 is
-    # 192.168.1.26"), and the map cannot be built without it.
+    # "ip neigh | grep 192.168.50.26 returns nothing" and never "CT 120 is
+    # 192.168.50.26"), and the map cannot be built without it.
     for rid, body in _EXEC_IPADDR_RE.findall(text_in):
         ips = re.findall(r"\binet\s+(\d{1,3}(?:\.\d{1,3}){3})/\d+", body)
         if ips:

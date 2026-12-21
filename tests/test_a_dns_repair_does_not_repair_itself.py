@@ -14,7 +14,7 @@ ADD160 = json.loads(pathlib.Path("tests/fixtures/add160_dns_fix_node_2026_10_11.
 
 
 def _truth():
-    return mt.GuestTruth(gid="105", kind="ct", status="running", resolves=False, dns_hint="192.168.1.1")
+    return mt.GuestTruth(gid="105", kind="ct", status="running", resolves=False, dns_hint="192.168.50.1")
 
 
 def _no_dns(node, plan):
@@ -27,7 +27,7 @@ def test_a_step_that_sets_the_resolver_itself_is_not_given_a_repair():
 
 def test_the_repair_is_not_given_a_repair():
     repair = {"node_key": "ADD162", "title": "Give container 105 a working nameserver", "status": "pending",
-              "description": "Set it on the host: `pct set 105 --nameserver \"192.168.1.1\"`."}
+              "description": "Set it on the host: `pct set 105 --nameserver \"192.168.50.1\"`."}
     assert _no_dns(repair, [repair]) == []
 
 

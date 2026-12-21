@@ -100,7 +100,7 @@ async def test_run_turn_runs_the_lookup_and_reenters_with_the_output_bounded(mon
     monkeypatch.setattr(lr, "runner_spec", AsyncMock(return_value=spec))
     from app.modules import engine_setup as es
     monkeypatch.setattr(es, "ensure_helper_refresh_step", AsyncMock(return_value=None))
-    monkeypatch.setattr(es, "recipe_context", AsyncMock(return_value={"target_host": "pve", "target_ip": "192.168.1.156", "target_user": "root"}))
+    monkeypatch.setattr(es, "recipe_context", AsyncMock(return_value={"target_host": "pve", "target_ip": "192.168.50.156", "target_user": "root"}))
     monkeypatch.setattr(rl, "run_lookup", AsyncMock(return_value=("== L1 ==\npve\n", [{"id": "L1", "command": "cat /etc/hostname", "ok": True, "chars": 3}])))
     ev = [e async for e in assist_turn.run_turn(session_id="s", message=None, command="guide", node_key="T6", history=[], db=MagicMock())]
     names = [e[0] for e in ev]
@@ -156,12 +156,12 @@ def test_block_location_and_runner_host_rule():
     assert rl.first_lookup_block(console) == "ip a"
     where = rl.block_location(console)
     assert "console" in where.lower()
-    assert rl.location_is_runner_host(where, host="pve", ip="192.168.1.156", user="root") is False
+    assert rl.location_is_runner_host(where, host="pve", ip="192.168.50.156", user="root") is False
     shell = "📍 On: the Proxmox host shell (root@pve)\n\n**Run this now:**\n```bash\nqm status 110\n```"
-    assert rl.location_is_runner_host(rl.block_location(shell), host="pve", ip="192.168.1.156", user="root") is True
+    assert rl.location_is_runner_host(rl.block_location(shell), host="pve", ip="192.168.50.156", user="root") is True
     assert rl.location_is_runner_host(None, host="pve", ip=None, user=None) is True                       # no line → the shell
-    assert rl.location_is_runner_host("aedefruscio@192.168.1.127 (inside VM 110)", host="pve", ip="192.168.1.156", user="root") is False
-    assert rl.location_is_runner_host("root@192.168.1.156", host="pve", ip="192.168.1.156", user="root") is True
+    assert rl.location_is_runner_host("aedefruscio@192.168.50.127 (inside VM 110)", host="pve", ip="192.168.50.156", user="root") is False
+    assert rl.location_is_runner_host("root@192.168.50.156", host="pve", ip="192.168.50.156", user="root") is True
     assert rl.location_is_runner_host("the container (pct exec 111)", host="pve", ip=None, user=None) is False
     # the governing line is the nearest one BEFORE the first block
     two = "📍 On: root@pve\n```bash\nqm status 110\n```\n📍 On: VM 110 console\n```\nip a\n```"
@@ -176,7 +176,7 @@ async def test_lookup_skips_console_blocks_and_repeats(monkeypatch):
     spec = MagicMock(); spec.name = "pve-runner"
     monkeypatch.setattr(lr, "runner_spec", AsyncMock(return_value=spec))
     monkeypatch.setattr(es, "ensure_helper_refresh_step", AsyncMock(return_value=None))
-    monkeypatch.setattr(es, "recipe_context", AsyncMock(return_value={"target_host": "pve", "target_ip": "192.168.1.156", "target_user": "root"}))
+    monkeypatch.setattr(es, "recipe_context", AsyncMock(return_value={"target_host": "pve", "target_ip": "192.168.50.156", "target_user": "root"}))
     monkeypatch.setattr(rl, "run_lookup", AsyncMock(return_value=("== L1 ==\nx\n", [{"id": "L1", "command": "ip a", "ok": True, "chars": 1}])))
     console = "📍 On: Proxmox web UI console for VM 110\n\n**Run this now:**\n```\nip a\n```"
     ev = [e async for e in assist_turn._auto_lookup("s", console, MagicMock(), set())]
@@ -246,12 +246,12 @@ async def test_recent_lookups_parses_runner_records_newest_first_and_dedupes():
     t1, t2 = dt.datetime(2026, 9, 20, 22, 59), dt.datetime(2026, 9, 20, 23, 12)
     rows = [
         {"content": "[local-runner] ran the walkthrough's read-only look-up through your local runner (pve-runner) — these commands ran ON THE TARGET MACHINE itself:\n$ qm guest cmd 110 network-get-interfaces\nNo QEMU guest agent configured\n$ qm status 110\nstatus: running", "created_at": t2},
-        {"content": "[local-runner] the engine checked whether VM 110 (ai-vm) is reachable (2 read-only commands on the host):\n$ qm status 110\nstatus: stopped\n$ ping -c 1 -W 2 192.168.1.127 2>&1 | tail -2\n1 packets transmitted, 0 received", "created_at": t1},
+        {"content": "[local-runner] the engine checked whether VM 110 (ai-vm) is reachable (2 read-only commands on the host):\n$ qm status 110\nstatus: stopped\n$ ping -c 1 -W 2 192.168.50.127 2>&1 | tail -2\n1 packets transmitted, 0 received", "created_at": t1},
     ]
     db = MagicMock(); db.execute = AsyncMock(return_value=MagicMock(mappings=lambda: MagicMock(all=lambda: rows)))
     led = await rl.recent_lookups(db, "s")
     cmds = [e["command"] for e in led]
-    assert cmds == ["qm guest cmd 110 network-get-interfaces", "qm status 110", "ping -c 1 -W 2 192.168.1.127 2>&1 | tail -2"]
+    assert cmds == ["qm guest cmd 110 network-get-interfaces", "qm status 110", "ping -c 1 -W 2 192.168.50.127 2>&1 | tail -2"]
     assert led[1]["output"] == "status: running" and led[1]["at"] == t2          # the newest record wins
     db.execute = AsyncMock(side_effect=RuntimeError("db down"))
     assert await rl.recent_lookups(db, "s") == []                                 # fail-soft
@@ -624,7 +624,7 @@ async def test_the_runner_will_not_run_a_lookup_that_addresses_the_wrong_resourc
     spec = MagicMock(); spec.name = "pve-runner"
     monkeypatch.setattr(lr, "runner_spec", AsyncMock(return_value=spec))
     monkeypatch.setattr(es, "ensure_helper_refresh_step", AsyncMock(return_value=None))
-    monkeypatch.setattr(es, "recipe_context", AsyncMock(return_value={"target_host": "pve", "target_ip": "192.168.1.156", "target_user": "root"}))
+    monkeypatch.setattr(es, "recipe_context", AsyncMock(return_value={"target_host": "pve", "target_ip": "192.168.50.156", "target_user": "root"}))
     monkeypatch.setattr(ae, "get_environment", AsyncMock(return_value={"facts": ["VM 106 (palworld-server) is a VM on the Proxmox host."]}))
     ran_cmds = []
     async def _run(spec, commands, on_progress=None):

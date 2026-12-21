@@ -74,7 +74,7 @@ def test_the_engines_own_template_passes():
 def test_the_1399_remedy_no_longer_teaches_a_sed():
     """The §17.1399 refusal said "take `out-data`" and the drafter took it with
     sed. A remedy is an instruction; it now shows the parse."""
-    why = sr.a_host_key_forgotten_not_pinned(["ssh-keygen -R 192.168.1.106"])[0]["why"]
+    why = sr.a_host_key_forgotten_not_pinned(["ssh-keygen -R 192.168.50.106"])[0]["why"]
     assert "json.load(sys.stdin)" in why and "never sed it" in why
     # and the remedy's own command passes this gate
     import re

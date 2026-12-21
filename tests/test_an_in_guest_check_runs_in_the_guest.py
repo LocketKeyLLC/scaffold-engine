@@ -81,11 +81,11 @@ def test_bash_level_the_check_phase_reads_inside_and_changes_nothing(tmp_path):
     assert r.returncode == 1 and "no address recorded for VM 110" in r.stdout, "no address: refuse, do not go find one"
     assert not log.exists(), "nothing ran: no qm start, no address scan, no key copy"
 
-    (tmp_path / "ip").write_text("192.168.1.129\n")
+    (tmp_path / "ip").write_text("192.168.50.129\n")
     r = subprocess.run(["bash", str(tmp_path / "s.sh"), "check", CHECK], env=env, capture_output=True, text=True, timeout=30)
     assert r.returncode == 0 and "# Scaffold Engine Placement" in r.stdout
     calls = log.read_text()
-    assert "aedefruscio@192.168.1.129" in calls and "sudo -S -p '' bash -c" in calls and "PLACEMENT.md" in calls
+    assert "aedefruscio@192.168.50.129" in calls and "sudo -S -p '' bash -c" in calls and "PLACEMENT.md" in calls
     assert "pw=s3cret" in calls, "the password goes to sudo on stdin, never on the command line"
     assert "s3cret" not in calls.split("pw=s3cret")[0]
     assert not re.search(r"^(qm|ssh-copy-id|sshpass|ip|nmap|apt-get) ", calls, re.M)

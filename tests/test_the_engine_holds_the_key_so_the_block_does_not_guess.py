@@ -55,15 +55,15 @@ def test_qbittorrent_login_is_left_alone():
     assert mv.readable_for("QBITTORRENT_API_KEY") is None
     assert "qbittorrent" not in mv._AUTH_ENDPOINTS
     assert GUESSED(["curl -d 'username=admin&password=$MASS_PASSWORD' "
-                    "http://192.168.1.24:8080/api/v2/auth/login"], []) == []
+                    "http://192.168.50.24:8080/api/v2/auth/login"], []) == []
     # the live draft logs in to qBittorrent too, and only Jellyfin is refused
     assert len(GUESSED([], LIVE_FILES)) == 1
 
 
 @pytest.mark.parametrize("text", [
     'python3 -c "import sqlite3; ... SELECT AccessToken FROM ApiKeys"',
-    'curl -H "X-Emby-Token: $KEY" http://192.168.1.20:8096/Items',
-    'curl http://192.168.1.20:8096/System/Info/Public',
+    'curl -H "X-Emby-Token: $KEY" http://192.168.50.20:8096/Items',
+    'curl http://192.168.50.20:8096/System/Info/Public',
 ])
 def test_what_it_must_not_claim(text):
     assert GUESSED([text], []) == []

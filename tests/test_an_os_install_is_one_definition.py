@@ -67,8 +67,8 @@ def test_a_package_install_recorded_done_reopens_nothing():
 
 QM_CONFIG_110 = "agent: 1\nname: ai-vm\nnet0: virtio=BC:24:11:B4:AF:15,bridge=vmbr0\n"
 NEIGH_V6_FIRST = """fe80::be24:11ff:feb4:af15 dev vmbr0 lladdr bc:24:11:b4:af:15 router STALE
-192.168.1.129 dev vmbr0 lladdr bc:24:11:b4:af:15 STALE
-192.168.1.1 dev vmbr0 lladdr 4c:ab:f8:d1:54:91 DELAY
+192.168.50.129 dev vmbr0 lladdr bc:24:11:b4:af:15 STALE
+192.168.50.1 dev vmbr0 lladdr 4c:ab:f8:d1:54:91 DELAY
 """
 
 
@@ -76,7 +76,7 @@ def test_the_address_is_the_ipv4_entry_wherever_ip_neigh_lists_it():
     t = mt.truth_from_texts("110", inventory={"cts": {}, "vms": {"110": {"status": "running"}}, "names": {"110": "ai-vm"}},
                             qm_config=QM_CONFIG_110, neigh=NEIGH_V6_FIRST)
     assert t.mac == "bc:24:11:b4:af:15"
-    assert t.address == "192.168.1.129"
+    assert t.address == "192.168.50.129"
     t6 = mt.truth_from_texts("110", inventory={"cts": {}, "vms": {"110": {"status": "running"}}, "names": {"110": "ai-vm"}},
                              qm_config=QM_CONFIG_110, neigh=NEIGH_V6_FIRST.split("\n", 1)[0])
     assert t6.address is None, "§17.2057 — with only a link-local entry, no address was measured (RD82 measured fe80)"

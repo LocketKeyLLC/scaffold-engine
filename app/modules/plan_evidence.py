@@ -4,7 +4,7 @@ The evidence layer (§17.1027–1037, ``assist_evidence``) checks every value an
 ASSIST answer states against what the operator gave the engine. Its plan-only
 tier (§17.1034) exists because the PLAN itself was never checked: the planner
 is handed the brief and writes tasks that carry addresses, ports and versions
-of its own — ``192.168.1.1``, ``8211`` — which then sit in the task text that
+of its own — ``192.168.50.1``, ``8211`` — which then sit in the task text that
 every downstream prompt (executor, walkthrough, fix, research) treats as
 project context. A value the model invented at planning time was laundered
 into provenance one step later.

@@ -38,7 +38,7 @@ TEXTS = FRAME["commands"] + [f["content"] for f in FRAME["files"]]
 READS_BACK = [
     "pct exec 103 -- sh -c 'curl -s -H \"X-Api-Key: $K\" http://127.0.0.1:7878/api/v3/downloadclient'",
     "pct exec 104 -- sh -c 'curl -s -H \"X-Api-Key: $K\" http://127.0.0.1:8989/api/v3/downloadclient'",
-    "curl -s -d 'username=admin&password=x' http://192.168.1.24:8080/api/v2/auth/login",
+    "curl -s -d 'username=admin&password=x' http://192.168.50.24:8080/api/v2/auth/login",
 ]
 
 
@@ -136,7 +136,7 @@ def test_a_login_is_not_a_change():
     r"""Live, the frame after §17.1362 shipped. The redraft read BOTH \*arrs back
     (7878 and 8989) and was still refused — for port 8080, where the only call is
 
-        curl -s -d "username=admin&password=…" http://192.168.1.24:8080/api/v2/auth/login
+        curl -s -d "username=admin&password=…" http://192.168.50.24:8080/api/v2/auth/login
 
     followed by `if [ "$LOGIN_RESULT" != "Ok." ]; then exit 1`. That login changes
     no configuration: qBittorrent's password was set by editing its config, and the
@@ -144,7 +144,7 @@ def test_a_login_is_not_a_change():
     the API never made is asking for nothing.
     """
     login = ('curl -s -d "username=admin&password=$MASS_PASSWORD" '
-             'http://192.168.1.24:8080/api/v2/auth/login')
+             'http://192.168.50.24:8080/api/v2/auth/login')
     assert api_ports_changed([login]) == {}
 
 

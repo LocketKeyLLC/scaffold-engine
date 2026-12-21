@@ -8,7 +8,7 @@ _The saved walkthrough for this step is from before your recent work on it — w
 
 ## Goal
 
-Find the port-forwarding screen in the My Spectrum app so we can add the two TCP rules (80 and 443 → 192.168.1.26). This is the missing piece that lets Caddy get its Let's Encrypt certificate and serve the panel over HTTPS.
+Find the port-forwarding screen in the My Spectrum app so we can add the two TCP rules (80 and 443 → 192.168.50.26). This is the missing piece that lets Caddy get its Let's Encrypt certificate and serve the panel over HTTPS.
 
 ## Steps
 

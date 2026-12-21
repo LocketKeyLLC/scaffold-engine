@@ -9,14 +9,14 @@ from app.modules import supervised_runs as sr
 
 T8 = {"node_key": "T8", "title": "Configure nftables kill-switch", "tool": "Shell",
       "prompt_template": ("Starts from T7. Mirror CT 105 pattern: OUTPUT dropped except lo, wg0, established/related, "
-                          "LAN 192.168.1.0/24, and WireGuard endpoint UDP port. Persist rules.")}
+                          "LAN 192.168.50.0/24, and WireGuard endpoint UDP port. Persist rules.")}
 DRAFT = ["pct status 109", "pct exec 109 -- hostname -I", "pct exec 109 -- apt-get install -y nftables",
          "pct push 109 /tmp/bitmagnet-nftables.conf /etc/nftables.conf", "pct exec 109 -- nft -f /etc/nftables.conf",
          "pct exec 102 -- sh -c 'curl -s -X POST http://127.0.0.1:9696/api/v1/indexer'"]
 
 
 def test_the_guest_is_the_one_protected_not_the_pattern():
-    assert ks.guarded(T8, DRAFT) == ("109", "wg0", "192.168.1.0/24")       # "Mirror CT 105" names the pattern
+    assert ks.guarded(T8, DRAFT) == ("109", "wg0", "192.168.50.0/24")       # "Mirror CT 105" names the pattern
     assert ks.guarded({**T8, "prompt_template": "Kill-switch for wg1 in CT 120."}, DRAFT) == ("120", "wg1", "")
 
 
@@ -75,7 +75,7 @@ def test_the_rules_go_in_allow_first_then_drop_and_the_boot_files_match(tmp_path
     calls = log.read_text().splitlines()
     out = [c for c in calls if " OUTPUT" in c]
     assert out[0] == "iptables -P OUTPUT ACCEPT" and out[-1] == "iptables -P OUTPUT DROP"     # never locked mid-way
-    assert "iptables -A OUTPUT -o eth0 -d 192.168.1.0/24 -j ACCEPT" in out
+    assert "iptables -A OUTPUT -o eth0 -d 192.168.50.0/24 -j ACCEPT" in out
     assert "iptables -A OUTPUT -o eth0 -p udp --dport 1637 -j ACCEPT" in out
     assert "iptables -A SCAFFOLD-KS-FWD -o eth0 -j DROP" in calls
     assert "iptables -I DOCKER-USER 1 -j SCAFFOLD-KS-FWD" in calls

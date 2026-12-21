@@ -130,7 +130,7 @@ def test_direct_contradictions_are_not_indirect(reason):
 # ── tool-availability footer: another host's command is not this box's ──────
 
 @pytest.mark.parametrize("line", [
-    "ssh aedefruscio@192.168.1.127 nvidia-smi",
+    "ssh aedefruscio@192.168.50.127 nvidia-smi",
     "pct exec 111 -- systemctl status control-panel",
     "sudo pct enter 120",
     "qm guest exec 110 -- nvidia-smi",

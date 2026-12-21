@@ -84,5 +84,5 @@ def test_a_vm_still_booting_hands_over_instead_of_failing(tmp_path):
 def test_the_template_still_passes_every_gate():
     spec = type("S", (), {"name": "pve-runner", "headers": {}})()
     policy = {"allow": ["ANY"], "sudo": True, "helper": "24", "secrets": ["MASS_PASSWORD"], "can_write_files": True}
-    frame = sr.frame_run(NODE, _render(), spec, policy, env={**ENV, "substitutions": {"PALWORLD_IP": "192.168.1.106"}})  # the template comment's address, as test_runbook_templates pins it
+    frame = sr.frame_run(NODE, _render(), spec, policy, env={**ENV, "substitutions": {"PALWORLD_IP": "192.168.50.106"}})  # the template comment's address, as test_runbook_templates pins it
     assert frame["refused"] == [], [r["why"][:160] for r in frame["refused"]]

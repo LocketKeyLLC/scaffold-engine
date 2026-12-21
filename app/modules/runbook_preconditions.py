@@ -157,7 +157,7 @@ def a_bridge_port_the_machine_does_not_have(texts: list[str], links: Optional[di
     stale nic3 reference". Measured before anything ran: there is no `enp5s0f3`.
     Proxmox pins NIC names (`/usr/local/lib/systemd/network/50-pmx-nic3.link`
     binds the MAC to `nic3`); `nic3` is UP with carrier and is vmbr0's one port,
-    carrying 192.168.1.156. The step had the stale name backwards, and an earlier
+    carrying 192.168.50.156. The step had the stale name backwards, and an earlier
     draft wrote `sed -i 's/bridge-ports .*/bridge-ports enp5s0f3/'` then
     `ifreload -a` -- a bridge with no port, and the host off its own network
     until someone reached its console.
@@ -239,7 +239,7 @@ async def read_inventory(spec) -> Optional[dict]:
 
 
 #: §17.1399 — an ssh that runs INSIDE a guest leaves from that guest: `pct exec 111 --
-#: ssh … 192.168.1.106` is the control panel reaching VM 106 with the panel's own key,
+#: ssh … 192.168.50.106` is the control panel reaching VM 106 with the panel's own key,
 #: not this host reaching into 111. Live, ADD137 -- whose whole job is to put the
 #: panel's key on 106, in the same block -- was refused with "nothing has put this
 #: host's key on guest 111".
@@ -274,7 +274,7 @@ def _norm(s: str) -> str:
 def key_known_for(gid: str, name: str, plan: Optional[list[dict]]) -> Optional[str]:
     """§17.1288g — the FINISHED plan step that put this host's key on guest
     `gid` (named by id or by name), or None. Live: ADD26 "Install the SSH
-    public key on the AI VM (192.168.1.129)" is done, for VM 110 `ai-vm`;
+    public key on the AI VM (192.168.50.129)" is done, for VM 110 `ai-vm`;
     nothing of the kind exists for VM 106."""
     for n in plan or []:
         if (n.get("status") or "") != "done":
@@ -373,10 +373,10 @@ def addresses_the_engine_holds(substitutions: Optional[dict], names: Optional[di
     runtime ssh a written file aims at a literal IP resolved to NO guest, and the
     "a finished step put a key there" skip (`if target and key_known_for(...)`)
     could not fire. Live, 2026-10-06: ADD137 put the control panel's key on VM 106
-    (proven: `pct exec 111 -- ssh … 192.168.1.106 hostname` → `palworld-server`),
+    (proven: `pct exec 111 -- ssh … 192.168.50.106 hostname` → `palworld-server`),
     and the very next step, ADD122 -- a backend in CT 111 that ssh's to
-    192.168.1.106 -- was refused with "Nothing has given that service a credential
-    there". The engine held `PALWORLD_IP = 192.168.1.106` all along: it is what
+    192.168.50.106 -- was refused with "Nothing has given that service a credential
+    there". The engine held `PALWORLD_IP = 192.168.50.106` all along: it is what
     the draft itself wrote.
 
     Matched to a guest by the same rule `_guest_for_target` uses for a
@@ -419,7 +419,7 @@ _FILE_HOST_RE = re.compile(r"(?<![\w.])((?:\d{1,3}\.){3}\d{1,3})(?![\w.])|<([A-Z
 
 def host_a_file_reaches(content: str, line: str) -> str:
     """The host a file's ssh goes to: the ssh line's own target, else the address
-    the FILE names (`const PALWORLD_IP = '192.168.1.106'`), else ''.
+    the FILE names (`const PALWORLD_IP = '192.168.50.106'`), else ''.
 
     §17.1338 — ADD122's route holds `execFileSync('ssh', [...])` with the address in
     a constant at the top of the file. Reading only the ssh line finds nothing, and
@@ -1012,11 +1012,11 @@ async def unmet(commands: list[str], spec, *, plan: Optional[list[dict]] = None,
         except Exception as exc:
             logger.warning("surface_check_failed err=%r", exc)
     # §17.1303 — the block reaches the step's guest at an address the machine
-    # contradicts. Live, ADD84 (VM 106, measured at 192.168.1.106 by its MAC in
-    # `ip neigh`, pinned as PALWORLD_IP) drew `ssh <PALWORLD_USER>@192.168.1.127`
+    # contradicts. Live, ADD84 (VM 106, measured at 192.168.50.106 by its MAC in
+    # `ip neigh`, pinned as PALWORLD_IP) drew `ssh <PALWORLD_USER>@192.168.50.127`
     # -- VM 110's old address, borrowed from another step's text. A measured
     # address beats a written one; a step that names the other machine itself
-    # is left alone (ADD49 legitimately reaches 192.168.1.127).
+    # is left alone (ADD49 legitimately reaches 192.168.50.127).
     addr = str(getattr(truth, "address", "") or "")
     tgid = str(getattr(truth, "gid", "") or "")
     if addr and tgid and tgid in subjects:

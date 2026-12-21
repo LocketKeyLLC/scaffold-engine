@@ -23,7 +23,7 @@ qm status "$VMID" | grep -q running || qm start "$VMID"
 
 # Wait for the VM to boot and appear on the network
 for i in 1 2 3 4 5 6 7 8 9 10 11 12; do
-    ping -c 1 -W 2 192.168.1.1 >/dev/null 2>&1 || true
+    ping -c 1 -W 2 192.168.50.1 >/dev/null 2>&1 || true
     IP=$(ip neigh show | grep -i "$MAC" | awk '{print $1}' | head -1)
     if [ -n "$IP" ]; then
         echo "Found guest IP: $IP"

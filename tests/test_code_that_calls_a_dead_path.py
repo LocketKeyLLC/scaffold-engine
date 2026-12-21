@@ -11,8 +11,8 @@ import inspect
 from app.modules import develop as dv
 from app.modules import execution_agent
 
-STATUS = [{"service": "pihole", "path": "/api/stats/summary", "code": "200", "address": "192.168.1.30"},
-          {"service": "pihole", "path": "/admin/api.php?summary", "code": "400", "address": "192.168.1.30"}]
+STATUS = [{"service": "pihole", "path": "/api/stats/summary", "code": "200", "address": "192.168.50.30"},
+          {"service": "pihole", "path": "/admin/api.php?summary", "code": "400", "address": "192.168.50.30"}]
 V5 = {"/opt/control-panel-backend/network_view_route.js":
       "const summary = await httpRequest(piholeAddress, 80, `/admin/api.php?summary&auth=${apiToken}`, 'GET');"}
 V6 = {"/opt/control-panel-backend/network_view_route.js":
@@ -23,7 +23,7 @@ def test_the_live_v5_call_is_refused_and_told_what_answers():
     refs = dv.calls_a_dead_path(V5, STATUS)
     assert len(refs) == 1
     why = refs[0]["why"]
-    assert "`/admin/api.php` on pihole (192.168.1.30)" in why and "HTTP 400" in why
+    assert "`/admin/api.php` on pihole (192.168.50.30)" in why and "HTTP 400" in why
     assert "`/api/stats/summary` (HTTP 2xx/3xx, no key)" in why     # §17.1595 — a redirect answers too
 
 

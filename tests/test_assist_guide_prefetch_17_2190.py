@@ -51,7 +51,7 @@ async def test_the_fingerprint_moves_with_what_the_walkthrough_is_written_from()
         pf.fingerprint(ctx=_ctx(), node_description="d",
                        environment={**_ENV, "facts": _ENV["facts"] + ["CT 120 has no IPv6"]}, operator_notes=_NOTES),
         pf.fingerprint(ctx=_ctx(), node_description="d",
-                       environment={**_ENV, "banned_values": ["192.168.1.1"]}, operator_notes=_NOTES),
+                       environment={**_ENV, "banned_values": ["192.168.50.1"]}, operator_notes=_NOTES),
         pf.fingerprint(ctx=_ctx(), node_description="d", environment=_ENV,
                        operator_notes=_NOTES + [{"text": "port 8443"}]),
     ]

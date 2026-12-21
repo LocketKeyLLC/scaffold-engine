@@ -1069,7 +1069,7 @@ async def research_one(
         #
         # Measured on the live session, one variable changed and nothing else:
         #
-        #   job_context = 30,255 chars -> "go to 192.168.1.1 ... check the sticker"
+        #   job_context = 30,255 chars -> "go to 192.168.50.1 ... check the sticker"
         #   job_context = dropped      -> "Services -> Router -> Advanced Settings
         #                                  -> Port Forwarding & IP Reservations"
         #

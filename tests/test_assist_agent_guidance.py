@@ -275,10 +275,10 @@ async def test_set_environment_appends_and_dedups_facts():
     db.commit = AsyncMock()
     out = await assist_agent.set_environment(
         session_id="s",
-        facts=["existing pve 9.2.6", "Network: vmbr0 = 192.168.1.156/24"],  # 1st is a dup
+        facts=["existing pve 9.2.6", "Network: vmbr0 = 192.168.50.156/24"],  # 1st is a dup
         db=db,
     )
-    assert out["facts"] == ["Existing PVE 9.2.6", "Network: vmbr0 = 192.168.1.156/24"]
+    assert out["facts"] == ["Existing PVE 9.2.6", "Network: vmbr0 = 192.168.50.156/24"]
 
 
 @pytest.mark.asyncio

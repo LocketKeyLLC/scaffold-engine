@@ -5,9 +5,9 @@ operator's own `config`/`list` output), `substitutions` (pinned IPs), forty
 prose `facts` (IPs, listeners, the domain, the WAN address) — and every turn
 the model was asked to re-assemble the topology from them. Live (T37,
 2026-09-17): it forwarded the Palworld VM's MAC, then the Proxmox host's
-8006/22, then agreed that "b4:af:15 at 192.168.1.129" was the Proxmox host
+8006/22, then agreed that "b4:af:15 at 192.168.50.129" was the Proxmox host
 while its own state table said `BC:24:11:B4:AF:15` is VM 110 (ai-vm) and a
-fact said the host is static 192.168.1.156. Nothing ever joined them.
+fact said the host is static 192.168.50.156. Nothing ever joined them.
 
 This module joins them, deterministically, and renders ONE block at the top
 of the environment: one line per machine (id · name · IP · MAC · ports ·
@@ -108,7 +108,7 @@ def build_system_map(environment: dict | None) -> dict[str, Any]:
                 gone.add(r["id"])
                 continue
             # an IP binds to a resource ONLY through a phrasing that says so
-            # ("CT 120 … is at / has IP / inet 192.168.1.26"); an address that
+            # ("CT 120 … is at / has IP / inet 192.168.50.26"); an address that
             # merely appears in the same clause (a curl target, an upstream,
             # a neighbour lookup) does not. The first cut bound every address
             # in the sentence and gave caddy four IPs.
@@ -124,7 +124,7 @@ def build_system_map(environment: dict | None) -> dict[str, Any]:
                 ports = set(re.findall(r":(\d{2,5})", first))
                 listeners.setdefault(rid_l, set()).update(ports)
         # the Proxmox host's own address — only when the sentence SAYS it is
-        # the host's ("Proxmox host (192.168.1.156)", "vmbr0 … static X/24",
+        # the host's ("Proxmox host (192.168.50.156)", "vmbr0 … static X/24",
         # "the host with MAC … has IP address X")
         if "not the Proxmox host" in f:      # §17.1084 — a fact the engine already re-read
             continue
@@ -196,7 +196,7 @@ def build_system_map(environment: dict | None) -> dict[str, Any]:
             for ip, port in _UPSTREAM_RE.findall(f):
                 upstreams.setdefault(f"{ip}:{port}", f"{ip}:{port}")
     entry = next((r for r in machines.values() if {"80", "443"} & r["ports"]), None)
-    # join upstream targets to machines by port (CT 101 :8096 ↔ 192.168.1.20:8096)
+    # join upstream targets to machines by port (CT 101 :8096 ↔ 192.168.50.20:8096)
     for target in list(upstreams.values()):
         ip, _, port = target.partition(":")
         for r in machines.values():
@@ -270,7 +270,7 @@ def render_system_map(environment: dict | None) -> str:
         return "VM" if k == "vm" else "CT" if k == "ct" else "machine"
 
     lines = ["### SYSTEM MAP (joined from the operator's own records — use THESE names, ids, addresses and MACs; "
-             "never a generic example like 'container 101' or '192.168.1.50' when the real one is here)"]
+             "never a generic example like 'container 101' or '192.168.50.50' when the real one is here)"]
     if sm["host"]["ips"]:
         ips = list(sm["host"]["ips"])
         lines.append(f"- Proxmox host (root@pve): {ips[0]}" + (f"  ⚠ ALSO recorded as {', '.join(ips[1:])} — see CONFLICTS" if len(ips) > 1 else ""))
@@ -513,7 +513,7 @@ def ingress_footer(issues: list[dict[str, Any]], topology: dict) -> str:
 # ---------------------------------------------------------------------------
 # §17.1084 — reconcile a NEW fact against the records before it is written.
 #
-# "The Proxmox host with MAC prefix b4:af:15 has IP address 192.168.1.129"
+# "The Proxmox host with MAC prefix b4:af:15 has IP address 192.168.50.129"
 # went into the ledger verbatim while the state table said BC:24:11:B4:AF:15
 # is VM 110. §17.1083 flags that at read time; this corrects it at WRITE
 # time, deterministically: a MAC fragment that resolves to one machine names
@@ -590,8 +590,8 @@ def reconcile_fact(fact: str, environment: dict | None) -> tuple[str, dict | Non
                                 "source": f"fact reconciled ({frag})"}}
     if claimed_host:
         # §17.1480 — the reading leads when the words name the wrong machine. Live: "The router already has a
-        # reserved IP for Proxmox with MAC b4:af:15 mapped to 192.168.1.129 [engine: MAC b4:af:15 is VM 110 …]" —
-        # T38's write-up read the first clause and documented the Proxmox host at 192.168.1.129.
+        # reserved IP for Proxmox with MAC b4:af:15 mapped to 192.168.50.129 [engine: MAC b4:af:15 is VM 110 …]" —
+        # T38's write-up read the first clause and documented the Proxmox host at 192.168.50.129.
         lead = f"{label} (MAC {frag})" + (f" is at {ip_m.group(1)}" if ip_m else "") + " — not the Proxmox host"
         return f"{lead}. The operator's words: \"{text_value.rstrip('.')}\" [engine:{note.split('[engine:', 1)[1]}].", update
     return text_value.rstrip(".") + note + "].", update

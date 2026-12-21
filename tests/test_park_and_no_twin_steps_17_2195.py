@@ -3,7 +3,7 @@
 Measured on the live plan: 29 ADD steps were near-copies of an earlier one ("Set static IP and gateway on
 LXC 111's net0" ADD18/27/30, "Attach the Ubuntu 22.04.3 ISO to VM 110's ide2 CD-ROM" five times). On T37
 the operator said four times that the router app "only gives you the option to fill out primary server and
-secondary server" and got "open http://192.168.1.1" each time.
+secondary server" and got "open http://192.168.50.1" each time.
 
 Fixture text is shaped like the live session's; addresses are made up (public repo).
 """
@@ -184,8 +184,8 @@ def test_park_rides_the_skip_route_whatever_the_model_said():
 
 
 def test_the_offer_trails_and_leads_when_the_reply_repeats_itself():
-    prev = "## 👉 Do this next\n**Open a web browser and go to your router's admin page:**\n```\nhttp://192.168.1.1\n```"
-    same = "## 👉 Do this next\n**Open the router's web admin page now:**\n```\nhttp://192.168.1.1\n```\nThen tell me."
+    prev = "## 👉 Do this next\n**Open a web browser and go to your router's admin page:**\n```\nhttp://192.168.50.1\n```"
+    same = "## 👉 Do this next\n**Open the router's web admin page now:**\n```\nhttp://192.168.50.1\n```\nThen tell me."
     other = "## 👉 Do this next\n```\ntailscale ip -4\n```"
     text_, rep = park.with_offer(other, node_key="T37", previous_reply=prev)
     assert not rep and text_.startswith("## 👉") and text_.rstrip().endswith("when it's unblocked.")
@@ -221,13 +221,13 @@ async def test_the_ask_path_offers_parking_when_the_operator_repeats_themselves(
                                       "VALUES (:s, :j, 'T37', 'operator', 'message', :c)"), {"s": sid, "j": jid, "c": c})
             await db.execute(text("INSERT INTO assist_turns (session_id, job_id, node_key, role, kind, content) "
                                   "VALUES (:s, :j, 'T37', 'assistant', 'ask', :c)"),
-                             {"s": sid, "j": jid, "c": "**Open the router admin page:**\n```\nhttp://192.168.1.1\n```"})
+                             {"s": sid, "j": jid, "c": "**Open the router admin page:**\n```\nhttp://192.168.50.1\n```"})
             await db.commit()
         seen = {}
 
         async def _research(**kw):
             seen["q"] = kw["question"]
-            return {"answer": "**Open the router admin page:**\n```\nhttp://192.168.1.1\n```", "node_key": "T37"}
+            return {"answer": "**Open the router admin page:**\n```\nhttp://192.168.50.1\n```", "node_key": "T37"}
 
         async with async_session() as db:
             with patch.object(assist_agent, "run_step_research", side_effect=_research), \

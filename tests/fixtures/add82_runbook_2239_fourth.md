@@ -13,7 +13,7 @@ qm config 106 | grep -E '^net0:'
 ```
 
 ```bash
-nmap -sn 192.168.1.0/24 >/dev/null 2>&1 || true
+nmap -sn 192.168.50.0/24 >/dev/null 2>&1 || true
 ```
 
 ```bash

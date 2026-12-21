@@ -39,7 +39,7 @@ def test_the_inventory_names_where_the_groups_live(monkeypatch):
         if cmd == "cat /etc/pve/firewall/cluster.fw":
             return True, FW
         if cmd == "hostname -I":
-            return True, "192.168.1.156"
+            return True, "192.168.50.156"
         return True, ""
     monkeypatch.setattr(st, "_probe", probe)
     inv = asyncio.run(ir.measured_inventory(object()))

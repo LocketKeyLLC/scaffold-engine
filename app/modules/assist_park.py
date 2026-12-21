@@ -1,7 +1,7 @@
 """§17.2196 — when the operator says it can't be done, stop asking; offer to park the step.
 
 Measured (session 613dd1df, T37, 2026-09-11): the operator said four times that the Spectrum app "only
-gives you the option to fill out primary server and secondary server" and got "open http://192.168.1.1
+gives you the option to fill out primary server and secondary server" and got "open http://192.168.50.1
 in a browser" each time; about 25 turns went to a router that could not forward a port to the container.
 Nothing noticed: the no-repeat gate (§17.882) matches only commands that FAILED and exempts local URLs,
 and there was no way to set a step aside — ⏩ Skip was the only exit, and nothing offered it.

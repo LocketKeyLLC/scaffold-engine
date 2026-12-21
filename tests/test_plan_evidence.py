@@ -1,7 +1,7 @@
 """§17.1038 — plan-level value provenance (app/modules/plan_evidence.py).
 
 The plan-only tier (§17.1034) showed the class: the planner wrote
-``192.168.1.1`` and ``8211`` into task text the operator never gave, and every
+``192.168.50.1`` and ``8211`` into task text the operator never gave, and every
 downstream prompt then treated them as project context. These pin the pass
 that marks such values ASSUMED before the plan is persisted.
 """
@@ -39,12 +39,12 @@ def test_a_value_the_brief_states_is_not_marked():
 
 
 def test_a_value_from_nowhere_is_marked_in_the_notes_and_carried_on_the_task():
-    """The live class: the plan says 192.168.1.1 and port 8211; the brief never did."""
-    t = _task(notes="Set the gateway to 192.168.1.1 and open port 8211")
+    """The live class: the plan says 192.168.50.1 and port 8211; the brief never did."""
+    t = _task(notes="Set the gateway to 192.168.50.1 and open port 8211")
     marked = pe.mark_assumed_values([t], pe.plan_corpus(BRIEF), job_id="j1")
-    assert [u["value"] for u in t["assumed_values"]] == ["192.168.1.1", "8211"]
+    assert [u["value"] for u in t["assumed_values"]] == ["192.168.50.1", "8211"]
     assert marked[0]["id"] == "T1"
-    assert t["notes"].startswith("Set the gateway to 192.168.1.1 and open port 8211\n\n")
+    assert t["notes"].startswith("Set the gateway to 192.168.50.1 and open port 8211\n\n")
     assert pe.ASSUMED_NOTE_PREFIX in t["notes"] and "`8211` (port)" in t["notes"]
     assert "confirm on the operator's system" in t["notes"]
 
@@ -75,26 +75,26 @@ def test_the_operator_request_and_the_research_record_are_provenance():
 
 
 def test_the_pass_is_idempotent_and_the_note_does_not_credit_itself():
-    t = _task(notes="Gateway 192.168.1.1")
+    t = _task(notes="Gateway 192.168.50.1")
     pe.mark_assumed_values([t], pe.plan_corpus(BRIEF))
     first = t["notes"]
     pe.mark_assumed_values([t], pe.plan_corpus(BRIEF))
     assert t["notes"] == first and first.count(pe.ASSUMED_NOTE_PREFIX) == 1
-    assert [u["value"] for u in t["assumed_values"]] == ["192.168.1.1"]
+    assert [u["value"] for u in t["assumed_values"]] == ["192.168.50.1"]
 
 
 def test_a_later_brief_that_states_the_value_clears_an_earlier_mark():
-    t = _task(notes="Gateway 192.168.1.1")
+    t = _task(notes="Gateway 192.168.50.1")
     pe.mark_assumed_values([t], pe.plan_corpus(BRIEF))
-    pe.mark_assumed_values([t], pe.plan_corpus({**BRIEF, "constraints": ["gateway is 192.168.1.1"]}))
-    assert "assumed_values" not in t and t["notes"] == "Gateway 192.168.1.1"
+    pe.mark_assumed_values([t], pe.plan_corpus({**BRIEF, "constraints": ["gateway is 192.168.50.1"]}))
+    assert "assumed_values" not in t and t["notes"] == "Gateway 192.168.50.1"
 
 
 def test_the_valve_turns_the_pass_off_without_touching_tasks(monkeypatch):
     monkeypatch.setattr(pe.settings, "dag_value_provenance_enabled", False)
-    t = _task(notes="Gateway 192.168.1.1")
+    t = _task(notes="Gateway 192.168.50.1")
     assert pe.mark_assumed_values([t], pe.plan_corpus(BRIEF)) == []
-    assert t["notes"] == "Gateway 192.168.1.1" and "assumed_values" not in t
+    assert t["notes"] == "Gateway 192.168.50.1" and "assumed_values" not in t
 
 
 def test_generate_dag_runs_the_pass_before_persisting():

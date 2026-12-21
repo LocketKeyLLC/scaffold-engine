@@ -100,7 +100,7 @@ wait_for_address() {
         if command -v nmap >/dev/null 2>&1; then
             # §17.1295 -- nmap's ARP scan uses its OWN raw sockets: it never populates the kernel's
             # neighbour table, so `ip neigh` after it stayed empty while the guest answered (live, VM 106
-            # at 192.168.1.106 for an hour). Read nmap's own report for the MAC instead.
+            # at 192.168.50.106 for an hour). Read nmap's own report for the MAC instead.
             ip="$(nmap -sn "$net.0/24" 2>/dev/null | tr -d '\r' | awk -v m="$mac" '
                 /^Nmap scan report for/ { ip=$NF; gsub(/[()]/, "", ip) }
                 tolower($0) ~ "mac address: " m { print ip; exit }' || true)"
@@ -446,7 +446,7 @@ DEPLOY_SCAFFOLD_ENGINE = Template(
 
 #: §17.1303 — a VM whose guest agent answers is reached through the agent: no ssh, no
 #: account, no key, no address. Live, ADD84 (agent up since ADD82) drew an ssh block to
-#: `<PALWORLD_USER>@192.168.1.127` -- another guest's old address, with a placeholder no
+#: `<PALWORLD_USER>@192.168.50.127` -- another guest's old address, with a placeholder no
 #: pin filled -- because REACH_VM_SSH_AND_RUN steps aside once the agent is up and
 #: nothing owned that shape. The verify runs INSIDE the guest too, so §17.1302 can read it.
 RUN_IN_VM_VIA_AGENT = Template(
@@ -974,6 +974,14 @@ def values_for(template: Template, node: dict, truth, env: Optional[dict], model
                                if str(k).upper() in (f"{word}_IP", f"VM{gid}_IP")), "")
                 if pinned:
                     gw = next((p2.default for p2 in template.params if p2.name == "GATEWAY"), "192.168.1.1")
+                    # §17.3361 — the default gateway (192.168.1.1) only fits a 192.168.1.x LAN: a static address
+                    # pinned on any other /24 got a gateway it cannot reach and came up with no route. Off its
+                    # subnet, the gateway and nameserver become that /24's .1 (what a home router answers on).
+                    net = pinned.rsplit(".", 1)[0]
+                    if pinned.count(".") == 3 and gw.rsplit(".", 1)[0] != net:
+                        gw = f"{net}.1"
+                        if str(vals.get("NAMESERVER") or "").rsplit(".", 1)[0] != net:
+                            vals["NAMESERVER"] = gw
                     vals[p.name] = f"ip={pinned}/24,gw={gw}"
     # §17.1322 — a default may name another value (INSTALL_DIR=/opt/{GAME}); resolve it here too, so
     # callers that read values (not just the rendered runbook) see the real path.

@@ -22,7 +22,7 @@ from app.modules.assist_render import (
 )
 
 _ENV = {
-    "facts": ["Proxmox host at 192.168.1.156", "Debian 12 LXC containers"],
+    "facts": ["Proxmox host at 192.168.50.156", "Debian 12 LXC containers"],
     "playbook": {
         "proven": ["LXC creation via pct create with the debian-12 template"],
         "ruled_out": ["apt.servarr.com apt repository — fails DNS inside container 102"],
@@ -54,7 +54,7 @@ def test_proven_reaches_it_as_something_to_build_on():
 def test_the_facts_survive():
     """This wraps the §17.771 grounding, it does not replace it."""
     out = render_research_grounding(_ENV)
-    assert "Proxmox host at 192.168.1.156" in out
+    assert "Proxmox host at 192.168.50.156" in out
     assert render_environment_block(_ENV).strip() in out
 
 

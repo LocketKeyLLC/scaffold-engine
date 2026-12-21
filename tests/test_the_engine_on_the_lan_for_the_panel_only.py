@@ -54,14 +54,14 @@ def test_an_engine_step_is_told_the_engine_is_unreachable_when_it_is(monkeypatch
 
 
 def test_an_engine_step_is_told_the_lan_address(monkeypatch):
-    monkeypatch.setenv("SCAFFOLD_LAN_URL", "http://192.168.1.43:8000")
-    monkeypatch.setenv("SCAFFOLD_LAN_ALLOW", "192.168.1.25")
+    monkeypatch.setenv("SCAFFOLD_LAN_URL", "http://192.168.50.43:8000")
+    monkeypatch.setenv("SCAFFOLD_LAN_ALLOW", "192.168.50.25")
     doc = dv.engine_doc(ADD124)
-    assert "http://192.168.1.43:8000/health" in doc and "192.168.1.25" in doc and "Never 127.0.0.1" in doc
+    assert "http://192.168.50.43:8000/health" in doc and "192.168.50.25" in doc and "Never 127.0.0.1" in doc
 
 
 def test_a_step_not_about_the_engine_is_told_nothing(monkeypatch):
-    monkeypatch.setenv("SCAFFOLD_LAN_URL", "http://192.168.1.43:8000")
+    monkeypatch.setenv("SCAFFOLD_LAN_URL", "http://192.168.50.43:8000")
     assert dv.engine_doc(ADD122) == ""
 
 

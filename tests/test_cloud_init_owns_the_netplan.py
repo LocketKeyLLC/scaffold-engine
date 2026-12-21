@@ -2,7 +2,7 @@
 
 Live (2026-10-11): ADD154 moved VM 106 (palworld-server) to DHCP by rewriting /etc/netplan/50-cloud-init.yaml
 (fixture: the real in-guest script). The Proxmox host restarted at 02:13 and cloud-init rewrote the file from
-`ipconfig0: ip=192.168.1.106/24,gw=192.168.1.1` (fixture: the real `qm config 106`) — the VM came back on .106
+`ipconfig0: ip=192.168.50.106/24,gw=192.168.50.1` (fixture: the real `qm config 106`) — the VM came back on .106
 while the operator's router reservation and port forward pointed at .44.
 """
 import asyncio
@@ -32,7 +32,7 @@ def machine(monkeypatch):
 def test_the_live_block_is_refused(machine):
     out = asyncio.run(rg.cloud_init_netplan_writes(CMDS, object(), FILES))
     assert len(out) == 1 and rg.CLOUD_INIT_MARKER in out[0]["why"]
-    assert "ipconfig0: ip=192.168.1.106/24,gw=192.168.1.1" in out[0]["why"]
+    assert "ipconfig0: ip=192.168.50.106/24,gw=192.168.50.1" in out[0]["why"]
     assert "qm set 106 --ipconfig0 ip=dhcp" in out[0]["why"]
     assert asyncio.run(rg.destructive_rewrites(CMDS, object(), FILES))[0]["why"] == out[0]["why"]
 
@@ -54,7 +54,7 @@ def test_the_marker_redrafts():
 
 
 def test_a_move_already_carried_is_not_carried_again(monkeypatch):
-    fact = "VM 106 (palworld-server) moved from 192.168.1.106 to 192.168.1.44 — measured on the machine after ADD154."
+    fact = "VM 106 (palworld-server) moved from 192.168.50.106 to 192.168.50.44 — measured on the machine after ADD154."
 
     class DB:
         async def execute(self, stmt, params=None):
@@ -65,6 +65,6 @@ def test_a_move_already_carried_is_not_carried_again(monkeypatch):
                             return {"metadata": {"environment": {"facts": [fact]}}}
                     return M()
             return R()
-    out = asyncio.run(aw.carry(DB(), "j", "ADD154", [{"id": "106", "old": "192.168.1.106", "new": "192.168.1.44"}],
+    out = asyncio.run(aw.carry(DB(), "j", "ADD154", [{"id": "106", "old": "192.168.50.106", "new": "192.168.50.44"}],
                                {"106": True}))
     assert out["already_carried"] is True and out["added"] is None

@@ -2,8 +2,8 @@ r"""§17.1369 — an unreachable runner is not a hand-off.
 
 Live, 2026-10-05. The Proxmox host went off the LAN:
 
-    ping 192.168.1.156            -> no reply
-    /dev/tcp/192.168.1.156/8790   -> No route to host
+    ping 192.168.50.156            -> no reply
+    /dev/tcp/192.168.50.156/8790   -> No route to host
     write_policy                  -> McpError("All connection attempts failed")
 
 `channel()` answered `None` — the same answer it gives when no runner is
@@ -45,7 +45,7 @@ from app.modules import supervised_runs as sr
 
 class _Spec:
     name = "pve-runner"
-    endpoint = "http://192.168.1.156:8790/mcp/"
+    endpoint = "http://192.168.50.156:8790/mcp/"
 
 
 #: the registered runner by default; a test passes spec=None for "no runner registered" (so None is not the default)

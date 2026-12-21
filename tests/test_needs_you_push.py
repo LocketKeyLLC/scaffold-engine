@@ -99,10 +99,10 @@ def test_ntfy_uses_the_jobs_own_title_and_opens_the_page_when_a_base_is_set():
     rec = {"kind": needs_you.KIND, "severity": "warning", "message": "Approve the plan",
            "payload": {"title": "Needs you: Lab", "href": "/ui/#/job/abc"}}
     with patch.object(alerts.settings, "alert_webhook_format", "ntfy"), \
-         patch.object(alerts.settings, "alert_click_base_url", "http://192.168.1.10:8000/"):
+         patch.object(alerts.settings, "alert_click_base_url", "http://192.168.50.10:8000/"):
         req = alerts._webhook_request(rec, None)
     assert req["headers"]["Title"] == "Needs you: Lab"
-    assert req["headers"]["Click"] == "http://192.168.1.10:8000/ui/#/job/abc"
+    assert req["headers"]["Click"] == "http://192.168.50.10:8000/ui/#/job/abc"
     with patch.object(alerts.settings, "alert_webhook_format", "ntfy"), \
          patch.object(alerts.settings, "alert_click_base_url", ""):
         req = alerts._webhook_request({**rec, "payload": {}}, None)

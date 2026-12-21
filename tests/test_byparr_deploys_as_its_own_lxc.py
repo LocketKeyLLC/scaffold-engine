@@ -106,7 +106,7 @@ def test_a_panel_feature_step_naming_byparr_is_not_hijacked():
     def rewrite_deploy_flaresolverr(node, c, v):
         return _sr.rewrite_deploy_flaresolverr(node, c, v, None, INV, ENV)
     node = {"title": "Add FlareSolverr and Byparr services",
-            "prompt_template": "Add FlareSolverr (192.168.1.26:8191) and Byparr (192.168.1.27:8191) to the panel's service list."}
+            "prompt_template": "Add FlareSolverr (192.168.50.26:8191) and Byparr (192.168.50.27:8191) to the panel's service list."}
     out, _, notes = rewrite_deploy_byparr(node, ["x"], ["y"])
     assert out == ["x"] and not notes, "byparr-deploy must not hijack a panel feature step"
     out2, _, notes2 = rewrite_deploy_flaresolverr(node, ["x"], ["y"])

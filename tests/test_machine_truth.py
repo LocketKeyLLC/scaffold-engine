@@ -24,8 +24,8 @@ name: palworld-server
 net0: virtio=BC:24:11:E8:9F:7A,bridge=vmbr0
 scsi0: local-lvm:vm-106-disk-0,size=100G
 """
-NEIGH = """192.168.1.129 dev vmbr0 lladdr bc:24:11:b4:af:15 STALE
-192.168.1.1 dev vmbr0 lladdr 4c:ab:f8:d1:54:91 DELAY
+NEIGH = """192.168.50.129 dev vmbr0 lladdr bc:24:11:b4:af:15 STALE
+192.168.50.1 dev vmbr0 lladdr 4c:ab:f8:d1:54:91 DELAY
 """
 #: §17.2057 — `cat /sys/class/net/<tap|veth>NNNi0/statistics/rx_packets`: frames the guest sent since it came up
 TX_SILENT = "0\n"
@@ -33,7 +33,7 @@ TX_SENT = "1843027\n"
 TX_ABSENT = "cat: /sys/class/net/veth111i0/statistics/rx_packets: No such file or directory\n"
 PLAN = [{"node_key": "ADD5", "title": "Install Ubuntu Server 22.04 on VM 106", "status": "done"},
         {"node_key": "ADD9", "title": "Start VM 106 (palworld-server)", "status": "done"},
-        {"node_key": "ADD26", "title": "Install the SSH public key on the AI VM (192.168.1.129)", "status": "done"},
+        {"node_key": "ADD26", "title": "Install the SSH public key on the AI VM (192.168.50.129)", "status": "done"},
         {"node_key": "ADD82", "title": "Install and enable QEMU Guest Agent in VM 106", "status": "pending"}]
 ADD82 = {"node_key": "ADD82", "title": "Install and enable QEMU Guest Agent in VM 106",
          "description": "Install qemu-guest-agent inside the palworld-server guest (VM 106)."}
@@ -162,7 +162,7 @@ def test_the_live_host_vm_110_is_up_keyed_and_without_an_agent():
     t = mt.truth_from_texts("110", inventory=_live_inventory(), qm_config=_live("cfg110"), neigh=_live("neigh"), tx=TX_SENT,
                             agent_ping=(True, _live("ping110")), plan=PLAN)
     assert (t.kind, t.status, t.name) == ("vm", "running", "ai-vm")
-    assert t.mac and t.transmits is True and t.address == "192.168.1.129"
+    assert t.mac and t.transmits is True and t.address == "192.168.50.129"
     assert t.agent is False, "'No QEMU guest agent configured' is not an answer"
     assert t.key_known_by and t.key_known_by.startswith("ADD26")
     assert mt.contradictions(node, t, {"exists", "running", "has_os", "reachable"}, PLAN) == []
@@ -385,7 +385,7 @@ async def test_after_an_os_install_is_recorded_done_the_voided_steps_are_reopene
 
 # ───── §17.1313 — the engine measures DNS and proposes the fix
 
-CFG111_LIVE = "arch: amd64\nhostname: control-panel\nmemory: 2048\nnameserver: 192.168.1.30 1.1.1.1\nnet0: name=eth0,bridge=vmbr0,hwaddr=BC:24:11:82:37:C3,type=veth\nostype: debian\n"
+CFG111_LIVE = "arch: amd64\nhostname: control-panel\nmemory: 2048\nnameserver: 192.168.50.30 1.1.1.1\nnet0: name=eth0,bridge=vmbr0,hwaddr=BC:24:11:82:37:C3,type=veth\nostype: debian\n"
 ADD88_NODE = {"node_key": "ADD88", "title": "Install Caddy and write the Caddyfile inside LXC 120", "description": "", "depends_on": ["ADD87"]}
 PLAN_120 = [{"node_key": "ADD87", "title": "Start LXC 111", "status": "skipped"}, {"node_key": "ADD110", "title": "Start container 120 (caddy-proxy)", "status": "done"},
             {"node_key": "ADD119", "title": "Reset VM 106 and capture its console", "status": "done"}, {"node_key": "ADD88", "title": ADD88_NODE["title"], "status": "pending"}]
@@ -395,7 +395,7 @@ CT_SCRIPT = [{"path": "/tmp/in_ct_120.sh", "content": "GID=120\npct status \"$GI
 def test_the_live_caddy_container_resolves_nothing_and_the_fix_is_borrowed_from_a_sibling():
     inv = {"cts": {"111": "running", "120": "running"}, "vms": {}, "names": {}, "disks": {}}
     t = mt.truth_from_texts("120", inventory=inv, dns=(True, ""), sibling_config=CFG111_LIVE, plan=PLAN_120)
-    assert t.resolves is False and t.dns_hint == "192.168.1.30 1.1.1.1" and t.reads["getent hosts"] == "(printed nothing)"
+    assert t.resolves is False and t.dns_hint == "192.168.50.30 1.1.1.1" and t.reads["getent hosts"] == "(printed nothing)"
     ok = mt.truth_from_texts("111", inventory=inv, dns=(True, "151.101.2.132 deb.debian.org"), plan=PLAN_120)
     assert ok.resolves is True
     assert mt.truth_from_texts("120", inventory=inv, plan=PLAN_120).resolves is None, "unread is unknown, not false"
@@ -410,7 +410,7 @@ def test_a_block_that_downloads_inside_a_guest_that_cannot_resolve_is_blocked_an
     assert len(rows) == 1 and rows[0]["blocks"] is True
     ins = rows[0]["insert"]
     assert ins["node_key"] == "ADD120" and ins["title"] == "Give container 120 a working nameserver" and ins["depends_on"] == []
-    assert 'pct set 120 --nameserver "192.168.1.30 1.1.1.1"' in ins["description"] and "pct reboot 120" in ins["description"]
+    assert 'pct set 120 --nameserver "192.168.50.30 1.1.1.1"' in ins["description"] and "pct reboot 120" in ins["description"]
     assert rows[0]["waits"] == "ADD88" and "cannot resolve names" in rows[0]["fact"]
     assert not [r for r in mt.contradictions(ADD88_NODE, t, {"exists", "running"}, PLAN_120) if r["kind"] == "no_dns"], "a block that fetches nothing is not blocked"
 
@@ -468,7 +468,7 @@ async def test_the_dns_probe_runs_only_for_a_running_guest_and_borrows_a_sibling
     inv = {"cts": {"111": "running", "120": "running"}, "vms": {}, "names": {}, "disks": {}}
     t = await mt.read_guest_truth(object(), "120", inv, PLAN_120)
     assert "pct exec 120 -- timeout 5 getent hosts deb.debian.org" in asked and "pct config 111" in asked
-    assert t.resolves is False and t.dns_hint == "192.168.1.30 1.1.1.1"
+    assert t.resolves is False and t.dns_hint == "192.168.50.30 1.1.1.1"
     asked.clear()
     inv2 = {"cts": {"120": "stopped"}, "vms": {}, "names": {}, "disks": {}}
     t2 = await mt.read_guest_truth(object(), "120", inv2, PLAN_120)

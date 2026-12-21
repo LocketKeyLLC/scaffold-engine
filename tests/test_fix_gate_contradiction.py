@@ -19,7 +19,7 @@ FACTS_CERT = {"facts": [
 FACTS_LAB = {"facts": [
     "Operator runs commands as root@pve in ONE interactive shell",
     "The Proxmox bridge is vmbr0",
-    "The management VM's address is 192.168.1.21",
+    "The management VM's address is 192.168.50.21",
     "Storage 'local-lvm' is the LVM-thin pool; 'local' is the directory storage",
     "Container tooling: pct is available on the host",
     "The firewall config lives under /etc/pve/firewall/",
