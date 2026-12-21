@@ -72,7 +72,9 @@ def make_nickname(idea_text: str, job_id: str) -> str:
     to the same string.
     """
     slug = slugify(idea_text)
-    short_hash = hashlib.sha1(job_id.encode("utf-8"), usedforsecurity=False).hexdigest()[:4]   # a name suffix
+    # §17.3334 — sha256, not sha1: only a name suffix, but a weak hash on an id is what scanners (ruff S324, CodeQL)
+    # flag. A nickname is made once at submit and stored, so existing nicknames are unaffected.
+    short_hash = hashlib.sha256(job_id.encode("utf-8")).hexdigest()[:4]
     return f"{slug}-{short_hash}"
 
 
