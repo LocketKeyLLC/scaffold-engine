@@ -26,8 +26,12 @@ os.chdir(ROOT)
 
 
 def sh(cmd: list[str], *, timeout: int = 900, env: dict | None = None) -> tuple[int, str]:
+    exe = shutil.which(cmd[0])
+    if exe is None:
+        return 127, f"{cmd[0]}: not installed"
     try:
-        p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout,
+        # the argv lists are this script's own tool invocations; the executable is resolved above; no shell
+        p = subprocess.run([exe, *cmd[1:]], capture_output=True, text=True, timeout=timeout,  # noqa: S603
                            env={**os.environ, **(env or {})})
         return p.returncode, (p.stdout or "") + (p.stderr or "")
     except FileNotFoundError:
@@ -53,7 +57,7 @@ class Report:
         for n, s, h, _ in self.sections:
             out.append(f"| {n} | {s} | {h} |")
         out.append("")
-        for n, s, h, d in self.sections:
+        for n, _s, _h, d in self.sections:
             if d:
                 out.append(f"## {n}")
                 out.extend(d[:60])

@@ -334,8 +334,11 @@ def main() -> int:
     ap.add_argument("--full", action="store_true",
                     help="write every file as the job holds it, over the reviewed copies (§17.1988)")
     a = ap.parse_args()
-    req = urllib.request.Request(f"{a.base_url}/jobs/{a.job_id}/code?content=true", headers={"X-API-Key": _key()})
-    with urllib.request.urlopen(req, timeout=120) as r:
+    if not re.match(r"https?://", a.base_url):          # §17.3334 — urlopen would also open file:// and ftp://
+        sys.exit(f"--base-url must be an http(s) URL, not {a.base_url!r}")
+    req = urllib.request.Request(f"{a.base_url}/jobs/{a.job_id}/code?content=true",  # noqa: S310 — scheme checked
+                                 headers={"X-API-Key": _key()})
+    with urllib.request.urlopen(req, timeout=120) as r:  # noqa: S310 — scheme checked just above
         out = json.load(r)
     return deliver(out, a.lab, a.full)
 
@@ -386,7 +389,7 @@ def deliver(out: dict, lab_arg: str | None = None, full: bool = False) -> int:
         except ValueError as exc:
             sys.exit(f"refusing the vendor manifest: {exc}")
         for to, url in fetches:                           # §17.1985 — fetched once, here, for the review to read
-            with urllib.request.urlopen(url, timeout=120) as v:
+            with urllib.request.urlopen(url, timeout=120) as v:  # noqa: S310 — vendored() admits only https
                 body = v.read()
             (ROOT / to).parent.mkdir(parents=True, exist_ok=True)
             (ROOT / to).write_bytes(body)

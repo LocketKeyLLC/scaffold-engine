@@ -97,9 +97,6 @@ async def test_generate_dag_stores_the_read_not_the_question():
     db = AsyncMock()
     db.execute = AsyncMock(side_effect=_execute)
     with patch.object(g, "_generate_dag_with_validator", _stub), patch.object(g, "_fail_job", new_callable=AsyncMock):
-        try:
-            await g.generate_dag(str(uuid4()), db)
-        except Exception:                                    # the persistence tail is not under test
-            pass
+        await g.generate_dag(str(uuid4()), db)
     t1 = {p["node_key"]: p for p in inserted}["T1"]
     assert "lscpu" in t1["prompt_template"] and "Ask the operator" not in t1["prompt_template"]

@@ -6,6 +6,7 @@ Tests validate_dag(), _normalize_tasks(), _enforce_node_count(),
 tool coercion, domain validation, and idempotency guard.
 """
 
+import graphlib
 import importlib.util
 import os
 import sys
@@ -49,26 +50,13 @@ def _load_dag_generator():
             "dag_generator", _ABS_PATH
         )
         mod = importlib.util.module_from_spec(spec)
-        try:
-            spec.loader.exec_module(mod)
-        except Exception:
-            pass  # Module may partially load — we grab what we can
+        spec.loader.exec_module(mod)
         return mod
 
 
-# Attempt load once at module level
-_dag_gen = None
-try:
-    _dag_gen = _load_dag_generator()
-except Exception:
-    pass
-
-
-# Skip entire module if dag_generator can't be loaded
-pytestmark = pytest.mark.skipif(
-    _dag_gen is None or not hasattr(_dag_gen, "validate_dag"),
-    reason="dag_generator.py not loadable in this environment",
-)
+# §17.3332 — load once at module level, and fail loudly: this swallowed any import error and then skipped the
+# whole module ("not loadable in this environment"), so a dag_generator that stopped importing passed CI silently.
+_dag_gen = _load_dag_generator()
 
 
 # ===========================================================================
@@ -128,14 +116,12 @@ class TestValidateDag:
             {"id": "T2", "title": "Step 2", "tool": "LLM", "depends_on": ["T1"]},
             {"id": "T3", "title": "Step 3", "tool": "LLM", "depends_on": ["T2"]},
         ]
-        # validate_dag should either raise ValueError or return an error indicator
-        try:
-            result, _warnings = _dag_gen.validate_dag(dag)
-            # If it returns instead of raising, the result should indicate cycle
-            # The implementation may strip deps to break cycle
-            assert isinstance(result, list)
-        except (ValueError, Exception):
-            pass  # Expected — cycle detected
+        # §17.696 — the cycle is BROKEN (a back-edge removed) and said in a warning. §17.3332 — this was a try whose
+        # `except (ValueError, Exception): pass` also swallowed the AssertionError, so the test could never fail.
+        result, warnings = _dag_gen.validate_dag(dag)
+        assert any(w.startswith("dag_cycle_broken") for w in warnings), warnings
+        deps = {n["id"]: set(n.get("depends_on", [])) for n in result}
+        assert len(list(graphlib.TopologicalSorter(deps).static_order())) == 3   # CycleError if still cyclic
 
     def test_invalid_tool_coerced_to_llm(self):
         """Unknown tool values get coerced to 'LLM'."""

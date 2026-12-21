@@ -80,9 +80,10 @@ def get_collection_entry_count(name: str = "toon_v2") -> int:
         stats = client.get_collection_stats(name)
         return int(stats.get("row_count", 0))
     finally:
+        from pymilvus.exceptions import MilvusException
         try:
             client.close()
-        except Exception:  # noqa: BLE001 — close is best-effort
+        except MilvusException:  # close is best-effort
             pass
 
 

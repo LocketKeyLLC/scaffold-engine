@@ -54,6 +54,7 @@ Exemptions:
 """
 from __future__ import annotations
 
+import contextlib
 import os
 from urllib.parse import urlparse
 
@@ -953,10 +954,8 @@ def _blocked_method(method: str, original: object):
         raise LiveCorpusWriteBlocked(_explain_corpus(method, collection, test))
 
     target = original.__func__ if is_static else original
-    try:
+    with contextlib.suppress(AttributeError, TypeError):   # a target with no copyable metadata: the name is enough
         _blocked = functools.wraps(target)(_blocked)  # type: ignore[arg-type]
-    except Exception:  # noqa: BLE001 — the name is enough
-        pass
     _blocked.__corpus_guard__ = True  # type: ignore[attr-defined]
     return staticmethod(_blocked) if is_static else _blocked
 

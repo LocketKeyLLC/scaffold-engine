@@ -135,7 +135,7 @@ def _run(responses):
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
             try:
-                exec(_PROWLARR_ADD_INDEXERS_PY, {"__name__": "__main__"})
+                exec(_PROWLARR_ADD_INDEXERS_PY, {"__name__": "__main__"})  # noqa: S102 — runs the engine's own helper script (repo source) as __main__ to test it
             except SystemExit:
                 pass          # §17.1533 — the script exits non-zero when nothing landed
         return buf.getvalue(), seen
@@ -271,7 +271,7 @@ def test_adding_nothing_with_real_failures_exits_nonzero_for_the_engines_researc
         buf = io.StringIO()
         try:
             with contextlib.redirect_stdout(buf):
-                exec(_PROWLARR_ADD_INDEXERS_PY, {"__name__": "__main__"})
+                exec(_PROWLARR_ADD_INDEXERS_PY, {"__name__": "__main__"})  # noqa: S102 — runs the engine's own helper script (repo source) as __main__ to test it
             code = 0
         except SystemExit as e:
             code = e.code or 0
@@ -301,7 +301,7 @@ def test_all_already_present_exits_zero():
         buf = io.StringIO()
         try:
             with contextlib.redirect_stdout(buf):
-                exec(_PROWLARR_ADD_INDEXERS_PY, {"__name__": "__main__"})
+                exec(_PROWLARR_ADD_INDEXERS_PY, {"__name__": "__main__"})  # noqa: S102 — runs the engine's own helper script (repo source) as __main__ to test it
             code = 0
         except SystemExit as e:
             code = e.code or 0

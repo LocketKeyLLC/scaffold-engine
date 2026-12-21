@@ -8,6 +8,7 @@ from uuid import uuid4
 
 import pytest
 from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from app.database import async_session
@@ -321,5 +322,5 @@ async def test_handle_approval_answer_fails_without_proposal_id():
     }
     answer = {"approved": True, "choice": "operator"}
 
-    with pytest.raises(Exception):
+    with pytest.raises(IntegrityError, match="proposal_id"):
         await handle_approval_answer("job-1", "approve_proposal_1", answer, payload)

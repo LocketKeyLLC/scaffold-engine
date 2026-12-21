@@ -78,9 +78,8 @@ logger = logging.getLogger("scaffold.arbitrage")
 # poll a finished job to its timeout. (The SDK exposes no terminal-only subset
 # to import; this at least catches drift in the names we hardcode.)
 TERMINAL_STATES = frozenset({"completed", "failed", "cancelled", "blocked"})
-assert TERMINAL_STATES <= set(JOB_STATUSES), (
-    f"TERMINAL_STATES drifted from SDK JobStatus: {TERMINAL_STATES - set(JOB_STATUSES)}"
-)
+if not TERMINAL_STATES <= set(JOB_STATUSES):    # a raise, not an assert: python -O must not drop the check
+    raise RuntimeError(f"TERMINAL_STATES drifted from SDK JobStatus: {TERMINAL_STATES - set(JOB_STATUSES)}")
 
 
 # ---------------------------------------------------------------------------

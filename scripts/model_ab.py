@@ -34,7 +34,9 @@ import argparse
 import asyncio
 import json
 import logging
+import os
 import sys
+import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -44,6 +46,14 @@ logger = logging.getLogger("scaffold.model_ab")
 
 _FIXTURES = Path(__file__).resolve().parent.parent / "tests/fixtures"
 _DEFAULT_GOLDENS = _FIXTURES / "codegen_goldens.json"
+
+
+def _private_tmp(prefix: str, suffix: str) -> str:
+    """§17.3334 — a new temporary file only this user can read (mkstemp: O_EXCL, 0600), instead of a fixed /tmp name
+    another local user could pre-create or symlink; the caller writes it and prints where."""
+    fd, path = tempfile.mkstemp(prefix=prefix, suffix=suffix)
+    os.close(fd)
+    return path
 
 
 def _load_goldens(path: Path) -> list[dict]:
@@ -709,8 +719,8 @@ async def main() -> int:
     ap.add_argument("--temperature", type=float, default=0.2)
     ap.add_argument("--max-tokens", type=int, default=None,
                     help="Output cap per trial (default: the cap production gives this call).")
-    ap.add_argument("--outfile", type=Path,
-                    default=Path("/tmp/model_ab_results.jsonl"))
+    ap.add_argument("--outfile", type=Path, default=None,
+                    help="per-trial JSONL (default: a new private temporary file, printed at the end)")
     ap.add_argument("--dry-run", action="store_true",
                     help="Print the planned matrix and exit (no model calls).")
     args = ap.parse_args()
@@ -743,6 +753,8 @@ async def main() -> int:
 
     # §17.1954 — each trial is appended as it lands, so a crash or a reboot loses only the trial in flight
     rows: list[dict] = []
+    if args.outfile is None:
+        args.outfile = Path(_private_tmp("model_ab_results_", ".jsonl"))
     out = args.outfile.open("w")
 
     def keep(row: dict) -> None:

@@ -112,7 +112,7 @@ def test_the_command_carries_the_spaced_path_through_the_shell():
         stub, out = os.path.join(d, "python3"), os.path.join(d, "argv.json")
         with open(stub, "w") as f:
             f.write(f"#!{sys.executable}\nimport sys,json\njson.dump(sys.argv[1:], open({out!r},'w'))\n")
-        os.chmod(stub, 0o755)
+        os.chmod(stub, 0o700)    # the owner (this test) runs it; no one else needs to
         inner = cmd.replace("pct exec 104 -- ", "", 1).replace("<SONARR_API_KEY>", "thekey")
         subprocess.run(["bash", "-c", inner], env={**os.environ, "PATH": d + ":" + os.environ["PATH"]}, check=True, timeout=20)
         argv = json.load(open(out))

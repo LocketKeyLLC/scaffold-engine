@@ -27,7 +27,9 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import os
 import sys
+import tempfile
 from dataclasses import dataclass, asdict, field
 from pathlib import Path
 from statistics import mean
@@ -161,14 +163,25 @@ def _print_report(s: dict) -> None:
               + (f"  missed={r['missed_facets']}" if r["missed_facets"] else ""))
 
 
+def _private_tmp(prefix: str, suffix: str) -> str:
+    """§17.3334 — a new temporary file only this user can read (mkstemp: O_EXCL, 0600), instead of a fixed /tmp name
+    another local user could pre-create or symlink; the caller writes it and prints where."""
+    fd, path = tempfile.mkstemp(prefix=prefix, suffix=suffix)
+    os.close(fd)
+    return path
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--golden", default=_DEFAULT_GOLDENS, type=Path)
-    ap.add_argument("--output", default=Path("/tmp/research_quality.json"), type=Path)
+    ap.add_argument("--output", default=None, type=Path,
+                    help="report JSON (default: a new private temporary file, printed at the end)")
     args = ap.parse_args()
     if not args.golden.exists():
         print(f"ERROR: golden set not found at {args.golden}", file=sys.stderr)
         return 1
+    if args.output is None:
+        args.output = Path(_private_tmp("research_quality_", ".json"))
     s = asyncio.run(run(args.golden, args.output))
     _print_report(s)
     print(f"\nFull report: {args.output}")

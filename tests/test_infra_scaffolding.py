@@ -487,7 +487,7 @@ class TestCIWorkflow:
             text = wf.read_text()
             # join continuation lines so a multi-line curl is one command
             joined = text.replace("\\\n", " ")
-            for n, line in enumerate(joined.split("\n"), 1):
+            for line in joined.split("\n"):
                 stripped = line.strip()
                 if stripped.startswith("#") or not re.search(r"\bcurl\b", stripped):
                     continue

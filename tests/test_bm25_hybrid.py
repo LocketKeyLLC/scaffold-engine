@@ -74,7 +74,7 @@ def test_collection_has_bm25_raises_on_broken_client():
     # memoized, permanently pinning keyword search to the (worse) LIKE fallback
     # after one transient failure. Now it RAISES so the caller can decline to
     # cache an error-derived answer.
-    with pytest.raises(Exception):
+    with pytest.raises(AttributeError, match="describe_collection"):
         collection_has_bm25(object())  # no describe_collection → AttributeError
 
 

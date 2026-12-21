@@ -13,7 +13,7 @@ BIN = shutil.which("ast-grep") or shutil.which("sg")
 if not BIN:
     print("\033[1;31m✗ ast-grep not installed — pip install ast-grep-cli==0.45.3 (or the release binary)\033[0m")
     sys.exit(1)
-out = subprocess.run([BIN, "scan", "--json"], capture_output=True, text=True)
+out = subprocess.run([BIN, "scan", "--json"], capture_output=True, text=True)  # noqa: S603 — BIN is shutil.which-resolved; fixed argv
 if out.returncode not in (0, 1):
     print(out.stderr[-800:])
     sys.exit(1)

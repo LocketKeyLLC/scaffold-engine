@@ -82,7 +82,7 @@ def _run(monkeypatch, argv, libs=LIBS, top=TOP, task_states=("Running", "Idle"))
     buf = io.StringIO(); code = 0
     with contextlib.redirect_stdout(buf):
         try:
-            exec(_REBUILD_JELLYFIN_PY, {"__name__": "__main__"})
+            exec(_REBUILD_JELLYFIN_PY, {"__name__": "__main__"})  # noqa: S102 — runs the engine's own helper script (repo source) as __main__ to test it
         except SystemExit as e:
             code = e.code if isinstance(e.code, int) else 1
     return buf.getvalue(), calls, code, slept
@@ -143,7 +143,7 @@ def test_a_failed_re_add_fails_the_step_and_says_how_to_restore(monkeypatch):
     buf = io.StringIO(); code = 0
     with contextlib.redirect_stdout(buf):
         try:
-            exec(_REBUILD_JELLYFIN_PY, {"__name__": "__main__"})
+            exec(_REBUILD_JELLYFIN_PY, {"__name__": "__main__"})  # noqa: S102 — runs the engine's own helper script (repo source) as __main__ to test it
         except SystemExit as e:
             code = e.code
     assert code == 1 and "FAILED to re-add Shows" in buf.getvalue() and "name Shows, type tvshows, paths /media/tv" in buf.getvalue()

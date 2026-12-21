@@ -10,6 +10,7 @@ from uuid import uuid4
 import pytest
 import pytest_asyncio
 from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError, IntegrityError
 
 from app.database import async_session
 from app.modules import paper_audit_trail_writer as writer
@@ -134,7 +135,7 @@ async def _insert_order(db, approval_id: int, proposal_id: int, broker_order_id:
 
 
 async def _fetch_one(db, table: str, id_: int):
-    result = await db.execute(text(f"SELECT * FROM {table} WHERE id = :id"), {"id": id_})
+    result = await db.execute(text(f"SELECT * FROM {table} WHERE id = :id"), {"id": id_})  # noqa: S608 — SQL built from this test's own literals, not input
     return result.fetchone()
 
 
@@ -165,7 +166,7 @@ async def test_write_signal_invalid_signal_type():
         item_id = await _insert_ingested_item(db)
         await db.commit()
 
-        with pytest.raises(Exception):
+        with pytest.raises(IntegrityError, match="ck_signal_signal_type"):
             await writer.write_signal(
                 ingested_item_id=item_id,
                 ticker="AAPL",
@@ -180,7 +181,7 @@ async def test_write_signal_invalid_direction():
         item_id = await _insert_ingested_item(db)
         await db.commit()
 
-        with pytest.raises(Exception):
+        with pytest.raises(IntegrityError, match="ck_signal_direction"):
             await writer.write_signal(
                 ingested_item_id=item_id,
                 ticker="AAPL",
@@ -191,7 +192,7 @@ async def test_write_signal_invalid_direction():
 
 
 async def test_write_signal_missing_ingested_item():
-    with pytest.raises(Exception):
+    with pytest.raises(IntegrityError, match="signal_ingested_item_id_fkey"):
         await writer.write_signal(
             ingested_item_id=999999,
             ticker="AAPL",
@@ -234,7 +235,7 @@ async def test_write_proposal_quantity_must_be_positive():
         signal_id = await _insert_signal(db, item_id)
         await db.commit()
 
-        with pytest.raises(Exception):
+        with pytest.raises(IntegrityError, match="ck_proposal_quantity_positive"):
             await writer.write_proposal(
                 signal_id=signal_id,
                 ticker="AAPL",
@@ -252,7 +253,7 @@ async def test_write_proposal_invalid_side():
         signal_id = await _insert_signal(db, item_id)
         await db.commit()
 
-        with pytest.raises(Exception):
+        with pytest.raises(IntegrityError, match="ck_proposal_side"):
             await writer.write_proposal(
                 signal_id=signal_id,
                 ticker="AAPL",
@@ -311,7 +312,7 @@ async def test_write_risk_check_rejected():
 
 
 async def test_write_risk_check_invalid_proposal():
-    with pytest.raises(Exception):
+    with pytest.raises(IntegrityError, match="risk_check_proposal_id_fkey"):
         await writer.write_risk_check(
             proposal_id=999999,
             check_type="position_size",
@@ -370,7 +371,7 @@ async def test_write_approval_invalid_decision():
         proposal_id = await _insert_proposal(db, signal_id)
         await db.commit()
 
-        with pytest.raises(Exception):
+        with pytest.raises(IntegrityError, match="ck_approval_decision"):
             await writer.write_approval(
                 proposal_id=proposal_id,
                 operator_id="test-operator",
@@ -414,7 +415,7 @@ async def test_write_order_duplicate_broker_order_id():
             broker_order_id="broker-dup",
         )
 
-        with pytest.raises(Exception):
+        with pytest.raises(IntegrityError, match="broker_order_id_approval_id_key"):
             await writer.write_order(
                 approval_id=approval_id,
                 proposal_id=proposal_id,
@@ -429,7 +430,7 @@ async def test_write_order_missing_approval():
         proposal_id = await _insert_proposal(db, signal_id)
         await db.commit()
 
-        with pytest.raises(Exception):
+        with pytest.raises(IntegrityError, match="broker_order_id_approval_id_fkey"):
             await writer.write_order(
                 approval_id=999999,
                 proposal_id=proposal_id,
@@ -475,7 +476,7 @@ async def test_write_fill_invalid_side():
         order_id = await _insert_order(db, approval_id, proposal_id, "broker-fill-invalid")
         await db.commit()
 
-        with pytest.raises(Exception):
+        with pytest.raises(IntegrityError, match="ck_fill_side"):
             await writer.write_fill(
                 broker_order_id=order_id,
                 fill_id="fill-2",
@@ -488,7 +489,7 @@ async def test_write_fill_invalid_side():
 
 
 async def test_write_fill_missing_order():
-    with pytest.raises(Exception):
+    with pytest.raises(IntegrityError, match="fill_broker_order_id_fkey"):
         await writer.write_fill(
             broker_order_id=999999,
             fill_id="fill-3",
@@ -532,7 +533,7 @@ async def test_append_only_update_forbidden():
         signal_id = await _insert_signal(db, item_id)
         await db.commit()
 
-        with pytest.raises(Exception):
+        with pytest.raises(DBAPIError, match="append-only table: signal"):
             await db.execute(
                 text("UPDATE signal SET ticker = 'MSFT' WHERE id = :id"),
                 {"id": signal_id},
@@ -546,7 +547,7 @@ async def test_append_only_delete_forbidden():
         signal_id = await _insert_signal(db, item_id)
         await db.commit()
 
-        with pytest.raises(Exception):
+        with pytest.raises(DBAPIError, match="append-only table: signal"):
             await db.execute(
                 text("DELETE FROM signal WHERE id = :id"),
                 {"id": signal_id},

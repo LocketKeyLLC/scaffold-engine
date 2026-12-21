@@ -21,6 +21,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from cryptography.fernet import InvalidToken
 
 SCRIPT = Path(__file__).resolve().parent.parent / "scripts" / "sync_api_key.sh"
 PIPELINE_NAMES = (
@@ -269,7 +270,7 @@ class TestRotationKeepsTheEncryptionKey:
         monkeypatch.setattr(settings, "scaffold_secret_key", SecretStr(self.OLD))   # what the pin writes
         assert secrets._fernet().decrypt(token) == b"provider-key"
         monkeypatch.setattr(settings, "scaffold_secret_key", SecretStr(""))         # what rotation did
-        with pytest.raises(Exception):
+        with pytest.raises(InvalidToken):
             secrets._fernet().decrypt(token)
 
     def test_bootstrap_generates_an_independent_secret_key(self):

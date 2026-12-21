@@ -2,6 +2,7 @@
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from pydantic import ValidationError
 
 from app.config import settings
 from app.modules import assist_decide
@@ -12,9 +13,9 @@ def test_decision_schema_mirrors_the_live_action_vocabulary():
     Decision = _decision_model(assist_decide.DECIDE_ACTIONS)
     d = Decision(action="add_step", confidence="high")
     assert d.plan_impact == "none" and d.note_kind == "note" and d.suggestion is None
-    with pytest.raises(Exception):
+    with pytest.raises(ValidationError, match="action"):
         Decision(action="not_an_action", confidence="high")
-    with pytest.raises(Exception):
+    with pytest.raises(ValidationError, match="confidence"):
         Decision(action="fix", confidence="certain")
 
 

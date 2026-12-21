@@ -43,7 +43,7 @@ async def main() -> None:
         params["sid"] = args.session
     async with async_session() as db:
         rows = (await db.execute(text(
-            f"SELECT id, session_id, status, created_at, timings FROM assist_turn_runs "
+            f"SELECT id, session_id, status, created_at, timings FROM assist_turn_runs "  # noqa: S608 — fixed fragments; values bound
             f"WHERE {where} ORDER BY created_at DESC LIMIT :n"
         ), params)).mappings().all()
 

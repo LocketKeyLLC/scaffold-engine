@@ -92,7 +92,7 @@ def test_every_registered_guard_token_is_present_in_its_file():
         "no-remount": None,   # asserted structurally by the two tests below
     }
     missing = []
-    for (f, needle), spec in POLL_REGISTRY.items():
+    for (f, _needle), spec in POLL_REGISTRY.items():
         tok = _TOKEN[spec["guard"]]
         if tok is None:
             continue

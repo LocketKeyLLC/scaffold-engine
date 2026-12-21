@@ -85,7 +85,7 @@ def _read_dotenv(path: Path) -> dict[str, str]:
                 continue
             key, _, val = line.partition("=")
             out[key.strip()] = val.strip().strip('"').strip("'")
-    except Exception:
+    except (OSError, UnicodeDecodeError):    # unreadable or not text: no values from this file
         pass
     return out
 

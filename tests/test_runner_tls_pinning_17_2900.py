@@ -63,7 +63,7 @@ class _Runner:
                 writer.write(b"HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\n"
                              b"Content-Length: 21\r\nConnection: close\r\n\r\n{\"error\":\"bad token\"}")
                 await writer.drain()
-        except Exception:
+        except (OSError, TimeoutError):    # a refused handshake (ssl.SSLError is an OSError) or a silent client
             pass
         finally:
             writer.close()
@@ -96,7 +96,7 @@ def test_every_pasted_form_normalises_to_one_stored_form():
     assert runner_tls.display(h) == f"sha256:{h}"
 
 
-@pytest.mark.parametrize("bad", ["", "sha256:", "abcd", "z" * 64, hashlib.sha1(b"x").hexdigest(),
+@pytest.mark.parametrize("bad", ["", "sha256:", "abcd", "z" * 64, "a1" * 20,
                                  hashlib.sha256(b"x").hexdigest() + "00", "md5:" + "0" * 64])
 def test_anything_but_a_sha256_is_refused(bad):
     with pytest.raises(ValueError):

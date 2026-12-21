@@ -137,6 +137,8 @@ async def _clear_cache() -> None:
     """Wipe the in-memory L1 + flush the L2 Redis namespace this bench
     cares about. The full Redis is left alone — only embedv3:* keys
     are flushed to keep the bench from clobbering production data."""
+    from redis.exceptions import RedisError
+
     from app.utils.embedding_cache import get_cache
     cache = get_cache()
     cache._memory.clear()
@@ -148,9 +150,9 @@ async def _clear_cache() -> None:
         # Scan + delete only the embed-cache namespace.
         async for key in r.scan_iter(match="embedv3:*", count=500):
             await r.delete(key)
-    except Exception:
-        # If Redis is down, fine — the bench just measures L1 vs cold.
-        pass
+    except (RedisError, OSError) as exc:
+        # If Redis is down, fine — the bench just measures L1 vs cold (and says so).
+        print(f"bench_embed: L2 (Redis) not cleared, measuring L1 vs cold only: {exc!r}", file=sys.stderr)
 
 
 async def _embed_one(text: str) -> tuple[float, bool]:

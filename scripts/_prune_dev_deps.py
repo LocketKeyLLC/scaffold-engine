@@ -16,18 +16,23 @@ def extract_names(req_file: Path) -> list[str]:
         line = raw.split("#", 1)[0].strip()
         if not line or line.startswith("-"):
             continue
-        name = re.split(r"[<>=!~\[\s;]", line, 1)[0].strip()
+        name = re.split(r"[<>=!~\[\s;]", line, maxsplit=1)[0].strip()
         if name:
             names.append(name)
     return names
 
 
 def main() -> int:
-    req = Path(sys.argv[1] if len(sys.argv) > 1 else "/tmp/requirements-dev.txt")
-    names = extract_names(req)
+    # §17.3334 — the requirements file is named by the caller (the Dockerfile passes it); no predictable /tmp default
+    if len(sys.argv) != 2:
+        print("usage: _prune_dev_deps.py <requirements-dev.txt>", file=sys.stderr)
+        return 2
+    names = extract_names(Path(sys.argv[1]))
     if not names:
         return 0
-    return subprocess.call(["pip", "uninstall", "-y", *names])
+    # this interpreter's own pip (not whichever `pip` is first on PATH); argv list, no shell; the names are the
+    # image's own requirements-dev.txt
+    return subprocess.call([sys.executable, "-m", "pip", "uninstall", "-y", *names])  # noqa: S603 — see above
 
 
 if __name__ == "__main__":

@@ -38,6 +38,7 @@ import sys
 from typing import Iterable
 
 import redis.asyncio as aioredis
+from redis.exceptions import RedisError
 
 from app.config import settings
 
@@ -152,8 +153,8 @@ async def _drop_prefixes(
     finally:
         try:
             await client.aclose()
-        except Exception:
-            pass
+        except (RedisError, OSError) as exc:
+            logger.warning("redis_close_failed: err=%r", exc)
 
 
 # ---------------------------------------------------------------------------

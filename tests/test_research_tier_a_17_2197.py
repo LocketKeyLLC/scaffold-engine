@@ -214,15 +214,15 @@ def test_a_turn_stage_drops_its_step_key(label, expected):
 
 def test_an_untagged_call_is_named_after_the_app_function_that_made_it():
     ns = {"__name__": "app.modules.fake_planner", "resolve": cost_tracking.resolve_call_kind}
-    exec("def draft_plan():\n    return resolve()\n", ns)
+    exec("def draft_plan():\n    return resolve()\n", ns)  # noqa: S102 — defines a function inside a module-named namespace so the frame walk sees that module
     assert ns["draft_plan"]() == "auto:fake_planner.draft_plan"
 
 
 async def test_the_caller_is_found_through_awaits_and_plumbing():
     plumbing = {"__name__": "app.utils.llm_retry", "resolve": cost_tracking.resolve_call_kind}
-    exec("async def chat_until_nonempty():\n    return resolve()\n", plumbing)
+    exec("async def chat_until_nonempty():\n    return resolve()\n", plumbing)  # noqa: S102 — defines a function inside a module-named namespace so the frame walk sees that module
     caller = {"__name__": "app.modules.research_agent", "inner": plumbing["chat_until_nonempty"]}
-    exec("async def _extract_entries():\n    return await inner()\n", caller)
+    exec("async def _extract_entries():\n    return await inner()\n", caller)  # noqa: S102 — defines a function inside a module-named namespace so the frame walk sees that module
     assert await caller["_extract_entries"]() == "auto:research_agent._extract_entries"
 
 
@@ -271,7 +271,7 @@ async def test_the_trace_row_uses_the_shared_resolver(monkeypatch):
     resp = SimpleNamespace(provider="ollama", model="m", text="t", tokens_prompt=1, tokens_completion=1,
                            total_duration_ms=1, success=True, error=None, tool_calls=[])
     ns = {"__name__": "app.modules.gt_extractor", "rec": trace_capture.record_trace, "resp": resp}
-    exec("async def distill():\n    await rec(resp)\n", ns)
+    exec("async def distill():\n    await rec(resp)\n", ns)  # noqa: S102 — defines a function inside a module-named namespace so the frame walk sees that module
     await ns["distill"]()
     assert captured.get("call_kind") == "auto:gt_extractor.distill"
     json.dumps(captured, default=str)

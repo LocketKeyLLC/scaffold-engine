@@ -156,6 +156,6 @@ async def test_the_window_survives_the_engines_round_edits_and_ends_at_a_real_on
     finally:
         async with async_session() as db:
             for tbl in ("execution_logs", "dag_node_edits"):
-                await db.execute(text(f"DELETE FROM {tbl} WHERE job_id = :j"), {"j": jid})
+                await db.execute(text(f"DELETE FROM {tbl} WHERE job_id = :j"), {"j": jid})  # noqa: S608 — SQL built from this test's own literals, not input
             await db.execute(text("DELETE FROM jobs WHERE id = :j"), {"j": jid})
             await db.commit()

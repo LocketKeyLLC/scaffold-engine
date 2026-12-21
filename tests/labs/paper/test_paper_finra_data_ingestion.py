@@ -66,13 +66,13 @@ async def test_finra_file_url_ats_volume() -> None:
     # totals come from its Query API (ingest_finra_ats_weekly), so no file URL is built for it
     f = FinraFile(source="ats_volume", release_date=date(2026, 11, 3), version=1)
     with pytest.raises(ValueError, match="weekly ATS"):
-        f.url
+        _ = f.url
 
 
 @pytest.mark.asyncio
 async def test_finra_file_url_invalid_source_raises() -> None:
     with pytest.raises(ValueError):
-        FinraFile(source="bogus", release_date=date(2026, 11, 3), version=1).url
+        _ = FinraFile(source="bogus", release_date=date(2026, 11, 3), version=1).url
 
 
 def test_finra_record_payload() -> None:

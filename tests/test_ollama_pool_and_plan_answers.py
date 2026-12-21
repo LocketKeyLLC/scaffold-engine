@@ -546,9 +546,6 @@ async def test_generate_dag_stores_the_inserted_step():
     db.execute = AsyncMock(side_effect=_execute)
     with patch.object(dag_generator, "_generate_dag_with_validator", _stub), \
          patch.object(dag_generator, "_fail_job", new_callable=AsyncMock):
-        try:
-            await dag_generator.generate_dag(str(uuid4()), db)
-        except Exception:                                    # the persistence tail is not under test
-            pass
+        await dag_generator.generate_dag(str(uuid4()), db)
     keys = {p["node_key"]: p for p in inserted}
     assert "OLM" in keys and "OLLAMA_HOST=0.0.0.0:11434" in keys["OLM"]["prompt_template"], sorted(keys)

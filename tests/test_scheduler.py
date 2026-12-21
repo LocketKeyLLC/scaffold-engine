@@ -131,7 +131,7 @@ class TestCronValidation:
 
     def test_invalid_cron_raises(self):
         from apscheduler.triggers.cron import CronTrigger
-        with pytest.raises(Exception):
+        with pytest.raises(ValueError, match="Wrong number of fields"):
             CronTrigger.from_crontab("not a cron", timezone="UTC")
 
 

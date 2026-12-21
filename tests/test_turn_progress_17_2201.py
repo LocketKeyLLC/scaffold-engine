@@ -304,7 +304,7 @@ def test_rewrite_lines_speak_plainly_and_carry_the_offender():
     assert line == ("Rewriting the fix: it repeated a command you already ran (`apt install foo`); "
                     "it used a URL no source backs (`https://pkg.invented.test/x.deb`); "
                     "it used a value you ruled out (`vmbr9`)…")
-    four = fix_rewrite_line(hits=["a"], novel=["b"], banned=[{"value": "c"}], shell=[{"token": "d"}])
+    four = fix_rewrite_line(hits=["a"], novel=["b"], banned=[{"value": "c"}], shell=[{"token": "d"}])  # noqa: S604 — a keyword named shell, not a subprocess call
     assert four.endswith("(and more)…") and four.count(";") == 2
     assert fix_rewrite_line() == "Rewriting the fix…"
     assert "integrity gate" not in line and "regenerat" not in line.lower()

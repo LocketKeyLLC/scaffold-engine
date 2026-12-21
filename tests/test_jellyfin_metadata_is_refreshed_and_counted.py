@@ -154,7 +154,7 @@ def _jellyfin(monkeypatch, argv, script, libs=LIBS, items=ITEMS, items_seq=None)
     code = 0
     with contextlib.redirect_stdout(buf):
         try:
-            exec(script, {"__name__": "__main__"})
+            exec(script, {"__name__": "__main__"})  # noqa: S102 — runs the engine's own helper script (repo source) as __main__ to test it
         except SystemExit as e:
             code = e.code if isinstance(e.code, int) else 1
     return buf.getvalue(), calls, code, slept

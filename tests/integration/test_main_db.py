@@ -28,7 +28,7 @@ async def test_jobs_filter_uses_parameterized_search(db_session, insert_job):
             {where_sql}
             ORDER BY j.updated_at DESC
             LIMIT :limit OFFSET :offset
-        """),
+        """),  # noqa: S608 — SQL built from this test's own literals, not input
         params,
     )).mappings().all()
     # Injection attempt is parameterized — no rows match this literal pattern.

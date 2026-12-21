@@ -60,7 +60,7 @@ def _run_stub(queue, *args):
         sys.argv = ["-c", "thekey", *args]
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
-            exec(_CLEAR_STALLED_PY, {"__name__": "__main__"})
+            exec(_CLEAR_STALLED_PY, {"__name__": "__main__"})  # noqa: S102 — runs the engine's own helper script (repo source) as __main__ to test it
         return buf.getvalue(), calls
 
 

@@ -121,7 +121,7 @@ async def _drop(jid: str):
     from app.database import async_session
     async with async_session() as db:
         for t in ("dag_node_edits", "dag_nodes"):
-            await db.execute(ea.text(f"DELETE FROM {t} WHERE job_id = :j"), {"j": jid})
+            await db.execute(ea.text(f"DELETE FROM {t} WHERE job_id = :j"), {"j": jid})  # noqa: S608 — SQL built from this test's own literals, not input
         await db.execute(ea.text("DELETE FROM jobs WHERE id = :j"), {"j": jid})
         await db.commit()
 

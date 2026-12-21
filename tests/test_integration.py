@@ -255,5 +255,5 @@ async def test_job_submission(client):
         if job_id:
             try:
                 await client.post(f"/jobs/{job_id}/cancel", json={})
-            except Exception:  # never let cleanup mask the real failure
+            except httpx.HTTPError:  # never let cleanup mask the real failure
                 pass

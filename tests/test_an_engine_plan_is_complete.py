@@ -116,11 +116,8 @@ async def _generate(brief: dict, input_text: str | None = None) -> tuple[list[di
     warnings: list[str] = []
     with patch.object(dag_generator, "_generate_dag_with_validator", _stub), \
          patch.object(dag_generator, "_fail_job", new_callable=AsyncMock):
-        try:
-            out = await dag_generator.generate_dag(str(uuid4()), db)
-            warnings = list((out or {}).get("validation", {}).get("warnings") or []) if isinstance(out, dict) else []
-        except Exception:                                    # the persistence tail is not under test
-            pass
+        out = await dag_generator.generate_dag(str(uuid4()), db)
+        warnings = list((out or {}).get("validation", {}).get("warnings") or []) if isinstance(out, dict) else []
     return inserted, warnings
 
 

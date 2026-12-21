@@ -13,6 +13,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 import pathlib
+import shutil
 import subprocess
 import sys
 
@@ -23,10 +24,14 @@ ALLOW = ROOT / "docs" / "openapi-breaking-allow.json"
 
 def main() -> int:
     base, head = sys.argv[1], sys.argv[2]
-    cmd = ["oasdiff", "breaking", base, head, "--format", "json"]
+    exe = shutil.which("oasdiff")
+    if not exe:
+        print("oasdiff is not installed")
+        return 1
+    cmd = [exe, "breaking", base, head, "--format", "json"]
     if SEVERITY.exists():
         cmd += ["--severity-levels", str(SEVERITY)]
-    out = subprocess.run(cmd, capture_output=True, text=True)
+    out = subprocess.run(cmd, capture_output=True, text=True)  # noqa: S603 — resolved oasdiff, argv list, no shell
     if out.returncode not in (0, 1) and not out.stdout.strip():
         print(out.stderr.strip()[:800] or f"oasdiff exit {out.returncode}")
         return 1

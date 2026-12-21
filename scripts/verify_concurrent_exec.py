@@ -19,17 +19,35 @@ import csv
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
+import uuid
 from pathlib import Path
 from typing import Any
 
 import httpx
 
 DEFAULT_BASE_URL = "http://localhost:8000"
-DEFAULT_JOBS_FILE = "/tmp/verify_concurrent_jobs.json"
-DEFAULT_RESULTS_FILE = "/tmp/verify_concurrent_results.json"
+#: §17.3334 — the phases (setup → exec → check) hand state over through these files. They were fixed /tmp names, and
+#: a job id read back from the jobs file is pasted into SQL run as the Postgres superuser: another local user could
+#: plant the file. Now a per-user 0700 dir, and every job id is checked as a UUID before it reaches SQL.
+STATE_DIR = Path.home() / ".cache" / "scaffold-engine" / "verify_concurrent"
+DEFAULT_JOBS_FILE = str(STATE_DIR / "jobs.json")
+DEFAULT_RESULTS_FILE = str(STATE_DIR / "results.json")
+
+
+def _uuid(job_id: str) -> str:
+    """A job id as a canonical UUID string; ValueError for anything else (it is pasted into psql -c)."""
+    return str(uuid.UUID(str(job_id)))
+
+
+def _docker() -> str:
+    exe = shutil.which("docker")
+    if exe is None:
+        sys.exit("ERROR: docker CLI not found in PATH")
+    return exe
 
 # Two distinct, simple ideas that exercise CodeGen + LLM nodes with small
 # outputs. Pick topically-disjoint pairs so the cross-pollution check has
@@ -69,8 +87,8 @@ def _psql(sql: str) -> list[list[str]]:
     # --csv handles embedded newlines/quotes/commas in output_text correctly;
     # a hand-rolled tab-split would over-count rows whenever an LLM emitted a
     # multi-line node output.
-    res = subprocess.run(
-        ["docker", "exec", "-i", POSTGRES,
+    res = subprocess.run(  # noqa: S603 — resolved docker, argv list; the SQL's ids are checked UUIDs
+        [_docker(), "exec", "-i", POSTGRES,
          "psql", "-U", PG_USER, "-d", PG_DB,
          "-t", "-A", "--csv", "-c", sql],
         check=False, capture_output=True, text=True, timeout=30,
@@ -83,8 +101,8 @@ def _psql(sql: str) -> list[list[str]]:
 
 
 def _logs_count(container: str, since_unix: float, *patterns: str) -> int:
-    res = subprocess.run(
-        ["docker", "logs", "--since", str(int(since_unix)), container],
+    res = subprocess.run(  # noqa: S603 — resolved docker, fixed argv
+        [_docker(), "logs", "--since", str(int(since_unix)), container],
         check=False, capture_output=True, text=True, timeout=60,
     )
     blob = (res.stdout + res.stderr).lower()
@@ -174,7 +192,7 @@ async def setup_one(
     r.raise_for_status()
 
     node_rows = _psql(
-        f"SELECT node_key FROM dag_nodes WHERE job_id = '{job_id}' "
+        f"SELECT node_key FROM dag_nodes WHERE job_id = '{_uuid(job_id)}' "  # noqa: S608 — a checked UUID
         f"ORDER BY execution_order;"
     )
     print(f"[setup:{slug}] DAG nodes: {[r[0] for r in node_rows]}", flush=True)
@@ -207,6 +225,7 @@ async def cmd_setup(args: argparse.Namespace) -> None:
                 print(f"[setup:{slug}] FAILED: {exc!r}", flush=True)
                 raise
     out["finished_unix"] = time.time()
+    Path(args.jobs_file).parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     Path(args.jobs_file).write_text(json.dumps(out, indent=2))
     print(f"\nSetup complete. {len(out['jobs'])} jobs written to {args.jobs_file}",
           flush=True)
@@ -303,7 +322,7 @@ async def cmd_exec(args: argparse.Namespace) -> None:
     base_url = setup_data.get("base_url", args.base_url)
 
     log_dir = Path(args.log_dir)
-    log_dir.mkdir(parents=True, exist_ok=True)
+    log_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
     print(f"Logs -> {log_dir}", flush=True)
 
     started_unix = time.time()
@@ -340,6 +359,7 @@ async def cmd_exec(args: argparse.Namespace) -> None:
         "pool_errors_baseline_24h": pool_errors_before,
         "per_job": cleaned,
     }
+    Path(args.results_file).parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     Path(args.results_file).write_text(json.dumps(out, indent=2))
     print(f"\nExec complete. Results -> {args.results_file}", flush=True)
 
@@ -400,9 +420,9 @@ def cmd_verdict(args: argparse.Namespace) -> None:
         own_kw = keywords[j["slug"]].lower()
         other_kws = [k.lower() for s, k in keywords.items() if s != j["slug"]]
         rows = _psql(
-            "SELECT node_key, COALESCE(length(output_text), 0), "
+            "SELECT node_key, COALESCE(length(output_text), 0), "  # noqa: S608 — the id is a checked UUID
             f"COALESCE(LOWER(output_text), '') FROM dag_nodes "
-            f"WHERE job_id = '{j['job_id']}' ORDER BY execution_order;"
+            f"WHERE job_id = '{_uuid(j['job_id'])}' ORDER BY execution_order;"
         )
         own_hits = sum(1 for r in rows if len(r) >= 3 and own_kw in r[2])
         contamination = []
@@ -490,7 +510,7 @@ def main() -> None:
     p.add_argument("--base-url", default=DEFAULT_BASE_URL)
     p.add_argument("--jobs-file", default=DEFAULT_JOBS_FILE)
     p.add_argument("--results-file", default=DEFAULT_RESULTS_FILE)
-    p.add_argument("--log-dir", default="/tmp/verify_concurrent_logs")
+    p.add_argument("--log-dir", default=str(STATE_DIR / "logs"))
     p.add_argument("--ideas-file",
                    help="Optional JSON file: list of {slug, keyword, idea} objects")
     p.add_argument("--num", type=int, default=2)

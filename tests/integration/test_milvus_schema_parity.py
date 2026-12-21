@@ -67,9 +67,10 @@ def _milvus_collection_fields() -> set[str] | None:
         desc = client.describe_collection("toon_v2")
         return {f.get("name") for f in desc.get("fields", [])}
     finally:
+        from pymilvus.exceptions import MilvusException
         try:
             client.close()
-        except Exception:
+        except MilvusException:  # close is best-effort
             pass
 
 

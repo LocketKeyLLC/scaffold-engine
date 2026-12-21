@@ -910,7 +910,7 @@ def test_the_rules_carry_the_helper_verbatim():
 def _helper():
     from app.modules import supervised_runs as sr
     ns: dict = {}
-    exec(sr.WHOSE_FAULT_HELPER, ns)
+    exec(sr.WHOSE_FAULT_HELPER, ns)  # noqa: S102 — runs the engine's own helper source (repo constant) to test it
     return ns["whose_fault"]
 
 

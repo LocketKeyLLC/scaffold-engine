@@ -58,7 +58,7 @@ async def _seed_pending_rows(job_id: str, count: int) -> None:
     )
     async with async_session() as setup_db:
         await setup_db.execute(text(
-            "INSERT INTO dag_nodes "
+            "INSERT INTO dag_nodes "  # noqa: S608 — SQL built from this test's own literals, not input
             "(job_id, node_key, title, node_type, status, "
             " depends_on, execution_order, tool) "
             f"VALUES {rows_sql}"

@@ -85,7 +85,7 @@ def test_it_types_movies_and_shows_and_removes_the_mixed_library(monkeypatch):
     monkeypatch.setattr("sys.argv", ["-c", "thekey"])
     buf = io.StringIO()
     with contextlib.redirect_stdout(buf):
-        exec(_ORGANIZE_JELLYFIN_PY, {"__name__": "__main__"})
+        exec(_ORGANIZE_JELLYFIN_PY, {"__name__": "__main__"})  # noqa: S102 — runs the engine's own helper script (repo source) as __main__ to test it
     out = buf.getvalue()
     assert "SET: Movies -> movies (/media/movies)" in out
     assert "SET: Shows -> tvshows (/media/tv)" in out
@@ -119,7 +119,7 @@ def test_an_already_typed_library_is_left_alone(monkeypatch):
     monkeypatch.setattr("sys.argv", ["-c", "k", "dry"])
     buf = io.StringIO()
     with contextlib.redirect_stdout(buf):
-        exec(_ORGANIZE_JELLYFIN_PY, {"__name__": "__main__"})
+        exec(_ORGANIZE_JELLYFIN_PY, {"__name__": "__main__"})  # noqa: S102 — runs the engine's own helper script (repo source) as __main__ to test it
     out = buf.getvalue()
     assert "OK: Movies already movies" in out and "OK: Shows already tvshows" in out
 

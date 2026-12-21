@@ -1762,7 +1762,7 @@ def approval_message(approval_id: str, nonce: str, exp: int, command: str) -> by
 WRITE_FILE_VERB = "write_file"
 #: Files may only be written under these, unless the operator widens it. /tmp is
 #: where a step's scratch script belongs and nothing there is part of the system.
-DEFAULT_WRITE_FILE_DIRS = ("/tmp",)
+DEFAULT_WRITE_FILE_DIRS = ("/tmp",)  # noqa: S108 — an allow-list root for scratch scripts, not a file path
 #: A script, not a disk image. Past this, something has gone wrong.
 WRITE_FILE_MAX_BYTES = 256 * 1024
 
@@ -2199,7 +2199,7 @@ async def run_capped(command: str, *, timeout_s: int, env: dict | None = None, f
 
     async def pump() -> None:
         nonlocal truncated
-        assert proc.stdout is not None
+        assert proc.stdout is not None  # noqa: S101 — type narrowing only: the process was started with stdout=PIPE
         while True:
             chunk = await proc.stdout.read(65536)
             if not chunk:
@@ -2470,8 +2470,8 @@ ENV_FILE = "/etc/scaffold-runner.env"
 #: §17.2319 — the token now lives in a root:root 0600 file systemd hands the service through LoadCredential= (under
 #: $CREDENTIALS_DIRECTORY), not an EnvironmentFile chowned to the service account: an environment variable is
 #: inherited by every child (`printenv` through the read channel) and the old file was readable by the runner itself.
-TOKEN_FILE = "/etc/scaffold-runner/token"
-TOKEN_CREDENTIAL = "runner-token"
+TOKEN_FILE = "/etc/scaffold-runner/token"  # noqa: S105 — the token's file path, not a token
+TOKEN_CREDENTIAL = "runner-token"  # noqa: S105 — the systemd credential's name, not a token
 
 
 def read_credential_token() -> str | None:
@@ -2575,7 +2575,7 @@ def unit_text(*, python: str, script: str, host: str, port: int, token: str | No
 
 
 def _run(cmd: list[str], **kw) -> subprocess.CompletedProcess:
-    return subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, **kw)
+    return subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, **kw)  # noqa: S603 — the installer's own fixed argv lists
 
 
 def ensure_venv(venv: str, *, run=_run, apt: bool = True) -> tuple[bool, str]:
@@ -2610,8 +2610,8 @@ def port_answers(host: str, port: int, token: str | None, *, timeout: float = 2.
     the running service has a DIFFERENT token."""
     import urllib.error
     import urllib.request
-    url = f"{'https' if tls else 'http'}://{'127.0.0.1' if host in ('0.0.0.0', '::') else host}:{port}/mcp/"
-    req = urllib.request.Request(url, headers={"X-Runner-Token": token or "", "Accept": "application/json, text/event-stream"})
+    url = f"{'https' if tls else 'http'}://{'127.0.0.1' if host in ('0.0.0.0', '::') else host}:{port}/mcp/"  # noqa: S104 — maps a wildcard bind to loopback
+    req = urllib.request.Request(url, headers={"X-Runner-Token": token or "", "Accept": "application/json, text/event-stream"})  # noqa: S310 — http(s) literal above
     try:
         ctx = None
         if tls:                       # the installer's own local check of its own self-signed certificate
@@ -2620,7 +2620,7 @@ def port_answers(host: str, port: int, token: str | None, *, timeout: float = 2.
             ctx.check_hostname = False
             ctx.verify_mode = ssl.CERT_NONE
         kw = {"context": ctx} if ctx is not None else {}
-        with urllib.request.urlopen(req, timeout=timeout, **kw) as resp:
+        with urllib.request.urlopen(req, timeout=timeout, **kw) as resp:  # noqa: S310 — http(s) literal above
             return True, f"HTTP {resp.status}"
     except urllib.error.HTTPError as exc:
         if exc.code == 401:
@@ -2793,7 +2793,7 @@ def install(args, *, run=_run) -> int:
         # EnvironmentFile for the systemd path), so the detached path must pass
         # it in the environment or the helper comes up UNAUTHENTICATED.
         _env = {**os.environ, "SCAFFOLD_RUNNER_TOKEN": args.token or ""}
-        proc = subprocess.Popen(cmd, stdout=open(os.path.join(dest_dir, "runner.log"), "ab"), stderr=subprocess.STDOUT,
+        proc = subprocess.Popen(cmd, stdout=open(os.path.join(dest_dir, "runner.log"), "ab"), stderr=subprocess.STDOUT,  # noqa: S603 — the helper's own argv
                                 stdin=subprocess.DEVNULL, start_new_session=True, env=_env)
         with open(pidfile, "w") as fh:
             fh.write(str(proc.pid))
@@ -2884,7 +2884,7 @@ def main() -> int:
                          "created by --install if missing, and the account any --sudo-allow sudoers rule must name")
     args = ap.parse_args()
     if args.host is None:
-        args.host = "0.0.0.0" if args.install else "127.0.0.1"
+        args.host = "0.0.0.0" if args.install else "127.0.0.1"  # noqa: S104 — an installed runner serves the engine host over the LAN (token + TLS)
     # §17.1177 — the systemd unit supplies the token through EnvironmentFile
     # rather than the command line, so it is not in `ps aux`.
     if not args.token:

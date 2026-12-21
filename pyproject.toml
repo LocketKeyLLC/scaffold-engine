@@ -51,6 +51,17 @@ ignore = ["F401", "F841"]
 # `del`s them; ruff's flow analysis misreads the post-`del` refs as undefined.
 "pipelines/scaffold_router.py" = ["F821"]
 
+[tool.ruff.lint.extend-per-file-ignores]
+# §17.3330 — bandit (S) rules that flag normal TEST idioms, read by the B/S ratchet (scripts/ruff_ratchet.py; S is not
+# in `select` above, so the commit hook and the engine's lab linter never see them). Kept apart from per-file-ignores
+# so engine_source.LINT_TESTS_IGNORE still mirrors that table exactly. Tests assert with `assert` (S101), use made-up
+# secrets in fixtures (S105/S106/S107), /tmp paths as literal values under test (S108), seeded or throwaway random
+# (S311), fixed subprocess argv for the tools a test drives (S603/S607), and bind test servers to 0.0.0.0 or check
+# that a value says it (S104). NOT for scripts/, cli/ or sdk/ code: that runs on the operator's machine and is fixed.
+"tests/**" = ["S101", "S104", "S105", "S106", "S107", "S108", "S311", "S603", "S607"]
+"cli/tests/**" = ["S101", "S104", "S105", "S106", "S107", "S108", "S311", "S603", "S607"]
+"sdk/tests/**" = ["S101", "S104", "S105", "S106", "S107", "S108", "S311", "S603", "S607"]
+
 [tool.ruff.lint.flake8-bugbear]
 # §17.2955 — FastAPI's parameter markers are declarations, not shared mutable defaults (B008); read by the B/S
 # ratchet (scripts/ruff_ratchet.py), which records the B and S families without adding them to `select` above.

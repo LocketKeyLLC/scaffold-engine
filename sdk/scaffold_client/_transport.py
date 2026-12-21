@@ -36,7 +36,7 @@ def best_error_detail(resp: httpx.Response) -> str:
         if isinstance(data, dict) and "detail" in data:
             detail = data["detail"]
             return detail if isinstance(detail, str) else str(detail)
-    except Exception:
+    except ValueError:    # not JSON (json.JSONDecodeError and UnicodeDecodeError are ValueErrors)
         pass
     return resp.text[:200] if resp.text else f"HTTP {resp.status_code}"
 

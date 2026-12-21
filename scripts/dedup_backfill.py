@@ -27,7 +27,7 @@ Usage (inside the orchestrator container):
 
 Dry-run (default) deletes nothing: it prints counts and a sample of pairs and
 writes the whole plan as JSONL (``--plan``, default
-``/tmp/dedup_backfill_plan.jsonl``). ``--apply`` needs ``--backup PATH``: it first
+a new private temporary file, its path printed). ``--apply`` needs ``--backup PATH``: it first
 writes every row it will delete, in full (every stored field including the
 vector), to PATH -- refusing if PATH exists or the write fails -- then deletes by
 ``entry_id`` in batches, flushes, and drops cached RAG results for the touched
@@ -47,6 +47,7 @@ import asyncio
 import json
 import os
 import sys
+import tempfile
 from collections import Counter
 from typing import Any, Callable
 
@@ -56,7 +57,16 @@ SEARCH_MARGIN = 24
 SEARCH_BATCH = 50
 DELETE_BATCH = 100
 SAMPLE = 15
-DEFAULT_PLAN = "/tmp/dedup_backfill_plan.jsonl"
+#: §17.3334 — no fixed /tmp name (another local user could pre-create or symlink it): a fresh mkstemp file
+DEFAULT_PLAN = None
+
+
+def _private_tmp(prefix: str, suffix: str) -> str:
+    """§17.3334 — a new temporary file only this user can read (mkstemp: O_EXCL, 0600), instead of a fixed /tmp name
+    another local user could pre-create or symlink; the caller writes it and prints where."""
+    fd, path = tempfile.mkstemp(prefix=prefix, suffix=suffix)
+    os.close(fd)
+    return path
 
 
 def _trunc(s: Any, n: int) -> str:
@@ -147,7 +157,8 @@ def build_plan(rows: list[dict], nbrs: dict[str, list[tuple[str, float]]],
     # Clusters: each deleted row hangs off the kept row it duplicates (directly:
     # a hit is always a kept row), so a cluster is one kept row + its deletes.
     cluster_sizes = Counter(p["keep"] for p in deletes)
-    assert not ({p["delete"] for p in deletes} & set(cluster_sizes)), "a kept row was planned for deletion"
+    if {p["delete"] for p in deletes} & set(cluster_sizes):      # an invariant that must hold under python -O too
+        raise RuntimeError("a kept row was planned for deletion")
     return {"rows": len(rows), "deletes": deletes, "counts": counts,
             "clusters": len(cluster_sizes),
             "clusters_gt2": sum(1 for n in cluster_sizes.values() if n >= 2),
@@ -176,7 +187,7 @@ def _default_invalidate(domains: set[str]) -> None:
     asyncio.run(_invalidate_cached_results(domains))
 
 
-def run(*, apply: bool, backup: str | None, plan_path: str = DEFAULT_PLAN, client: Any = None,
+def run(*, apply: bool, backup: str | None, plan_path: str | None = DEFAULT_PLAN, client: Any = None,
         collection: str | None = None, invalidate: Callable[[set[str]], None] | None = None,
         out: Callable[[str], None] = print) -> int:
     if apply and not backup:
@@ -212,6 +223,7 @@ def run(*, apply: bool, backup: str | None, plan_path: str = DEFAULT_PLAN, clien
             f"sim={p['sim']} ov={p['overlap']} '{_trunc(p['delete_title'], 40)}' "
             f"{_trunc(p['delete_source_url'], 50)}")
     try:
+        plan_path = plan_path or _private_tmp("dedup_backfill_plan_", ".jsonl")
         with open(plan_path, "w", encoding="utf-8") as fh:
             for p in deletes:
                 fh.write(json.dumps(p, ensure_ascii=False) + "\n")
@@ -245,7 +257,8 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--apply", action="store_true", help="delete the planned rows (default: dry-run)")
     ap.add_argument("--backup", help="new file to write every to-be-deleted row to first (required with --apply)")
-    ap.add_argument("--plan", default=DEFAULT_PLAN, help=f"where to write the plan JSONL (default {DEFAULT_PLAN})")
+    ap.add_argument("--plan", default=DEFAULT_PLAN,
+                    help="where to write the plan JSONL (default: a new private temporary file, printed)")
     args = ap.parse_args(argv)
     return run(apply=args.apply, backup=args.backup, plan_path=args.plan)
 

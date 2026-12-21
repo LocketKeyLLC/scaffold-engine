@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import shutil
 import subprocess
 import time
 from pathlib import Path
@@ -49,6 +50,14 @@ _KNOB_ENV = {
 _HF_CACHE_VOLUME = "scaffold-engine_hf-cache"
 
 
+def _docker() -> str:
+    """The docker CLI by its resolved path; SystemExit with the cause when it is not installed."""
+    exe = shutil.which("docker")
+    if exe is None:
+        raise SystemExit("docker CLI not found in PATH; this harness requires docker.")
+    return exe
+
+
 def _check_hf_cache_volume() -> None:
     """§17.240 — pre-flight: fail loud if the HF cache volume is missing.
 
@@ -58,8 +67,8 @@ def _check_hf_cache_volume() -> None:
     surfaces the actionable cause once instead of N times.
     """
     try:
-        proc = subprocess.run(
-            ["docker", "volume", "inspect", _HF_CACHE_VOLUME],
+        proc = subprocess.run(  # noqa: S603 — resolved docker, fixed argv
+            [_docker(), "volume", "inspect", _HF_CACHE_VOLUME],
             capture_output=True, text=True, check=False,
         )
     except FileNotFoundError:
@@ -101,8 +110,8 @@ def _list_hf_cache_hub() -> list[str]:
     if _HF_CACHE_HUB_LISTING is not None:
         return _HF_CACHE_HUB_LISTING
     try:
-        proc = subprocess.run(
-            ["docker", "run", "--rm",
+        proc = subprocess.run(  # noqa: S603 — resolved docker, fixed argv
+            [_docker(), "run", "--rm",
              "-v", f"{_HF_CACHE_VOLUME}:/x:ro",
              "scaffold-engine:dev",
              "ls", "/x/hub"],
@@ -170,8 +179,8 @@ def _check_hf_cache_freshness() -> None:
     env_file = repo_root / ".env"
 
     try:
-        cfg = subprocess.run(
-            ["docker", "run", "--rm",
+        cfg = subprocess.run(  # noqa: S603 — resolved docker, fixed argv
+            [_docker(), "run", "--rm",
              "--env-file", str(env_file), "--user", "1000:1000",
              "-v", f"{repo_root}:/code:ro", "-w", "/code",
              "scaffold-engine:dev",
@@ -236,7 +245,7 @@ def _run_cell(
     env_file = repo_root / ".env"
 
     cmd = [
-        "docker", "run", "--rm",
+        _docker(), "run", "--rm",
         "--network", "ai-network",
         "--env-file", str(env_file),
         "--memory", "6g",
@@ -283,7 +292,7 @@ def _run_cell(
     ]
 
     t0 = time.monotonic()
-    proc = subprocess.run(cmd, capture_output=True, text=True)
+    proc = subprocess.run(cmd, capture_output=True, text=True)  # noqa: S603 — resolved docker, argv list, no shell
     wall_s = time.monotonic() - t0
 
     point_str = " ".join(f"{k}={v}" for k, v in point)
@@ -441,12 +450,15 @@ def main() -> int:
              "when set."
     )
     parser.add_argument("--golden", default="tests/fixtures/golden_set.json")
-    parser.add_argument("--out-dir", default="/tmp/eval_doc_truncate", type=Path)
+    # §17.3334 — a per-user dir, not a shared /tmp name another local user could pre-create; kept across runs so a
+    # sweep resumes (a cell whose report exists is skipped unless --force)
+    parser.add_argument("--out-dir", default=Path.home() / ".cache" / "scaffold-engine" / "eval_doc_truncate",
+                        type=Path)
     parser.add_argument("--force", action="store_true",
                         help="re-run even if a report file already exists")
     args = parser.parse_args()
 
-    args.out_dir.mkdir(parents=True, exist_ok=True)
+    args.out_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
     _check_hf_cache_volume()    # §17.240 — volume present?
     _check_hf_cache_content()   # §17.241 — volume has a model cache?
     _check_hf_cache_freshness() # §17.242 — and it's the CONFIGURED one?
