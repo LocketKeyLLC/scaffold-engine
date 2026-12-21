@@ -16,8 +16,6 @@ import pytest
 
 from app.modules.dag_generator import insert_missing_os_install as fix
 
-pytestmark = pytest.mark.asyncio
-
 
 def _t(i, name, deps=(), desc=""):
     return {"id": i, "name": name, "description": desc, "depends_on": list(deps),

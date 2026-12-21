@@ -28,8 +28,6 @@ from app.modules import cleanup
 from app.modules import execution_agent as ea
 from app.modules import node_editor
 
-pytestmark = pytest.mark.asyncio
-
 
 async def _job(status: str, tracked: list) -> str:
     async with async_session() as db:

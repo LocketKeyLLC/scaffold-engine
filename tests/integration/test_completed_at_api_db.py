@@ -17,8 +17,6 @@ from app.authz import Principal
 from app.modules.execution_handler import execution_status
 from app.routers.jobs import list_jobs
 
-pytestmark = pytest.mark.asyncio
-
 
 async def _complete(db_session, job_id):
     await db_session.execute(

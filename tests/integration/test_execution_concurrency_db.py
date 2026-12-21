@@ -47,8 +47,6 @@ from app.database import async_session
 from app.modules.execution_agent import _get_next_node
 
 
-pytestmark = pytest.mark.asyncio
-
 
 async def _seed_pending_rows(job_id: str, count: int) -> None:
     """Seed `count` independent pending nodes (no deps between them)."""

@@ -24,8 +24,6 @@ from app.config import settings
 from app.modules import assist_guide, assist_guide_prefetch as pf
 from app.modules.prompt_assembly import StepContext
 
-pytestmark = pytest.mark.asyncio
-
 
 def _ctx(nk="T3", upstream=None, base="Install Caddy on CT 120"):
     return StepContext(node_key=nk, title="Install Caddy", tool="shell", domain="net", system_prompt="sys",

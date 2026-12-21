@@ -12,8 +12,6 @@ from sqlalchemy import text
 from app.modules.dag_generator import generate_dag
 
 
-pytestmark = pytest.mark.asyncio
-
 
 class _FakeResp:
     def __init__(self, text_value: str, success: bool = True, error: str | None = None):

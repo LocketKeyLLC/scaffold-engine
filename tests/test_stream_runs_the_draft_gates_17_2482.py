@@ -18,8 +18,6 @@ from app.config import settings
 from app.modules import assist_guide
 from app.modules.prompt_assembly import StepContext
 
-pytestmark = pytest.mark.asyncio
-
 _ENV = {"facts": ["VM 106 (media-vm) is a QEMU virtual machine on the Proxmox host."]}
 
 

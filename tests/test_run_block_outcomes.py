@@ -22,8 +22,6 @@ import pytest
 from app.modules import assist_supervised as sw
 from app.modules import supervised_runs as sr
 
-pytestmark = pytest.mark.asyncio
-
 
 def _spec():
     s = MagicMock(); s.name = "pve-runner"; s.headers = {"X-Runner-Token": "tok"}; return s

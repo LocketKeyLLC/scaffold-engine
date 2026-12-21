@@ -13,8 +13,6 @@ import pytest
 
 from app.modules import assist_turn
 
-pytestmark = pytest.mark.asyncio
-
 _SID = "11111111-2222-3333-4444-555555555555"
 _PASTE = ('$ docker volume inspect app_backups --format "{{.Mountpoint}}"\n\n'
           "Error response from daemon: get app_backups: no such volume\n"

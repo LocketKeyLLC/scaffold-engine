@@ -15,8 +15,6 @@ import pytest
 import app.modules.execution_agent  # noqa: F401 — load-bearing (real app.database)
 from app.modules import plan_reconcile as pr
 
-pytestmark = pytest.mark.asyncio
-
 FAILING = ["root@pve:~# pct exec 111 -- bash -c 'cd /opt//opt/control-panel && node server.js'\n"
            "bash: line 1: cd: /opt//opt/control-panel: No such file or directory"]
 FIX = ["## Diagnosis\nThe path is doubled. The backend lives in `/opt/control-panel-backend`.\n"

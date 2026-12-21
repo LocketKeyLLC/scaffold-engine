@@ -20,8 +20,6 @@ import pytest
 
 from app.modules.assist_guide import _error_focus_query as q
 
-pytestmark = pytest.mark.asyncio
-
 TITLE = "Install PalWorld server"
 
 LIVE = [

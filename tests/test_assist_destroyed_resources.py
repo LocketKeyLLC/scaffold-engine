@@ -15,8 +15,6 @@ import pytest
 
 from app.modules.assist_memory import find_destroyed_resources as find
 
-pytestmark = pytest.mark.asyncio
-
 LIVE_1376 = ('root@pve:~# qm destroy 106 --purge\n'
              '  Logical volume "vm-106-disk-0" successfully removed.\n'
              '  Logical volume "vm-106-disk-1" successfully removed.\n'

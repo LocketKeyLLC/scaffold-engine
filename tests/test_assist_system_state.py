@@ -19,8 +19,6 @@ from app.modules.assist_state import (
     render_system_state,
 )
 
-pytestmark = pytest.mark.asyncio
-
 LIVE_1421 = """root@pve:~# qm config 106
 boot: order=scsi0
 cores: 4

@@ -20,8 +20,6 @@ import pytest
 from app.modules import assist_agent
 from app.routers import assist as assist_router
 
-pytestmark = pytest.mark.asyncio
-
 
 def _row(mapping=None, scalar=None, rows=None):
     r = MagicMock()

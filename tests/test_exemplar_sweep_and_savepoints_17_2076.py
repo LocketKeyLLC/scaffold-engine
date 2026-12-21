@@ -35,8 +35,6 @@ from tests.test_an_exemplar_leaves_with_its_job_17_2074 import (
     JOB_A, JOB_B, JOB_FAILED, JOB_GONE, FakeMilvus, _row,
 )
 
-pytestmark = pytest.mark.asyncio
-
 JOB_GONE_2 = "c0c0c0c0-d1d1-4e2e-8f3f-a4a4a4a4a4a4"
 
 

@@ -31,8 +31,6 @@ from app.modules import api_keys, on_behalf_of
 from app.native_chat import engine_client as ec
 from app.routers.openai_compat import openai_app
 
-pytestmark = pytest.mark.asyncio
-
 MASTER = "master-key-made-up-3010"
 OBO = on_behalf_of.HEADER
 

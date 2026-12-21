@@ -6,8 +6,6 @@ import pytest
 
 from app.modules import assist_state_check as sc
 
-pytestmark = pytest.mark.asyncio
-
 
 def _probe(cid, expect, claim, kind="step", command="systemctl is-active jellyfin"):
     return {"id": cid, "command": command, "expect": expect, "claim": claim, "kind": kind, "node_key": "T1"}

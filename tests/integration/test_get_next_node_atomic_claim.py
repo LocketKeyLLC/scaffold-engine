@@ -42,8 +42,6 @@ from app.database import async_session
 from app.modules.execution_agent import _get_next_node
 
 
-pytestmark = pytest.mark.asyncio
-
 
 # ---------------------------------------------------------------------------
 # Helpers

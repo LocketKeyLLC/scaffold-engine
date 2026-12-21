@@ -17,8 +17,6 @@ import app.modules.execution_agent  # noqa: F401 — load-bearing: binds the REA
 from app.modules import execution_evidence as xe
 from app.modules import assist_evidence as ev
 
-pytestmark = pytest.mark.asyncio
-
 BRIEF = {"title": "Uptime Kuma behind Nginx", "description": "Deploy Uptime Kuma in Docker on the Ubuntu 24.04 server.",
          "goals": ["status pages"], "constraints": ["reachable at https://status.hamlet-labs.net"]}
 NODE = {"node_key": "T4", "title": "Create Uptime Kuma container",

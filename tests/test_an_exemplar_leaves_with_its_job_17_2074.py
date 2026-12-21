@@ -25,8 +25,6 @@ from app.config import settings
 from app.modules import flywheel
 from tests.conftest import make_mock_db
 
-pytestmark = pytest.mark.asyncio
-
 JOB_A = "11111111-2222-4333-8444-555555555555"
 JOB_B = "66666666-7777-4888-8999-aaaaaaaaaaaa"
 JOB_GONE = "bbbbbbbb-cccc-4ddd-8eee-ffffffffffff"

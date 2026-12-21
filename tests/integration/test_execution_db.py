@@ -15,8 +15,6 @@ from app.modules.execution_agent import _get_next_node
 from app.modules.execution_compile import _compile_output
 
 
-pytestmark = pytest.mark.asyncio
-
 
 async def test_get_next_node_returns_first_dep_satisfied(db_session, insert_job):
     job_id = await insert_job()

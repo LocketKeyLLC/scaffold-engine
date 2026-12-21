@@ -15,8 +15,6 @@ import pytest
 
 from app.modules import advance_chain as ac
 
-pytestmark = pytest.mark.asyncio
-
 
 def _states(*seq):
     """A job-state reader that returns successive snapshots (last one sticks)."""

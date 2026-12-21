@@ -25,8 +25,6 @@ import pytest
 
 from app.modules import execution_agent as ea
 
-pytestmark = pytest.mark.asyncio
-
 
 def _db(updated_at, status="pending"):
     db = MagicMock()

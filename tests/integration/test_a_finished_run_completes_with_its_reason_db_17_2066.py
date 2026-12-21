@@ -16,8 +16,6 @@ from sqlalchemy import text
 from app.config import settings
 from app.modules import execution_agent as ea
 
-pytestmark = pytest.mark.asyncio
-
 
 async def _seed(db_session, job_id):
     """T1 ran; RD83 (the approved redeploy) was settled `done` by resolve_run before decide restarted the run."""

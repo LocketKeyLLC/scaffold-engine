@@ -20,8 +20,6 @@ import pytest
 
 from app.modules.assist_guide import extract_acceptance_criteria, find_goal_drift
 
-pytestmark = pytest.mark.asyncio
-
 ADD5 = ("Install Ubuntu Server 22.04 on VM 106 using the ISO. The step is "
         "complete when the VM boots from its local disk into a working login "
         "prompt and is reachable via SSH from the Proxmox host.")

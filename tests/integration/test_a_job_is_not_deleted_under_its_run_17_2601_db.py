@@ -15,8 +15,6 @@ from sqlalchemy import text
 from app.authz import ADMIN_PRINCIPAL, Principal
 from app.routers import jobs as jr
 
-pytestmark = pytest.mark.asyncio
-
 
 async def _exists(db, job_id: str) -> bool:
     return (await db.execute(text("SELECT 1 FROM jobs WHERE id = :j"), {"j": job_id})).first() is not None

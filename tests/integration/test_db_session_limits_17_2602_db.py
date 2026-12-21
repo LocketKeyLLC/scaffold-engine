@@ -17,8 +17,6 @@ from app.config import settings
 from app.database import async_session, server_settings
 from app.migrations import migration_session_settings
 
-pytestmark = pytest.mark.asyncio
-
 
 async def _show(db, name: str) -> str:
     return str((await db.execute(text(f"SHOW {name}"))).scalar())

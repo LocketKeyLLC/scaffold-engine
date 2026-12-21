@@ -20,8 +20,6 @@ from app.config import settings
 from app.database import async_session
 from app.modules import execution_agent as ea
 
-pytestmark = pytest.mark.asyncio
-
 
 @pytest_asyncio.fixture(autouse=True)
 async def _drop_skip_edits(tracked_jobs):

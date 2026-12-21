@@ -19,8 +19,6 @@ from fastapi import HTTPException
 from app.modules import advance_chain as ac
 from app.modules import execution_agent as ea
 
-pytestmark = pytest.mark.asyncio
-
 
 # ── §17.2137 — the frontier stops on a worker's error ───────────────────────
 

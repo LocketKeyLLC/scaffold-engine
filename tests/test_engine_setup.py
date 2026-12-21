@@ -20,8 +20,6 @@ from app.config import settings
 from app.modules import engine_setup as es
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-pytestmark = pytest.mark.asyncio
-
 
 def _db(rows=None):
     db = MagicMock()

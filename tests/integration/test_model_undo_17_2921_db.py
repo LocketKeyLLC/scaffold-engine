@@ -29,8 +29,6 @@ from app.database import async_session
 from app.modules import profiles as pf
 from app.routers import model_proposals, models, profiles
 
-pytestmark = pytest.mark.asyncio
-
 A, B, C = "model_coder", "model_general", "model_verifier"
 
 

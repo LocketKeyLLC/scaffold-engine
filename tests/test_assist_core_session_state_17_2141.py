@@ -24,8 +24,6 @@ import pytest
 from app.config import settings
 from app.modules import assist_agent
 
-pytestmark = pytest.mark.asyncio
-
 
 def _row(mapping=None, scalar=None, rows=None, rowcount=1, scalars=None):
     r = MagicMock()

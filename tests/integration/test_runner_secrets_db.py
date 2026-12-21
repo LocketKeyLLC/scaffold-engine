@@ -20,7 +20,7 @@ from sqlalchemy.exc import IntegrityError
 from app.database import async_session
 from app.modules import runner_secrets as rs
 
-pytestmark = [pytest.mark.asyncio, pytest.mark.integration, pytest.mark.timeout(120)]
+pytestmark = [pytest.mark.integration, pytest.mark.timeout(120)]
 
 
 @pytest.fixture

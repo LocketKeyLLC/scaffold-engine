@@ -13,8 +13,6 @@ from app.database import async_session
 from app.routers.specs import post_confirm, post_unconfirm
 from tests.integration.test_specs_router_db import inserted_spec  # noqa: F401 — the fixture
 
-pytestmark = pytest.mark.asyncio
-
 
 async def test_every_confirmation_is_kept_with_who_gave_it(inserted_spec):  # noqa: F811
     spec_id = await inserted_spec(confirmed=False)

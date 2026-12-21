@@ -20,8 +20,6 @@ from sqlalchemy import text
 from app.database import async_session
 from app.modules import assist_agent
 
-pytestmark = pytest.mark.asyncio
-
 
 @pytest_asyncio.fixture
 async def two_ready_steps(insert_job):

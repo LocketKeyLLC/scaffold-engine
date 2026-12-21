@@ -10,8 +10,6 @@ import pytest
 
 from app import health
 
-pytestmark = pytest.mark.asyncio
-
 _real_wait_for = asyncio.wait_for
 
 
