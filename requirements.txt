@@ -20,7 +20,7 @@ httpx==0.29.0
 # together (same discipline as the opentelemetry block below).
 mcp==2.3.0
 mcp-types==2.3.0
-sse-starlette==3.8.0
+sse-starlette==4.0.1
 httpx2==2.18.1
 httpcore2==2.18.1
 PyJWT==2.15.1
