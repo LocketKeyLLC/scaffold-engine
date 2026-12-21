@@ -1,7 +1,7 @@
 """§17.1154 — "can the engine reach that guest?" is a question the engine
 answers itself, from the host, before it asks the operator to look.
 
-Live (ADD49, 2026-09-20 22:05–23:18): `ssh aedefruscio@192.168.1.127 …` →
+Live (ADD49, 2026-09-20 22:05–23:18): `ssh aedefruscio@192.168.50.127 …` →
 "No route to host". The engine had VM 110's MAC (net0 in the system map),
 its boot order (scsi0;ide2), the Ubuntu ISO on ide2, and a connected runner
 on the Proxmox host — and still spent an hour sending the operator to the
@@ -12,8 +12,8 @@ retrying the same ssh. Everything needed was one read-only block on the host:
     qm guest cmd 110 network-get-interfaces
     ip neigh show | grep -i BC:24:11:B4:AF:15
     bridge fdb show | grep -i BC:24:11:B4:AF:15
-    ping -c 1 -W 2 192.168.1.127
-    nc -z -w 2 192.168.1.127 22
+    ping -c 1 -W 2 192.168.50.127
+    nc -z -w 2 192.168.50.127 22
 
 The verdict is deterministic: stopped → start it; no address anywhere for
 that MAC → the guest has no network identity (with the ISO on ide2 and boot

@@ -128,7 +128,7 @@ python3 /tmp/add_indexers.py
 
 ## Verify
 
-- how many indexers: `curl -s http://192.168.1.21:9696/api/v1/indexer`
+- how many indexers: `curl -s http://192.168.50.21:9696/api/v1/indexer`
 '''
 
 
@@ -979,8 +979,8 @@ def test_the_live_files_placeholders_are_inputs():
 def test_fill_files_substitutes_and_never_leaves_a_placeholder():
     from app.modules import supervised_runs as sr
     files = [{"path": "/tmp/x.py", "content": 'URL = "http://<PROWLARR_IP>:9696"\n'}]
-    filled, left = sr.fill_files(files, {"PROWLARR_IP": "192.168.1.21"})
-    assert filled[0]["content"] == 'URL = "http://192.168.1.21:9696"\n' and left == []
+    filled, left = sr.fill_files(files, {"PROWLARR_IP": "192.168.50.21"})
+    assert filled[0]["content"] == 'URL = "http://192.168.50.21:9696"\n' and left == []
     _, left = sr.fill_files(files, {})
     assert left == [{"name": "PROWLARR_IP", "why": "missing (used in the file /tmp/x.py)"}]
 
@@ -1056,7 +1056,7 @@ async def test_a_check_that_references_a_secret_runs_with_the_blocks_environment
     monkeypatch.setattr(lr, "run_probes", fake_probes)
     monkeypatch.setattr(sw, "run_block", fake_block)
     cmds = ["pct exec 102 -- cat /var/lib/prowlarr/config.xml",
-            'curl -s -H "X-Api-Key: $PROWLARR_API_KEY" http://192.168.1.21:9696/api/v1/indexer',
+            'curl -s -H "X-Api-Key: $PROWLARR_API_KEY" http://192.168.50.21:9696/api/v1/indexer',
             "pct list"]
     pasted, ran = await sr.run_verify(type("S", (), {"name": "r"})(), cmds, {"PROWLARR_API_KEY": "k"})
     assert sent["readonly"] == [cmds[0], cmds[2]] and sent["supervised"] == [cmds[1]]
@@ -1110,8 +1110,8 @@ def test_resolve_run_verifies_through_run_verify_and_scrubs_before_the_record():
 
 PUBKEY = "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAACAQCrD5xn6976YO6y3l8gucPeYqql2ErgozFVzkfq/xkvdaAgaR9TBi61MgpczUIuBD2jVwrbadqUKISa4r1Nz" * 3 + " root@pve"
 ADD26_CMDS = ["qm status 110 | grep -q running || qm start 110",
-              "ssh-copy-id -i /root/.ssh/id_rsa.pub <AI_VM_USER>@192.168.1.129",
-              "ssh <AI_VM_USER>@192.168.1.129 'mkdir -p ~/.ssh && echo \"<OPERATOR_SSH_PUBKEY>\" >> ~/.ssh/authorized_keys'"]
+              "ssh-copy-id -i /root/.ssh/id_rsa.pub <AI_VM_USER>@192.168.50.129",
+              "ssh <AI_VM_USER>@192.168.50.129 'mkdir -p ~/.ssh && echo \"<OPERATOR_SSH_PUBKEY>\" >> ~/.ssh/authorized_keys'"]
 
 
 def test_the_hosts_own_key_is_accepted_where_it_is_spliced():
@@ -1200,7 +1200,7 @@ def test_the_head_only_gate_is_wired_into_frame_run():
 
 # ───── §17.1284b/c — the shell's own words are not writes; ssh needs a password and a wait
 
-WAIT_LOOP = "for i in 1 2 3 4 5 6 7 8 9 10; do ping -c 1 -W 2 192.168.1.129 >/dev/null 2>&1 && break; sleep 5; done"
+WAIT_LOOP = "for i in 1 2 3 4 5 6 7 8 9 10; do ping -c 1 -W 2 192.168.50.129 >/dev/null 2>&1 && break; sleep 5; done"
 
 
 def test_a_wait_loop_of_reads_passes_the_head_only_gate():
@@ -1249,7 +1249,7 @@ def test_the_live_host_side_draft_for_a_vm_step_is_refused():
     ["qm guest exec 106 -- apt-get install -y qemu-guest-agent"],
     ["pct exec 102 -- apt-get install -y curl"],
     ["qm set 106 --agent 1", "qm reboot 106"],                     # host-side work ON the guest
-    ["ssh root@192.168.1.129 'apt-get install -y qemu-guest-agent'"],
+    ["ssh root@192.168.50.129 'apt-get install -y qemu-guest-agent'"],
     ["qm status 106", "qm agent 106 ping"],                         # reads only
 ])
 def test_a_block_that_reaches_or_acts_on_the_guest_passes(cmds):
@@ -1377,7 +1377,7 @@ def test_the_live_script_reads_the_neighbour_table_cold():
     assert len(hits) == 1 and hits[0]["command"].startswith("/tmp/install_agent_106.sh: IP=$(ip neigh show")
     assert "nmap -sn" in hits[0]["why"] and "seq 1 254" in hits[0]["why"]
     warmed = _fx("add82_install_agent_106.sh").replace(
-        "# 3. Wait for the guest", 'nmap -sn 192.168.1.0/24 >/dev/null\n# 3. Wait for the guest')
+        "# 3. Wait for the guest", 'nmap -sn 192.168.50.0/24 >/dev/null\n# 3. Wait for the guest')
     assert sr.reads_the_neighbour_table_cold([ADD82_RUN], _add82_files(warmed)) == []
     swept = _fx("add82_install_agent_106.sh").replace(
         "# 3. Wait for the guest",
@@ -1501,12 +1501,12 @@ def test_a_placeholder_account_a_pin_or_the_step_text_is_not_a_guess():
     assert sr.ssh_assumes_the_guests_account([ADD82_RUN_V3], ADD82, {}, _v3_files(asked)) == []
     pinned = {"substitutions": {"PALWORLD_USER": "root"}}
     assert sr.ssh_assumes_the_guests_account([ADD82_RUN_V3], ADD82, pinned, _v3_files()) == [], "a pin names the account"
-    add26 = {"node_key": "ADD26", "title": "Install the SSH public key on the AI VM (192.168.1.129)",
-             "description": "ssh aedefruscio@192.168.1.129 must work without a password afterwards. VM 110."}
-    cmds = ['SSHPASS="$MASS_PASSWORD" sshpass -e ssh-copy-id -o StrictHostKeyChecking=accept-new aedefruscio@192.168.1.129']
+    add26 = {"node_key": "ADD26", "title": "Install the SSH public key on the AI VM (192.168.50.129)",
+             "description": "ssh aedefruscio@192.168.50.129 must work without a password afterwards. VM 110."}
+    cmds = ['SSHPASS="$MASS_PASSWORD" sshpass -e ssh-copy-id -o StrictHostKeyChecking=accept-new aedefruscio@192.168.50.129']
     assert sr.ssh_assumes_the_guests_account(cmds, add26, {}, []) == [], "the step's own text names it"
     host_step = {"node_key": "ADD17", "title": "Install the NVIDIA driver on the Proxmox host", "description": "On the host."}
-    assert sr.ssh_assumes_the_guests_account(["ssh root@192.168.1.1 uptime"], host_step, {}, []) == [], "not a step about a guest"
+    assert sr.ssh_assumes_the_guests_account(["ssh root@192.168.50.1 uptime"], host_step, {}, []) == [], "not a step about a guest"
     assert sr.ssh_assumes_the_guests_account(["ssh root@pve uptime"], ADD82, {}, []) == [], "the host's own shell"
 
 
@@ -1667,12 +1667,12 @@ def test_the_chain_goes_on_from_a_draft_that_has_files_but_no_command():
 def test_a_sweep_is_a_read():
     from app.modules.assist_state_check import read_only_command
     from app.modules import supervised_runs as sr
-    assert read_only_command("nmap -sn 192.168.1.0/24 >/dev/null 2>&1")
-    assert read_only_command("arp-scan --localnet") and read_only_command("fping -g 192.168.1.0/24")
-    assert not read_only_command("nmap -sn 192.168.1.0/24 -oN /tmp/hosts.txt"), "a report is a write"
-    assert not read_only_command("nmap --script vuln 192.168.1.5"), "NSE scripts are not a read"
-    live = ("for i in 1 2 3 4 5 6 7 8 9 10 11 12; do ping -c 1 -W 2 192.168.1.156 >/dev/null 2>&1 && break; sleep 5; done; "
-            "nmap -sn 192.168.1.0/24 >/dev/null 2>&1 || true; ip neigh show | grep -i bc:24:11:e8:9f:7a")
+    assert read_only_command("nmap -sn 192.168.50.0/24 >/dev/null 2>&1")
+    assert read_only_command("arp-scan --localnet") and read_only_command("fping -g 192.168.50.0/24")
+    assert not read_only_command("nmap -sn 192.168.50.0/24 -oN /tmp/hosts.txt"), "a report is a write"
+    assert not read_only_command("nmap --script vuln 192.168.50.5"), "NSE scripts are not a read"
+    live = ("for i in 1 2 3 4 5 6 7 8 9 10 11 12; do ping -c 1 -W 2 192.168.50.156 >/dev/null 2>&1 && break; sleep 5; done; "
+            "nmap -sn 192.168.50.0/24 >/dev/null 2>&1 || true; ip neigh show | grep -i bc:24:11:e8:9f:7a")
     assert sr.writing_segments(live) == []
 
 
@@ -1681,7 +1681,7 @@ def test_the_live_1151_runbook_is_refused_for_what_is_wrong_and_not_for_the_swee
     rb = _fx("add82_runbook_2057_third.md")
     policy = {"allow": ["ANY"], "sudo": True, "helper": "24", "secrets": ["MASS_PASSWORD"], "can_write_files": True}
     spec = type("S", (), {"name": "pve-runner", "headers": {}})()
-    env = {"profile": "root@pve", "system_state": {"host": {"kind": "host", "attrs": {"ip": "192.168.1.156"}},
+    env = {"profile": "root@pve", "system_state": {"host": {"kind": "host", "attrs": {"ip": "192.168.50.156"}},
                                                     "106": {"kind": "vm", "attrs": {"name": "palworld-server"}}}}
     frame = sr.frame_run(ADD82, rb, spec, policy, env=env)
     kinds = sr.refusal_kinds(frame)
@@ -1703,13 +1703,13 @@ def test_an_address_the_block_reads_is_not_asked_for():
 
 def test_the_hosts_own_address_is_not_the_guests():
     from app.modules import supervised_runs as sr
-    env = {"system_state": {"host": {"kind": "host", "attrs": {"ip": "192.168.1.156"}}}}
-    hits = sr.targets_the_host_as_the_guest(["for i in 1 2 3; do ping -c 1 -W 2 192.168.1.156 && break; sleep 5; done"], ADD82, env)
-    assert len(hits) == 1 and "192.168.1.156` is this host's own address" in hits[0]["why"]
-    assert sr.targets_the_host_as_the_guest(["ping -c 1 192.168.1.129"], ADD82, env) == []
+    env = {"system_state": {"host": {"kind": "host", "attrs": {"ip": "192.168.50.156"}}}}
+    hits = sr.targets_the_host_as_the_guest(["for i in 1 2 3; do ping -c 1 -W 2 192.168.50.156 && break; sleep 5; done"], ADD82, env)
+    assert len(hits) == 1 and "192.168.50.156` is this host's own address" in hits[0]["why"]
+    assert sr.targets_the_host_as_the_guest(["ping -c 1 192.168.50.129"], ADD82, env) == []
     host_step = {"node_key": "ADD17", "title": "Install the NVIDIA driver on the Proxmox host", "description": "On the host."}
-    assert sr.targets_the_host_as_the_guest(["ssh root@192.168.1.156 nvidia-smi"], host_step, env) == [], "a host step may address the host"
-    assert sr.targets_the_host_as_the_guest(["ping 192.168.1.156"], ADD82, {}) == [], "no map, no verdict"
+    assert sr.targets_the_host_as_the_guest(["ssh root@192.168.50.156 nvidia-smi"], host_step, env) == [], "a host step may address the host"
+    assert sr.targets_the_host_as_the_guest(["ping 192.168.50.156"], ADD82, {}) == [], "no map, no verdict"
 
 
 # ───── §17.1288m — the held password by name; never argv; a wait pings the guest
@@ -1740,14 +1740,14 @@ def test_a_new_password_placeholder_is_refused_when_the_mass_password_is_held():
 
 def test_a_wait_that_pings_a_fixed_address_is_refused():
     from app.modules import supervised_runs as sr
-    router = [{"path": "/tmp/x.sh", "content": "qm start 106\nfor i in 1 2 3; do\n    ping -c 1 -W 2 192.168.1.1 >/dev/null 2>&1 && break\n    sleep 5\ndone\n"}]
+    router = [{"path": "/tmp/x.sh", "content": "qm start 106\nfor i in 1 2 3; do\n    ping -c 1 -W 2 192.168.50.1 >/dev/null 2>&1 && break\n    sleep 5\ndone\n"}]
     hits = sr.waits_on_a_fixed_address(["bash /tmp/x.sh"], ADD82, router)
-    assert len(hits) == 1 and "192.168.1.1` is not waiting for the guest" in hits[0]["why"]
-    one_line = ["for i in 1 2 3; do ping -c 1 -W 2 192.168.1.156 >/dev/null 2>&1 && break; sleep 5; done"]
+    assert len(hits) == 1 and "192.168.50.1` is not waiting for the guest" in hits[0]["why"]
+    one_line = ["for i in 1 2 3; do ping -c 1 -W 2 192.168.50.156 >/dev/null 2>&1 && break; sleep 5; done"]
     assert sr.waits_on_a_fixed_address(one_line, ADD82) and "not waiting for the guest" in sr.waits_on_a_fixed_address(one_line, ADD82)[0]["why"]
     found = [{"path": "/tmp/x.sh", "content": 'IP=$(ip neigh show | grep -i "$MAC" | awk \'{print $1}\')\nfor i in 1 2 3; do\n    ping -c 1 -W 2 "$IP" && break\n    sleep 5\ndone\n'}]
     assert sr.waits_on_a_fixed_address(["bash /tmp/x.sh"], ADD82, found) == [], "pinging the found address is the wait"
-    assert sr.waits_on_a_fixed_address(["ping -c 1 192.168.1.1"], ADD82) == [], "a single ping outside a loop is a check, not a wait"
+    assert sr.waits_on_a_fixed_address(["ping -c 1 192.168.50.1"], ADD82) == [], "a single ping outside a loop is a check, not a wait"
     host_step = {"node_key": "ADD17", "title": "Install the NVIDIA driver on the Proxmox host", "description": "On the host."}
     assert sr.waits_on_a_fixed_address(one_line, host_step) == [], "only on a guest step"
 
@@ -1758,15 +1758,15 @@ def test_the_live_1160_runbook_is_refused_for_asking_the_address_alone():
     from app.modules import supervised_runs as sr
     rb = _fx("add82_runbook_2239_fourth.md")
     spec = type("S", (), {"name": "pve-runner", "headers": {}})()
-    env = {"profile": "root@pve", "system_state": {"host": {"kind": "host", "attrs": {"ip": "192.168.1.156"}},
+    env = {"profile": "root@pve", "system_state": {"host": {"kind": "host", "attrs": {"ip": "192.168.50.156"}},
                                                     "106": {"kind": "vm", "attrs": {"name": "palworld-server"}}}}
     frame = sr.frame_run(ADD82, rb, spec, POLICY_MASS, env=env)
     assert "reads the address itself and asks the operator for it" in sr.refusal_kinds(frame), \
         [r["why"][:90] for r in frame["refused"]]
-    assert sr.reads_the_neighbour_table_cold(["nmap -sn 192.168.1.0/24 >/dev/null 2>&1 || true",
+    assert sr.reads_the_neighbour_table_cold(["nmap -sn 192.168.50.0/24 >/dev/null 2>&1 || true",
                                               "ip neigh show | grep -i 'bc:24:11:e8:9f:7a'"]) == []
     assert sr.reads_the_neighbour_table_cold(["ip neigh show | grep -i 'bc:24:11:e8:9f:7a'",
-                                              "nmap -sn 192.168.1.0/24"]), "a sweep AFTER the read warms nothing"
+                                              "nmap -sn 192.168.50.0/24"]), "a sweep AFTER the read warms nothing"
 
 
 # ───── §17.1288n — the engine corrects its own stale step text
@@ -1831,7 +1831,7 @@ def test_the_live_2311_runbook_now_parks_runnable_with_the_repair_shown():
     from app.modules import supervised_runs as sr
     rb = _fx("add82_runbook_2311_ran.md")
     spec = type("S", (), {"name": "pve-runner", "headers": {}})()
-    env = {"profile": "root@pve", "system_state": {"host": {"kind": "host", "attrs": {"ip": "192.168.1.156"}},
+    env = {"profile": "root@pve", "system_state": {"host": {"kind": "host", "attrs": {"ip": "192.168.50.156"}},
                                                     "106": {"kind": "vm", "attrs": {"name": "palworld-server"}}}}
     frame = sr.frame_run(ADD82, rb, spec, POLICY_MASS, env=env)
     assert frame["refused"] == [], [r["why"][:100] for r in frame["refused"]]

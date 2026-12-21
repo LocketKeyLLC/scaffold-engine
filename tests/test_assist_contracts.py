@@ -45,7 +45,7 @@ _CLIENT = """
 function App() {
   const [services, setServices] = useState([]);
   const [loading, setLoading] = useState(true);
-  const API_BASE = 'http://192.168.1.25:3001';
+  const API_BASE = 'http://192.168.50.25:3001';
   useEffect(() => {
     fetch(`${API_BASE}/status`)
       .then(res => res.json())
@@ -205,7 +205,7 @@ def test_the_ledger_actually_keeps_the_text_now():
 from app.modules.assist_contracts import find_unresolved_placeholders  # noqa: E402
 
 _SERVER_WITH_PLACEHOLDER = """
-const PVE_HOST = '192.168.1.25';
+const PVE_HOST = '192.168.50.25';
 const PVE_TOKEN_ID = '<PVE_TOKEN_ID>';
 const PVE_TOKEN_SECRET = '<PVE_TOKEN_SECRET>';
 app.listen(3001);

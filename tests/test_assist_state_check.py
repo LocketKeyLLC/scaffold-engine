@@ -22,10 +22,10 @@ pytestmark = pytest.mark.asyncio
 
 @pytest.mark.parametrize("cmd", [
     "pct status 111", "pct list", "qm status 110", "systemctl is-active control-panel",
-    "ss -tlnp | grep 3001", "curl -sS -o /dev/null -w '%{http_code}' --max-time 5 http://192.168.1.20:8096",
+    "ss -tlnp | grep 3001", "curl -sS -o /dev/null -w '%{http_code}' --max-time 5 http://192.168.50.20:8096",
     "ip neigh show", "docker ps --format '{{.Names}} {{.Status}}'", "cat /etc/caddy/Caddyfile",
     "nvidia-smi --query-gpu=name --format=csv", "ls -la /opt/control-panel-backend", "journalctl -u caddy -n 20 --no-pager",
-    "wg show", "ufw status", "ping -c1 -W1 192.168.1.1 >/dev/null 2>&1 && echo up || echo down",
+    "wg show", "ufw status", "ping -c1 -W1 192.168.50.1 >/dev/null 2>&1 && echo up || echo down",
 ])
 def test_read_only_probes_pass_the_gate(cmd):
     assert sc.read_only_command(cmd), cmd
@@ -250,7 +250,7 @@ def test_a_destructive_repair_from_the_judge_becomes_needs_decision_and_never_a_
     verdicts = [{"id": "F:1", "kind": "fact", "node_key": None, "verdict": "contradicted", "claim": "backend listening on 3001",
                  "reason": "something IS listening", "repair": "Stop the node process listening on 3001"},
                 {"id": "S:T6", "kind": "step", "node_key": "T6", "verdict": "contradicted", "claim": "firewall groups carry -source",
-                 "reason": "no -source", "repair": "Add -source 192.168.1.0/24 to the game and dmz group rules"}]
+                 "reason": "no -source", "repair": "Add -source 192.168.50.0/24 to the game and dmz group rules"}]
     out = sc.proposals_from_verdicts(verdicts, anchor_node_key="T37")
     assert [(p["action"], p["node_key"]) for p in out] == [("repair", "T6")]
     text = sc.render_verdicts([dict(verdicts[0], needs_decision=True, repair="")])

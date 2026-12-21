@@ -264,14 +264,14 @@ def test_read_form_table_is_identical_at_both_ends():
 # ---------------------------------------------------------------------------
 
 @pytest.mark.parametrize("cmd", ["qm config 110 | grep -E 'net0|hostpci|boot'", "echo 'a;b' | grep b", "grep -E \"a|b\" /etc/hosts",
-                                 "ssh aedefruscio@192.168.1.127 nvidia-smi", "ssh -p 2222 root@h 'cat /etc/os-release' | head -2"])
+                                 "ssh aedefruscio@192.168.50.127 nvidia-smi", "ssh -p 2222 root@h 'cat /etc/os-release' | head -2"])
 def test_quoted_separators_and_read_only_ssh_pass_both_gates(cmd):
     from app.modules.assist_state_check import read_only_command
     assert _load_runner_script().read_only(cmd) == (True, ""), cmd
     assert read_only_command(cmd), cmd
 
 
-@pytest.mark.parametrize("cmd", ["ssh aedefruscio@192.168.1.127", "ssh -p 2222 root@h 'rm -rf /x'", "ssh root@h systemctl restart nginx",
+@pytest.mark.parametrize("cmd", ["ssh aedefruscio@192.168.50.127", "ssh -p 2222 root@h 'rm -rf /x'", "ssh root@h systemctl restart nginx",
                                  "ssh root@h 'cat /a' > /tmp/out"])
 def test_interactive_or_writing_ssh_is_refused_at_both_gates(cmd):
     from app.modules.assist_state_check import read_only_command
@@ -766,7 +766,7 @@ def test_requote_preserves_what_the_quotes_were_doing():
 _AUTH_CASES = [
     ("0.0.0.0",       None,     {},                          True,
      "the exact command the troubleshooting text prints"),
-    ("192.168.1.156", None,     {},                          True,
+    ("192.168.50.156", None,     {},                          True,
      "a concrete routable address"),
     ("0.0.0.0",       None,     {"allow_no_token": True},    True,
      "the opt-out must NOT waive a routable bind — that is what it would be misused for"),

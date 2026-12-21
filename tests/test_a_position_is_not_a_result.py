@@ -14,9 +14,9 @@ from app.modules.assist_decide import _DECIDE_EXTRA
 from app.modules.assist_guide import blocker_research_query as bq
 
 ADD4_MSG = "yes i am logged in and have gotten to the router page of the app."
-ADD4_TITLE = "Router app: forward TCP ports 80 and 443 to the Caddy proxy (192.168.1.26) -- a guided walkthrough"
+ADD4_TITLE = "Router app: forward TCP ports 80 and 443 to the Caddy proxy (192.168.50.26) -- a guided walkthrough"
 ADD4_TASK = ("In the My Spectrum app on the operator's phone, create two port-forwarding rules: TCP 80 -> "
-             "192.168.1.26:80 and TCP 443 -> 192.168.1.26:443 so Caddy (container 120) can get its certificate.")
+             "192.168.50.26:80 and TCP 443 -> 192.168.50.26:443 so Caddy (container 120) can get its certificate.")
 JELLYFIN = ("Inside LXC container 101 (jellyfin), apt-get update now succeeds and fetches from repo.jellyfin.org "
             "(bookworm main) without error.")
 

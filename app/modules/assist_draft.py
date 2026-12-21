@@ -227,7 +227,7 @@ _ROOT_SHELL_RE = re.compile(r"\broot@|\bas root\b", re.IGNORECASE)
 # §17.1056 — a line that hands its command to ANOTHER machine. The
 # missing-tools ledger describes the operator's own shell; what runs after
 # `ssh host`, `pct exec N --`, `qm guest exec`, `docker exec` runs elsewhere.
-# Live: `ssh aedefruscio@192.168.1.127 nvidia-smi` (the VM) was footnoted
+# Live: `ssh aedefruscio@192.168.50.127 nvidia-smi` (the VM) was footnoted
 # "nvidia-smi is not installed on this box — install it first" (the host).
 _REMOTE_TARGET_RE = re.compile(
     r"^(?:sudo\s+)?(?:ssh|pct\s+(?:exec|enter)|qm\s+guest\s+exec|docker\s+(?:exec|run)|"

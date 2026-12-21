@@ -1,15 +1,15 @@
 """§17.1466 — a run that moves a machine tells the plan where it went.
 
-Live (2026-10-11): ADD154 switched VM 106 (palworld-server) from its fixed 192.168.1.106 to a router lease so the
-router app could reserve it. The run worked and the VM came back as 192.168.1.44, and nothing else knew: ADD152's
-walkthrough still said "reserve 192.168.1.106", and the control panel (built by ADD122) still opened its Palworld
-settings over ssh to 192.168.1.106. §17.1449 carries an address change the SESSION observes (a pasted `ip addr`)
+Live (2026-10-11): ADD154 switched VM 106 (palworld-server) from its fixed 192.168.50.106 to a router lease so the
+router app could reserve it. The run worked and the VM came back as 192.168.50.44, and nothing else knew: ADD152's
+walkthrough still said "reserve 192.168.50.106", and the control panel (built by ADD122) still opened its Palworld
+settings over ssh to 192.168.50.106. §17.1449 carries an address change the SESSION observes (a pasted `ip addr`)
 into the steps ahead; a change the engine's own run made never reached it.
 
 Before a supervised run, the addresses of the guests it touches are read off the machine; after it is done, they
 are read again. A guest that moved gets:
 
-- a fact ("VM 106 (palworld-server) moved from 192.168.1.106 to 192.168.1.44 — measured after ADD154"),
+- a fact ("VM 106 (palworld-server) moved from 192.168.50.106 to 192.168.50.44 — measured after ADD154"),
 - the pending steps that name the old address corrected (`plan_reconcile.reconcile_after_address_change`),
 - and when DONE steps put the old address into something they set up, one new step ahead of the rest, to point
   those at the new one — a done step's work is on the machine, and editing its text changes nothing there.
@@ -121,7 +121,7 @@ def _label(gid: str, vm: bool, name: str) -> str:
 
 
 def _addr_re(addr: str) -> re.Pattern:
-    """§17.2441 — the address as a whole token: not inside 192.168.1.100 / 10.0.0.1.5 / 1.192.168.1.10; a sentence's
+    """§17.2441 — the address as a whole token: not inside 192.168.50.100 / 10.0.0.1.5 / 1.192.168.1.10; a sentence's
     closing period after it is allowed. `_addr_ere` is the same match for `grep -E` on the machine."""
     return re.compile(rf"(?<![\d.]){re.escape(addr)}(?!\d)(?!\.\d)")
 
@@ -139,7 +139,7 @@ async def carry(db, job_id: str, node_key: str, moved: list[dict], guests: dict[
     from app.modules.machine_truth import guest_name_from_plan
     # §17.1468 — a move already carried is not carried again. Re-running ADD154 (VM 106 to DHCP, after a host
     # restart undid it) measures the same .106 → .44 again; a second reconcile would rewrite ADR1's own
-    # "moved from 192.168.1.106 to 192.168.1.44" into ".44 to .44", and a second repoint step would be added.
+    # "moved from 192.168.50.106 to 192.168.50.44" into ".44 to .44", and a second repoint step would be added.
     known = await _known_moves(db, job_id)
     moved = [m for m in moved if (m["id"], m["old"], m["new"]) not in known]
     if not moved:
@@ -163,7 +163,7 @@ async def carry(db, job_id: str, node_key: str, moved: list[dict], guests: dict[
     if sess:
         from app.modules.assist_environment import get_environment, set_environment
         # §17.1472 — a value pinned to the old address moves with it. Live: ADR1's <PALWORLD_IP> was prefilled with
-        # 192.168.1.106 ("pinned as PALWORLD_IP") over the measured fact .44 — approved as filled, the block would
+        # 192.168.50.106 ("pinned as PALWORLD_IP") over the measured fact .44 — approved as filled, the block would
         # have replaced .106 with .106.
         _env = await get_environment(session_id=str(sess), db=db) or {}
         repinned = repin(_env.get("substitutions") or {}, changes)
@@ -250,7 +250,7 @@ _WHERE_RE = re.compile(r"^(?:(pct)\s+exec|(qm)\s+guest\s+exec)\s+(\d+)")
 async def where_it_is(spec, checks_: list[str]) -> list[str]:
     """§17.1471 — run the repoint's own checks once and name every file they find, by machine.
 
-    Live (2026-10-11): ADR1 said "find each place on the machine that holds 192.168.1.106"; the drafter, not told
+    Live (2026-10-11): ADR1 said "find each place on the machine that holds 192.168.50.106"; the drafter, not told
     where, wrote `sed -i 's/…/…/g' <FILE_PATH_1> <FILE_PATH_2> <FILE_PATH_3>` on the Proxmox host (refused). The engine
     had already measured the places — the same greps found palworld_settings_route.js, remote.js and the panel's
     known_hosts in LXC 111."""
@@ -289,8 +289,8 @@ def stale_checks(stale: list) -> list[str]:
             vm = bool(re.search(rf"\bVM\s*{gid}\b", str(n.get("title") or "")))
             if not vm:
                 vm = gid == m["id"] and bool(re.search(rf"\bVM\s*{gid}\b", _label))
-            # §17.2441 — the same whole-token match as `_addr_re`: an unanchored `-e '192.168.1.10'` (dots any char)
-            # listed a file naming 192.168.1.100, and the repoint's "prints nothing" check could never pass
+            # §17.2441 — the same whole-token match as `_addr_re`: an unanchored `-e '192.168.50.10'` (dots any char)
+            # listed a file naming 192.168.50.100, and the repoint's "prints nothing" check could never pass
             # §17.2860 — the address is one quoted word (`remote_cmd`), never pasted into the `sh -c` text: `old` is
             # a reading of the guest, and `'{old}'` inside `sh -c "…"` let a value with a quote, `$(…)` or `;` in it
             # end the pattern and run on the Proxmox host.

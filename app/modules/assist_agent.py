@@ -2807,7 +2807,7 @@ def _kb_hint_from(brief: dict, environment: dict,
     substitutions), while the operator's router model lives in NOTES.
 
     Live: asked twice how to set up port forwarding, the engine twice returned
-    generic advice ("try 192.168.1.1, look for Advanced or NAT") and closed by
+    generic advice ("try 192.168.50.1, look for Advanced or NAT") and closed by
     asking the operator for "the router model number from the sticker" —
     naming SAX1V1K in its own text as one of the possibilities, because
     §17.1018 had put it in the GENERATION prompt while this, the RETRIEVAL
@@ -4083,7 +4083,7 @@ async def promote_learned_constraints(*, session_id: str, node_key: str, db) -> 
     Live (2026-10-10/11): ADD4's walkthrough learned that the operator's Spectrum router app reserves (and so
     port-forwards) only devices the router leased an address to — Caddy had to move to DHCP first — and the rule
     lived only in ADD4's progress recap, under CONSTRAINTS. When the plan later needed a second forward
-    (ADD152, the Palworld VM, fixed 192.168.1.106), nothing knew it: the operator hit the same wall ("the app
+    (ADD152, the Palworld VM, fixed 192.168.50.106), nothing knew it: the operator hit the same wall ("the app
     isn't showing an ip address for the vm and wont allow me to reserve it. Shouldn't the engine of adjusted its
     plan…?"). On commit, the recap's CONSTRAINTS become session facts ("Learned on ADD4: …"), which every later
     draft, walkthrough and plan reconcile reads. Fail-soft: never breaks the commit it follows."""

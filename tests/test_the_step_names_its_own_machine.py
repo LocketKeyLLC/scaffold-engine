@@ -1,9 +1,9 @@
 """§17.1275 — the step's own text names the machine and the account; the host
 hands over its own public key; VMs are guests too.
 
-Live, ADD26 ("Install the SSH public key on the AI VM (192.168.1.129)") parked
+Live, ADD26 ("Install the SSH public key on the AI VM (192.168.50.129)") parked
 asking for three values the engine already had evidence for. Its own hints said
-so — "task line suggests `aedefruscio`", "task line says `192.168.1.129`" — and
+so — "task line suggests `aedefruscio`", "task line says `192.168.50.129`" — and
 the frame offered `root` (the Proxmox shell's user) for the VM's account, nothing
 for the IP, and asked for <OPERATOR_PUBLIC_KEY> as an encrypted secret while the
 host it was going to run on holds `/root/.ssh/id_rsa.pub`, readable through the
@@ -26,10 +26,10 @@ from app.modules import supervised_runs as sr
 # verbatim from the operator's job
 ADD26 = {
     "node_key": "ADD26",
-    "title": "Install the SSH public key on the AI VM (192.168.1.129)",
+    "title": "Install the SSH public key on the AI VM (192.168.50.129)",
     "description": ("Add the operator's SSH public key to the authorized_keys of the account used to reach the AI VM "
-                    "at 192.168.1.129 (VM 110), so the Proxmox host can connect without a password. Done when "
-                    "`ssh aedefruscio@192.168.1.129` (or the intended user) authenticates via key and no longer "
+                    "at 192.168.50.129 (VM 110), so the Proxmox host can connect without a password. Done when "
+                    "`ssh aedefruscio@192.168.50.129` (or the intended user) authenticates via key and no longer "
                     "returns 'Permission denied (publickey,password)'.\n\n[Plan update — operator constraint]: The "
                     "Caddyfile/caddy absence does not affect SSH key installation on the AI VM; this step is "
                     "unrelated to the fact."),
@@ -58,7 +58,7 @@ def test_the_live_step_prefills_its_own_user_and_ip():
     ip = next(i for i in out if i["name"] == "AI_VM_IP")
     assert user["value"] == "aedefruscio", user
     assert "the step's own text" in user["suggestions"][0]["source"]
-    assert ip["value"] == "192.168.1.129", ip
+    assert ip["value"] == "192.168.50.129", ip
 
 
 def test_the_shells_user_is_not_offered_for_an_account_the_step_names():
@@ -75,24 +75,24 @@ def test_without_a_named_account_the_shells_user_is_still_offered():
 
 
 def test_two_accounts_in_the_text_are_both_offered_and_neither_prefilled():
-    text = "Copy the key from admin@192.168.1.5 to media@192.168.1.20."
+    text = "Copy the key from admin@192.168.50.5 to media@192.168.50.20."
     out = ri.suggest_inputs(_inputs("TARGET_USER"), ENV, text=text)
     assert sorted(s["value"] for s in out[0]["suggestions"]) == ["admin", "media"]
     assert out[0]["value"] == ""
 
 
 def test_an_ip_near_the_placeholders_own_word_comes_first():
-    text = "Point Radarr (192.168.1.22) at Prowlarr (192.168.1.21) and Sonarr (192.168.1.23)."
+    text = "Point Radarr (192.168.50.22) at Prowlarr (192.168.50.21) and Sonarr (192.168.50.23)."
     out = ri.suggest_inputs(_inputs("PROWLARR_IP"), {}, text=text)
-    assert out[0]["value"] == "192.168.1.21", out[0]
+    assert out[0]["value"] == "192.168.50.21", out[0]
     out = ri.suggest_inputs(_inputs("TARGET_IP"), {}, text=text)
     assert out[0]["value"] == "" and len(out[0]["suggestions"]) == 3, "no distinguishing word: all offered, none chosen"
 
 
 def test_a_pin_still_outranks_the_step_text():
-    env = {**ENV, "substitutions": {"AI_VM_IP": "192.168.1.200"}}
+    env = {**ENV, "substitutions": {"AI_VM_IP": "192.168.50.200"}}
     out = ri.suggest_inputs(_inputs("AI_VM_IP"), env, text=sr.step_text(ADD26))
-    assert out[0]["value"] == "192.168.1.200"
+    assert out[0]["value"] == "192.168.50.200"
     assert out[0]["suggestions"][0]["confidence"] == "pinned"
 
 
@@ -213,12 +213,12 @@ async def test_a_stopped_vm_has_no_address_to_read():
 async def test_a_running_vm_answers_through_its_agent():
     running = QM_LIST.replace("110 ai-vm                stopped", "110 ai-vm                running")
     agent = ('[{"name":"lo","ip-addresses":[{"ip-address":"127.0.0.1","ip-address-type":"ipv4"}]},'
-             '{"name":"ens18","ip-addresses":[{"ip-address":"192.168.1.129","ip-address-type":"ipv4"},'
+             '{"name":"ens18","ip-addresses":[{"ip-address":"192.168.50.129","ip-address-type":"ipv4"},'
              '{"ip-address":"fe80::1","ip-address-type":"ipv6"}]}]')
     with patch("app.modules.mcp_client.call_tool", new=_runner({"pct list": "VMID Status Lock Name\n", "qm list": running,
                                                                 "qm agent 110 network-get-interfaces": agent})):
         out = await rd.discover_inputs(_inputs("AI_VM_IP"), [], _spec())
-    assert out[0]["value"] == "192.168.1.129", out[0]
+    assert out[0]["value"] == "192.168.50.129", out[0]
     assert "qm agent 110" in out[0]["suggestions"][0]["source"]
 
 
@@ -228,9 +228,9 @@ async def test_a_container_still_wins_over_a_vm_of_the_same_name():
     sent: list = []
     with patch("app.modules.mcp_client.call_tool", new=_runner({
             "pct list": "VMID       Status     Lock         Name\n102        running                 prowlarr\n",
-            "qm list": QM_LIST, "pct exec 102 -- hostname -I": "192.168.1.21 \n"}, sent)):
+            "qm list": QM_LIST, "pct exec 102 -- hostname -I": "192.168.50.21 \n"}, sent)):
         out = await rd.discover_inputs(_inputs("PROWLARR_IP"), [], _spec())
-    assert out[0]["value"] == "192.168.1.21"
+    assert out[0]["value"] == "192.168.50.21"
     assert not any(c.startswith("qm agent") for c in sent)
 
 
@@ -249,14 +249,14 @@ async def test_only_read_only_commands_are_sent():
 # ───── §17.1286 — a VM with no guest agent is still reachable
 
 QM_CONFIG_106 = "agent: 1\nname: palworld-server\nnet0: virtio=BC:24:11:E8:9F:7A,bridge=vmbr0\nscsi0: oasis:vm-106-disk-0,size=100G\n"
-IP_NEIGH = ("192.168.1.23 dev vmbr0 lladdr bc:24:11:b1:b3:b4 STALE\n"
-            "192.168.1.129 dev vmbr0 lladdr bc:24:11:b4:af:15 STALE\n"
-            "192.168.1.44 dev vmbr0 lladdr bc:24:11:e8:9f:7a REACHABLE\n")
+IP_NEIGH = ("192.168.50.23 dev vmbr0 lladdr bc:24:11:b1:b3:b4 STALE\n"
+            "192.168.50.129 dev vmbr0 lladdr bc:24:11:b4:af:15 STALE\n"
+            "192.168.50.44 dev vmbr0 lladdr bc:24:11:e8:9f:7a REACHABLE\n")
 
 
 def test_the_mac_is_read_off_qm_config_and_matched_in_the_neighbour_table():
     assert rd.vm_macs(QM_CONFIG_106) == ["bc:24:11:e8:9f:7a"]
-    assert rd.address_by_mac(IP_NEIGH, ["BC:24:11:E8:9F:7A"]) == ["192.168.1.44"]
+    assert rd.address_by_mac(IP_NEIGH, ["BC:24:11:E8:9F:7A"]) == ["192.168.50.44"]
     assert rd.address_by_mac(IP_NEIGH, ["bc:24:11:00:00:00"]) == []
 
 
@@ -268,7 +268,7 @@ async def test_a_running_vm_without_an_agent_is_found_by_its_mac():
             "qm agent 106 network-get-interfaces": "No QEMU guest agent configured",
             "qm config 106": QM_CONFIG_106, "ip neigh show": IP_NEIGH})):
         out = await rd.discover_inputs(_inputs("PALWORLD_VM_IP"), [], _spec())
-    assert out[0]["value"] == "192.168.1.44", out[0]
+    assert out[0]["value"] == "192.168.50.44", out[0]
     assert "ip neigh" in out[0]["suggestions"][0]["source"]
 
 
@@ -306,26 +306,26 @@ def test_a_bash_file_is_syntax_checked_and_its_secret_must_be_passed():
 # ───── §17.1288 — the host's own address is never a guest's; the host shell's user is not a guest's account
 
 ENV_MAP = {"profile": ENV["profile"],
-           "system_state": {"host": {"kind": "host", "attrs": {"ip": "192.168.1.156"}},
+           "system_state": {"host": {"kind": "host", "attrs": {"ip": "192.168.50.156"}},
                             "106": {"kind": "vm", "attrs": {"name": "palworld-server"}},
-                            "120": {"kind": "ct", "attrs": {"hostname": "caddy-proxy", "ip": "192.168.1.26"}}}}
+                            "120": {"kind": "ct", "attrs": {"hostname": "caddy-proxy", "ip": "192.168.50.26"}}}}
 ADD82_TEXT = ("Install qemu-guest-agent inside the palworld-server guest (VM 106) and confirm it answers.\n"
-              "  1. Open https://192.168.1.156:8006, select VM 106 (palworld-server), click Console.\n")
+              "  1. Open https://192.168.50.156:8006, select VM 106 (palworld-server), click Console.\n")
 
 
 def test_the_hosts_own_address_is_not_offered_for_a_guest():
     out = ri.suggest_inputs(_inputs("PALWORLD_IP"), ENV_MAP, text=ADD82_TEXT)
     assert out[0]["suggestions"] == [] and out[0]["value"] == "", out[0]
     out = ri.suggest_inputs(_inputs("PROXMOX_HOST_IP"), ENV_MAP, text=ADD82_TEXT)
-    assert "192.168.1.156" in [s["value"] for s in out[0]["suggestions"]], "the host's address for the host"
+    assert "192.168.50.156" in [s["value"] for s in out[0]["suggestions"]], "the host's address for the host"
     out = ri.suggest_inputs(_inputs("CADDY_IP"), ENV_MAP, text=ADD82_TEXT)
-    assert [s["value"] for s in out[0]["suggestions"]] == ["192.168.1.26"], "a guest's own address from the map still is"
+    assert [s["value"] for s in out[0]["suggestions"]] == ["192.168.50.26"], "a guest's own address from the map still is"
 
 
 def test_a_pin_of_the_hosts_address_for_a_guest_is_the_operators_call():
-    env = {**ENV_MAP, "substitutions": {"PALWORLD_IP": "192.168.1.156"}}
+    env = {**ENV_MAP, "substitutions": {"PALWORLD_IP": "192.168.50.156"}}
     out = ri.suggest_inputs(_inputs("PALWORLD_IP"), env, text=ADD82_TEXT)
-    assert out[0]["value"] == "192.168.1.156"
+    assert out[0]["value"] == "192.168.50.156"
 
 
 def test_the_shells_user_is_not_offered_for_an_account_inside_a_guest():

@@ -78,7 +78,7 @@ def test_the_rewritten_step_is_drafted_from_the_engines_own_command_and_passes_e
 
     node = {"node_key": "T2", **machine_values.read_the_credential_instead("jellyfin", _T2)}
     truth = mt.GuestTruth(gid="101", kind="ct", status="running", agent=False, key_known_by=None)
-    env = {"profile": "root@pve", "system_state": {"host": {"kind": "host", "attrs": {"ip": "192.168.1.156"}},
+    env = {"profile": "root@pve", "system_state": {"host": {"kind": "host", "attrs": {"ip": "192.168.50.156"}},
                                                    "101": {"kind": "ct", "attrs": {"hostname": "jellyfin"}}}}
     tpl = rt.select_template(node, truth)
     assert tpl is rt.GET_SERVICE_KEY

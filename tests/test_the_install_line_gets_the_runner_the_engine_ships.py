@@ -36,7 +36,7 @@ def test_the_public_copy_comes_through_the_api_with_the_raw_accept_header():
     line = es.fetch_runner()
     assert "raw.githubusercontent.com" not in line and "api.github.com/repos/LocketKeyLLC/scaffold-engine/contents/" in line
     assert "-H 'Accept: application/vnd.github.raw'" in line and "ref=main" in line
-    assert "-H 'Accept" not in es.fetch_runner("http://192.168.1.43:8000/setup/runner/local_runner_mcp.py")
+    assert "-H 'Accept" not in es.fetch_runner("http://192.168.50.43:8000/setup/runner/local_runner_mcp.py")
 
 
 def test_every_line_the_operator_is_handed_carries_the_guard():

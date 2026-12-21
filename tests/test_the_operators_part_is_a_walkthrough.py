@@ -23,7 +23,7 @@ def test_add150_is_part_engine_part_operator():
     part = ops.operators_part(ADD150)
     assert "admin console" in part and "operator" in part
     assert not ops.is_wholly_operators(ADD150), "it gives the engine `tailscale set` to run"
-    assert "tailscale status --json | grep -c 192.168.1.0/24" in ops.checks(ADD150)
+    assert "tailscale status --json | grep -c 192.168.50.0/24" in ops.checks(ADD150)
 
 
 def test_add152_is_wholly_the_operators():
@@ -38,7 +38,7 @@ def test_the_firewall_step_is_the_engines():
 
 def test_a_human_tagged_step_is_the_operators_whole():
     node = {"node_key": "T9", "title": "Plug the NAS in", "tool": "human",
-            "description": "Plug the NAS into the switch. Done when `ip neigh show 192.168.1.40` shows it."}
+            "description": "Plug the NAS into the switch. Done when `ip neigh show 192.168.50.40` shows it."}
     assert ops.is_wholly_operators(node) and ops.operators_part(node).startswith("Plug the NAS")
 
 
@@ -75,7 +75,7 @@ def machine(monkeypatch):
 
 def _waiting():
     return {"kind": ops.KIND, "title": ADD150["title"], "part": ops.operators_part(ADD150),
-            "verify": ["tailscale status --json | grep -c 192.168.1.0/24"]}
+            "verify": ["tailscale status --json | grep -c 192.168.50.0/24"]}
 
 
 def test_done_is_recorded_only_when_the_machine_confirms(machine):
@@ -116,8 +116,8 @@ def test_an_address_does_not_end_the_sentence():
     """§17.1468 — ADD152's part was recorded as '… reserve 192.'"""
     node = {"tool": "Shell", "description": (
         "Friends can join. The rest is the operator's, in the My Spectrum app (Services → Router → Advanced "
-        "Settings → Port Forwarding & IP Reservations): reserve 192.168.1.44 for that MAC, then Add Port Assignment "
-        "UDP 8211 → 192.168.1.44:8211. Friends connect to homelab-demo.duckdns.org:8211.\n\nDone when `grep x`")}
+        "Settings → Port Forwarding & IP Reservations): reserve 192.168.50.44 for that MAC, then Add Port Assignment "
+        "UDP 8211 → 192.168.50.44:8211. Friends connect to homelab-demo.duckdns.org:8211.\n\nDone when `grep x`")}
     part = ops.operators_part(node)
-    assert part.endswith("UDP 8211 → 192.168.1.44:8211."), part
-    assert "reserve 192.168.1.44 for that MAC" in part and "Friends can join" not in part
+    assert part.endswith("UDP 8211 → 192.168.50.44:8211."), part
+    assert "reserve 192.168.50.44 for that MAC" in part and "Friends can join" not in part

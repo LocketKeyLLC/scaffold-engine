@@ -16,7 +16,7 @@ from app.modules.step_sources import _keepable, about_its_query
 
 LOOKUP = pathlib.Path("tests/fixtures/add4_runner_lookup_3147.txt").read_text()
 RECAP = pathlib.Path("tests/fixtures/add4_recap_2026_10_10.txt").read_text()
-TITLE = "Router app: forward TCP ports 80 and 443 to the Caddy proxy (192.168.1.26) -- a guided walkthrough"
+TITLE = "Router app: forward TCP ports 80 and 443 to the Caddy proxy (192.168.50.26) -- a guided walkthrough"
 APPROVED = ("[local-runner] ran this step's block through your local runner (pve-runner) with your approval — "
             "4 commands ran ON THE TARGET MACHINE itself, as the runner's account:\n$ pct reboot 120")
 

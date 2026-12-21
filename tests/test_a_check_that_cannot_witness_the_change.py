@@ -177,8 +177,8 @@ def test_the_second_false_done_came_through_the_api_surface():
 
     qBittorrent's own log said what was actually true:
 
-        11:42:34  WebAPI login failure. Reason: IP has been banned, IP: 192.168.1.22, username: admin
-        12:42:30  WebAPI login failure. Reason: invalid credentials, attempt count: 1, IP: 192.168.1.23
+        11:42:34  WebAPI login failure. Reason: IP has been banned, IP: 192.168.50.22, username: admin
+        12:42:30  WebAPI login failure. Reason: invalid credentials, attempt count: 1, IP: 192.168.50.23
     """
     from app.modules.supervised_runs import fields_sent_to_an_api
     sent = fields_sent_to_an_api(API_FRAME["commands"], API_FRAME["files"])

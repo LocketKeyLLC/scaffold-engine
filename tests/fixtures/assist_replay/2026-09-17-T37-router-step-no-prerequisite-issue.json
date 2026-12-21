@@ -1,7 +1,7 @@
 {
  "id": "2026-09-17-T37-router-step-no-prerequisite-issue",
  "surface": "prerequisite",
- "draft": "In the My Spectrum app, reserve 192.168.1.26 for MAC BC:24:11:AC:C9:06, then add TCP 80 and 443.",
+ "draft": "In the My Spectrum app, reserve 192.168.50.26 for MAC BC:24:11:AC:C9:06, then add TCP 80 and 443.",
  "focus": "tls error",
  "env": {
   "system_state": {
@@ -11,7 +11,7 @@
      "hostname": "caddy-proxy"
     },
     "devices": {
-     "net0": "ip=192.168.1.26/24,hwaddr=BC:24:11:AC:C9:06"
+     "net0": "ip=192.168.50.26/24,hwaddr=BC:24:11:AC:C9:06"
     },
     "source": "pct config 120"
    }

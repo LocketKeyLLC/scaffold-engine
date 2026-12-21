@@ -39,8 +39,8 @@ def test_a_block_that_only_reads_is_its_own_check():
 
 
 def test_a_network_address_is_not_a_machine():
-    """§17.1477 — T37's "192.168.1.0/24" was offered as <PANEL_IP>."""
-    assert ri._step_ips("advertising 192.168.1.0/24 subnet routes; Caddy at 192.168.1.127", []) == ["192.168.1.127"]
+    """§17.1477 — T37's "192.168.50.0/24" was offered as <PANEL_IP>."""
+    assert ri._step_ips("advertising 192.168.50.0/24 subnet routes; Caddy at 192.168.50.127", []) == ["192.168.50.127"]
 
 
 def test_a_guess_from_the_text_does_not_stop_a_measurement(monkeypatch):
@@ -49,7 +49,7 @@ def test_a_guess_from_the_text_does_not_stop_a_measurement(monkeypatch):
 
     from app.modules import runbook_discovery as rd
     reads = {"pct list": "VMID Status Lock Name\n111 running control-panel\n120 running caddy-proxy\n",
-             "pct exec 111 -- hostname -I": "192.168.1.25 2001:db8::1\n"}
+             "pct exec 111 -- hostname -I": "192.168.50.25 2001:db8::1\n"}
 
     async def read(spec, cmd):
         return reads.get(cmd, "")
@@ -60,15 +60,15 @@ def test_a_guess_from_the_text_does_not_stop_a_measurement(monkeypatch):
     ins = [{"name": "PANEL_IP", "value": "", "secret": False,
             "suggestions": [{"value": "100.84.253.90", "source": "the step's own text", "confidence": "step"}]},
            {"name": "CADDY_IP", "value": "", "secret": False,
-            "suggestions": [{"value": "192.168.1.127", "source": "system map: ct 120", "confidence": "map"}]}]
+            "suggestions": [{"value": "192.168.50.127", "source": "system map: ct 120", "confidence": "map"}]}]
     out = asyncio.run(rd.discover_inputs(ins, [], Spec()))
-    assert out[0]["value"] == "192.168.1.25", out[0]
-    assert out[1]["value"] == "" and out[1]["suggestions"][0]["value"] == "192.168.1.127", "the map stays ahead"
+    assert out[0]["value"] == "192.168.50.25", out[0]
+    assert out[1]["value"] == "" and out[1]["suggestions"][0]["value"] == "192.168.50.127", "the map stays ahead"
 
 
-SNI = ("Measured 2026-10-11: Caddy in CT 120 (192.168.1.127) answers HTTPS only for its site name "
+SNI = ("Measured 2026-10-11: Caddy in CT 120 (192.168.50.127) answers HTTPS only for its site name "
        "homelab-demo.duckdns.org (SNI). Test it from the LAN with curl -sk --resolve "
-       "homelab-demo.duckdns.org:443:192.168.1.127 https://homelab-demo.duckdns.org/ (answers 401).")
+       "homelab-demo.duckdns.org:443:192.168.50.127 https://homelab-demo.duckdns.org/ (answers 401).")
 HAIRPIN = ("Measured 2026-10-11: from inside the LAN https://homelab-demo.duckdns.org/ does not answer (000): the "
            "router does not loop its public address back to the LAN (no hairpin NAT).")
 
@@ -79,7 +79,7 @@ def test_the_engines_measurements_reach_the_drafter():
     env = {"facts": noise + [SNI, HAIRPIN] + ri.operator_decisions(STEPS)}
     prompt = pa.build_base_prompt(T37, {}, env)
     block = prompt[prompt.index("WHAT THE ENGINE HAS MEASURED"):prompt.index("THE OPERATOR'S DECISIONS")]
-    assert "--resolve homelab-demo.duckdns.org:443:192.168.1.127" in block and "no hairpin NAT" in block
+    assert "--resolve homelab-demo.duckdns.org:443:192.168.50.127" in block and "no hairpin NAT" in block
     assert "Operator decision (" not in block, "decisions have their own section"
 
 
@@ -94,7 +94,7 @@ def test_a_value_prefilled_from_a_guess_is_still_measured(monkeypatch):
 
     from app.modules import runbook_discovery as rd
     reads = {"pct list": "VMID Status Lock Name\n111 running control-panel\n",
-             "pct exec 111 -- hostname -I": "192.168.1.25 2001:db8::1\n"}
+             "pct exec 111 -- hostname -I": "192.168.50.25 2001:db8::1\n"}
 
     async def read(spec, cmd):
         return reads.get(cmd, "")
@@ -106,4 +106,4 @@ def test_a_value_prefilled_from_a_guess_is_still_measured(monkeypatch):
             "suggestions": [{"value": "100.84.253.90", "source": "the step's own text", "confidence": "step"}]},
            {"name": "RADARR_IP", "value": "10.0.0.9", "secret": False}]          # typed by the operator: kept
     out = asyncio.run(rd.discover_inputs(ins, [], Spec()))
-    assert out[0]["value"] == "192.168.1.25" and out[1]["value"] == "10.0.0.9"
+    assert out[0]["value"] == "192.168.50.25" and out[1]["value"] == "10.0.0.9"

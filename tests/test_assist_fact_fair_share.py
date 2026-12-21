@@ -26,7 +26,7 @@ from app.modules.assist_environment import _fact_subject, _fair_share_keep
     ("Inside VM 110, the NVIDIA driver is installed.", "vm:110"),
     ("LXC container 103 runs Radarr.", "ct:103"),
     ("CT 107 hosts qBittorrent.", "ct:107"),
-    ("Radarr is reachable at 192.168.1.22:7878.", "host:192.168.1.22"),
+    ("Radarr is reachable at 192.168.50.22:7878.", "host:192.168.50.22"),
     ("The Proxmox host uses a ZFS mirror named oasis.", "general"),
     ("", "general"),
 ])
@@ -37,7 +37,7 @@ def test_facts_bucket_by_subject(fact, subject):
 def test_resource_id_beats_a_bare_ip():
     """Most specific wins: a fact naming a VM is about that VM even when it
     also mentions an address."""
-    assert _fact_subject("VM 110 is reachable at 192.168.1.99.") == "vm:110"
+    assert _fact_subject("VM 110 is reachable at 192.168.50.99.") == "vm:110"
 
 
 # ── the eviction ──────────────────────────────────────────────────────────
@@ -47,9 +47,9 @@ def _live_shape():
     """The real ledger shape: media stack learned FIRST (2026-08-31), then days
     of VM work piled on top. Oldest-first eviction kills exactly the facts the
     operator needs when they return to the older step."""
-    return (["LXC container 103 runs Radarr at 192.168.1.22:7878.",
-             "CT 104 runs Prowlarr at 192.168.1.21:9696.",
-             "CT 105 runs Sonarr at 192.168.1.23:8989."]
+    return (["LXC container 103 runs Radarr at 192.168.50.22:7878.",
+             "CT 104 runs Prowlarr at 192.168.50.21:9696.",
+             "CT 105 runs Sonarr at 192.168.50.23:8989."]
             + [f"VM 106 fact {i}" for i in range(15)]
             + [f"VM 110 fact {i}" for i in range(20)])
 

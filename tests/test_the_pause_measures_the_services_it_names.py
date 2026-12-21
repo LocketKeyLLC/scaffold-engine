@@ -37,7 +37,7 @@ CTS = {"101": "running", "102": "running", "103": "running", "104": "running",
 
 
 class _Spec:
-    endpoint = "http://192.168.1.156:8790/mcp/"
+    endpoint = "http://192.168.50.156:8790/mcp/"
 
 
 def _reads(monkeypatch, answers=None, fail=()):

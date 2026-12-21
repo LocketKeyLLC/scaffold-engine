@@ -17,8 +17,8 @@ from app.modules.service_truth import (
     loopback_on_the_host,
 )
 
-PROWLARR = ServiceTruth(name="prowlarr", guest="102", address="192.168.1.21", ports=("9696",))
-RADARR = ServiceTruth(name="radarr", guest="103", address="192.168.1.22", ports=("7878",))
+PROWLARR = ServiceTruth(name="prowlarr", guest="102", address="192.168.50.21", ports=("9696",))
+RADARR = ServiceTruth(name="radarr", guest="103", address="192.168.50.22", ports=("7878",))
 SERVICES = [PROWLARR, RADARR]
 
 T5V2 = ("curl -s -X GET \"http://localhost:9696/api/v1/indexer\" "
@@ -52,8 +52,8 @@ def test_a_call_already_inside_a_guest_is_left_alone():
 
 
 def test_a_call_to_the_guest_ip_is_left_alone():
-    # 192.168.1.21:9696 is the correct host-side form; not loopback, not wrapped.
-    direct = 'curl -s http://192.168.1.21:9696/api/v1/indexer'
+    # 192.168.50.21:9696 is the correct host-side form; not loopback, not wrapped.
+    direct = 'curl -s http://192.168.50.21:9696/api/v1/indexer'
     out, _, notes = send_loopback_into_its_guest([direct], [], SERVICES)
     assert out == [direct] and not notes
 

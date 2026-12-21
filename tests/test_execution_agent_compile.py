@@ -884,7 +884,7 @@ class TestSynthesisPromptGuards:
     """§17.360 — SYNTHESIS_SYSTEM + SYNTHESIS_TOOL must enforce no-fabrication
     + placeholder-preservation + capability-boundary. Closes the homelab
     retry's compiled_output regression (synthesizer filled in placeholders
-    like `<PROXMOX_HOST_IP>` with fabricated `192.168.1.10` / `tskey-abc...`
+    like `<PROXMOX_HOST_IP>` with fabricated `192.168.50.10` / `tskey-abc...`
     values; see OVERVIEW §17.360)."""
 
     def test_synthesis_system_forbids_value_fabrication(self):

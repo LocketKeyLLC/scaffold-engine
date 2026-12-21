@@ -1,7 +1,7 @@
 """§17.2441 — the repoint's "prints nothing" grep matches exactly the address that moved, as `_addr_re` does.
 
-Before: `grep -rIl -e '192.168.1.10'` -- no -F, dots matching any character, no boundaries -- listed a file naming
-192.168.1.100 (or 192x168x1x10) when the VM moved from .10, and the ADR step's check could never pass.
+Before: `grep -rIl -e '192.168.50.10'` -- no -F, dots matching any character, no boundaries -- listed a file naming
+192.168.50.100 (or 192x168x1x10) when the VM moved from .10, and the ADR step's check could never pass.
 Addresses are made up.
 """
 import importlib.util

@@ -30,7 +30,7 @@ Method 1: Using the My Spectrum App
  
 - Save the settings and restart your router if needed 45.
 Method 2: Via Router Web Interface (For Advanced Users)
-- Find your router’s IP (usually 192.168.1.1or192.168.0.1).
+- Find your router’s IP (usually 192.168.50.1or192.168.0.1).
 - Log in using the default credentials (often admin/admin).
 - Go to Network > WAN > Port Forwarding.
 - Skip “Well Known Server List” and manually enter:

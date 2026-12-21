@@ -28,7 +28,7 @@ def api_post(url, key, body):
 prowlarr_key = get_key(102, "/var/lib/prowlarr/config.xml")
 radarr_key = get_key(103, "/var/lib/radarr/config.xml")
 sonarr_key = get_key(104, "/var/lib/sonarr/config.xml")
-base = "http://192.168.1.21:9696"
+base = "http://192.168.50.21:9696"
 
 # Fetch existing applications
 existing_apps = api_get(f"{base}/api/v1/applications", prowlarr_key)
@@ -41,8 +41,8 @@ apps = [
         "implementation": "Radarr",
         "configContract": "RadarrSettings",
         "fields": [
-            {"name": "prowlarrUrl", "value": "http://192.168.1.21:9696"},
-            {"name": "baseUrl", "value": "http://192.168.1.22:7878"},
+            {"name": "prowlarrUrl", "value": "http://192.168.50.21:9696"},
+            {"name": "baseUrl", "value": "http://192.168.50.22:7878"},
             {"name": "apiKey", "value": radarr_key},
             {"name": "syncCategories", "value": [2000, 2010, 2020, 2030, 2040, 2045, 2050, 2060, 2070, 2080, 2090]}
         ]
@@ -53,8 +53,8 @@ apps = [
         "implementation": "Sonarr",
         "configContract": "SonarrSettings",
         "fields": [
-            {"name": "prowlarrUrl", "value": "http://192.168.1.21:9696"},
-            {"name": "baseUrl", "value": "http://192.168.1.23:8989"},
+            {"name": "prowlarrUrl", "value": "http://192.168.50.21:9696"},
+            {"name": "baseUrl", "value": "http://192.168.50.23:8989"},
             {"name": "apiKey", "value": sonarr_key},
             {"name": "syncCategories", "value": [5000, 5010, 5020, 5030, 5040, 5045, 5050, 5060, 5070, 5080]}
         ]

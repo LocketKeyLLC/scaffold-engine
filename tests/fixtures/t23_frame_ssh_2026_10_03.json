@@ -31,11 +31,11 @@
   {
    "hint": "the IP address the palworld-server VM (106) will receive from DHCP on vmbr0. The engine can read this off the host once the VM is up.",
    "name": "PALWORLD_IP",
-   "value": "192.168.1.106",
+   "value": "192.168.50.106",
    "secret": false,
    "suggestions": [
     {
-     "value": "192.168.1.106",
+     "value": "192.168.50.106",
      "source": "pinned as PALWORLD_IP",
      "confidence": "pinned"
     }

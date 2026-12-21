@@ -554,7 +554,7 @@ Placeholder-first rule (§17.361):
   example. The operator copy-pastes the runbook; concrete example values lure
   them into running it as-is. Placeholders force a pause-and-substitute.
 - Bad: `Set hostname: homelab-pve` / `Set static IP for management interface
-  (e.g., 192.168.1.10/24 gateway 192.168.1.1)` / `ssh root@192.168.1.10`.
+  (e.g., 192.168.50.10/24 gateway 192.168.50.1)` / `ssh root@192.168.50.10`.
   All three values are operator-supplied — the runbook must not pick them.
 - Good: `Set hostname: <PROXMOX_HOSTNAME>` / `Set static IP for management
   interface: <MGMT_IP>/<MGMT_PREFIX> gateway <MGMT_GW>` / `ssh root@<HOST_IP>`.
@@ -735,7 +735,7 @@ def build_base_prompt(node: dict, brief: dict, environment: dict | None = None, 
     # The profile is where their standing constraints live: "root@pve in ONE
     # interactive shell" (§17.700) and, recorded tonight, "the router is reached
     # through the My Spectrum APP, not a LAN web page — do NOT write a step that
-    # says open a browser to 192.168.1.1 and log in".
+    # says open a browser to 192.168.50.1 and log in".
     #
     # ADD112 then wrote exactly that: "check the router's admin page directly …
     # Open a browser to `http://<gateway-ip>` and log in with the credentials
@@ -765,7 +765,7 @@ def build_base_prompt(node: dict, brief: dict, environment: dict | None = None, 
     # §17.1478 — and what the engine has MEASURED about the machines this step touches. The runbook prompt carried
     # no fact at all: live, T37 checked Caddy with `curl https://127.0.0.1:443` and the public name from inside the
     # LAN — both 000 by design (Caddy answers only its site name; the router does not loop the public address back)
-    # — and was failed "not reachable", while `--resolve homelab-demo.duckdns.org:443:192.168.1.127` answers 401.
+    # — and was failed "not reachable", while `--resolve homelab-demo.duckdns.org:443:192.168.50.127` answers 401.
     try:
         from app.modules.operator_steps import relevant_facts
         measured = [f for f in relevant_facts(node, [f for f in ((environment or {}).get("facts") or [])

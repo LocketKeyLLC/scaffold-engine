@@ -21,9 +21,9 @@ from app.modules import supervised_runs as sr
 from app.modules.service_truth import ServiceTruth, loopback_on_the_host, where_each_line_runs
 
 PANEL = ServiceTruth(guest="111", unit="control-panel.service", name="control-panel", state="active",
-                     ports=("3001",), address="192.168.1.25", workdir="/opt/control-panel-backend")
+                     ports=("3001",), address="192.168.50.25", workdir="/opt/control-panel-backend")
 RADARR = ServiceTruth(guest="103", unit="radarr.service", name="radarr", state="active", ports=("7878",),
-                      address="192.168.1.22", workdir="/var/lib/radarr")
+                      address="192.168.50.22", workdir="/var/lib/radarr")
 T26 = {"node_key": "T26", "title": "Verify control panel API", "tool": "Shell", "description": "",
        "prompt_template": ("Test every /api route on control panel: Palworld, media, scaffold engine, network/host, "
                            "overview/health. Confirm each answers without hanging. Report pass/fail per route.")}
@@ -220,7 +220,7 @@ def test_a_section_missing_a_field_or_failing_fails_the_step(tmp_path):
     (bindir / "curl").write_text(
         # §17.1674 — the check reads the body from stdout with `-w " HTTPCODE%{http_code}"` (no temp file)
         '#!/bin/bash\nfor a; do u="$a"; done\ncase "$u" in\n'
-        '*/api/palworld/status) printf \'{"status":"running","host":"192.168.1.44"} HTTPCODE200\';;\n'
+        '*/api/palworld/status) printf \'{"status":"running","host":"192.168.50.44"} HTTPCODE200\';;\n'
         '*/api/media-library) printf \'{"movies":[]} HTTPCODE200\';;\n'
         '*) printf \'{"error":"Authentication required"} HTTPCODE401\';;\nesac\n')
     (bindir / "curl").chmod(0o755)

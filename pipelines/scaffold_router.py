@@ -1519,7 +1519,7 @@ class Pipeline:
         """Cap triage history to last N turns, but PIN EVERY user message.
 
         §17.713 — pinning only the FIRST user message dropped mid-conversation
-        operator-stated FACTS (a given IP `192.168.1.156`, "I regained web-UI
+        operator-stated FACTS (a given IP `192.168.50.156`, "I regained web-UI
         access") once they aged past the N-turn tail, so the "Scope so far"
         refine loop couldn't see them and the operator had to repeat himself
         ("i already informed you…"). Operator facts live in the USER turns and

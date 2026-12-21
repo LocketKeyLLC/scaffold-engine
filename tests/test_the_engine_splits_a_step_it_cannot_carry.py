@@ -37,7 +37,7 @@ def test_the_live_cut_refusal_is_what_too_large_reads():
     assert "run" not in {o.get("id") for o in CUT.get("options") or []}, "the live frame offered no Run"
     why = sd.too_large(CUT)
     assert "too large for one draw" in why and len(why) <= 300
-    assert sd.too_large({"refused": [{"why": "`192.168.1.130` appears in nothing the engine holds"}]}) == "", \
+    assert sd.too_large({"refused": [{"why": "`192.168.50.130` appears in nothing the engine holds"}]}) == "", \
         "a wrong VALUE is not a step that does not fit"
     assert sd.too_large({"refused": []}) == "" and sd.too_large(None) == ""
 
@@ -209,12 +209,12 @@ async def test_the_draw_is_asked_for_blocks_and_fails_soft(monkeypatch):
         call = type("C", (), {"name": tools[0].name, "arguments": {"steps": STEPS}})()
         return type("R", (), {"success": True, "tool_calls": [call], "text": ""})()
     monkeypatch.setattr(mr, "tool_call", fake_tool_call)
-    out = await sd.propose_split(ADD100, {"description": "home lab"}, {"facts": ["CT 111 runs the panel"], "substitutions": {"PANEL_IP": "192.168.1.25"}},
+    out = await sd.propose_split(ADD100, {"description": "home lab"}, {"facts": ["CT 111 runs the panel"], "substitutions": {"PANEL_IP": "192.168.50.25"}},
                                  upstream="ADD99: three things", reason="content cut")
     assert len(out) == 4 and seen["tool"] == "record_step_split"
     p = seen["prompt"]
     assert "one approved block of shell commands per step" in p and "between 2 and 8 steps" in p
-    assert "ADD99: three things" in p and "CT 111 runs the panel" in p and "PANEL_IP = 192.168.1.25" in p
+    assert "ADD99: three things" in p and "CT 111 runs the panel" in p and "PANEL_IP = 192.168.50.25" in p
     assert "Do not invent addresses, ports, unit names or credentials" in p
 
     async def raises(*a, **k):

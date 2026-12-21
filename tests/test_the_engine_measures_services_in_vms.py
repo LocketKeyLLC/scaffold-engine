@@ -14,7 +14,7 @@ engine had told the drafter none of it:
 * `config_candidates` knew only `-data=` dirs and `/var/lib/<name>`.
 
 Proven live after the fix (read-only, through the real runner):
-`palworld on guest 106 (at 192.168.1.106) · port 38405 · runs as steam (uid 1001,
+`palworld on guest 106 (at 192.168.50.106) · port 38405 · runs as steam (uid 1001,
 gid 1001) · unit palworld.service (active) · installed in /opt/palworld · config
 /opt/palworld/DefaultPalWorldSettings.ini`; sweep `{'radarr': '103', 'palworld': '106'}`.
 """
@@ -40,7 +40,7 @@ def _runner(sent: list):
         if "ss -tlnp" in command:
             return True, SS
         if "hostname -I" in command:
-            return True, "192.168.1.106 "
+            return True, "192.168.50.106 "
         if "systemctl show" in command and "palworld" in command:
             return True, SHOW
         if "systemctl show" in command:

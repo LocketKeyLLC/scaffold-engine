@@ -60,7 +60,7 @@ _OPERATORS_RE = re.compile(
     r"\b(?:walk|guide|talk|lead|take)\s+(?:the\s+)?(?:operator|user|owner)\s+(?:through|to|in)\b|"
     r"(?:^\s*|[.;:!?]\s+)(?:plug|unplug|insert|boot)\s+(?:the\s+)?(?:laptop|usb|cable|stick|machine|it)\b",
     re.I)
-# §17.1468 — a sentence ends at punctuation followed by a space or the end; the dots inside `192.168.1.44`,
+# §17.1468 — a sentence ends at punctuation followed by a space or the end; the dots inside `192.168.50.44`,
 # `homelab-demo.duckdns.org` or `106.fw` do not end it. Live (ADD152): the operator's part was cut to
 # "… Port Forwarding & IP Reservations): reserve 192." in the card's record.
 # §17.2291 — the same sentences in linear time. A sentence's characters are judged one by one (each by itself and the

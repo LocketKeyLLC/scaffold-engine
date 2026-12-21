@@ -11,5 +11,5 @@ def test_every_kit_file_passes_the_unsourced_address_gate():
     files = [{"path": "/opt/x/scaffold-kit/" + p.name, "content": p.read_text(encoding="utf-8")}
              for p in KIT.rglob("*") if p.is_file()]
     assert files, "precondition: the kit has files"
-    env = {"facts": [{"text": "the panel is CT 111 at 192.168.1.25"}]}           # a ledger, so the gate is live
+    env = {"facts": [{"text": "the panel is CT 111 at 192.168.50.25"}]}           # a ledger, so the gate is live
     assert unsourced_addresses_in_files([], files, env, {"title": "CT 111: fix a route"}) == []

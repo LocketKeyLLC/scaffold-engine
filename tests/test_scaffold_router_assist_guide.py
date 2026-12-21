@@ -543,7 +543,7 @@ class TestSubmitLearnedSubstitutions:
         body = {"status": "committed", "no_op": False, "next_node_key": "T3",
                 "mirror_divergence": False,
                 "captured_facts": ["Existing Proxmox VE 9.2.6 (not fresh)",
-                                   "vmbr0 = 192.168.1.156/24"]}
+                                   "vmbr0 = 192.168.50.156/24"]}
         with patch.object(_vendor, "_ss", return_value=self._post_session(body)):
             out = "".join(_vendor.assist_submit(pipe, _SID, "T2", "done", chat_id=None))
         assert "Noted about your system" in out

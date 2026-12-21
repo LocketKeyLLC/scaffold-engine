@@ -114,13 +114,13 @@ def verdict(rules: list[str], *, src: str, dport: int, dnat: bool = True) -> str
 def test_the_rules_name_no_host_address_and_match_the_port(rig):
     tmp, env, state = rig
     f = tmp / ".env"
-    f.write_text("SCAFFOLD_LAN_ALLOW=192.168.7.25\n")
-    acc = _access(state, devices=[{"address": "192.168.7.25", "label": "panel"},
-                                  {"address": "192.168.7.44", "label": "phone"}])
+    f.write_text("SCAFFOLD_LAN_ALLOW=192.168.57.25\n")
+    acc = _access(state, devices=[{"address": "192.168.57.25", "label": "panel"},
+                                  {"address": "192.168.57.44", "label": "phone"}])
     r = _run(env, f, acc)
     assert r.returncode == 0, r.stderr
     assert _rules(tmp) == [f"{TO} -s 172.18.0.0/16 -j RETURN", f"{TO} -s 172.19.0.0/16 -j RETURN",
-                           f"{TO} -s 192.168.7.25 -j RETURN", f"{TO} -s 192.168.7.44 -j RETURN", f"{TO} -j DROP"]
+                           f"{TO} -s 192.168.57.25 -j RETURN", f"{TO} -s 192.168.57.44 -j RETURN", f"{TO} -j DROP"]
     log = (tmp / "log").read_text()
     assert "--ctorigdst " not in log                                   # the old rule's address match is gone
     assert _rules(tmp, "DOCKER-USER") == ["-j SCAFFOLD-LAN"]
@@ -130,14 +130,14 @@ def test_it_bites_an_unlisted_device_is_dropped_and_a_listed_one_is_not(rig):
     tmp, env, state = rig
     f = tmp / ".env"
     f.write_text("COMPOSE_FILE=docker-compose.yml:docker-compose.lan.yml\n")
-    _run(env, f, _access(state, devices=[{"address": "192.168.7.25"}, {"address": "192.168.7.44"}]))
+    _run(env, f, _access(state, devices=[{"address": "192.168.57.25"}, {"address": "192.168.57.44"}]))
     rules = _rules(tmp)
-    assert verdict(rules, src="192.168.7.25", dport=8000) == "RETURN"
-    assert verdict(rules, src="192.168.7.44", dport=8000) == "RETURN"
-    assert verdict(rules, src="192.168.7.99", dport=8000) == "DROP"           # an unlisted LAN device
+    assert verdict(rules, src="192.168.57.25", dport=8000) == "RETURN"
+    assert verdict(rules, src="192.168.57.44", dport=8000) == "RETURN"
+    assert verdict(rules, src="192.168.57.99", dport=8000) == "DROP"           # an unlisted LAN device
     assert verdict(rules, src="172.18.0.7", dport=8000) == "RETURN"           # a container, through the host address
-    assert verdict(rules, src="192.168.7.99", dport=8000, dnat=False) == "RETURN"  # not a published-port connection
-    assert verdict(rules, src="192.168.7.99", dport=22) == "RETURN"           # another port is not the gate's
+    assert verdict(rules, src="192.168.57.99", dport=8000, dnat=False) == "RETURN"  # not a published-port connection
+    assert verdict(rules, src="192.168.57.99", dport=22) == "RETURN"           # another port is not the gate's
 
 
 def test_an_address_change_needs_no_rerun(rig):
@@ -145,32 +145,32 @@ def test_an_address_change_needs_no_rerun(rig):
     broke .43 → .45 → .42 changes no rule. Two runs with different host-address settings write the same chain."""
     tmp, env, state = rig
     f = tmp / ".env"
-    acc = _access(state, devices=[{"address": "192.168.7.25"}])
-    f.write_text("SCAFFOLD_LAN_ADDRESS=192.168.7.43\n")
+    acc = _access(state, devices=[{"address": "192.168.57.25"}])
+    f.write_text("SCAFFOLD_LAN_ADDRESS=192.168.57.43\n")
     _run(env, f, acc)
     first = _rules(tmp)
-    f.write_text("SCAFFOLD_LAN_ADDRESS=192.168.7.42\n")
+    f.write_text("SCAFFOLD_LAN_ADDRESS=192.168.57.42\n")
     _run(env, f, acc)
     assert _rules(tmp) == first
-    assert not [r for r in first if "192.168.7.4" in r]
+    assert not [r for r in first if "192.168.57.4" in r]
 
 
 def test_the_chat_ui_port_is_gated_too_when_published(rig):
     tmp, env, state = rig
     f = tmp / ".env"
     f.write_text("COMPOSE_FILE=docker-compose.yml:docker-compose.lan.yml:docker-compose.lan-ui.yml\n")
-    _run(env, f, _access(state, devices=[{"address": "192.168.7.25"}]))
+    _run(env, f, _access(state, devices=[{"address": "192.168.57.25"}]))
     rules = _rules(tmp)
-    assert f"{TO_UI} -j DROP" in rules and verdict(rules, src="192.168.7.99", dport=3000) == "DROP"
+    assert f"{TO_UI} -j DROP" in rules and verdict(rules, src="192.168.57.99", dport=3000) == "DROP"
 
 
 def test_any_home_device_opens_the_home_network_only(rig):
     tmp, env, state = rig
     f = tmp / ".env"
     f.write_text("")
-    _run(env, f, _access(state, home_network="192.168.7.0/24"))
+    _run(env, f, _access(state, home_network="192.168.57.0/24"))
     rules = _rules(tmp)
-    assert verdict(rules, src="192.168.7.200", dport=8000) == "RETURN"
+    assert verdict(rules, src="192.168.57.200", dport=8000) == "RETURN"
     assert verdict(rules, src="10.20.0.5", dport=8000) == "DROP"
 
 
@@ -178,9 +178,9 @@ def test_access_off_closes_the_port_to_every_device(rig):
     tmp, env, state = rig
     f = tmp / ".env"
     f.write_text("")
-    _run(env, f, _access(state, enabled=False, home_network="192.168.7.0/24", devices=[{"address": "192.168.7.25"}]))
+    _run(env, f, _access(state, enabled=False, home_network="192.168.57.0/24", devices=[{"address": "192.168.57.25"}]))
     rules = _rules(tmp)
-    assert verdict(rules, src="192.168.7.25", dport=8000) == "DROP"
+    assert verdict(rules, src="192.168.57.25", dport=8000) == "DROP"
     assert json.loads((state / "gate.json").read_text())["enabled"] is False
 
 
@@ -190,21 +190,21 @@ def test_a_change_to_the_file_re_applies_and_revokes(rig):
     tmp, env, state = rig
     f = tmp / ".env"
     f.write_text("")
-    acc = _access(state, devices=[{"address": "192.168.7.25"}, {"address": "192.168.7.44"}])
+    acc = _access(state, devices=[{"address": "192.168.57.25"}, {"address": "192.168.57.44"}])
     _run(env, f, acc)
-    assert verdict(_rules(tmp), src="192.168.7.44", dport=8000) == "RETURN"
-    _access(state, devices=[{"address": "192.168.7.25"}])                 # the console removed the phone
+    assert verdict(_rules(tmp), src="192.168.57.44", dport=8000) == "RETURN"
+    _access(state, devices=[{"address": "192.168.57.25"}])                 # the console removed the phone
     assert _run(env, f, acc).returncode == 0
-    assert verdict(_rules(tmp), src="192.168.7.44", dport=8000) == "DROP"
+    assert verdict(_rules(tmp), src="192.168.57.44", dport=8000) == "DROP"
     assert _rules(tmp, "DOCKER-USER") == ["-j SCAFFOLD-LAN"] and _chains(tmp) == ["DOCKER-USER", "SCAFFOLD-LAN"]
     g = json.loads((state / "gate.json").read_text())
-    assert g["ok"] is True and g["allowed"] == ["192.168.7.25"] and g["source"] == "access.json" and g["version"] == 2
+    assert g["ok"] is True and g["allowed"] == ["192.168.57.25"] and g["source"] == "access.json" and g["version"] == 2
 
 
 @pytest.mark.parametrize("bad", [
     '{"version": 1, "enabled": true, "devices": [{"address": "0.0.0.0/0"}]}',        # the whole internet
     '{"version": 1, "enabled": true, "devices": [{"address": "8.8.8.8"}]}',          # not a home address
-    '{"version": 1, "enabled": true, "devices": [{"address": "192.168.7.25; reboot"}]}',
+    '{"version": 1, "enabled": true, "devices": [{"address": "192.168.57.25; reboot"}]}',
     '{"version": 1, "enabled": "yes", "devices": []}',
     '{"version": 1, "enabled": true, "devices": [], "run": "rm -rf /"}',             # unknown key
     'not json at all',
@@ -213,7 +213,7 @@ def test_a_bad_file_leaves_the_previous_rules_in_place(rig, bad):
     tmp, env, state = rig
     f = tmp / ".env"
     f.write_text("")
-    acc = _access(state, devices=[{"address": "192.168.7.25"}])
+    acc = _access(state, devices=[{"address": "192.168.57.25"}])
     assert _run(env, f, acc).returncode == 0
     before = _rules(tmp)
     acc.write_text(bad)
@@ -230,30 +230,30 @@ def test_a_link_in_place_of_the_file_is_refused_not_followed(rig, target):
     # root-only file (or a dangling one) is an invalid list, never read through and never "no list" (the .env fallback)
     tmp, env, state = rig
     f = tmp / ".env"
-    f.write_text("SCAFFOLD_LAN_ALLOW=192.168.7.99\n")
-    acc = _access(state, devices=[{"address": "192.168.7.25"}])
+    f.write_text("SCAFFOLD_LAN_ALLOW=192.168.57.99\n")
+    acc = _access(state, devices=[{"address": "192.168.57.25"}])
     assert _run(env, f, acc).returncode == 0
     before = _rules(tmp)
-    (tmp / "secret.json").write_text('{"version": 1, "enabled": true, "devices": [{"address": "192.168.7.66"}]}')
+    (tmp / "secret.json").write_text('{"version": 1, "enabled": true, "devices": [{"address": "192.168.57.66"}]}')
     acc.unlink()
     acc.symlink_to(tmp / target)
     r = _run(env, f, acc)
     assert r.returncode != 0 and "not a valid access list" in r.stderr
     assert _rules(tmp) == before
-    assert verdict(_rules(tmp), src="192.168.7.66", dport=8000) == "DROP"
-    assert verdict(_rules(tmp), src="192.168.7.99", dport=8000) == "DROP"
+    assert verdict(_rules(tmp), src="192.168.57.66", dport=8000) == "DROP"
+    assert verdict(_rules(tmp), src="192.168.57.99", dport=8000) == "DROP"
 
 
 def test_a_bad_file_at_boot_closes_the_gate_and_lets_docker_start(rig):
     tmp, env, state = rig
     f = tmp / ".env"
-    f.write_text("SCAFFOLD_LAN_ALLOW=192.168.7.25\n")
+    f.write_text("SCAFFOLD_LAN_ALLOW=192.168.57.25\n")
     acc = state / "access.json"
     acc.write_text('{"version": 1, "enabled": true, "devices": [{"address": "0.0.0.0/0"}]}')
     r = _run(env, f, acc)
     assert r.returncode == 0, r.stderr                                        # RequiredBy=docker: do not block it
     rules = _rules(tmp)
-    assert verdict(rules, src="192.168.7.25", dport=8000) == "DROP"           # not even the .env client
+    assert verdict(rules, src="192.168.57.25", dport=8000) == "DROP"           # not even the .env client
     assert json.loads((state / "gate.json").read_text())["ok"] is False
 
 
@@ -262,12 +262,12 @@ def test_a_bad_file_at_boot_closes_the_gate_and_lets_docker_start(rig):
 def test_without_an_access_file_the_env_list_still_applies(rig):
     tmp, env, state = rig
     f = tmp / ".env"
-    f.write_text('SCAFFOLD_LAN_ADDRESS=192.168.7.45\nSCAFFOLD_LAN_ALLOW="192.168.7.25, 192.168.7.44"\n')
+    f.write_text('SCAFFOLD_LAN_ADDRESS=192.168.57.45\nSCAFFOLD_LAN_ALLOW="192.168.57.25, 192.168.57.44"\n')
     r = _run(env, f, state / "access.json")
     assert r.returncode == 0, r.stderr
     rules = _rules(tmp)
-    assert verdict(rules, src="192.168.7.44", dport=8000) == "RETURN"
-    assert verdict(rules, src="192.168.7.99", dport=8000) == "DROP"
+    assert verdict(rules, src="192.168.57.44", dport=8000) == "RETURN"
+    assert verdict(rules, src="192.168.57.99", dport=8000) == "DROP"
     assert json.loads((state / "gate.json").read_text())["source"] == ".env"
 
 
@@ -276,11 +276,11 @@ def test_the_old_unit_with_one_argument_finds_the_state_dir_beside_its_owner(rig
     SCAFFOLD_LAN_STATE_DIR (else the owner's ~/.cache/scaffold-ops/lan)."""
     tmp, env, state = rig
     f = tmp / ".env"
-    f.write_text(f"SCAFFOLD_LAN_STATE_DIR={state}\nSCAFFOLD_LAN_ALLOW=192.168.7.25\n")
-    _access(state, devices=[{"address": "192.168.7.44"}])
+    f.write_text(f"SCAFFOLD_LAN_STATE_DIR={state}\nSCAFFOLD_LAN_ALLOW=192.168.57.25\n")
+    _access(state, devices=[{"address": "192.168.57.44"}])
     assert _run(env, f).returncode == 0
-    assert verdict(_rules(tmp), src="192.168.7.44", dport=8000) == "RETURN"      # the file wins over .env
-    assert verdict(_rules(tmp), src="192.168.7.25", dport=8000) == "DROP"
+    assert verdict(_rules(tmp), src="192.168.57.44", dport=8000) == "RETURN"      # the file wins over .env
+    assert verdict(_rules(tmp), src="192.168.57.25", dport=8000) == "DROP"
 
 
 def test_overlay_on_and_no_list_is_closed_not_open(rig):
@@ -288,7 +288,7 @@ def test_overlay_on_and_no_list_is_closed_not_open(rig):
     f = tmp / ".env"
     f.write_text("COMPOSE_FILE=docker-compose.yml:docker-compose.lan.yml\n")
     assert _run(env, f, state / "access.json").returncode == 0
-    assert verdict(_rules(tmp), src="192.168.7.25", dport=8000) == "DROP"
+    assert verdict(_rules(tmp), src="192.168.57.25", dport=8000) == "DROP"
 
 
 def test_the_gate_does_nothing_when_the_overlay_is_off(rig):
@@ -303,7 +303,7 @@ def test_docker_down_at_boot_still_returns_the_configured_bridge(rig):
     tmp, env, state = rig
     env["DOCKER_DOWN"] = "1"
     f = tmp / ".env"
-    f.write_text("SCAFFOLD_NETWORK_SUBNET=172.30.0.0/16\nSCAFFOLD_LAN_ALLOW=192.168.7.25\n")
+    f.write_text("SCAFFOLD_NETWORK_SUBNET=172.30.0.0/16\nSCAFFOLD_LAN_ALLOW=192.168.57.25\n")
     assert _run(env, f, state / "access.json").returncode == 0
     assert _rules(tmp)[0] == f"{TO} -s 172.30.0.0/16 -j RETURN" and len(_rules(tmp)) == 3
 
@@ -312,15 +312,15 @@ def test_the_earlier_address_rules_are_removed_on_upgrade(rig):
     """Every earlier shape -- §17.1418's reply-dropping DROP, §17.1418b's `! -s`, §17.2180b's per-client RETURN + DROP,
     for ANY address (the host has moved since) -- is deleted; another rule in DOCKER-USER is kept."""
     tmp, env, state = rig
-    old = "-p tcp -m conntrack --ctdir ORIGINAL --ctorigdst 192.168.7.43 --ctorigdstport 8000"
+    old = "-p tcp -m conntrack --ctdir ORIGINAL --ctorigdst 192.168.57.43 --ctorigdstport 8000"
     (tmp / "rules.DOCKER-USER").write_text(
-        "-p tcp -m conntrack --ctorigdst 192.168.7.45 --ctorigdstport 8000 ! -s 192.168.7.25 -j DROP\n"
-        f"{old} ! -s 192.168.7.25 -j DROP\n"
-        f"{old} -s 192.168.7.99 -j RETURN\n"
+        "-p tcp -m conntrack --ctorigdst 192.168.57.45 --ctorigdstport 8000 ! -s 192.168.57.25 -j DROP\n"
+        f"{old} ! -s 192.168.57.25 -j DROP\n"
+        f"{old} -s 192.168.57.99 -j RETURN\n"
         f"{old.replace('8000', '3000')} -j DROP\n"
         "-s 10.9.9.9 -j DROP\n")
     f = tmp / ".env"
-    f.write_text("SCAFFOLD_LAN_ALLOW=192.168.7.25\n")
+    f.write_text("SCAFFOLD_LAN_ALLOW=192.168.57.25\n")
     r = _run(env, f, state / "access.json")
     assert r.returncode == 0, r.stderr
     assert r.stdout.count("removed the earlier rule") == 4
@@ -330,7 +330,7 @@ def test_the_earlier_address_rules_are_removed_on_upgrade(rig):
 def test_the_gate_is_never_empty_while_it_is_rebuilt(rig):
     tmp, env, state = rig
     f = tmp / ".env"
-    f.write_text("SCAFFOLD_LAN_ALLOW=192.168.7.25\n")
+    f.write_text("SCAFFOLD_LAN_ALLOW=192.168.57.25\n")
     assert _run(env, f, state / "access.json").returncode == 0
     (tmp / "log").unlink()
     assert _run(env, f, state / "access.json").returncode == 0
@@ -344,7 +344,7 @@ def test_the_gate_is_never_empty_while_it_is_rebuilt(rig):
 def test_a_value_iptables_cannot_take_fails_before_any_rule_is_touched(rig):
     tmp, env, state = rig
     f = tmp / ".env"
-    f.write_text("SCAFFOLD_LAN_ALLOW=192.168.7.25,panel.lan\n")
+    f.write_text("SCAFFOLD_LAN_ALLOW=192.168.57.25,panel.lan\n")
     r = _run(env, f, state / "access.json")
     assert r.returncode != 0 and "panel.lan" in r.stderr
     log = (tmp / "log").read_text() if (tmp / "log").exists() else ""

@@ -8,7 +8,7 @@ $ pct exec 120 -- ip a
        valid_lft forever preferred_lft forever
 2: eth0@if21: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 qdisc noqueue state UP group default qlen 1000
     link/ether bc:24:11:ac:c9:06 brd ff:ff:ff:ff:ff:ff link-netnsid 0
-    inet 192.168.1.127/24 brd 192.168.1.255 scope global dynamic eth0
+    inet 192.168.50.127/24 brd 192.168.50.255 scope global dynamic eth0
        valid_lft 43165sec preferred_lft 43165sec
     inet6 2001:db8:4e00:6ea:be24:11ff:feac:c906/64 scope global dynamic mngtmpaddr 
        valid_lft 604763sec preferred_lft 604763sec

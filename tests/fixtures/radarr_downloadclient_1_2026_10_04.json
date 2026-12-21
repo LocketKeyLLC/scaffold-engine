@@ -10,7 +10,7 @@
       "order": 0,
       "name": "host",
       "label": "Host",
-      "value": "192.168.1.24",
+      "value": "192.168.50.24",
       "type": "textbox",
       "advanced": false,
       "privacy": "normal",

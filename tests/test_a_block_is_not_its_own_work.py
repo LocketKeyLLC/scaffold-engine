@@ -104,7 +104,7 @@ def test_the_live_checks_only_target_the_engines_own_script():
 def test_one_check_that_reads_something_else_is_enough():
     verify = [f'pct exec 103 -- ls -la {WRAPPER}',
               'pct exec 103 -- curl -s -o /dev/null -w "%{http_code}" '
-              'http://192.168.1.105:8080/api/v2/app/version']
+              'http://192.168.50.105:8080/api/v2/app/version']
     assert a_check_that_only_reads_the_scaffolding(verify, FRAME["files"]) == []
 
 

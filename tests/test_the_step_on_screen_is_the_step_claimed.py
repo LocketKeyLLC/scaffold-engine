@@ -8,8 +8,8 @@ from app.modules.assist_turns import collapse_double_records
 
 def test_a_message_and_its_note_record_are_one_bubble():
     rows = [
-        {"id": 3169, "role": "operator", "kind": "message", "content": "caddy (ct 120) is at 192.168.1.127, not 192.168.1.26."},
-        {"id": 3170, "role": "operator", "kind": "note", "content": "caddy (ct 120) is at 192.168.1.127, not 192.168.1.26."},
+        {"id": 3169, "role": "operator", "kind": "message", "content": "caddy (ct 120) is at 192.168.50.127, not 192.168.50.26."},
+        {"id": 3170, "role": "operator", "kind": "note", "content": "caddy (ct 120) is at 192.168.50.127, not 192.168.50.26."},
         {"id": 3171, "role": "assistant", "kind": "note", "content": "🔁 **Plan updated from your note**"},
     ]
     out = collapse_double_records(rows)

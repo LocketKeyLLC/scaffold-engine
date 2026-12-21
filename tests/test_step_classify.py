@@ -29,8 +29,8 @@ ADD92 = {"tool": "LLM", "title": "Attach veth105i0 to vmbr0",
          "prompt_template": "Set the master of the veth105i0 interface to vmbr0 so it is bridged onto the flat network. "
                             "Done when 'ip -brief link show veth105i0' reports master vmbr0 (no longer fwbr105i0)."}
 ADD68 = {"tool": "LLM", "title": "Set static IP on control-panel container 111",
-         "prompt_template": "Add ip=192.168.1.25/24,gw=192.168.1.1 to net0 of container 111 (control-panel) via pct set, "
-                            "then reboot the container and confirm it holds 192.168.1.25/24 with gateway 192.168.1.1."}
+         "prompt_template": "Add ip=192.168.50.25/24,gw=192.168.50.1 to net0 of container 111 (control-panel) via pct set, "
+                            "then reboot the container and confirm it holds 192.168.50.25/24 with gateway 192.168.50.1."}
 ADD90 = {"tool": "LLM", "title": "Re-verify the host firewall rule counters for port 8790",
          "prompt_template": "Re-run the host firewall rule check (iptables -L PVEFW-HOST-IN -n -v | grep 8790) on root@pve "
                             "to capture the current packet/byte counters and record them in the transcript."}

@@ -9,7 +9,7 @@ never saw it, and neither did the autonomous executor or the runbook drafter.
 The profile is where the operator's standing constraints live: "root@pve in ONE
 interactive shell" (§17.700) and, recorded this session after they said it twice,
 "the router is reached through the My Spectrum APP, not a LAN web page — do NOT
-write a step that says open a browser to 192.168.1.1 and log in".
+write a step that says open a browser to 192.168.50.1 and log in".
 
 ADD112 then wrote exactly that:
 
@@ -30,7 +30,7 @@ from app.modules.prompt_assembly import build_base_prompt
 PROFILE = ("Operator runs commands as root@pve in ONE interactive shell. "
            "THE ROUTER IS NOT ADMINISTRABLE THE USUAL WAY: its settings are reached through the "
            "My Spectrum APP, not a LAN web page. Do NOT write a step that says \"open a browser "
-           "to 192.168.1.1 and log in to the router\".")
+           "to 192.168.50.1 and log in to the router\".")
 
 
 def test_the_profile_is_rendered_into_the_prompt():

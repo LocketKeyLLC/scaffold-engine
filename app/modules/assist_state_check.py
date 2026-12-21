@@ -1832,7 +1832,7 @@ _NEG_HTTP_RE = re.compile(r"Cannot (?:GET|POST) /|<title>Error</title>|Connectio
 _NEG_FS_RE = re.compile(r"No such file or directory|command not found|not installed|cannot access", re.I)
 #: §17.1393 — answers that mean ssh did NOT get in. Live, 2026-10-06, ADD137
 #: ("give the control panel an ssh key it can USE on VM 106") ran its check
-#: `pct exec 111 -- ssh … aedefruscio@192.168.1.106 true` and got
+#: `pct exec 111 -- ssh … aedefruscio@192.168.50.106 true` and got
 #: `WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!` -- ssh refused, exit 255 --
 #: and the model judge called it `unknown`, so §17.1233's asymmetry let the step
 #: stand as done. None of these is ambiguous: each is ssh saying the connection

@@ -4,9 +4,9 @@ import urllib.request
 import urllib.error
 import socket
 
-PROWLARR_URL = "http://192.168.1.21:9696"
-RADARR_URL = "http://192.168.1.22:7878"
-SONARR_URL = "http://192.168.1.23:8989"
+PROWLARR_URL = "http://192.168.50.21:9696"
+RADARR_URL = "http://192.168.50.22:7878"
+SONARR_URL = "http://192.168.50.23:8989"
 
 
 def get_key(ctid, config_path):

@@ -102,10 +102,10 @@ def test_plan_changes_touch_pending_nodes_only_and_flag_stale_walkthroughs():
 
 
 def test_plan_changes_are_idempotent_and_do_not_match_inside_longer_values():
-    corr = [{"kind": "ip", "old": "192.168.1.2", "new": "192.168.1.25"}]
-    nodes = [{"node_key": "T5", "status": "pending", "prompt_template": "curl 192.168.1.25 and 192.168.1.2"}]
+    corr = [{"kind": "ip", "old": "192.168.50.2", "new": "192.168.50.25"}]
+    nodes = [{"node_key": "T5", "status": "pending", "prompt_template": "curl 192.168.50.25 and 192.168.50.2"}]
     out = pr.plan_changes(nodes, [], corr, source_node_key="T4")
-    assert out["node_updates"][0]["prompt_template"].startswith("curl 192.168.1.25 and 192.168.1.25")
+    assert out["node_updates"][0]["prompt_template"].startswith("curl 192.168.50.25 and 192.168.50.25")
     again = pr.plan_changes([{"node_key": "T5", "status": "pending",
                               "prompt_template": out["node_updates"][0]["prompt_template"]}], [], corr,
                             source_node_key="T4")

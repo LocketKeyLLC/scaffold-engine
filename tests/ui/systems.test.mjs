@@ -14,8 +14,8 @@ const { systemsModel } = await import("../../app/ui/static/views/systems.js");
 test("running guests first, then by id; the summary counts what is reachable", () => {
   const m = systemsModel({ runner: "pve-runner", guests: [
     { id: "109", status: "stopped", services: [] },
-    { id: "111", status: "running", services: [{ name: "caddy", port: 443, url: "http://192.168.1.31:443" }, { name: "node", port: 3000, url: "", local_only: true }] },
-    { id: "102", status: "running", services: [{ name: "Prowlarr", port: 9696, url: "http://192.168.1.22:9696" }] },
+    { id: "111", status: "running", services: [{ name: "caddy", port: 443, url: "http://192.168.50.31:443" }, { name: "node", port: 3000, url: "", local_only: true }] },
+    { id: "102", status: "running", services: [{ name: "Prowlarr", port: 9696, url: "http://192.168.50.22:9696" }] },
   ] });
   assert.deepEqual(m.guests.map((g) => g.id), ["102", "111", "109"]);
   assert.equal(m.summary, "3 guests (2 running) · 3 services listening, 2 reachable on your network");

@@ -110,7 +110,7 @@ def test_wired_registered_and_the_drafters_gap():
 # ── §17.1405b — ssh as a user who neither owns the file nor is root ──────────
 
 ROUTE = (FIX / "add122_route_ssh_as_aedefruscio_2026_10_06.js").read_text()
-PAL_AT = st.ServiceTruth(guest="106", vm=True, name="palworld", address="192.168.1.106", configs=(LIVE_INI,),
+PAL_AT = st.ServiceTruth(guest="106", vm=True, name="palworld", address="192.168.50.106", configs=(LIVE_INI,),
                          config_stat={LIVE_INI: ("steam:steam", "644")})
 
 
@@ -133,8 +133,8 @@ def test_ssh_as_the_owner_is_fine():
 
 
 def test_an_unprivileged_systemctl_is_refused():
-    src = "const PAL_USER = 'aedefruscio';\nexecSync(`ssh ${PAL_USER}@192.168.1.106 'systemctl restart palworld.service'`);"
-    other = st.ServiceTruth(guest="106", name="palworld", address="192.168.1.106",
+    src = "const PAL_USER = 'aedefruscio';\nexecSync(`ssh ${PAL_USER}@192.168.50.106 'systemctl restart palworld.service'`);"
+    other = st.ServiceTruth(guest="106", name="palworld", address="192.168.50.106",
                             config_stat={"/x.ini": ("steam:steam", "644")})
     out = st.a_redirect_sudo_does_not_cover([], [{"path": "/r.js", "content": src}], [other])
     assert out and "Interactive authentication required" in out[0]["why"]
@@ -142,8 +142,8 @@ def test_an_unprivileged_systemctl_is_refused():
 
 def test_sudo_systemctl_and_sudo_tee_pass():
     src = ("const PAL_USER = 'aedefruscio';\n"
-           "execSync(`ssh ${PAL_USER}@192.168.1.106 'sudo systemctl stop palworld.service'`);\n"
-           f"execFileSync('ssh', [`${{PAL_USER}}@192.168.1.106`, 'sudo tee {LIVE_INI} >/dev/null'], {{input}});\n")
+           "execSync(`ssh ${PAL_USER}@192.168.50.106 'sudo systemctl stop palworld.service'`);\n"
+           f"execFileSync('ssh', [`${{PAL_USER}}@192.168.50.106`, 'sudo tee {LIVE_INI} >/dev/null'], {{input}});\n")
     assert st.a_redirect_sudo_does_not_cover([], [{"path": "/r.js", "content": src}], [PAL_AT]) == []
 
 

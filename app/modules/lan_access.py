@@ -13,8 +13,8 @@ Shape (version 1)::
 
     {"version": 1,
      "enabled": true,                       # false: no device may reach the engine (the key is never enough)
-     "home_network": "192.168.1.0/24",      # or null: "any device on my home network" (the API key still guards it)
-     "devices": [{"address": "192.168.1.25", "label": "control panel",
+     "home_network": "192.168.50.0/24",      # or null: "any device on my home network" (the API key still guards it)
+     "devices": [{"address": "192.168.50.25", "label": "control panel",
                   "added_at": "2026-12-18T10:00:00Z", "added_by": "admin"}],
      "updated_at": "2026-12-18T10:00:00Z", "updated_by": "admin"}
 """
@@ -56,11 +56,11 @@ def _text(v: Any, what: str, limit: int = MAX_LABEL) -> str:
 def network_of(value: Any, what: str) -> ipaddress.IPv4Network:
     """One IPv4 address or network on a PRIVATE range (a home network), at most a /16 wide."""
     if not isinstance(value, str) or not value or len(value) > 18:
-        raise AccessError(f"{what} must be an IPv4 address such as 192.168.1.25")
+        raise AccessError(f"{what} must be an IPv4 address such as 192.168.50.25")
     try:
         net = ipaddress.ip_network(value.strip(), strict=False)
     except ValueError as exc:
-        raise AccessError(f"{what} '{value}' is not an IPv4 address such as 192.168.1.25") from exc
+        raise AccessError(f"{what} '{value}' is not an IPv4 address such as 192.168.50.25") from exc
     if not isinstance(net, ipaddress.IPv4Network):
         raise AccessError(f"{what} '{value}' is not an IPv4 address")
     if net.prefixlen < MIN_PREFIX:

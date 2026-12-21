@@ -36,10 +36,10 @@ def test_guests_parse_from_both_listings_ids_ascending():
 
 
 def test_listeners_one_per_port_noise_dropped_loopback_marked_and_unlinked():
-    s = ys.parse_listeners(SS, "192.168.1.22")
+    s = ys.parse_listeners(SS, "192.168.50.22")
     assert s == [
         {"name": "node", "port": 3001, "local_only": True, "url": ""},
-        {"name": "Prowlarr", "port": 9696, "local_only": False, "url": "http://192.168.1.22:9696"},
+        {"name": "Prowlarr", "port": 9696, "local_only": False, "url": "http://192.168.50.22:9696"},
     ]
 
 
@@ -78,9 +78,9 @@ def test_an_unreadable_host_says_so_instead_of_listing_nothing():
 def test_the_whole_read_with_a_container_that_could_not_be_read():
     ys._CACHE.update(at=0.0, data=None)
     answers = {"pct list": (True, PCT), "qm list": (True, QM),
-               "pct exec 102 -- hostname -I": (True, "192.168.1.22 fd00::5"), "pct exec 102 -- ss -tlnpH": (True, SS),
-               "pct exec 105 -- hostname -I": (True, "192.168.1.25"), "pct exec 105 -- ss -tlnpH": (None, "timed out"),
-               "pct exec 111 -- hostname -I": (True, "192.168.1.31"), "pct exec 111 -- ss -tlnpH": (True, "")}
+               "pct exec 102 -- hostname -I": (True, "192.168.50.22 fd00::5"), "pct exec 102 -- ss -tlnpH": (True, SS),
+               "pct exec 105 -- hostname -I": (True, "192.168.50.25"), "pct exec 105 -- ss -tlnpH": (None, "timed out"),
+               "pct exec 111 -- hostname -I": (True, "192.168.50.31"), "pct exec 111 -- ss -tlnpH": (True, "")}
 
     async def probe(spec, cmd):
         return answers[cmd]
@@ -94,7 +94,7 @@ def test_the_whole_read_with_a_container_that_could_not_be_read():
         out = asyncio.run(ys.read_systems(_db(rows), refresh=True))
     by = {g["id"]: g for g in out["guests"]}
     assert out["runner"] == "pve-runner"
-    assert by["102"]["ip"] == "192.168.1.22" and by["102"]["services"][1]["url"] == "http://192.168.1.22:9696"
+    assert by["102"]["ip"] == "192.168.50.22" and by["102"]["services"][1]["url"] == "http://192.168.50.22:9696"
     assert [lg["name"] for lg in by["102"]["logins"]] == ["P"]          # a service's own key never listed
     assert "could not be read" in by["105"]["unread"] and by["105"]["services"] == []
     assert by["111"]["services"] == [] and "unread" not in by["111"]

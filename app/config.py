@@ -2558,7 +2558,7 @@ class Settings(BaseSettings):
     # §17.2308 — push "a job needs you" through the alert sinks (ntfy on this install). The sweep
     # (app/observability/needs_you.py) alerts once a job has waited `needs_you_grace_seconds` (so a step
     # auto_run approves within seconds never pings), then reminds every `needs_you_remind_hours` while it
-    # still waits (0 = no reminders). `alert_click_base_url` (e.g. http://192.168.1.10:8000) makes the
+    # still waits (0 = no reminders). `alert_click_base_url` (e.g. http://192.168.50.10:8000) makes the
     # phone notification open the job page.
     needs_you_push_enabled: bool = Field(default=True)
     needs_you_interval_seconds: int = Field(default=60, ge=15, le=3600)

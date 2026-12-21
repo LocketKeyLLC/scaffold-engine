@@ -28,7 +28,7 @@ ALLOW = ["apt-get install", "pct set", "pct start", "tee -a /etc/caddy/", "syste
 @pytest.mark.parametrize("cmd", [
     "apt-get install -y qemu-guest-agent",
     "sudo apt-get install -y caddy",
-    "pct set 111 --nameserver 192.168.1.1",
+    "pct set 111 --nameserver 192.168.50.1",
     "pct status 111",                                    # read-only passes on its own
     "echo 'reverse_proxy 127.0.0.1:3001' | tee -a /etc/caddy/Caddyfile",
     "systemctl restart caddy && systemctl is-active caddy",

@@ -45,7 +45,7 @@ async def test_promotes_whole_line_command_spans():
     """The exact shape the ask path emitted (assist_turns id=1351)."""
     src = (
         "**Run this command:**\n"
-        "`ssh root@192.168.1.1`\n"
+        "`ssh root@192.168.50.1`\n"
         "\n"
         "**Run this command:**\n"
         "`qm resize 106 scsi0 +60G`\n"
@@ -53,7 +53,7 @@ async def test_promotes_whole_line_command_spans():
         "`qm config 106 | grep scsi0`\n"
     )
     out = promote_inline_commands(src)
-    assert "```bash\nssh root@192.168.1.1\n```" in out
+    assert "```bash\nssh root@192.168.50.1\n```" in out
     assert "```bash\nqm resize 106 scsi0 +60G\n```" in out
     assert "```bash\nqm config 106 | grep scsi0\n```" in out
 

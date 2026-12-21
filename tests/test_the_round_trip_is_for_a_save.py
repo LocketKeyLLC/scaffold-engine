@@ -4,7 +4,7 @@ tested by its own requests; and the engine's own address is a value it holds.
 Live, 2026-10-08, ADD124 (a read-only proxy to the engine's /health), eight rounds refused:
 - the rehearsal ran the GET-then-PUT round trip on it because its text names a route and a measured
   service -- and the model, to pass, invented `PUT /api/scaffold-engine` forwarding a PUT to /health;
-- the address gate called `http://192.168.1.43:8000` "a guess" -- the URL the engine itself had put
+- the address gate called `http://192.168.50.43:8000` "a guess" -- the URL the engine itself had put
   in the prompt (§17.1418).
 """
 from __future__ import annotations
@@ -51,19 +51,19 @@ def test_the_loop_uses_every_own_check():
     assert "rehearsal.acceptance_requests(develop.own_checks(run_node))" in inspect.getsource(execution_agent._pause_for_decision)
 
 
-ENV = {"facts": [{"text": "CT 111 control-panel at 192.168.1.25"}]}
+ENV = {"facts": [{"text": "CT 111 control-panel at 192.168.50.25"}]}
 CFG = [{"path": "/tmp/scaffold-dev-ADD124--opt--control-panel-backend--config--scaffold-engine.json",
-        "content": '{"engineUrl": "http://192.168.1.43:8000"}'}]
+        "content": '{"engineUrl": "http://192.168.50.43:8000"}'}]
 
 
 def test_the_engines_own_address_is_held():
-    assert sr.unsourced_addresses_in_files([], CFG, ENV, ADD124, "", ["192.168.1.43"]) == []
+    assert sr.unsourced_addresses_in_files([], CFG, ENV, ADD124, "", ["192.168.50.43"]) == []
 
 
 def test_any_other_address_is_still_a_guess():
     """Vacuity guard: the gate still bites on an address nothing holds."""
-    other = [{**CFG[0], "content": '{"engineUrl": "http://192.168.1.77:8000"}'}]
-    assert sr.unsourced_addresses_in_files([], other, ENV, ADD124, "", ["192.168.1.43"])
+    other = [{**CFG[0], "content": '{"engineUrl": "http://192.168.50.77:8000"}'}]
+    assert sr.unsourced_addresses_in_files([], other, ENV, ADD124, "", ["192.168.50.43"])
     assert sr.unsourced_addresses_in_files([], CFG, ENV, ADD124, "", [None, ""])      # not held -> refused
 
 

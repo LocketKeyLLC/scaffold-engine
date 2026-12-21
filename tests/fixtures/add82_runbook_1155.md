@@ -22,7 +22,7 @@ PASSWORD="$2"
 qm status 106 | grep -q running || qm start 106
 
 for i in 1 2 3 4 5 6 7 8 9 10 11 12; do
-    ping -c 1 -W 2 192.168.1.1 >/dev/null 2>&1 && break
+    ping -c 1 -W 2 192.168.50.1 >/dev/null 2>&1 && break
     sleep 5
 done
 

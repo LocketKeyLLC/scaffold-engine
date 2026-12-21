@@ -1257,11 +1257,11 @@ def a_key_read_from_the_wrong_place_is_the_placeholder(
 # ── §17.1740: the LAN a step scans is the host's own network, read off the host ─────────────────────
 
 _SUBNET_NAME_RE = re.compile(r"^(?:[A-Z]+_)?SUBNET(?:_CIDR)?$|^(?:LAN|LOCAL|HOME|HOST)_(?:NETWORK|NET|CIDR|RANGE)$")
-#: the default route's device, then that device's own address with its prefix (`192.168.1.156/24`): nmap and the
-#: like scan the whole network from it. Measured on pve 2026-10-21: `default via 192.168.1.1 dev vmbr0`, and the
+#: the default route's device, then that device's own address with its prefix (`192.168.50.156/24`): nmap and the
+#: like scan the whole network from it. Measured on pve 2026-10-21: `default via 192.168.50.1 dev vmbr0`, and the
 #: second global address is tailscale0's 100.x/32 -- so "the first global address" would be the wrong read.
 #: §17.2174 — the device is the token after `dev`, not field 5: a nexthop-object route reads
-#: `default nhid 12 via 192.168.1.1 dev vmbr0 proto static`, where $5 is `192.168.1.1`.
+#: `default nhid 12 via 192.168.50.1 dev vmbr0 proto static`, where $5 is `192.168.50.1`.
 HOST_LAN_READ = ("$(ip -4 -o addr show dev \"$(ip -4 route show default | sed -n '1s/.* dev \\([^ ]*\\).*/\\1/p')\" "
                  "scope global | awk '{print $4; exit}')")
 
@@ -1270,7 +1270,7 @@ def read_the_host_network(commands: list[str], verify: list[str]) -> tuple[list[
     """§17.1740 — `<LAN_SUBNET>` (and its spellings) in a HOST command is the host's own network, read where it runs.
 
     Live (job f9ca3ee1 T1 "Scan LAN for devices", 2026-10-21): the frame asked the operator to type `LAN_SUBNET`,
-    with a hint that "the brief assumes 192.168.1.0/24; confirm" -- a value the machine the step runs on holds in its
+    with a hint that "the brief assumes 192.168.50.0/24; confirm" -- a value the machine the step runs on holds in its
     routing table. Only host commands are filled (a guest's `sh -c` payload has its own quoting and its own network)."""
     notes: list[dict] = []
 

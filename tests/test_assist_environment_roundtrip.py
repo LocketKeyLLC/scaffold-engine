@@ -39,10 +39,10 @@ PERSISTED = WRITTEN - {"verbosity"}
 
 _SAMPLE = {
     "profile": "root@pve",
-    "substitutions": {"HOST": "192.168.1.25"},
+    "substitutions": {"HOST": "192.168.50.25"},
     "substitutions_by_node": {"T1": {"HOST": "x"}},
     "banned_values": ["radarr.video"],
-    "facts": ["Proxmox host at 192.168.1.156"],
+    "facts": ["Proxmox host at 192.168.50.156"],
     "missing_tools": [{"tool": "sudo", "host": "pve"}],
     "system_state": {"106": {"kind": "vm", "attrs": {}, "devices": {}}},
     "playbook": {"proven": ["pct create works"], "ruled_out": ["apt.servarr.com"]},

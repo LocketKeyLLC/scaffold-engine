@@ -97,7 +97,7 @@ def test_a_section_header_or_a_section_aware_tool_is_recognised():
 class _Spec:
     name = "pve-runner"
     headers: dict = {}
-    endpoint = "http://192.168.1.156:8790/mcp/"
+    endpoint = "http://192.168.50.156:8790/mcp/"
 
 
 # §17.1353 — the four tests that USED to live here stubbed `_read` itself with a

@@ -892,7 +892,7 @@ def hardware_identifiers(operator_notes: list | None) -> list[str]:
     """§17.1018 — the exact models the operator has stated, for use in searches.
 
     The live failure: asked where port forwarding lives, the engine answered
-    with generic advice ("try 192.168.1.1, look for Advanced or NAT, default
+    with generic advice ("try 192.168.50.1, look for Advanced or NAT, default
     admin/admin"). The operator's router is a **Spectrum SAX1V1K**, and that
     string exists in exactly ONE place in the session — the NOTES. Research
     grounding is built from `environment` (facts, profile, substitutions,

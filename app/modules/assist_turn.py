@@ -1583,7 +1583,7 @@ async def _run_turn_inner(
                 "detailed" if "detail" in text_.lower() else
                 "normal" if action == "set_verbosity" else None)
         if not subs and verb is None:
-            # §17.1450 — a fact stated in prose ("caddy (ct 120) is at 192.168.1.127, not 192.168.1.26.")
+            # §17.1450 — a fact stated in prose ("caddy (ct 120) is at 192.168.50.127, not 192.168.50.26.")
             # carries no KEY=value to pin and no verbosity: there is nothing for set_env to set. It is a
             # note — recorded, and its correction applied to the steps ahead (§17.1045). Live (ADD128,
             # turn 3165): it reached here, `substitutions=None` failed AssistEnvInput's validation, and

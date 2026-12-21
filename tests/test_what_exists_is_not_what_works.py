@@ -212,12 +212,12 @@ def test_a_step_about_this_machine_still_asks_nothing():
     """§17.1262's narrowness survives §17.1262c: reading the host beats a search."""
     assert sr.currency_question({
         "title": "Give the media-stack containers working DNS (point them at Pi-hole)",
-        "description": "pct set each container --nameserver 192.168.1.30"}) == ""
+        "description": "pct set each container --nameserver 192.168.50.30"}) == ""
 
 
 # ───────────────────────────────── §17.1265 — a step that cannot be checked
 
-_CLEVER = ('curl -s http://192.168.1.21:9696/api/v1/indexer -H "X-Api-Key: $(pct exec 102 -- cat '
+_CLEVER = ('curl -s http://192.168.50.21:9696/api/v1/indexer -H "X-Api-Key: $(pct exec 102 -- cat '
            '/var/lib/prowlarr/config.xml | sed -n \'s/.*<ApiKey>\\(.*\\)<\\/ApiKey>.*/\\1/p\')" '
            '| python3 -c "import sys,json; print(len(json.load(sys.stdin)))"')
 
@@ -253,7 +253,7 @@ def test_the_real_dropped_check_is_caught():
 
 
 def test_a_runnable_check_is_left_alone():
-    rb = _runbook("- how many indexers: `curl -s http://192.168.1.21:9696/api/v1/indexer`")
+    rb = _runbook("- how many indexers: `curl -s http://192.168.50.21:9696/api/v1/indexer`")
     assert sr.verify_commands(rb), "precondition: this one survives extraction"
     assert sr.verify_not_runnable(rb) == ""
 

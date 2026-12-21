@@ -232,12 +232,12 @@ def test_rank_dedupes_by_url_and_tolerates_missing_dates():
 
 CORPUS = ("Question: how do I expose the media server\n"
           "[1] (web · published 2025-03-01 · https://example.org/guide) query: q\n"
-          "Install release 24.04 on the host at 192.168.1.20; the service listens on 8096.\n"
+          "Install release 24.04 on the host at 192.168.50.20; the service listens on 8096.\n"
           "## Project background\nThe game server uses port 8211.")
 
 
 def test_values_present_in_the_grounding_are_not_flagged():
-    ans = ("Open https://example.org/guide and install 24.04 on 192.168.1.20. "
+    ans = ("Open https://example.org/guide and install 24.04 on 192.168.50.20. "
            "The media service listens on port 8096 and the game server on 8211 [1].")
     assert unsupported_specifics(ans, CORPUS) == []
 
@@ -253,7 +253,7 @@ def test_values_from_memory_are_flagged_by_kind():
 
 
 def test_well_known_ports_local_urls_and_placeholders_are_never_flagged():
-    ans = ("Browse to http://192.168.1.20:8096/ or http://localhost:8096 — "
+    ans = ("Browse to http://192.168.50.20:8096/ or http://localhost:8096 — "
            "HTTPS is on port 443 and SSH on port 22. Set <SERVER_IP> yourself.")
     found = unsupported_specifics(ans, CORPUS)
     assert found == [], found
@@ -447,9 +447,9 @@ def test_owned_hosts_come_from_the_operators_ledger_only():
 
     §17.1032 says "extracts hostnames from the operator's OWN ledger", and the
     address fell outside that wording rather than being excluded for a reason:
-    `_HOST_RE` requires an alpha TLD, so `192.168.1.20` could never match
+    `_HOST_RE` requires an alpha TLD, so `192.168.50.20` could never match
     however many times the operator's own facts named it. On a homelab whose
-    machines ARE addressed by IP, that made every `http://192.168.1.20:8096` in
+    machines ARE addressed by IP, that made every `http://192.168.50.20:8096` in
     a reply unverified by construction.
 
     The rule §17.1032 actually defends is untouched and pinned below: a host
@@ -457,12 +457,12 @@ def test_owned_hosts_come_from_the_operators_ledger_only():
     class). `owned_hosts` reads the ledger and nothing else, so widening it to
     addresses the ledger names cannot reach a source's host.
     """
-    env = {"facts": ["Caddy serves homelab-demo.duckdns.org on 192.168.1.20"],
+    env = {"facts": ["Caddy serves homelab-demo.duckdns.org on 192.168.50.20"],
            "substitutions": {"PVE": "pve.home.arpa", "N": "5"}, "profile": "root@pve"}
     notes = [{"text": "the router admin page is at router.local"}]
     hosts = ev.owned_hosts(env, notes)
     assert {"homelab-demo.duckdns.org", "pve.home.arpa", "router.local"} <= hosts
-    assert "192.168.1.20" in hosts          # §17.1175 — the operator's own machine
+    assert "192.168.50.20" in hosts          # §17.1175 — the operator's own machine
     assert "5" not in hosts                 # a substitution VALUE is not an address
     assert ev.owned_hosts({}, None) == set()
 
@@ -562,29 +562,29 @@ async def test_verify_answer_regenerates_a_mismatched_command_then_flags(no_judg
 # ── §17.1034: a value only the plan vouches for is noted, not passed silently ──
 
 def test_ledger_text_is_the_operators_own_records_only():
-    env = {"facts": ["Proxmox host at 192.168.1.156"], "profile": "root@pve",
+    env = {"facts": ["Proxmox host at 192.168.50.156"], "profile": "root@pve",
            "substitutions": {"DOMAIN": "home.example"},
            "system_state": {"106": {"kind": "vm"}}}
     t = ev.ledger_text(env, [{"text": "router is at 10.0.0.1"}])
-    for s in ("192.168.1.156", "root@pve", "DOMAIN=home.example", "10.0.0.1", "106"):
+    for s in ("192.168.50.156", "root@pve", "DOMAIN=home.example", "10.0.0.1", "106"):
         assert s in t
     assert ev.ledger_text({}, None) == ""
 
 
 @pytest.mark.asyncio
 async def test_a_plan_only_value_is_noted_and_a_confirmed_one_is_not(no_judge, valves):
-    """Live: `192.168.1.1` was in the plan text and node outputs, in no fact,
+    """Live: `192.168.50.1` was in the plan text and node outputs, in no fact,
     note or source — it passed silently; now it is noted."""
-    plan = "Task: configure the router at 192.168.1.1 and expose the panel on 3001"
-    ans = "Type 192.168.1.1 into the primary field, then check port 3001."
+    plan = "Task: configure the router at 192.168.50.1 and expose the panel on 3001"
+    ans = "Type 192.168.50.1 into the primary field, then check port 3001."
     out, rep = await verify_answer(ans, sources=[], corpus=plan, confirmed="")
     assert not rep["annotated"] and rep["unsupported"] == []
-    assert [u["value"] for u in rep["plan_only"]] == ["192.168.1.1", "3001"]
-    assert "From the plan, not yet confirmed" in out and "`192.168.1.1`" in out
+    assert [u["value"] for u in rep["plan_only"]] == ["192.168.50.1", "3001"]
+    assert "From the plan, not yet confirmed" in out and "`192.168.50.1`" in out
     out2, rep2 = await verify_answer(ans, sources=[], corpus=plan,
-                                     confirmed="facts: gateway 192.168.1.1; backend listens on 3001")
+                                     confirmed="facts: gateway 192.168.50.1; backend listens on 3001")
     assert rep2["plan_only"] == [] and "From the plan" not in out2
-    out3, rep3 = await verify_answer(ans, sources=[{"text": "router 192.168.1.1, port 3001"}],
+    out3, rep3 = await verify_answer(ans, sources=[{"text": "router 192.168.50.1, port 3001"}],
                                      corpus=plan, confirmed="")
     assert rep3["plan_only"] == []
 
@@ -597,8 +597,8 @@ async def test_plan_only_never_regenerates_and_unsupported_still_wins(no_judge, 
         calls.append(notice)
         return "unchanged"
 
-    plan = "Task: router at 192.168.1.1"
-    out, rep = await verify_answer("Use 192.168.1.1.", sources=[], corpus=plan, confirmed="",
+    plan = "Task: router at 192.168.50.1"
+    out, rep = await verify_answer("Use 192.168.50.1.", sources=[], corpus=plan, confirmed="",
                                    regenerate=regen)
     assert calls == [] and rep["plan_only"] and not rep["annotated"]
     out2, rep2 = await verify_answer("Use 10.9.9.9.", sources=[], corpus=plan, confirmed="")
@@ -614,7 +614,7 @@ def test_an_encyclopedia_wiki_path_is_not_product_documentation():
 
 def test_a_long_questions_own_nouns_are_relevance_terms():
     q = ("In the UniFi Network application on a Dream Machine Pro (the current interface), give me "
-         "the exact click path and field names to forward TCP 443 from the WAN to 192.168.1.40, and "
+         "the exact click path and field names to forward TCP 443 from the WAN to 192.168.50.40, and "
          "tell me whether the rule needs a matching firewall rule created separately.")
     terms = ev.content_terms(derive_need(q, assume_question=True))
     assert {"forward", "firewall", "unifi"} <= terms
@@ -797,7 +797,7 @@ def valves(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_a_clean_answer_passes_untouched(no_judge, valves):
-    ans = "Install 24.04 on 192.168.1.20 [1]."
+    ans = "Install 24.04 on 192.168.50.20 [1]."
     out, rep = await verify_answer(ans, sources=[{"text": "x"}], corpus=CORPUS, confirmed=CORPUS)
     assert out == ans
     assert rep["checked"] and not rep["annotated"] and not rep["regenerated"]
@@ -809,9 +809,9 @@ async def test_a_regeneration_that_fixes_it_replaces_the_answer(no_judge, valves
 
     async def regen(notice):
         calls.append(notice)
-        return "Install 24.04 on 192.168.1.20 — check the release page for the current build."
+        return "Install 24.04 on 192.168.50.20 — check the release page for the current build."
 
-    out, rep = await verify_answer("Install 22.04.3 on 192.168.1.20.", sources=[],
+    out, rep = await verify_answer("Install 22.04.3 on 192.168.50.20.", sources=[],
                                    corpus=CORPUS, regenerate=regen)
     assert rep["regenerated"] and not rep["annotated"]
     assert "22.04.3" not in out
@@ -821,9 +821,9 @@ async def test_a_regeneration_that_fixes_it_replaces_the_answer(no_judge, valves
 @pytest.mark.asyncio
 async def test_a_regeneration_that_still_fails_is_annotated_not_trusted(no_judge, valves):
     async def regen(notice):
-        return "Install 22.04.3 on 192.168.1.20 anyway."
+        return "Install 22.04.3 on 192.168.50.20 anyway."
 
-    out, rep = await verify_answer("Install 22.04.3 on 192.168.1.20.", sources=[],
+    out, rep = await verify_answer("Install 22.04.3 on 192.168.50.20.", sources=[],
                                    corpus=CORPUS, regenerate=regen)
     assert rep["annotated"]
     assert "Unverified specifics" in out and "`22.04.3`" in out

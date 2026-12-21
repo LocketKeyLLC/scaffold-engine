@@ -1861,7 +1861,7 @@ def logical_lines(text: str) -> list:
         curl -s --fail-with-body -X PUT \
             -H "X-Api-Key: $RADARR_KEY" \
             -d '{"id":1,…}' \
-            http://192.168.1.22:7878/api/v3/downloadclient/1
+            http://192.168.50.22:7878/api/v3/downloadclient/1
 
     The method is on line 1 and the URL on line 4, so `api_ports_changed` saw a
     write with no URL and a URL with no write, and §17.1362 — the rule that a
@@ -4133,7 +4133,7 @@ def public_dns_to_private_address(commands: list[str]) -> list[dict]:
     only the LAN can reach.
 
     Live (ADD128, 2026-10-10): the drafted block for "fix Caddy's DNS and get a certificate" carried
-    `curl "https://www.duckdns.org/update?domains=homelab-demo&token=<DUCKDNS_TOKEN>&ip=192.168.1.127"` —
+    `curl "https://www.duckdns.org/update?domains=homelab-demo&token=<DUCKDNS_TOKEN>&ip=192.168.50.127"` —
     Caddy's LAN address — next to the correct `…&ip=` (DuckDNS fills in the caller's public address). Run, it
     would have taken the domain off the internet and made the certificate it was for impossible to issue.
     """
@@ -5731,7 +5731,7 @@ def known_machine_names(env: Optional[dict], inventory: Optional[dict] = None) -
     return {n for n in out if n}
 
 
-#: §17.2362 — `IP=192.168.1.50` / `HOST="laptop3"`: a literal a later `$IP` stands for
+#: §17.2362 — `IP=192.168.50.50` / `HOST="laptop3"`: a literal a later `$IP` stands for
 _LITERAL_ASSIGN_RE = re.compile(r"""(?m)(?:^|[\s;])([A-Za-z_]\w*)=["']?([A-Za-z0-9][A-Za-z0-9.-]*)["']?(?=[\s;]|$)""")
 #: an ssh-family program, and the `[user@]host` word it logs into
 _LOGIN_TOOL_RE = re.compile(r"(?<![\w./-])(?:sshpass|ssh-copy-id|ssh|scp|rsync)(?![\w.-])")
@@ -5897,7 +5897,7 @@ def a_secret_sent_to_an_unconfirmed_machine(commands: list[str], policy: Optiona
 
     Live (job f9ca3ee1 T2 "Identify laptop candidates", 2026-10-21): the step after a LAN scan, and BEFORE the
     operator confirms which devices are the laptops (T3), drafted `SSHPASS="$MASS_PASSWORD" sshpass -e ssh … @<ip>` to
-    four addresses taken from the scan -- one of them 192.168.1.43, the operator's own workstation running the engine.
+    four addresses taken from the scan -- one of them 192.168.50.43, the operator's own workstation running the engine.
     Every device answering on port 22 would have been handed the operator's password. A line that carries a held or
     secret-named value and names an IPv4 address outside `known_machine_addresses` is refused; loopback is local."""
     from app.modules.runbook_inputs import secret_name
@@ -6071,7 +6071,7 @@ def ssh_assumes_the_guests_account(commands: list[str], node: Optional[dict], en
     Ubuntu Server 22.04 install (ADD5), which refuses root over ssh by default
     and has no root password -- when every earlier frame had asked for
     `<PALWORLD_USER>`. A pin names an account; the step's own text names one
-    (`aedefruscio@192.168.1.129`, ADD26); nothing names `root` inside a guest --
+    (`aedefruscio@192.168.50.129`, ADD26); nothing names `root` inside a guest --
     the shell's `root@pve` is the HOST's. The placeholder is the honest form:
     the operator fills it once and it travels by name."""
     from app.modules.runbook_inputs import _USER_AT_HOST_RE
@@ -6415,8 +6415,8 @@ def unsourced_addresses_in_files(commands: list[str], files: Optional[list[dict]
     """§17.1312 — an IPv4 literal written into a file or a command must appear in
     something the engine holds: a fact, a pin, the system map, the step's own
     text, or an upstream output. Live, ADD100's server.js said Pi-hole is
-    `192.168.1.130` (the container's ID, not an address) and the engine is at
-    `192.168.1.110:8080`; ADD88's Caddyfile sent Jellyfin to `192.168.1.101`.
+    `192.168.50.130` (the container's ID, not an address) and the engine is at
+    `192.168.50.110:8080`; ADD88's Caddyfile sent Jellyfin to `192.168.50.101`.
     Every gate was green. A value with no source is the model's guess, and a
     guess written into a config is wrong on purpose."""
     e = env or {}
@@ -6426,7 +6426,7 @@ def unsourced_addresses_in_files(commands: list[str], files: Optional[list[dict]
             + " ".join(str((node or {}).get(k) or "") for k in ("title", "description", "prompt_template")))
     held_ips = set(_IPV4_LITERAL_RE.findall(held))
     # §17.1419 — the engine's OWN address is a value it holds: measured (§17.1333) or published by its
-    # LAN overlay (§17.1418). Live: ADD124's config named http://192.168.1.43:8000, the URL the engine had
+    # LAN overlay (§17.1418). Live: ADD124's config named http://192.168.50.43:8000, the URL the engine had
     # itself put in the prompt, and this gate called it a guess.
     held_ips |= {str(a) for a in engine_held or [] if a}
     texts = [(str(c), "command") for c in commands or []] + \
@@ -6488,7 +6488,7 @@ def targets_the_host_as_the_guest(commands: list[str], node: Optional[dict], env
                                   files: Optional[list[dict]] = None) -> list[dict]:
     """§17.1288l — on a step about a guest, a ping/ssh/ssh-copy-id aimed at the
     HOST's own address (the system map's `host` entry) is aimed at the wrong
-    machine. Live, trace 1151 waited for VM 106 by pinging 192.168.1.156 --
+    machine. Live, trace 1151 waited for VM 106 by pinging 192.168.50.156 --
     the Proxmox host, the only address the step's text names (its web
     console) -- which answers at once whether or not the VM is up."""
     subject = step_text(node) if node else ""
@@ -6552,7 +6552,7 @@ _PING_LITERAL_RE = re.compile(r"\bping6?\b[^\n|;&]*?\s((?:\d{1,3}\.){3}\d{1,3})\
 def waits_on_a_fixed_address(commands: list[str], node: Optional[dict], files: Optional[list[dict]] = None) -> list[dict]:
     """§17.1288m — on a step about a guest, a wait loop that pings a FIXED
     address is not waiting for the guest: the host's own address (§17.1288l)
-    or the router (trace 1155: `ping -c 1 -W 2 192.168.1.1 && break`) answers at
+    or the router (trace 1155: `ping -c 1 -W 2 192.168.50.1 && break`) answers at
     once, the loop ends, the sweep runs against a VM still booting, and the
     script fails "could not find guest address". The guest's readiness is the
     neigh entry for its MAC, or a ping at `$IP` once found."""
@@ -10415,7 +10415,7 @@ def a_host_key_forgotten_not_pinned(commands: list[str], files: Optional[list[di
 
     Live, 2026-10-06, ADD137: the panel's ssh to VM 106 failed with `REMOTE HOST
     IDENTIFICATION HAS CHANGED` (§17.1393 judged it). The redraft that learned
-    from that failure ran `ssh-keygen -R 192.168.1.106`, then
+    from that failure ran `ssh-keygen -R 192.168.50.106`, then
     `ssh -o StrictHostKeyChecking=accept-new` -- deleting the warning and
     trusting whatever answers at that address next. That is the reflex a
     man-in-the-middle relies on, and the engine had no need of it: VM 106 is a
@@ -12223,8 +12223,8 @@ def an_engine_service_it_cannot_place(node: Optional[dict], services: Optional[l
     """§17.2892 — a deploy of the engine's own FlareSolverr/Byparr container, or the add-indexers step that points
     Prowlarr at Byparr, when the engine cannot read where that container is or goes.
 
-    Review 2026-12-12 (runs2-10): the deploys created CT 107/108 at 192.168.1.26/.27 and the indexer program pointed
-    at `http://192.168.1.27:8191/` -- the free slot measured on 2026-10-12, used for ever after. Now the slot is read
+    Review 2026-12-12 (runs2-10): the deploys created CT 107/108 at 192.168.50.26/.27 and the indexer program pointed
+    at `http://192.168.50.27:8191/` -- the free slot measured on 2026-10-12, used for ever after. Now the slot is read
     (`engine_lxc_slot`); when it cannot be, the step is refused with what is missing -- fail closed, never a guess."""
     hostname, _vmid, _ip, why = engine_deploy_target(node, inventory, env)
     if not why and is_add_indexers_title(str((node or {}).get("title") or "")) \
@@ -12244,8 +12244,8 @@ def engine_deployed_services(names: list[str], measured: Optional[list] = None,
     """§17.1591 — the services the ENGINE'S OWN DEPLOYS put on this host, as measured services, for a step that names
     them and whose unit-based measurement cannot see them (they run as Docker containers inside guests the read
     channel cannot exec into). Live (c2792d4b T7): FlareSolverr and Byparr were named, nothing was measured, the
-    facts carried no address, and the model wrote `192.168.1.107` and kept `192.168.1.25:8192` — the engine had put
-    them on CT 107 (192.168.1.26:8191, §17.1516) and CT 108 (192.168.1.27:8191, §17.1535) itself.
+    facts carried no address, and the model wrote `192.168.50.107` and kept `192.168.50.25:8192` — the engine had put
+    them on CT 107 (192.168.50.26:8191, §17.1516) and CT 108 (192.168.50.27:8191, §17.1535) itself.
 
     §17.2892 — where they are is READ, not remembered: the guest this pause's listing names `flaresolverr`/`byparr`
     and the address the ledger holds for it (`engine_lxc_slot`, existing only). A container the engine cannot find,
@@ -12329,14 +12329,14 @@ def rewrite_set_container_nameserver(node: Optional[dict], commands: list[str], 
     names, so apt/docker pulls hang (live: CT 107's install timed out twice). The engine's own
     precondition machinery detects this and inserts a "give container N a working nameserver" step,
     but drafts it to run INSIDE the guest — where DNS is exactly what is broken. The fix is host-side:
-    `pct set N --nameserver "192.168.1.1 1.1.1.1"` (the gateway the working media CTs use, with a
+    `pct set N --nameserver "192.168.50.1 1.1.1.1"` (the gateway the working media CTs use, with a
     Cloudflare fallback) then a reboot so the running container regenerates resolv.conf. No `pct exec`
     in the command (the host-tool gate, §17.1517); the verify resolves a public name inside the guest."""
     title = str((node or {}).get("title") or "")
     text = " ".join(str((node or {}).get(k) or "") for k in ("title", "description", "prompt_template"))
     # §17.1675 — the TITLE asks for the repair (the engine's own is "Give container N a working nameserver"); the body
-    # text no longer does. Live (job 5db1b088 SIP2 "VM 106: make 192.168.1.44 its static address", 2026-10-19): its text
-    # said "nameserver 192.168.1.1" and "from CT 111 `ssh …`", and this rewrite replaced the whole step with
+    # text no longer does. Live (job 5db1b088 SIP2 "VM 106: make 192.168.50.44 its static address", 2026-10-19): its text
+    # said "nameserver 192.168.50.1" and "from CT 111 `ssh …`", and this rewrite replaced the whole step with
     # `pct set 111 --nameserver …; pct reboot 111` -- the control panel's container, rebooted, the static address dropped.
     if not (_NAMESERVER_RE.search(title) and _NS_VERB_RE.search(title)):
         return list(commands or []), list(verify or []), []
@@ -13680,8 +13680,8 @@ def fields_sent_to_an_api(commands: list[str], files: Optional[list[dict]] = Non
 
     qBittorrent's own log says what was true:
 
-        11:42:34  WebAPI login failure. Reason: IP has been banned, IP: 192.168.1.22, username: admin
-        12:42:30  WebAPI login failure. Reason: invalid credentials, attempt count: 1, IP: 192.168.1.23
+        11:42:34  WebAPI login failure. Reason: IP has been banned, IP: 192.168.50.22, username: admin
+        12:42:30  WebAPI login failure. Reason: invalid credentials, attempt count: 1, IP: 192.168.50.23
     """
     out: list[str] = []
     for t in [str(c) for c in commands or []] + \
@@ -13943,7 +13943,7 @@ def with_own_checks(node: Optional[dict], verify: list, commands: Optional[list]
     Live (2026-10-11): ADR1 ("Point what earlier steps set up at the new address of VM 106") named three greps that
     must print nothing — inside VM 106, inside the panel's LXC 111, and on the host. The drafted verify list kept
     only the host one and added three `systemctl is-active` reads; all four confirmed, the step was recorded
-    "already met", and the panel's palworld_settings_route.js still held `address: '192.168.1.106'`."""
+    "already met", and the panel's palworld_settings_route.js still held `address: '192.168.50.106'`."""
     from app.modules.operator_steps import checks
     out = [str(c) for c in verify or []]
     into = re.compile(r"^\s*(?:pct\s+exec|qm\s+guest\s+exec)\s+\d+")

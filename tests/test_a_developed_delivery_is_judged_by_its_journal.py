@@ -38,7 +38,7 @@ def test_an_error_line_in_the_journal_contradicts_the_step_without_a_judge():
     why = asc.negative_evidence(j, JOURNAL, "Fix Radarr endpoint backend: return JSON data or a clear JSON error")
     assert why and "Failed to fetch" in why and "journal" in why          # the leftmost error phrase on the line
     assert asc.negative_evidence(j, CLEAN, "Fix Radarr endpoint backend") == ""
-    for line in ("connect ECONNREFUSED 192.168.1.25:8192", "UnhandledPromiseRejection", "Main process exited, code=exited, status=1/FAILURE"):
+    for line in ("connect ECONNREFUSED 192.168.50.25:8192", "UnhandledPromiseRejection", "Main process exited, code=exited, status=1/FAILURE"):
         assert asc.negative_evidence(j, CLEAN + line + "\n", "fix it"), line
     # a curl's own output is still the curl branch's; a journal line about something undone stays the judge's
     assert "journal" not in asc.negative_evidence(ROUTE, "HTTP 401", "fix")

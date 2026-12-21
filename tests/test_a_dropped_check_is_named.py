@@ -3,7 +3,7 @@ from app.modules import supervised_runs as sr
 
 # live, job e5e22b92 T13's Verify (three drafts, each refused "no check at all")
 LIVE = ('## Verify\n\n- `pct exec 102 -- bash -c "curl -s -H \\"X-Api-Key: \\$(grep -oP \'(?<=<ApiKey>)[^<]+\' '
-        '/var/lib/prowlarr/config.xml)\\" http://192.168.1.21:9696/api/v1/indexer | python3 -c \\"import sys,json; '
+        '/var/lib/prowlarr/config.xml)\\" http://192.168.50.21:9696/api/v1/indexer | python3 -c \\"import sys,json; '
         '[print(i[\'name\'], i[\'enable\']) for i in json.load(sys.stdin) if i[\'name\'] in [\'Internet Archive\','
         '\'Torrent Downloads\']]\\""`\n')
 GREP = ('## Verify\n\n- `pct exec 102 -- bash -c "curl -s -H \\"X-Api-Key: \\$(grep -oP \'(?<=<ApiKey>)[^<]+\' '

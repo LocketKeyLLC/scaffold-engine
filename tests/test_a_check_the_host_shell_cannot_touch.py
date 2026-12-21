@@ -24,7 +24,7 @@ from app.modules import runbook_templates as rt
 from app.modules import supervised_runs as sr
 
 POLICY = {"allow": ["ANY"], "sudo": True, "helper": "19", "secrets": ["MASS_PASSWORD"], "can_write_files": True}
-ENV = {"profile": "root@pve", "system_state": {"host": {"kind": "host", "attrs": {"ip": "192.168.1.156"}},
+ENV = {"profile": "root@pve", "system_state": {"host": {"kind": "host", "attrs": {"ip": "192.168.50.156"}},
                                                 "106": {"kind": "vm", "attrs": {"name": "palworld-server"}},
                                                 "111": {"kind": "ct", "attrs": {"hostname": "control-panel"}}}}
 ADD84 = {"node_key": "ADD84", "title": "Grow the VM 106 filesystem to fill the disk",

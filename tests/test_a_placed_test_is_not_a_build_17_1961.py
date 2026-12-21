@@ -34,8 +34,8 @@ def test_the_engines_done_when_boilerplate_is_not_a_route_inventory():
             "prompt_template": "Call the Palworld control that stops the server, then the one that starts it. On container "
                                "111. Done when it WORKS: exercise it and read a real value back (call the route and check "
                                "the answer carries the real data)."}
-    cmds, ver, notes = rewrite_inventory_service_routes(node, ["curl -s http://192.168.1.25:3001/api/palworld/status"], [])
-    assert cmds == ["curl -s http://192.168.1.25:3001/api/palworld/status"] and not notes
+    cmds, ver, notes = rewrite_inventory_service_routes(node, ["curl -s http://192.168.50.25:3001/api/palworld/status"], [])
+    assert cmds == ["curl -s http://192.168.50.25:3001/api/palworld/status"] and not notes
 
 
 def test_a_read_only_read_step_is_not_developed_but_a_read_titled_build_is():

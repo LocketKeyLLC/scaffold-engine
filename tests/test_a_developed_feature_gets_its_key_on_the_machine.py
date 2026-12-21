@@ -107,7 +107,7 @@ def test_bash_level_the_key_lands_in_the_pushed_file_and_the_staged_copy_is_gone
 
 # ── the read-back gate judges what the block runs ────────────────────────────
 
-ROUTE = "http.request({hostname: '192.168.1.22', port: 7878, path: '/api/v3/movie', method: 'POST'})"
+ROUTE = "http.request({hostname: '192.168.50.22', port: 7878, path: '/api/v3/movie', method: 'POST'})"
 
 
 def test_the_delivered_routes_own_api_calls_are_not_the_blocks():
@@ -124,7 +124,7 @@ def test_fail_with_body_is_not_an_exemption():
     """Full suite caught it: exempting any `--fail` let ADD132's `curl --fail-with-body -X PUT` through.
     Failing on a 400 proves nothing about the value the PUT left; only identity with the step's own
     acceptance check exempts."""
-    put = "curl -s --fail-with-body -X PUT -d '{}' http://192.168.1.22:7878/api/v3/downloadclient/1"
+    put = "curl -s --fail-with-body -X PUT -d '{}' http://192.168.50.22:7878/api/v3/downloadclient/1"
     assert sr.changes_an_api_without_reading_it([put], [], [])
     acc = "pct exec 111 -- curl -f -s -X POST -d '{}' http://127.0.0.1:3001/api/media-request"
     assert sr.changes_an_api_without_reading_it([acc], [], [])          # not the step's check → still judged
@@ -137,12 +137,12 @@ def test_frame_run_passes_the_acceptance_checks_to_the_gate():
 
 def test_a_plain_curl_post_is_still_refused():
     """Vacuity guard: the gate still bites on what it was built for."""
-    plain = "curl -s -X PUT -d '{}' http://192.168.1.22:7878/api/v3/downloadclient/1"
+    plain = "curl -s -X PUT -d '{}' http://192.168.50.22:7878/api/v3/downloadclient/1"
     assert sr.changes_an_api_without_reading_it([plain], [], [])
 
 
 def test_a_script_the_block_runs_is_still_judged():
-    files = [{"path": "/tmp/fix.sh", "content": "curl -s -X PUT -d '{}' http://192.168.1.22:7878/api/v3/x"}]
+    files = [{"path": "/tmp/fix.sh", "content": "curl -s -X PUT -d '{}' http://192.168.50.22:7878/api/v3/x"}]
     assert sr.changes_an_api_without_reading_it(["bash /tmp/fix.sh"], [], files)
 
 
@@ -160,5 +160,5 @@ def test_the_delivery_is_not_read_as_a_jellyfin_call():
 def test_a_real_jellyfin_query_key_is_still_judged():
     """Vacuity guard: Jellyfin's `?api_key=` from a host program is still the §17.1385 case."""
     from app.modules import machine_values as mv
-    f = [{"path": "/tmp/prove.py", "content": "requests.get('http://192.168.1.30:8096/Items?api_key=' + k)"}]
+    f = [{"path": "/tmp/prove.py", "content": "requests.get('http://192.168.50.30:8096/Items?api_key=' + k)"}]
     assert mv.a_host_program_needs_a_key_only_the_guest_can_read(["python3 /tmp/prove.py"], f, {})

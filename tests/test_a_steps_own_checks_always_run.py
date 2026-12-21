@@ -2,7 +2,7 @@
 
 Live (2026-10-11): ADR1 (fixture) named three greps that must print nothing — in VM 106, in the panel's LXC 111
 and on the host. The drafted verify list (below, verbatim) kept only the host grep and added `systemctl is-active`
-reads; all four confirmed, ADR1 was recorded "already met", and the panel still reached Palworld at 192.168.1.106.
+reads; all four confirmed, ADR1 was recorded "already met", and the panel still reached Palworld at 192.168.50.106.
 """
 import asyncio
 import json
@@ -11,7 +11,7 @@ import pathlib
 from app.modules import supervised_runs as sr
 
 NODE = json.loads(pathlib.Path("tests/fixtures/adr1_node_2026_10_11.json").read_text())
-DRAFTED = ["grep -rIl -e '192.168.1.106' /etc/pve/firewall /etc/hosts 2>/dev/null; true",
+DRAFTED = ["grep -rIl -e '192.168.50.106' /etc/pve/firewall /etc/hosts 2>/dev/null; true",
            "pct exec 111 -- systemctl is-active control-panel.service",
            "qm guest exec 106 -- systemctl is-active palworld.service",
            "qm guest exec 106 -- ss -tlnp | grep 38477"]

@@ -3,7 +3,7 @@ already knows.
 
 A run pause (§17.1186/1187) asks the operator for every ``<PLACEHOLDER>`` in
 the drafted commands. Most of those values are already in the session's
-environment ledger: the pinned substitutions (``JELLYFIN_IP → 192.168.1.20``,
+environment ledger: the pinned substitutions (``JELLYFIN_IP → 192.168.50.20``,
 §17.1039), the system map (ids, names, addresses learned from ``pct list`` /
 ``qm config`` / ``ip addr``), and the facts the operator confirmed. This
 module matches a placeholder NAME to those sources deterministically —
@@ -39,7 +39,7 @@ INSTALL_OS_RE = re.compile(
 #: refusing to suggest it only stops the operator seeing what was installed.
 _GUEST_MENTION_RE = re.compile(r"\b(?:VM|CT|LXC|container|guest)\s*(?:#\s*)?\d{3,5}\b", re.I)
 _PUBLIC_RE = re.compile(r"PUBLIC|PUBKEY|PUB_KEY|_PUB\b", re.I)
-#: `aedefruscio@192.168.1.129` in a step's own words — whose account, on which machine.
+#: `aedefruscio@192.168.50.129` in a step's own words — whose account, on which machine.
 _USER_AT_HOST_RE = re.compile(r"(?<![\w<.-])([a-z_][a-z0-9_-]{0,31})@((?:\d{1,3}\.){3}\d{1,3}|[a-z0-9][a-z0-9.-]*[a-z0-9])\b")
 
 
@@ -102,11 +102,11 @@ def _add(out: list[dict], value: str, source: str, confidence: str) -> None:
 def _step_ips(text: str, words: list[str]) -> list[str]:
     """The IPv4 literals a step's text states, the one nearest each mention of
     the placeholder's own words first. `<PROWLARR_IP>` beside "Radarr
-    (192.168.1.22) at Prowlarr (192.168.1.21)" must offer .21 alone; with no
+    (192.168.50.22) at Prowlarr (192.168.50.21)" must offer .21 alone; with no
     distinguishing word, or none within reach of an address, every address the
     step names is offered (the step is about them) and only a single one
     prefills."""
-    # §17.1477 — a network or broadcast address names no machine: T37's "192.168.1.0/24" was offered as <PANEL_IP>
+    # §17.1477 — a network or broadcast address names no machine: T37's "192.168.50.0/24" was offered as <PANEL_IP>
     spans = [(m.start(), m.end(), m.group()) for m in _IP_RE.finditer(text or "")
              if not re.match(r"\d+\.\d+\.\d+\.(?:0|255)$", m.group())]
     ips = list(dict.fromkeys(ip for _s, _e, ip in spans))
@@ -140,8 +140,8 @@ def suggest_for(name: str, env: dict, text: str = "") -> list[dict]:
     words = _words(name)
     # §17.1288 — what the system map says about the HOST and about the guest
     # this placeholder is named after. Live, ADD82 asked for <PALWORLD_IP> and
-    # prefilled 192.168.1.156 -- the Proxmox host's own address, the only one
-    # the step's text named (its web console, `https://192.168.1.156:8006`) --
+    # prefilled 192.168.50.156 -- the Proxmox host's own address, the only one
+    # the step's text named (its web console, `https://192.168.50.156:8006`) --
     # and offered `root`, the host shell's user, for an account inside VM 106.
     # The map knows both: `host` carries that address and `106 vm palworld-server`
     # is the guest the name points at. A guest's address is never the host's,
@@ -164,8 +164,8 @@ def suggest_for(name: str, env: dict, text: str = "") -> list[dict]:
     if not about_guest and words and text and _GUEST_MENTION_RE.search(text) and _mentions(text, words):
         about_guest = True
     # §17.1275 — the step's OWN words. Live, ADD26 was titled "Install the SSH
-    # public key on the AI VM (192.168.1.129)", its description said `ssh
-    # aedefruscio@192.168.1.129`, and the frame asked for <AI_VM_IP> with no
+    # public key on the AI VM (192.168.50.129)", its description said `ssh
+    # aedefruscio@192.168.50.129`, and the frame asked for <AI_VM_IP> with no
     # suggestion and offered `root` for <AI_VM_USER> — the Proxmox shell's user,
     # for an account on the VM. The drafter's own hint even said "task line
     # suggests `aedefruscio`" and asked anyway. A value the step states is the

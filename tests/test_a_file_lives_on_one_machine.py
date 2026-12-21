@@ -99,7 +99,7 @@ def test_a_file_created_inside_the_guest_that_reads_it_is_accepted():
 def test_the_host_writing_and_the_host_reading_is_accepted():
     assert a_file_read_on_another_machine([], _block(
         "python3 -c 'open(\"/tmp/b.json\",\"w\").write(\"{}\")'\n"
-        "curl -d @/tmp/b.json http://192.168.1.22:7878/x\n")) == []
+        "curl -d @/tmp/b.json http://192.168.50.22:7878/x\n")) == []
 
 
 def test_a_path_nothing_in_the_block_creates_is_not_judged():
@@ -156,7 +156,7 @@ def test_a_wrapper_writing_by_redirection_writes_on_the_host():
     reader of it is right and must not be refused."""
     assert a_file_read_on_another_machine([], _block(
         "pct exec 103 -- curl -s http://127.0.0.1:7878/api/v3/x > /tmp/out.json\n"
-        "curl -d @/tmp/out.json http://192.168.1.22:7878/y\n")) == []
+        "curl -d @/tmp/out.json http://192.168.50.22:7878/y\n")) == []
 
 
 def test_a_redirection_inside_the_guests_own_command_is_the_guests():
@@ -164,7 +164,7 @@ def test_a_redirection_inside_the_guests_own_command_is_the_guests():
     reader is right and a HOST reader of that path is the mistake."""
     out = a_file_read_on_another_machine([], _block(
         "pct exec 103 -- sh -c 'curl -s http://127.0.0.1:7878/x > /tmp/g.json'\n"
-        "curl -d @/tmp/g.json http://192.168.1.22:7878/y\n"))
+        "curl -d @/tmp/g.json http://192.168.50.22:7878/y\n"))
     assert len(out) == 1, out
     assert "written on guest 103" in out[0]["why"] and "read on the host" in out[0]["why"]
 

@@ -22,7 +22,7 @@ network:
             dhcp4: true
             nameservers:
                 addresses:
-                - 192.168.1.1
+                - 192.168.50.1
 EOF
 netplan apply
 REMOTE

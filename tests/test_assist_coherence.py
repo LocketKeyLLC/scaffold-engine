@@ -49,7 +49,7 @@ JELLYFIN_LIST = (  # the live ADD63 shape, minus the accidental second context
     "5. Refresh apt:\n```bash\npct exec 101 -- apt-get update\n```\n"
 )
 LOOKUPS_ONLY = (
-    "📍 On: the Proxmox host shell (root@pve)\n```bash\nqm status 110\nqm config 110\nip neigh show\nping -c 1 192.168.1.5\n```\n"
+    "📍 On: the Proxmox host shell (root@pve)\n```bash\nqm status 110\nqm config 110\nip neigh show\nping -c 1 192.168.50.5\n```\n"
 )
 SAME_MACHINE_TWICE = (  # the live false positive: one machine, two spellings
     "## 👉 Do this next\n📍 On: the Proxmox host shell (root@pve)\n```bash\nls /etc/apt\n```\n"

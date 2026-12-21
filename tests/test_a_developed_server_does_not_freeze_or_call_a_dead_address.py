@@ -1,7 +1,7 @@
 """§17.1598 — a developed server must not freeze itself, and must not wait on an address nothing answers.
 
 Live, 2026-10-15, control-panel job c2792d4b: network_ui_route.js made three blocking
-`execFileSync('ssh', …)` calls, 15 s each, to `192.168.1.2` -- a device on the LAN with no ssh; the
+`execFileSync('ssh', …)` calls, 15 s each, to `192.168.50.2` -- a device on the LAN with no ssh; the
 Proxmox host is elsewhere. Node serves every request on one thread, so each page load froze the whole
 panel for 45 s and every section, the healthy ones too, sat on "Loading…". The T7 version that carried
 that file scored 0 (nothing refused): the unsourced-address gate (§17.1312) is silent for a job with no

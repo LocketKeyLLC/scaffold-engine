@@ -4,7 +4,7 @@ import urllib.request
 import urllib.error
 import subprocess
 
-PROWLARR_URL = "http://192.168.1.21:9696"
+PROWLARR_URL = "http://192.168.50.21:9696"
 PROWLARR_CT = "102"
 
 def get_key(ctid, config_path):

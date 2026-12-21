@@ -13,7 +13,7 @@ qm status 106 | grep -q running || qm start 106
 2. Wait for the guest to boot and get an address, then warm the neighbour table and read it:
 
 ```bash
-for i in 1 2 3 4 5 6 7 8 9 10 11 12; do ping -c 1 -W 2 192.168.1.156 >/dev/null 2>&1 && break; sleep 5; done; nmap -sn 192.168.1.0/24 >/dev/null 2>&1 || true; ip neigh show | grep -i bc:24:11:e8:9f:7a
+for i in 1 2 3 4 5 6 7 8 9 10 11 12; do ping -c 1 -W 2 192.168.50.156 >/dev/null 2>&1 && break; sleep 5; done; nmap -sn 192.168.50.0/24 >/dev/null 2>&1 || true; ip neigh show | grep -i bc:24:11:e8:9f:7a
 ```
 
 3. Install the agent inside the guest over SSH, using the address found in step 2:

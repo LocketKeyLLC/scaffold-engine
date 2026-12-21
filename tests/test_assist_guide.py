@@ -697,7 +697,7 @@ def test_render_environment_block_includes_facts():
     out = assist_guide.render_environment_block(
         {"profile": "", "substitutions": {},
          "facts": ["Existing Proxmox VE 9.2.6 (not a fresh install)",
-                   "Network: vmbr0 = 192.168.1.156/24"]}
+                   "Network: vmbr0 = 192.168.50.156/24"]}
     )
     assert "Known facts about the operator's system" in out
     assert "not a fresh install" in out
@@ -1044,13 +1044,13 @@ async def test_distill_turn_memory_shapes_and_filters():
             {"kind": "bogus", "text": "should be filtered (bad kind)"},
             {"kind": "constraint", "text": "  "},  # blank → dropped
         ],
-        facts=["Router is a UniFi UDM at 192.168.1.1", "  "],
+        facts=["Router is a UniFi UDM at 192.168.50.1", "  "],
     )
     with patch.object(assist_guide.model_router, "tool_call", new=AsyncMock(return_value=resp)):
         out = await assist_guide.distill_turn_memory(message="let's drop the VPN, use WireGuard")
     assert [n["kind"] for n in out["notes"]] == ["decision"]
     assert "WireGuard" in out["notes"][0]["text"]
-    assert out["facts"] == ["Router is a UniFi UDM at 192.168.1.1"]
+    assert out["facts"] == ["Router is a UniFi UDM at 192.168.50.1"]
 
 
 @pytest.mark.asyncio

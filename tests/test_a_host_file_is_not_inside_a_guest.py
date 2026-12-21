@@ -68,7 +68,7 @@ def test_a_host_tool_in_an_inline_guest_payload(cmd):
 
 @pytest.mark.parametrize("cmd", [
     "pct exec 111 -- systemctl restart control-panel.service",
-    "pct exec 111 -- ssh -o BatchMode=yes u@192.168.1.106 true",
+    "pct exec 111 -- ssh -o BatchMode=yes u@192.168.50.106 true",
     "qm guest exec 106 -- cat /etc/hostname",
     "pct exec 111 -- grep -n qmail /etc/services",          # `qmail`, not `qm`
 ])

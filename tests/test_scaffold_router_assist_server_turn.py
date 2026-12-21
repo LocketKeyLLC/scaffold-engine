@@ -64,7 +64,7 @@ def test_valve_on_streams_the_server_loop_and_renders_frames(pipe):
     rd = _reader(frames)
     with patch.object(pipe, "_stream_sse_to_queue", side_effect=rd), patch.object(_vendor, "record_turn_bg") as rec, \
          patch.object(_vendor, "fast_classify_turn", side_effect=AssertionError("the cascade must not run")):
-        out = "".join(_vendor.assist_nl_turn(pipe, _SID, "ssh: connect to host 192.168.1.127 port 22: No route to host", node_key="ADD49"))
+        out = "".join(_vendor.assist_nl_turn(pipe, _SID, "ssh: connect to host 192.168.50.127 port 22: No route to host", node_key="ADD49"))
     url, body = rd.calls[0]
     assert url.endswith(f"/assist/{_SID}/message") and body["command"] == "message" and body["node_key"] == "ADD49"
     assert body["message"].startswith("ssh: connect")

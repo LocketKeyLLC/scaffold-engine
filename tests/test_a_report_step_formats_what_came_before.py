@@ -53,7 +53,7 @@ def test_upstream_sections_are_ordered_and_stamped_by_when_they_finished():
 
 RECORD = """## Run this
 ```bash
-for item in {"result": "/bin/sh: 1: Syntax error"}; do curl -s -H 'X-Emby-Token: ${T1}' "http://192.168.1.20:8096/Items/$item" | jq '.'; done
+for item in {"result": "/bin/sh: 1: Syntax error"}; do curl -s -H 'X-Emby-Token: ${T1}' "http://192.168.50.20:8096/Items/$item" | jq '.'; done
 ```
 
 ## Executed on pve-runner (supervised, operator-approved)

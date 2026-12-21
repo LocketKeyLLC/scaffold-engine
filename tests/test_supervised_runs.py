@@ -26,7 +26,7 @@ pct start 111
 ```
 2. Set DNS:
 ```bash
-pct set 111 --nameserver 192.168.1.1
+pct set 111 --nameserver 192.168.50.1
 ```
 
 ## Verify
@@ -50,7 +50,7 @@ def _spec():
 # ── the runbook's commands ───────────────────────────────────────────────
 
 def test_run_commands_come_from_run_this_and_verify_from_verify_only():
-    assert sr.runbook_commands(RUNBOOK) == ["pct start 111", "pct set 111 --nameserver 192.168.1.1"]
+    assert sr.runbook_commands(RUNBOOK) == ["pct start 111", "pct set 111 --nameserver 192.168.50.1"]
     assert sr.verify_commands(RUNBOOK) == ["pct status 111", "pct exec 111 -- getent hosts example.org"]
 
 
@@ -62,7 +62,7 @@ def test_a_runbook_without_sections_uses_every_fence():
 def test_frame_offers_run_only_when_the_gate_is_clean():
     f = sr.frame_run(NODE, RUNBOOK, _spec(), POLICY)
     assert f["kind"] == "run" and [o["id"] for o in f["options"]] == ["run", "myself", "skip", "redraft"] and f["suggested"] == "run"
-    assert f["commands"] == ["pct start 111", "pct set 111 --nameserver 192.168.1.1"] and f["refused"] == []
+    assert f["commands"] == ["pct start 111", "pct set 111 --nameserver 192.168.50.1"] and f["refused"] == []
     assert f["verify"] == ["pct status 111", "pct exec 111 -- getent hosts example.org"] and f["runner"] == "pve-runner"
     f2 = sr.frame_run(NODE, RUNBOOK, _spec(), {"allow": ["pct start"], "sudo": False})
     assert [o["id"] for o in f2["options"]] == ["myself", "skip", "redraft"] and f2["suggested"] == "myself"
@@ -168,17 +168,17 @@ async def test_skip_and_myself_write_the_node_without_touching_the_runner():
 
 @pytest.mark.asyncio
 async def test_run_claims_runs_verifies_and_marks_done_with_the_report(monkeypatch):
-    waiting = {"kind": "run", "runbook": RUNBOOK, "commands": ["pct start 111", "pct set 111 --nameserver 192.168.1.1"],
+    waiting = {"kind": "run", "runbook": RUNBOOK, "commands": ["pct start 111", "pct set 111 --nameserver 192.168.50.1"],
                "verify": ["pct status 111"], "refused": []}
     db = _db([1, 1])
     executed = [{"command": "pct start 111", "output": "", "exit": 0, "ok": True, "approval_id": "a", "refused": False},
-                {"command": "pct set 111 --nameserver 192.168.1.1", "output": "", "exit": 0, "ok": True, "approval_id": "b", "refused": False}]
+                {"command": "pct set 111 --nameserver 192.168.50.1", "output": "", "exit": 0, "ok": True, "approval_id": "b", "refused": False}]
     with patch.object(sr, "channel", new=AsyncMock(return_value=(_spec(), POLICY))), \
          patch("app.modules.assist_supervised.run_block", new=AsyncMock(return_value=executed)) as rb, \
          patch("app.modules.assist_local_runner.run_probes", new=AsyncMock(return_value=("== V1 ==\nstatus: running\n", [{"id": "V1", "command": "pct status 111", "ok": True, "chars": 15}]))):
         out = await sr.resolve_run(db, "j", "ADD50", "run", waiting)
     assert out["outcome"] == "ran" and out["node_status"] == "done"
-    assert rb.await_args.args[1] == ["pct start 111", "pct set 111 --nameserver 192.168.1.1"]
+    assert rb.await_args.args[1] == ["pct start 111", "pct set 111 --nameserver 192.168.50.1"]
     claim_sql = db.execute.await_args_list[0].args[0].text
     assert "SET status = 'running'" in claim_sql and "status = 'pending'" in claim_sql
     done_sql, done_params = db.execute.await_args_list[1].args
@@ -189,7 +189,7 @@ async def test_run_claims_runs_verifies_and_marks_done_with_the_report(monkeypat
 
 @pytest.mark.asyncio
 async def test_a_failed_command_fails_the_node_with_the_reason():
-    waiting = {"kind": "run", "runbook": RUNBOOK, "commands": ["pct start 111", "pct set 111 --nameserver 192.168.1.1"], "verify": ["pct status 111"], "refused": []}
+    waiting = {"kind": "run", "runbook": RUNBOOK, "commands": ["pct start 111", "pct set 111 --nameserver 192.168.50.1"], "verify": ["pct status 111"], "refused": []}
     db = _db([1, 1])
     executed = [{"command": "pct start 111", "output": "CT 111 does not exist", "exit": 2, "ok": False, "approval_id": "a", "refused": False}]
     with patch.object(sr, "channel", new=AsyncMock(return_value=(_spec(), POLICY))), \
@@ -306,7 +306,7 @@ pct exec 106 -- systemctl start palworld
 LOOP_RUNBOOK = """## Run this
 ```bash
 for i in 1 2 3; do
-  pct set 10$i --nameserver 192.168.1.1
+  pct set 10$i --nameserver 192.168.50.1
 done
 ```
 """
@@ -339,7 +339,7 @@ def test_multiline_loop_is_kept_whole():
 
 
 def test_single_line_commands_are_still_split_per_line():
-    assert sr.runbook_commands(RUNBOOK) == ["pct start 111", "pct set 111 --nameserver 192.168.1.1"]
+    assert sr.runbook_commands(RUNBOOK) == ["pct start 111", "pct set 111 --nameserver 192.168.50.1"]
 
 
 @pytest.mark.asyncio
@@ -387,7 +387,7 @@ async def test_draft_runbook_tells_the_model_what_the_channel_can_carry():
 
 @pytest.mark.parametrize("cmd,want", [
     ("qm set 106 --scsi0 local-lvm:40", "qm set"),
-    ("pct set 111 -nameserver 192.168.1.1", "pct set"),
+    ("pct set 111 -nameserver 192.168.50.1", "pct set"),
     ("qm resize 106 scsi0 40G", "qm resize"),
     ("pvesm free local-lvm:vm-106-disk-1", "pvesm free"),
     ("apt install -y dkms", "apt install"),
@@ -416,7 +416,7 @@ def test_a_plan_names_its_own_write_prefixes_and_nothing_else():
         {"node_key": "A1", "title": "Resize the disk",
          "description": "Run `qm resize 106 scsi0 40G`. Done when `qm config 106` reports scsi0 40G and the guest is `running`."},
         {"node_key": "A2", "title": "Point DNS at the router",
-         "description": "Run `pct set 111 -nameserver 192.168.1.1`; check with `pct config 111`."},
+         "description": "Run `pct set 111 -nameserver 192.168.50.1`; check with `pct config 111`."},
         {"node_key": "A3", "title": "Grow the other disk", "description": "Run `qm resize 110 scsi0 80G`."},
         {"node_key": "A4", "title": "Reboot the host", "description": "Run `reboot` on the host."},
     ]

@@ -28,7 +28,7 @@ from app.modules import assist_supervised as sw
 from app.modules import engine_setup as es
 from app.modules.assist_supervised import ANY
 
-BASE = {"host": "192.168.1.156", "port": 8790, "token": "tok123",
+BASE = {"host": "192.168.50.156", "port": 8790, "token": "tok123",
         "script_url": "https://example.invalid/local_runner_mcp.py"}
 
 #: What this operator's open plan needs — present on every real probe, so every

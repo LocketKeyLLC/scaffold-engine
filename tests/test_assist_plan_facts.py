@@ -29,6 +29,6 @@ def test_obsolete_fact_matches_the_reversed_step():
     assert "ADD59" in keys   # the 100GB step is what got reversed
 
 def test_plain_status_fact_is_not_obsolete_or_blocking():
-    plain = ["The host at 192.168.1.129 is reachable via SSH"]
+    plain = ["The host at 192.168.50.129 is reachable via SSH"]
     assert obsolete_candidates(plain, PENDING) == []
     assert blocking_candidates(plain, PENDING) == []

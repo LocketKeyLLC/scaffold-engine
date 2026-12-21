@@ -13,7 +13,7 @@ drafter writes a long `curl` the way anyone does:
     curl -s --fail-with-body -X PUT \
         -H "X-Api-Key: $RADARR_KEY" \
         -d '{"id":1,…}' \
-        http://192.168.1.22:7878/api/v3/downloadclient/1
+        http://192.168.50.22:7878/api/v3/downloadclient/1
 
 The method is on line 1 and the URL on line 4. Scanning line by line,
 `api_ports_changed` saw a write with no URL and a URL with no write:
@@ -49,7 +49,7 @@ def test_a_continued_command_becomes_one_line():
     text = ("curl -s -X PUT \\\n"
             "    -H 'X-Api-Key: k' \\\n"
             "    -d '{\"id\":1}' \\\n"
-            "    http://192.168.1.22:7878/api/v3/downloadclient/1\n")
+            "    http://192.168.50.22:7878/api/v3/downloadclient/1\n")
     got = logical_lines(text)
     assert len(got) == 2, got            # the joined command, then the trailing ""
     assert "-X PUT" in got[0] and "7878" in got[0]
@@ -85,8 +85,8 @@ def test_the_block_is_refused_for_the_check_that_proves_nothing():
 
 
 def test_a_check_on_the_same_port_satisfies_it():
-    verify = ["pct exec 103 -- sh -c 'curl -s http://192.168.1.22:7878/api/v3/downloadclient'",
-              "pct exec 104 -- sh -c 'curl -s http://192.168.1.23:8989/api/v3/downloadclient'"]
+    verify = ["pct exec 103 -- sh -c 'curl -s http://192.168.50.22:7878/api/v3/downloadclient'",
+              "pct exec 104 -- sh -c 'curl -s http://192.168.50.23:8989/api/v3/downloadclient'"]
     assert changes_an_api_without_reading_it(
         FRAME["commands"], verify, FRAME["files"]) == []
 
@@ -118,4 +118,4 @@ def test_the_structural_keys_are_still_excluded():
 
 def test_a_get_still_sends_nothing():
     assert fields_sent_to_an_api(
-        ["curl -s -H 'X-Api-Key: k' http://192.168.1.22:7878/api/v3/downloadclient"]) == []
+        ["curl -s -H 'X-Api-Key: k' http://192.168.50.22:7878/api/v3/downloadclient"]) == []

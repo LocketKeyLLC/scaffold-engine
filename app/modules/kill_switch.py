@@ -1,7 +1,7 @@
 r"""§17.1670 — "configure the VPN kill-switch" for a container's WireGuard tunnel is the engine's own block.
 
 Live (job 3cc24343 T8 "Configure nftables kill-switch", 2026-10-19; text: "Mirror CT 105 pattern: OUTPUT dropped except lo,
-wg0, established/related, LAN 192.168.1.0/24, and WireGuard endpoint UDP port. Persist rules."): the draft pushed an
+wg0, established/related, LAN 192.168.50.0/24, and WireGuard endpoint UDP port. Persist rules."): the draft pushed an
 unseen nftables file, asked for the container's address as an input, and bundled T15's "add bitmagnet to Prowlarr" --
 before bitmagnet existed (the engine refused that line). The shape is fixed and CT 105 runs it, measured:
 iptables(-nft) OUTPUT policy DROP; accept lo, ct related/established, wg0, eth0 → the LAN, eth0 udp → the endpoint port;

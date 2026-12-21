@@ -29,7 +29,7 @@ from app.modules import assist_replan
     "Ran `systemctl stop control-panel.service` in LXC 111 (no error).; is-active → inactive",
     "Caddyfile truncated to 0 bytes (confirmed via wc -c returning 0); Container 120 stopped",
     "Collected raw state into /root/proxmox-current-state.txt; Created summary file",
-    "VMID 102 confirmed free.; IP 192.168.1.21 confirmed free.; `pct create 102` executed",
+    "VMID 102 confirmed free.; IP 192.168.50.21 confirmed free.; `pct create 102` executed",
 ])
 def test_one_off_step_results_are_history(claim):
     assert not sc.probe_worthy(claim), claim

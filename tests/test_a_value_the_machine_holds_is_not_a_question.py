@@ -91,7 +91,7 @@ def test_the_substituted_checks_are_valid_shell():
 def test_nothing_is_substituted_when_no_machine_is_named():
     """Blindness invents nothing: with no `lidarr` guest in the inventory the
     placeholder stays, and stays an operator input."""
-    check = ['curl -s -H "X-Api-Key: <LIDARR_API_KEY>" http://192.168.1.30:8686/api/v1/system/status']
+    check = ['curl -s -H "X-Api-Key: <LIDARR_API_KEY>" http://192.168.50.30:8686/api/v1/system/status']
     _, verify, notes = mv.read_on_the_machine([], check, INV)
     assert verify == check and notes == []
     assert mv.still_asked([{"name": "LIDARR_API_KEY"}], INV) == []

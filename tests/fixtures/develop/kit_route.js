@@ -2,7 +2,7 @@
 const express = require('express');
 const remote = require('/opt/control-panel-backend/scaffold-kit/remote');
 const ue = require('/opt/control-panel-backend/scaffold-kit/ue_settings');
-const host = { address: '192.168.1.106', user: 'aedefruscio' };
+const host = { address: '192.168.50.106', user: 'aedefruscio' };
 const LIVE = '/opt/palworld/Pal/Saved/Config/LinuxServer/PalWorldSettings.ini';
 const TEMPLATE = '/opt/palworld/DefaultPalWorldSettings.ini';
 const read = () => ue.parse(remote.readFile(host, LIVE)) || ue.parse(remote.readFile(host, TEMPLATE));

@@ -80,7 +80,7 @@ def test_the_resolv_conf_resolvconf_emptied_is_written_back(tmp_path):
     (g / "resolv.conf").symlink_to(g / "run.conf")
     env = _bin(tmp_path, pct=(
         'case "$1" in\n'
-        '  config) printf "hostname: bitmagnet\\nnameserver: 192.168.1.1 1.1.1.1\\nunprivileged: 1\\n";;\n'
+        '  config) printf "hostname: bitmagnet\\nnameserver: 192.168.50.1 1.1.1.1\\nunprivileged: 1\\n";;\n'
         f'  exec) shift 3; case "$1" in test) [ -L {g}/resolv.conf ];; rm) rm -f {g}/resolv.conf;; esac;;\n'
         f'  push) cp "$3" {g}/resolv.conf;;\n'
         'esac\n'))
@@ -88,7 +88,7 @@ def test_the_resolv_conf_resolvconf_emptied_is_written_back(tmp_path):
     r = subprocess.run(["bash", "-c", restore], capture_output=True, text=True, env=env)
     assert r.returncode == 0 and "RESTORED" in r.stdout, r
     assert not (g / "resolv.conf").is_symlink()
-    assert (g / "resolv.conf").read_text() == ("# --- BEGIN PVE ---\nnameserver 192.168.1.1\nnameserver 1.1.1.1\n"
+    assert (g / "resolv.conf").read_text() == ("# --- BEGIN PVE ---\nnameserver 192.168.50.1\nnameserver 1.1.1.1\n"
                                                "# --- END PVE ---\n")
     again = subprocess.run(["bash", "-c", restore], capture_output=True, text=True, env=env)
     assert "is a plain file" in again.stdout                                   # a second run changes nothing

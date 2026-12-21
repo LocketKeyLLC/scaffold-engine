@@ -33,7 +33,7 @@ DONE:
 - Caddy in LXC 120 listening on ports 80 and 443
 
 OPEN:
-- Public HTTPS unreachable: router not forwarding ports 80/443 to Caddy (192.168.1.26)
+- Public HTTPS unreachable: router not forwarding ports 80/443 to Caddy (192.168.50.26)
 - Operator cannot find port forwarding in the Spectrum app — only Primary/Secondary DNS Server fields are visible
 """
 

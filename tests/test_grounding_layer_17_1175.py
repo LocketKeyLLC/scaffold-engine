@@ -45,17 +45,17 @@ class TestVersionsAreNotMoney:
 class TestTheOperatorsOwnMachinesAreOwned:
     """M5 — `_HOST_RE` requires an alpha TLD, so a bare IPv4 could never be
     owned however many times the operator's ledger named it. On a homelab whose
-    machines ARE addressed by IP, every `http://192.168.1.20:8096` in a reply
+    machines ARE addressed by IP, every `http://192.168.50.20:8096` in a reply
     was unverified by construction."""
 
-    ENV = {"facts": ["Jellyfin runs in CT 102 at 192.168.1.20", "the host is pve.lan"],
-           "substitutions": {"NAS": "192.168.1.50"}}
+    ENV = {"facts": ["Jellyfin runs in CT 102 at 192.168.50.20", "the host is pve.lan"],
+           "substitutions": {"NAS": "192.168.50.50"}}
 
     def test_an_ip_the_ledger_names_is_owned(self):
-        assert {"192.168.1.20", "192.168.1.50", "pve.lan"} <= owned_hosts(self.ENV)
+        assert {"192.168.50.20", "192.168.50.50", "pve.lan"} <= owned_hosts(self.ENV)
 
     def test_a_url_on_the_operators_own_machine_is_credited(self):
-        u = unsupported_specifics("Open http://192.168.1.20:8096 to check",
+        u = unsupported_specifics("Open http://192.168.50.20:8096 to check",
                                   "", owned=owned_hosts(self.ENV))
         assert [x for x in u if x["kind"] == "url"] == []
 

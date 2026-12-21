@@ -14,7 +14,7 @@ const fs = require('fs');
 const path = require('path');
 const { execFileSync } = require('child_process');
 const router = express.Router();
-const PALWORLD_IP = '192.168.1.106';
+const PALWORLD_IP = '192.168.50.106';
 const PALWORLD_USER = 'aedefruscio';
 const PALWORLD_CONFIG_PATH = '/home/aedefruscio/Steam/steamapps/common/PalServer/Pal/Saved/Config/LinuxServer/PalWorldSettings.ini';
 function sshExec(args) {

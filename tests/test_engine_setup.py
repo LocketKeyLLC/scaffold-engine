@@ -239,7 +239,7 @@ async def test_env_endpoint_returns_the_map_text():
     from app.routers import assist as assist_router
     from app.database import get_db
     from app.modules import assist_agent
-    env = {"system_state": {"120": {"kind": "ct", "attrs": {"hostname": "caddy-proxy", "ip": "192.168.1.26"}, "devices": {}, "source": "pct config 120"}},
+    env = {"system_state": {"120": {"kind": "ct", "attrs": {"hostname": "caddy-proxy", "ip": "192.168.50.26"}, "devices": {}, "source": "pct config 120"}},
            "facts": ["Container listeners: CT 120 on *:443 and *:80."]}
     app = FastAPI(); app.include_router(assist_router.router)
     app.dependency_overrides[get_db] = lambda: MagicMock()
@@ -248,7 +248,7 @@ async def test_env_endpoint_returns_the_map_text():
             r = await c.get("/assist/9c9c9c9c-0000-0000-0000-000000000000/env")
     assert r.status_code == 200
     body = r.json()
-    assert body["environment"] == env and "CT 120 (caddy-proxy) · IP 192.168.1.26" in body["system_map"]
+    assert body["environment"] == env and "CT 120 (caddy-proxy) · IP 192.168.50.26" in body["system_map"]
 
 
 # ── §17.1144 — the assist knows the engine's own capabilities ──────────────
@@ -271,7 +271,7 @@ def test_engine_capability_questions_match_their_recipe(msg, rid):
 
 @pytest.mark.parametrize("msg", [
     # real operator turns from the live session — none of them is about the engine
-    "i found that mac address but it wouldn't allow me to port forward. An the Proxmox b4:af:15's ip is 192.168.1.129",
+    "i found that mac address but it wouldn't allow me to port forward. An the Proxmox b4:af:15's ip is 192.168.50.129",
     "connection timed out",
     "in the spectrum app, under the port forwarding i don't see 192.168.1..26, i see what appear to be MAC addresses.",
     "root@pve:~# qm status 100\nstatus: running\nroot@pve:~#",
@@ -329,14 +329,14 @@ def test_every_recipe_carries_plan_steps_that_carry_the_facts():
 
 def test_steps_are_filled_in_from_what_the_engine_knows_and_placeholders_stay_honest():
     """§17.1146 — live: the guide asked for <ENGINE_HOST_IP> and <ENGINE_USER>
-    while the session knew the Proxmox host (192.168.1.156, root@pve) and the
+    while the session knew the Proxmox host (192.168.50.156, root@pve) and the
     engine had just served the request from its own address."""
-    ctx = {"target_ip": "192.168.1.156", "target_host": "pve", "target_user": "root",
-           "engine_url": "http://192.168.1.43:8000", "token": "abc123"}
+    ctx = {"target_ip": "192.168.50.156", "target_host": "pve", "target_user": "root",
+           "engine_url": "http://192.168.50.43:8000", "token": "abc123"}
     st = es.recipe_steps(es.BY_ID["local_runner"], ctx=ctx)
     d = st[0]["description"]
-    assert "curl -fsSL http://192.168.1.43:8000/setup/runner/local_runner_mcp.py -o /tmp/local_runner_mcp.py" in d
-    assert "--install --port 8790 --token abc123" in d and "pve-runner" in d and "192.168.1.156:8790" in d
+    assert "curl -fsSL http://192.168.50.43:8000/setup/runner/local_runner_mcp.py -o /tmp/local_runner_mcp.py" in d
+    assert "--install --port 8790 --token abc123" in d and "pve-runner" in d and "192.168.50.156:8790" in d
     assert st[0]["title"] == "Install the engine's local runner helper on pve"
     assert "{" not in d and "<" not in d
     # unknown values stay visible placeholders (the guide asks for that one thing), never invented
@@ -350,35 +350,35 @@ def test_steps_are_filled_in_from_what_the_engine_knows_and_placeholders_stay_ho
 async def test_recipe_context_reads_the_system_map_profile_and_engine_url(monkeypatch):
     monkeypatch.delenv("SCAFFOLD_LAN_URL", raising=False)                 # §17.2438 — a learned URL on the trusted list
     monkeypatch.delenv("SCAFFOLD_TRUSTED_HOSTS", raising=False)
-    monkeypatch.setenv("SCAFFOLD_LAN_ADDRESS", "192.168.1.43")
+    monkeypatch.setenv("SCAFFOLD_LAN_ADDRESS", "192.168.50.43")
     db = MagicMock()
     row = MagicMock(); row.mappings.return_value.first.return_value = {"metadata": {"environment": {
-        "system_state": {"host": {"kind": "host", "attrs": {"ip": "192.168.1.156"}}},
+        "system_state": {"host": {"kind": "host", "attrs": {"ip": "192.168.50.156"}}},
         "profile": "Operator runs commands as root@pve in ONE interactive shell …",
-        "engine_url": "http://192.168.1.43:8000"}}}
+        "engine_url": "http://192.168.50.43:8000"}}}
     db.execute = AsyncMock(return_value=row)
     ctx = await es.recipe_context(db, "s1")
     assert (ctx["target_ip"], ctx["target_host"], ctx["target_user"], ctx["engine_url"]) == \
-        ("192.168.1.156", "pve", "root", "http://192.168.1.43:8000")
+        ("192.168.50.156", "pve", "root", "http://192.168.50.43:8000")
     assert len(ctx["token"]) == 48
     # an empty session → placeholders, and a loopback engine url is not trusted
     row.mappings.return_value.first.return_value = {"metadata": {"environment": {"engine_url": "http://localhost:8000"}}}
     ctx2 = await es.recipe_context(db, "s1")
     assert not es.known(ctx2, "target_ip") and not es.known(ctx2, "engine_url")
-    assert ctx2["script_url"] == es.RUNNER_SCRIPT_FALLBACK_URL and ctx["script_url"].startswith("http://192.168.1.43:8000/")
+    assert ctx2["script_url"] == es.RUNNER_SCRIPT_FALLBACK_URL and ctx["script_url"].startswith("http://192.168.50.43:8000/")
 
 
 async def test_remember_engine_url_skips_loopback_and_writes_the_environment_key(monkeypatch):
     monkeypatch.delenv("SCAFFOLD_LAN_URL", raising=False)
     monkeypatch.delenv("SCAFFOLD_TRUSTED_HOSTS", raising=False)
-    monkeypatch.setenv("SCAFFOLD_LAN_ADDRESS", "192.168.1.43")
+    monkeypatch.setenv("SCAFFOLD_LAN_ADDRESS", "192.168.50.43")
     db = MagicMock(); db.execute = AsyncMock(); db.commit = AsyncMock()
     await es.remember_engine_url(db, "s1", "http://localhost:8000/")
     await es.remember_engine_url(db, "s1", "http://127.0.0.1:8000/")
     assert db.execute.await_count == 0
-    await es.remember_engine_url(db, "s1", "http://192.168.1.43:8000/")
+    await es.remember_engine_url(db, "s1", "http://192.168.50.43:8000/")
     sql = " ".join(str(db.execute.await_args[0][0]).split())
-    assert "'{environment,engine_url}'" in sql and db.execute.await_args[0][1]["u"] == "http://192.168.1.43:8000"
+    assert "'{environment,engine_url}'" in sql and db.execute.await_args[0][1]["u"] == "http://192.168.50.43:8000"
 
 
 async def test_the_engine_registers_the_runner_itself(monkeypatch):
@@ -388,10 +388,10 @@ async def test_the_engine_registers_the_runner_itself(monkeypatch):
     monkeypatch.setattr(mcp_registry, "upsert_server", fake_upsert)
     monkeypatch.setattr(mcp_registry, "get_server", AsyncMock(return_value=None))
     db = MagicMock(); db.commit = AsyncMock()
-    ctx = {**es._UNKNOWN, "target_ip": "192.168.1.156", "target_host": "pve", "token": "tok"}
+    ctx = {**es._UNKNOWN, "target_ip": "192.168.50.156", "target_host": "pve", "token": "tok"}
     assert await es.register_local_runner(db, ctx) is True
     sp = seen["spec"]
-    assert (sp.name, sp.transport, sp.endpoint) == ("pve-runner", "streamable_http", "http://192.168.1.156:8790/mcp/")
+    assert (sp.name, sp.transport, sp.endpoint) == ("pve-runner", "streamable_http", "http://192.168.50.156:8790/mcp/")
     assert sp.headers == {"X-Runner-Token": "tok"} and sp.description.startswith(es.LOCAL_RUNNER_MARK) and sp.enabled
     # no target ip → nothing registered, no invented endpoint
     assert await es.register_local_runner(db, dict(es._UNKNOWN)) is False
@@ -538,7 +538,7 @@ async def test_recipe_steps_are_guided_from_the_recipe_one_paste_no_model():
     'Done when' sentence under its own heading, no placeholders, no stray
     marker fragments; a step from an older recipe version is not rendered
     (the ordinary path guides it until it is replaced)."""
-    ctx = {"target_ip": "192.168.1.156", "target_host": "pve", "target_user": "root", "token": "abc123"}
+    ctx = {"target_ip": "192.168.50.156", "target_host": "pve", "target_user": "root", "token": "abc123"}
     st = es.recipe_steps(es.BY_ID["local_runner"], ctx=ctx)
     r = await es.render_recipe_guide(st[0]["description"], db=None)
     txt = r["text"]
@@ -559,24 +559,24 @@ async def test_recipe_steps_are_guided_from_the_recipe_one_paste_no_model():
 
 async def test_the_verify_step_is_checked_by_the_engine_hit_and_miss(monkeypatch):
     import dataclasses
-    ctx = {"target_ip": "192.168.1.156", "target_host": "pve", "target_user": "root", "token": "abc123"}
+    ctx = {"target_ip": "192.168.50.156", "target_host": "pve", "target_user": "root", "token": "abc123"}
     desc = es.recipe_steps(es.BY_ID["local_runner"], ctx=ctx)[1]["description"]
     assert es.PROBE_MARK in desc
     base = es.BY_ID["local_runner"]
     try:
-        es.BY_ID["local_runner"] = dataclasses.replace(base, probe=AsyncMock(return_value={"ok": True, "class": "ok", "repair": "", "detail": "reached http://192.168.1.156:8790/mcp/ as 'pve-runner' and found its run_readonly tool"}))
+        es.BY_ID["local_runner"] = dataclasses.replace(base, probe=AsyncMock(return_value={"ok": True, "class": "ok", "repair": "", "detail": "reached http://192.168.50.156:8790/mcp/ as 'pve-runner' and found its run_readonly tool"}))
         hit = await es.render_recipe_guide(desc, db=None)
         assert hit["text"].startswith("## ✅ The engine reached your runner") and "press **✓ Done" in hit["text"]
-        assert hit["meta"]["probe"] == {"ok": True, "class": "ok", "detail": "reached http://192.168.1.156:8790/mcp/ as 'pve-runner' and found its run_readonly tool"}
+        assert hit["meta"]["probe"] == {"ok": True, "class": "ok", "detail": "reached http://192.168.50.156:8790/mcp/ as 'pve-runner' and found its run_readonly tool"}
         assert "```" not in hit["text"] and "<" not in hit["text"]
         # §17.1148 — a miss renders the engine's own diagnosis + the block to paste, not a shrug
-        diag = {"class": "port_filtered", "detail": "192.168.1.156 is reachable from the engine host (it answers on port 22, 8006) but port 8790 times out — the port is being dropped by a firewall on that host.",
-                "checks": {"host": "192.168.1.156", "port": 8790}}
+        diag = {"class": "port_filtered", "detail": "192.168.50.156 is reachable from the engine host (it answers on port 22, 8006) but port 8790 times out — the port is being dropped by a firewall on that host.",
+                "checks": {"host": "192.168.50.156", "port": 8790}}
         es.BY_ID["local_runner"] = dataclasses.replace(base, probe=AsyncMock(return_value={"ok": False, "class": "port_filtered", "detail": diag["detail"], "repair": es.runner_repair_block(diag)}))
         miss = await es.render_recipe_guide(desc, db=None)
         assert miss["text"].startswith("## ❌ The engine could not reach the runner yet")
         assert "What I checked from the engine host" in miss["text"] and "pvesh create /nodes/$(hostname)/firewall/rules" in miss["text"]
-        assert "--dport 8790 --source 192.168.1.0/24" in miss["text"] and "Paste what it printed here" in miss["text"]
+        assert "--dport 8790 --source 192.168.50.0/24" in miss["text"] and "Paste what it printed here" in miss["text"]
         assert miss["meta"]["probe"]["class"] == "port_filtered" and "✓ Done" not in miss["text"]
         assert "Nothing to type" not in miss["text"]      # §17.1148b — a ❌ never says "nothing to type"
     finally:
@@ -592,7 +592,7 @@ async def test_probe_local_runner_reads_the_registry_and_diagnoses_the_path(monk
     monkeypatch.delenv("SCAFFOLD_LAN_ADDRESS", raising=False)            # §17.3167 — no engine address known here
     monkeypatch.setenv("SCAFFOLD_LAN_STATE_DIR", "/nonexistent-lan-state-3167")
     from app.modules import assist_local_runner as lr, mcp_client
-    spec = MagicMock(); spec.name = "pve-runner"; spec.endpoint = "http://192.168.1.156:8790/mcp/"; spec.command = None
+    spec = MagicMock(); spec.name = "pve-runner"; spec.endpoint = "http://192.168.50.156:8790/mcp/"; spec.command = None
     spec.transport = "streamable_http"; spec.tls_fingerprint = None   # §17.2900 — the real spec shape
     db = MagicMock(); db.execute = AsyncMock(return_value=MagicMock(mappings=lambda: MagicMock(first=lambda: None)))
     monkeypatch.setattr(lr, "runner_spec", AsyncMock(return_value=None))
@@ -615,9 +615,9 @@ async def test_probe_local_runner_reads_the_registry_and_diagnoses_the_path(monk
     tcp.update({8790: "timeout", 22: "open", 8006: "open"})
     pr = await es.probe_local_runner(db)
     assert pr["class"] == "port_filtered" and "answers on port 22, 8006" in pr["detail"]
-    assert "pve-firewall status" in pr["repair"] and "--dport 8790 --source 192.168.1.0/24" in pr["repair"]
+    assert "pve-firewall status" in pr["repair"] and "--dport 8790 --source 192.168.50.0/24" in pr["repair"]
     # …scoped to the engine's own address when a session learned it
-    assert "--source 192.168.1.43 " in es.runner_repair_block(await es.diagnose_runner_path(spec), engine_ip="192.168.1.43")
+    assert "--source 192.168.50.43 " in es.runner_repair_block(await es.diagnose_runner_path(spec), engine_ip="192.168.50.43")
     # refused: service not listening → systemctl/journalctl to paste
     tcp.update({8790: "refused"})
     pr = await es.probe_local_runner(db)
@@ -625,7 +625,7 @@ async def test_probe_local_runner_reads_the_registry_and_diagnoses_the_path(monk
     # host down: nothing answers anywhere → address/host check
     tcp.update({8790: "timeout", 22: "timeout", 8006: "timeout"})
     pr = await es.probe_local_runner(db)
-    assert pr["class"] == "host_down" and "ip -4 -brief addr" in pr["repair"] and "192.168.1.156" in pr["repair"]
+    assert pr["class"] == "host_down" and "ip -4 -brief addr" in pr["repair"] and "192.168.50.156" in pr["repair"]
     # token mismatch — §17.1153: settled by the plain HTTP status (the SDK hides it: "Server returned an error response")
     tcp.clear(); http["status"] = 401
     monkeypatch.setattr(mcp_client, "list_tools", AsyncMock(side_effect=RuntimeError("MCPError: Server returned an error response")))
@@ -663,7 +663,7 @@ def test_install_output_is_read_by_the_engine_not_the_model():
 
 async def test_verify_recipe_submit_reprobes_the_verify_step_and_reads_the_install_step(monkeypatch):
     import dataclasses
-    ctx = {"target_ip": "192.168.1.156", "target_host": "pve", "target_user": "root", "token": "abc123"}
+    ctx = {"target_ip": "192.168.50.156", "target_host": "pve", "target_user": "root", "token": "abc123"}
     steps = es.recipe_steps(es.BY_ID["local_runner"], ctx=ctx)
     base = es.BY_ID["local_runner"]
     def _db(desc):
@@ -730,7 +730,7 @@ async def test_both_guide_paths_short_circuit_on_a_recipe_step(monkeypatch):
     monkeypatch.setattr(ag, "persist_guidance", _persist)
     monkeypatch.setattr(ag, "generate_guidance", AsyncMock(side_effect=AssertionError("model path must not run")))
     monkeypatch.setattr(ag, "read_cached_guidance", AsyncMock(side_effect=AssertionError("cache must not be read")))
-    ctx = {"target_ip": "192.168.1.156", "target_host": "pve", "target_user": "root", "token": "abc123"}
+    ctx = {"target_ip": "192.168.50.156", "target_host": "pve", "target_user": "root", "token": "abc123"}
     desc = es.recipe_steps(es.BY_ID["local_runner"], ctx=ctx)[0]["description"]
     res = await ag.ensure_guidance(session_id="s1", node_key="ADD74", ctx=MagicMock(), node_description=desc,
                                    research=True, force=True, db=MagicMock())
@@ -748,14 +748,14 @@ async def test_both_guide_paths_short_circuit_on_a_recipe_step(monkeypatch):
 # ---------------------------------------------------------------------------
 
 def _diag(cls, **extra):
-    d = {"class": cls, "detail": f"{cls} detail", "checks": {"host": "192.168.1.156", "port": 8790, **extra}}
+    d = {"class": cls, "detail": f"{cls} detail", "checks": {"host": "192.168.50.156", "port": 8790, **extra}}
     return {"ok": cls == "ok", **d, "repair": es.runner_repair_block(d)}
 
 
 async def test_repair_step_is_rendered_like_any_recipe_step_and_verified_by_reprobing(monkeypatch):
     import dataclasses
     st = es.repair_step(es.BY_ID["local_runner"], _diag("port_filtered"))
-    assert st["title"] == "Open port 8790 on 192.168.1.156's firewall for the engine"
+    assert st["title"] == "Open port 8790 on 192.168.50.156's firewall for the engine"
     assert st["description"].endswith("_Engine capability repair: local_runner port_filtered_")
     assert es.repair_of_node(st["description"]) is es.BY_ID["local_runner"] and es._repair_class(st["description"]) == "port_filtered"
     assert es.recipe_of_node(st["description"]) is None
@@ -795,7 +795,7 @@ async def test_prepare_recipe_step_inserts_or_finds_the_repair_step_and_presents
     ordinary add_step path, presents it, and the guide diverts to it; a second
     Guide press finds the open repair step instead of inserting another."""
     import dataclasses
-    ctx = {"target_ip": "192.168.1.156", "target_host": "pve", "target_user": "root", "token": "abc123"}
+    ctx = {"target_ip": "192.168.50.156", "target_host": "pve", "target_user": "root", "token": "abc123"}
     verify_desc = es.recipe_steps(es.BY_ID["local_runner"], ctx=ctx)[1]["description"]
     base = es.BY_ID["local_runner"]
     calls = {}
@@ -875,7 +875,7 @@ async def test_repair_steps_take_the_deterministic_guide_path(monkeypatch):
 
 async def test_stale_helper_is_a_probe_class_with_a_one_paste_refresh(monkeypatch):
     from app.modules import assist_local_runner as lr, mcp_client
-    spec = MagicMock(); spec.name = "pve-runner"; spec.endpoint = "http://192.168.1.156:8790/mcp/"; spec.command = None
+    spec = MagicMock(); spec.name = "pve-runner"; spec.endpoint = "http://192.168.50.156:8790/mcp/"; spec.command = None
     spec.transport = "streamable_http"; spec.tls_fingerprint = None   # §17.2900 — the real spec shape
     spec.headers = {"X-Runner-Token": "tok123"}
     db = MagicMock(); db.execute = AsyncMock(return_value=MagicMock(mappings=lambda: MagicMock(first=lambda: None)))
@@ -890,7 +890,7 @@ async def test_stale_helper_is_a_probe_class_with_a_one_paste_refresh(monkeypatc
     assert pr["ok"] is False and pr["class"] == "stale_helper" and "older build" in pr["detail"] and "version 3" in pr["detail"]
     assert "--token tok123" in pr["repair"] and "```bash" in pr["repair"]
     st = es.repair_step(es.BY_ID["local_runner"], pr)
-    assert st["title"].startswith("Refresh the local runner helper on 192.168.1.156") and st["description"].endswith("_Engine capability repair: local_runner stale_helper_")
+    assert st["title"].startswith("Refresh the local runner helper on 192.168.50.156") and st["description"].endswith("_Engine capability repair: local_runner stale_helper_")
     monkeypatch.setattr(mcp_client, "list_tools", AsyncMock(return_value=[{"name": "run_readonly", "description": "… (helper v2)"}]))
     pr = await es.probe_local_runner(db)
     assert pr["class"] == "stale_helper" and "version 2" in pr["detail"]

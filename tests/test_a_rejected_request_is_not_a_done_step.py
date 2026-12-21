@@ -29,9 +29,9 @@ from app.modules import supervised_runs as sr
 # empty-variable gate now refuses for its own reason: this file is about the error
 # flag, so it reads the key the way the engine writes it.
 _KEY = '$(cat /var/lib/prowlarr/config.xml | sed -n "s:.*<ApiKey>\\(.*\\)</ApiKey>.*:\\1:p" | head -n 1)'
-POST = ('curl -s -X POST "http://192.168.1.21:9696/api/v1/indexer" -H "X-Api-Key: ' + _KEY
+POST = ('curl -s -X POST "http://192.168.50.21:9696/api/v1/indexer" -H "X-Api-Key: ' + _KEY
         + '" -d \'{"name":"1337x"}\'')
-POST_OK = ('curl -s --fail-with-body -X POST "http://192.168.1.21:9696/api/v1/indexer" -H "X-Api-Key: '
+POST_OK = ('curl -s --fail-with-body -X POST "http://192.168.50.21:9696/api/v1/indexer" -H "X-Api-Key: '
            + _KEY + '" -d \'{}\'')
 
 
@@ -97,7 +97,7 @@ def test_frame_run_offers_the_corrected_block():
     frame = sr.frame_run({"node_key": "ADD96", "title": "t"},
                          f"## Run this\n\n```bash\n{POST_OK}\n```\n\n"
                          f"## Verify\n\n- the indexer is listed: `curl -s --fail-with-body "
-                         f'"http://192.168.1.21:9696/api/v1/indexer" -H "X-Api-Key: $K" | grep -o \'"name": *"[^"]*"\'`\n',
+                         f'"http://192.168.50.21:9696/api/v1/indexer" -H "X-Api-Key: $K" | grep -o \'"name": *"[^"]*"\'`\n',
                          SimpleNamespace(name="pve-runner"), {"allow": ["ANY"]})
     assert frame["refused"] == [] and frame["suggested"] == "run"
 
@@ -199,13 +199,13 @@ ADD98 = """## Prerequisites
 
 This proof is blocked until the download client decision from ADD102 is resolved and ADD97 steps 1-2 are complete. The undecided items from the broader brief do not affect this film request/verify path.
 
-- Radarr is running at `192.168.1.22:7878` with `$RADARR_API_KEY` available.
+- Radarr is running at `192.168.50.22:7878` with `$RADARR_API_KEY` available.
 """
 
 ADD97 = """## Prerequisites
 
-- Radarr container 103 is running and reachable at `192.168.1.22:7878`.
-- Sonarr container 104 is running and reachable at `192.168.1.23:8989`.
+- Radarr container 103 is running and reachable at `192.168.50.22:7878`.
+- Sonarr container 104 is running and reachable at `192.168.50.23:8989`.
 - The download client is running, its WireGuard/VPN interface is up.
 
 ## Run this

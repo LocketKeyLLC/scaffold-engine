@@ -17,8 +17,8 @@ from app.modules import develop as dv
 from app.modules import execution_agent
 from app.modules import service_truth as st
 
-RADARR = st.ServiceTruth(guest="103", name="radarr", address="192.168.1.22")
-SONARR = st.ServiceTruth(guest="104", name="sonarr", address="192.168.1.23")
+RADARR = st.ServiceTruth(guest="103", name="radarr", address="192.168.50.22")
+SONARR = st.ServiceTruth(guest="104", name="sonarr", address="192.168.50.23")
 PANEL = st.ServiceTruth(guest="111", name="control-panel")
 
 # the *arr apps' own pretty-printing: objects at 2, their fields at 4, nested qualities deeper
@@ -71,7 +71,7 @@ def test_the_prompt_section_names_the_real_values():
         text = asyncio.run(dv.read_apis(None, [RADARR]))
     finally:
         st._probe = orig
-    assert "radarr (192.168.1.22) /api/v3/rootfolder: id='1', path='/media/movies'" in text
+    assert "radarr (192.168.50.22) /api/v3/rootfolder: id='1', path='/media/movies'" in text
     assert "never invent a default" in text
 
 

@@ -241,7 +241,7 @@ def location_is_runner_host(where: Optional[str], *, host: Optional[str], ip: Op
     w = f" {where.lower()} "
     if any(k in w for k in _NOT_RUNNER_WORDS):
         return False
-    # §17.2520 — EXACT identity, never a prefix: `root@192.168.1.120` matched a runner on .43 because both
+    # §17.2520 — EXACT identity, never a prefix: `root@192.168.50.120` matched a runner on .43 because both
     # start with "192", and `pve-backup` matched `pve`. Every machine the line names must be the runner's own.
     named = [h.rstrip(".") for _u, h in re.findall(r"\b([a-z_][a-z0-9_-]*)@([a-z0-9][a-z0-9.-]*)", w)]
     named += [a for a in _IPV4_RE.findall(w) if a not in named]

@@ -78,7 +78,7 @@ def test_the_steps_own_post_becomes_a_sandbox_request():
 
 
 def test_a_call_to_another_machine_is_not_a_sandbox_request():
-    assert rh.acceptance_requests(["pct exec 103 -- curl -f -X POST -d '{}' http://192.168.1.22:7878/api/v3/movie"]) == []
+    assert rh.acceptance_requests(["pct exec 103 -- curl -f -X POST -d '{}' http://192.168.50.22:7878/api/v3/movie"]) == []
 
 
 def _report(status, body, server_log=""):
@@ -102,7 +102,7 @@ def test_no_answer_refuses_with_what_the_service_said():
 
 def test_an_answer_about_the_unreachable_api_passes():
     """Radarr cannot be reached from the sandbox: the route answering 500 ABOUT that is the route working."""
-    assert rh.refusal_from(_report(500, '{"error":"connect EHOSTUNREACH 192.168.1.22:7878"}')) == []
+    assert rh.refusal_from(_report(500, '{"error":"connect EHOSTUNREACH 192.168.50.22:7878"}')) == []
     assert rh.score(_report(500, "x")) == 0
 
 

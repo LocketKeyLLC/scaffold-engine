@@ -2,7 +2,7 @@
 
 Live (2026-10-11): ADD4 learned the operator's Spectrum router app reserves — and so port-forwards — only devices
 the router leased an address to (fixture: ADD4's real recap). The rule lived only in that recap. ADD152 (the
-Palworld forward, fixed 192.168.1.106) then hit the same wall: "the app isn't showing an ip address for the vm and
+Palworld forward, fixed 192.168.50.106) then hit the same wall: "the app isn't showing an ip address for the vm and
 wont allow me to reserve it. Shouldn't the engine of adjusted its plan to match what it had previously done? Even
 grouping them together in the first place."
 """

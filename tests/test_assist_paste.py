@@ -6,7 +6,7 @@ from app.modules import assist_paste as ap
 LIVE = """root@pve:~# pve-firewall status; ss -tlnp | grep 8790
 Status: enabled/running
 LISTEN 0      2048                       0.0.0.0:8790       0.0.0.0:*    users:(("python",pid=102032,fd=6))
-root@pve:~# pvesh create /nodes/$(hostname)/firewall/rules --type in --action ACCEPT --proto tcp --dport 8790 --source 192.168.1.0/24 --enable 1 --comment 'scaffold local runner'
+root@pve:~# pvesh create /nodes/$(hostname)/firewall/rules --type in --action ACCEPT --proto tcp --dport 8790 --source 192.168.50.0/24 --enable 1 --comment 'scaffold local runner'
 root@pve:~# sleep 3; pve-firewall status
 Status: enabled/running
 root@pve:~#"""
@@ -23,8 +23,8 @@ def test_parse_live_paste_into_pairs_with_host_and_trailing_prompt():
 
 
 def test_errors_are_attributed_to_their_command_and_heredoc_bodies_are_not_output():
-    text = ("root@pve:~# ssh aedefruscio@192.168.1.127 nvidia-smi\n"
-            "ssh: connect to host 192.168.1.127 port 22: No route to host\n"
+    text = ("root@pve:~# ssh aedefruscio@192.168.50.127 nvidia-smi\n"
+            "ssh: connect to host 192.168.50.127 port 22: No route to host\n"
             "root@pve:~# cat > /etc/x.conf << 'EOF'\n"
             "error_log = /var/log/x   # 'error' inside a config body is NOT a failure\n"
             "EOF\n"
@@ -32,12 +32,12 @@ def test_errors_are_attributed_to_their_command_and_heredoc_bodies_are_not_outpu
     p = ap.parse_paste(text)
     assert [e.errored for e in p.entries] == [True, False, False]
     assert p.entries[1].heredoc and p.entries[1].output == ""
-    assert [e.command for e in p.failed] == ["ssh aedefruscio@192.168.1.127 nvidia-smi"]
+    assert [e.command for e in p.failed] == ["ssh aedefruscio@192.168.50.127 nvidia-smi"]
     assert "[wrote a file via heredoc" in ap.render_pairs(p)
 
 
 def test_exit_code_lines_and_multiline_commands():
-    text = "root@pve:~# nc -z -w 2 192.168.1.127 22 2>&1; echo rc=$?\nrc=1\nroot@pve:~# for i in 1 2; do\n> echo $i\n> done\n1\n2\nroot@pve:~#"
+    text = "root@pve:~# nc -z -w 2 192.168.50.127 22 2>&1; echo rc=$?\nrc=1\nroot@pve:~# for i in 1 2; do\n> echo $i\n> done\n1\n2\nroot@pve:~#"
     p = ap.parse_paste(text)
     assert p.entries[0].exit_code == 1 and p.entries[0].errored and p.entries[0].output == ""
     assert p.entries[1].command == "for i in 1 2; do echo $i done" and p.entries[1].output == "1\n2" and not p.continuation
@@ -160,7 +160,7 @@ if echo "$status_output" | grep -q 'pending changes'; then
     echo "Applied pending changes"
 fi
 active
-   36  2160 RETURN     tcp  --  *      *       192.168.1.0/24       0.0.0.0/0            tcp dpt:8790
+   36  2160 RETURN     tcp  --  *      *       192.168.50.0/24       0.0.0.0/0            tcp dpt:8790
 Status: enabled/running
 root@pve:~#
 """

@@ -12,9 +12,9 @@ from app.modules import supervised_runs as sr
 from app.modules.service_truth import ServiceTruth
 
 T15 = {"node_key": "T15", "title": "Add bitmagnet to Prowlarr", "tool": "Shell",
-       "prompt_template": ("Starts from T14. Add indexer in Prowlarr: Generic Torznab, URL http://192.168.1.29:3333/torznab. "
+       "prompt_template": ("Starts from T14. Add indexer in Prowlarr: Generic Torznab, URL http://192.168.50.29:3333/torznab. "
                            "Does NOT modify anything else on CT 102.")}
-URL = "http://192.168.1.29:3333/torznab"
+URL = "http://192.168.50.29:3333/torznab"
 
 
 def test_the_live_step_is_claimed():
@@ -105,7 +105,7 @@ def test_the_frame_takes_it_and_reads_the_key_in_the_guest():
 
 T16 = {"node_key": "T16", "title": "Verify Prowlarr indexer test", "tool": "Shell",
        "prompt_template": "Run Prowlarr's test on the new indexer. Confirm success."}
-T16_FILE = {"path": "/tmp/in_ct_102.sh", "content": "GID=102\ncurl -s --fail http://192.168.1.21:9696/api/v1/indexer/50 | grep enable\n"}
+T16_FILE = {"path": "/tmp/in_ct_102.sh", "content": "GID=102\ncurl -s --fail http://192.168.50.21:9696/api/v1/indexer/50 | grep enable\n"}
 
 
 def test_the_indexer_test_is_claimed_from_the_drafted_id():

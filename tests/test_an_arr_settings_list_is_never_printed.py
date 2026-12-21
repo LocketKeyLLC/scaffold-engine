@@ -45,7 +45,7 @@ def test_the_engines_own_key_read_does_not_hide_the_dump():
 
 
 def test_a_write_is_not_this_rule():
-    assert prints_arr_settings(['curl -s --fail-with-body -X POST "http://192.168.1.21:9696/api/v1/indexer" '
+    assert prints_arr_settings(['curl -s --fail-with-body -X POST "http://192.168.50.21:9696/api/v1/indexer" '
                                 '-H "X-Api-Key: k" -d @body.json'], []) == []
 
 

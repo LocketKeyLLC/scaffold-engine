@@ -131,10 +131,10 @@ async def test_values_the_operator_gave_or_the_sources_state_are_credited():
 async def test_a_value_only_the_task_text_states_is_the_plan_only_tier():
     async def regen(notice):
         raise AssertionError("plan-only is not a failure")
-    node = dict(NODE, prompt_template="Bind to 192.168.7.2 (from the plan).")
-    out, rep = await xe.verify_node_output("Bind the container to 192.168.7.2.", regenerate=regen,
+    node = dict(NODE, prompt_template="Bind to 192.168.57.2 (from the plan).")
+    out, rep = await xe.verify_node_output("Bind the container to 192.168.57.2.", regenerate=regen,
                                            **_kw(task_text=xe.node_task_text(node)))
-    assert rep["unsupported"] == [] and [u["value"] for u in rep["plan_only"]] == ["192.168.7.2"]
+    assert rep["unsupported"] == [] and [u["value"] for u in rep["plan_only"]] == ["192.168.57.2"]
     assert "From the plan" in rep["footer"] and "⚠️" not in out
 
 
