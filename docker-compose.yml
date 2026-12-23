@@ -254,7 +254,7 @@ services:
         condition: service_healthy
 
   searxng:
-    image: searxng/searxng@sha256:3547509b419cd6a67333d6d68bd1ffad8d46d3669d82e7a7bd538f7b45827432
+    image: searxng/searxng@sha256:12a3ae4fb007c08a874606c05d9ba6d1a54e071c7dd1774c7929b3a4e53c8464
     container_name: searxng
     logging: *default-logging
     # §17.2177b — 256m was its ceiling, not its size: memory.events `max 259` (the cgroup hit the limit 259 times,
@@ -1140,7 +1140,7 @@ services:
   # UI + OTLP/HTTP both on :6006 (loopback-published for the operator UI).
   # License: Elastic License 2.0 (source-available, not OSI-OSS) — see §17.435.
   scaffold-phoenix:
-    image: arizephoenix/phoenix@sha256:e45e02e58beb664c52af2f251cd808c5ee5326caa5ee2868fc9bf01e72ae41ed
+    image: arizephoenix/phoenix:version-23.2.0@sha256:1da28a01ffc354d504210ba015c8feed2830691ba3b7d7142c55fd803e13aa21
     container_name: scaffold-phoenix
     profiles: ["observability"]
     logging: *default-logging
@@ -1192,7 +1192,7 @@ services:
   # access control, so make it long and random. Messages are cached 72 h, so a phone away from home gets the
   # backlog when it reconnects.
   scaffold-ntfy:
-    image: binwiederhier/ntfy:v2.38.4@sha256:921f9adcb8687d2e72904519b572f7dafdcba51fc37984d0df5466c88ec15559
+    image: binwiederhier/ntfy:v2.39.0@sha256:0d9454429e6ae94723076da75068319e9ad6a9a0d1a4cf73004ba9f21a48e16d
     container_name: scaffold-ntfy
     profiles: ["alerts"]
     command: ["serve"]
