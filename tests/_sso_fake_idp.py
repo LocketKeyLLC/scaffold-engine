@@ -22,7 +22,8 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 
 ISSUER = "https://idp.t3-sso-fake.test/realms/engine"
 CLIENT_ID = "scaffold-engine-t3"
-CLIENT_SECRET = "made-up-client-secret-3020"  # noqa: S105 — a fixture value, never a real secret
+# §17.3450 — ≥32 bytes: PyJWT warns on a shorter HS256 key (one bad-token case signs with it)
+CLIENT_SECRET = "made-up-client-secret-3020-for-the-fake-idp"  # noqa: S105 — fixture value
 REDIRECT_URI = "http://engine.t3-sso-fake.test/auth/oidc/callback"
 AUTHORIZE = ISSUER + "/protocol/openid-connect/auth"
 TOKEN = ISSUER + "/protocol/openid-connect/token"

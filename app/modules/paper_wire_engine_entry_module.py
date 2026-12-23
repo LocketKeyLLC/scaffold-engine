@@ -455,6 +455,12 @@ async def shutdown() -> None:
             logger.warning('event="paper_task_shutdown_failed" error=%r', exc)
 
 
+def _routes_installed(app: FastAPI) -> bool:
+    # an included router is ONE `_IncludedRouter` entry with no `.path` (§17.1911): read its original prefix
+    return any(getattr(getattr(r, "original_router", None), "prefix", None) == ROUTER_PREFIX
+               or str(getattr(r, "path", "")).startswith(f"{ROUTER_PREFIX}/") for r in app.router.routes)
+
+
 def install(app: FastAPI) -> None:
     scheduler = get_scheduler()
     if scheduler is not None:
@@ -477,6 +483,9 @@ def install(app: FastAPI) -> None:
         ):
             scheduler.add_job(run, id=job_id, replace_existing=True, **trigger)
 
-    app.include_router(_make_router())
+    # §17.3450 -- the routes go on once per app, as the static mount does: a restarted lifespan (each TestClient
+    # context on the one app) re-ran this and added all seven again ("Duplicate Operation ID" x7 per run).
+    if not _routes_installed(app):
+        app.include_router(_make_router())
     install_static_assets(app)
     _start_stream_consumer()
