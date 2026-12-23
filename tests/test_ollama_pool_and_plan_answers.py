@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 from unittest.mock import AsyncMock, MagicMock, patch
+from tests.conftest import mock_session
 from uuid import uuid4
 
 import httpx
@@ -307,7 +308,7 @@ async def test_generate_dag_hands_the_planner_the_answers_and_the_feasibility():
     row = MagicMock()
     row.first.return_value = ("planning", {**_K8S_BRIEF, "ambiguities": _AMBIG, "user_feedback": _FEEDBACK},
                               None, json.dumps(_RESEARCH), None, 0, False)
-    db = AsyncMock()
+    db = mock_session()
     db.execute = AsyncMock(return_value=row)
     with patch.object(dag_generator, "_generate_dag_with_validator", _stub), \
          patch.object(dag_generator, "_fail_job", new_callable=AsyncMock):
@@ -419,7 +420,7 @@ async def test_generate_dag_merges_what_the_redrafts_left(monkeypatch):
             for p in (params if isinstance(params, list) else [params]):
                 inserted.append(p.get("title") or p.get("name") or "")
         return row
-    db = AsyncMock()
+    db = mock_session()
     db.execute = AsyncMock(side_effect=_exec)
     with patch.object(dag_generator, "_generate_dag_with_validator", _stub):
         result = await dag_generator.generate_dag(str(uuid4()), db)
@@ -542,7 +543,7 @@ async def test_generate_dag_stores_the_inserted_step():
         if params and "node_key" in params and "prompt_template" in params:
             inserted.append(dict(params))
         return row
-    db = AsyncMock()
+    db = mock_session()
     db.execute = AsyncMock(side_effect=_execute)
     with patch.object(dag_generator, "_generate_dag_with_validator", _stub), \
          patch.object(dag_generator, "_fail_job", new_callable=AsyncMock):

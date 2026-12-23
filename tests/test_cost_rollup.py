@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
+from tests.conftest import mock_session
 from uuid import uuid4
 
 import pytest
@@ -45,7 +46,7 @@ def _mock_db(
     kind_mappings.all.return_value = kind_rows or []
     kind_result.mappings.return_value = kind_mappings
 
-    db = AsyncMock()
+    db = mock_session()
     db.execute = AsyncMock(side_effect=[
         totals_result, breakdown_result, kind_result,
     ])
@@ -94,7 +95,7 @@ class TestGetJobCostTotals:
         callers can tell apart "no calls logged yet" (data_source="ok")
         from "the query just blew up" (data_source="error").
         """
-        db = AsyncMock()
+        db = mock_session()
         db.execute = AsyncMock(side_effect=RuntimeError("relation does not exist"))
         result = await get_job_cost_totals("job-1", db)
         assert result == {
@@ -215,7 +216,7 @@ class TestGetJobCostsKindBreakdown:
         breakdown_mappings.all.return_value = breakdown
         breakdown_result.mappings.return_value = breakdown_mappings
 
-        db = AsyncMock()
+        db = mock_session()
         db.execute = AsyncMock(side_effect=[
             totals_result,
             breakdown_result,
@@ -287,7 +288,7 @@ class TestDataSourceFlag:
         is the §17.284 contract from the operator's perspective: an
         error-source rollup MUST NOT be silently treated as "no data."
         """
-        db = AsyncMock()
+        db = mock_session()
         db.execute = AsyncMock(side_effect=RuntimeError("relation does not exist"))
         result = await get_job_cost_totals("job-broken", db)
         assert result["data_source"] == "error"
@@ -320,7 +321,7 @@ class TestDataSourceFlag:
         totals_result.mappings.return_value.first.return_value = totals
         kind_result = MagicMock()
         kind_result.mappings.return_value.all.return_value = []
-        db = AsyncMock()
+        db = mock_session()
         db.execute = AsyncMock(side_effect=[
             totals_result,
             RuntimeError("breakdown query exploded"),
@@ -441,7 +442,7 @@ class TestExecStatusCostsBlock:
         cost_mappings.first.return_value = cost_totals_row
         cost_result.mappings.return_value = cost_mappings
 
-        db = AsyncMock()
+        db = mock_session()
         db.execute = AsyncMock(side_effect=[
             job_result, nodes_result, cost_result,
         ])
@@ -477,7 +478,7 @@ class TestExecStatusCostsBlock:
         }
         cost_result.mappings.return_value = cost_mappings
 
-        db = AsyncMock()
+        db = mock_session()
         db.execute = AsyncMock(side_effect=[
             job_result, nodes_result, cost_result,
         ])

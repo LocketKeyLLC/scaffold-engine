@@ -12,6 +12,7 @@ import uuid
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
+from tests.conftest import mock_session
 
 import pytest
 
@@ -38,7 +39,7 @@ def test_the_paraphrase_alone_is_not_read_but_the_operators_words_are():
 
 def _db_with(rows):
     r = MagicMock(); r.all.return_value = rows
-    db = AsyncMock(); db.execute = AsyncMock(return_value=r)
+    db = mock_session(); db.execute = AsyncMock(return_value=r)
     return db
 
 
@@ -88,7 +89,7 @@ async def test_the_earlier_job_is_read_from_the_real_database():
 
 def _refine_db():
     ins = MagicMock(); ins.scalar_one.return_value = "job-1"
-    db = AsyncMock(); db.execute = AsyncMock(return_value=ins); db.commit = AsyncMock()
+    db = mock_session(); db.execute = AsyncMock(return_value=ins); db.commit = AsyncMock()
 
     @asynccontextmanager
     async def nested():

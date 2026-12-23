@@ -20,6 +20,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
+from tests.conftest import mock_session
 
 import pytest
 
@@ -125,7 +126,7 @@ def _executed_ok():
 
 
 async def _run(verdicts, *, verify=("curl -s http://h/api/v1/indexer",), printed=""):
-    db = AsyncMock()
+    db = mock_session()
     claim = MagicMock(); claim.rowcount = 1
     db.execute = AsyncMock(return_value=claim); db.commit = AsyncMock()
     waiting = {"kind": "run", "node_key": "ADD96", "title": "Add the search sources to Prowlarr",
@@ -360,7 +361,7 @@ async def test_a_blank_check_is_retried_once_and_the_second_read_wins(monkeypatc
     printed nothing because the runner was still recovering, the step was
     recorded failed — and container 120 was running."""
     monkeypatch.setattr(sr, "_RECHECK_DELAY_S", 0)
-    db = AsyncMock(); claim = MagicMock(); claim.rowcount = 1
+    db = mock_session(); claim = MagicMock(); claim.rowcount = 1
     db.execute = AsyncMock(return_value=claim); db.commit = AsyncMock()
     spec = SimpleNamespace(name="pve-runner")
     executed = [{"command": "pct start 120", "ok": False, "exit": None,
@@ -387,7 +388,7 @@ async def test_still_blank_after_the_recheck_says_UNKNOWN_not_failed_verificatio
     """The wording matters: claiming the checks "did NOT show its goal met" when
     they printed nothing at all is a false statement about the machine."""
     monkeypatch.setattr(sr, "_RECHECK_DELAY_S", 0)
-    db = AsyncMock(); claim = MagicMock(); claim.rowcount = 1
+    db = mock_session(); claim = MagicMock(); claim.rowcount = 1
     db.execute = AsyncMock(return_value=claim); db.commit = AsyncMock()
     spec = SimpleNamespace(name="pve-runner")
     executed = [{"command": "pct start 120", "ok": False, "exit": None,
@@ -413,7 +414,7 @@ async def test_still_blank_after_the_recheck_says_UNKNOWN_not_failed_verificatio
 @pytest.mark.asyncio
 async def test_a_check_that_answers_is_not_read_twice(monkeypatch):
     monkeypatch.setattr(sr, "_RECHECK_DELAY_S", 0)
-    db = AsyncMock(); claim = MagicMock(); claim.rowcount = 1
+    db = mock_session(); claim = MagicMock(); claim.rowcount = 1
     db.execute = AsyncMock(return_value=claim); db.commit = AsyncMock()
     spec = SimpleNamespace(name="pve-runner")
     executed = [{"command": "pct start 120", "ok": False, "exit": None,

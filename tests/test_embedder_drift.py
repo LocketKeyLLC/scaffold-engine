@@ -9,6 +9,7 @@ Verifies the four normal outcome branches plus fail-soft handling:
 from __future__ import annotations
 
 from unittest.mock import AsyncMock, MagicMock, patch
+from tests.conftest import mock_session
 
 import pytest
 
@@ -19,7 +20,7 @@ def _mock_db_with_lookup(*, stored: str | None):
     """Build an AsyncSession where the SELECT call returns `stored`."""
     lookup_result = MagicMock()
     lookup_result.scalar.return_value = stored
-    db = AsyncMock()
+    db = mock_session()
     # Default execute mock returns a permissive result for INSERT/UPDATE;
     # the first execute call (SELECT) is overridden by side_effect.
     db.execute = AsyncMock(side_effect=[lookup_result, MagicMock(), MagicMock()])
@@ -164,7 +165,7 @@ async def test_drift_upsert_failure_still_returns_drift_outcome(monkeypatch):
     )
     lookup_result = MagicMock()
     lookup_result.scalar.return_value = "model_a"
-    db = AsyncMock()
+    db = mock_session()
     # emit() is patched out → only two DB execute calls: SELECT + UPSERT.
     # We make the upsert (second call) raise.
     db.execute = AsyncMock(side_effect=[
@@ -189,7 +190,7 @@ async def test_drift_upsert_failure_still_returns_drift_outcome(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_db_read_failure_returns_skipped(caplog):
-    db = AsyncMock()
+    db = mock_session()
     db.execute = AsyncMock(side_effect=ConnectionError("db unreachable"))
 
     with caplog.at_level("WARNING", logger="scaffold.embedder_drift"):
@@ -212,7 +213,7 @@ async def test_first_run_db_write_failure_returns_skipped(monkeypatch, caplog):
     )
     lookup_result = MagicMock()
     lookup_result.scalar.return_value = None
-    db = AsyncMock()
+    db = mock_session()
     db.execute = AsyncMock(side_effect=[
         lookup_result,
         ConnectionError("db went away mid-write"),
@@ -247,7 +248,7 @@ async def test_drift_alert_failure_still_upserts(monkeypatch):
     lookup_result = MagicMock()
     lookup_result.scalar.return_value = "model_a"
     upsert_result = MagicMock()
-    db = AsyncMock()
+    db = mock_session()
     db.execute = AsyncMock(side_effect=[lookup_result, upsert_result])
     db.commit = AsyncMock()
 

@@ -6,6 +6,7 @@ Addresses and names below are made up.
 """
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
+from tests.conftest import mock_session
 
 import pytest
 
@@ -110,7 +111,7 @@ def test_correct_misses(node, run, refuted):
 
 
 async def _resolve(node, run):
-    db = AsyncMock()
+    db = mock_session()
     claim = MagicMock(); claim.rowcount = 1
     db.execute = AsyncMock(return_value=claim); db.commit = AsyncMock()
     cmds = [e["command"] for e in run]

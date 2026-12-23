@@ -5,6 +5,7 @@ inside the gate, so patch the source app.modules.faithfulness) + async_session
 (also lazy, patch app.database).
 """
 from unittest.mock import AsyncMock
+from tests.conftest import mock_session
 
 import pytest
 
@@ -104,7 +105,7 @@ async def test_verbatim_synthesis_skip_never_reaches_gate(monkeypatch):
     monkeypatch.setattr(ec, "_synthesize_compiled_output", AsyncMock(return_value=None))
     txt, was = await ec._maybe_synthesize(
         job_id="j", heuristic="code body", strategy="s",
-        source_tool="CodeGen", db=AsyncMock(),
+        source_tool="CodeGen", db=mock_session(),
     )
     assert was is False and txt == "code body"
     sf.assert_not_awaited()

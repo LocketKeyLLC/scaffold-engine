@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
+from tests.conftest import mock_session
 
 import pytest
 
@@ -15,7 +16,7 @@ from app.modules.assist_agent import _fix_failure_streak
 
 async def test_set_environment_merges_playbook_deduped():
     from app.modules.assist_environment import set_environment
-    db = AsyncMock()
+    db = mock_session()
     row = MagicMock()
     row.mappings.return_value.first.return_value = {"metadata": {
         "environment": {"playbook": {"proven": ["EXISTING entry from an earlier step"]}}}}
@@ -39,7 +40,7 @@ async def test_playbook_survives_a_plain_fact_fold():
     """§17.881b — a facts-only set_environment call (the every-submit path)
     must not erase the playbook."""
     from app.modules.assist_environment import set_environment
-    db = AsyncMock()
+    db = mock_session()
     row = MagicMock()
     row.mappings.return_value.first.return_value = {"metadata": {
         "environment": {"facts": ["old fact"],
@@ -105,7 +106,7 @@ async def test_reconcile_on_commit_retires_and_folds(monkeypatch):
              "proven_methods": ["servarr updatefile tarball works"],
              "ruled_out_approaches": ["apt.servarr.com repo unreachable"],
          }):
-        db = AsyncMock()
+        db = mock_session()
         row = MagicMock()
         row.mappings.return_value.first.return_value = {"title": "T", "prompt_template": "p"}
         db.execute = AsyncMock(return_value=row)
@@ -122,7 +123,7 @@ async def test_reconcile_valve_off_noop(monkeypatch):
     from app.config import settings
     monkeypatch.setattr(settings, "assist_commit_reconcile_enabled", False)
     res = await assist_memory.reconcile_on_commit(
-        session_id="s", node_key="T14", evidence="x", db=AsyncMock())
+        session_id="s", node_key="T14", evidence="x", db=mock_session())
     assert res == {"retired": 0, "proven": 0, "ruled_out": 0}
 
 
@@ -143,7 +144,7 @@ async def test_fix_failure_streak_counts_all_fixes_since_claim():
     §17.916 — the COMMANDS now additionally require evidence the operator RAN
     them; the streak itself still counts every fix, because burning fixes is
     the escalation signal regardless."""
-    db = AsyncMock()
+    db = mock_session()
     rows = MagicMock()
     rows.mappings.return_value.all.return_value = [
         _turn(1, "assistant", "## Fix\n```bash\ncurl -L https://bad.example\n```"),
@@ -161,7 +162,7 @@ async def test_fix_failure_streak_counts_all_fixes_since_claim():
 
 
 async def test_fix_failure_streak_zero_when_no_fix_turns():
-    db = AsyncMock()
+    db = mock_session()
     rows = MagicMock(); rows.mappings.return_value.all.return_value = []
     db.execute = AsyncMock(return_value=rows)
     streak, cmds = await _fix_failure_streak(session_id="s", node_key="T16", db=db)
@@ -273,7 +274,7 @@ async def test_generate_fix_warning_banner_when_regen_still_repeats():
 @pytest.mark.asyncio
 async def test_plan_correction_stages_proposal_on_domain_match():
     from app.modules.assist_memory import _propose_plan_correction
-    db = AsyncMock()
+    db = mock_session()
     rows = MagicMock()
     rows.mappings.return_value.all.return_value = [
         {"node_key": "T17", "prompt_template": "Install Sonarr via the apt.servarr.com repository"},
@@ -314,7 +315,7 @@ async def test_stage_refuses_a_proposal_the_sink_cannot_apply():
     """§17.2516 — the old §17.882 shape (no action, `required_change`) is refused at stage time,
     beside a valid one: a bad producer fails at its own call site, never as a stuck card."""
     from app.modules.assist_notes import _stage_replan_proposal
-    db = AsyncMock()
+    db = mock_session()
     for bad in ([{"node_key": "T17", "current_assumption": "x", "required_change": "y"}],
                 [{"node_key": "T1", "action": "revise", "proposed_change": "ok"},
                  {"node_key": "T2", "action": "rename", "proposed_change": "?"}],
@@ -329,7 +330,7 @@ async def test_stage_refuses_a_proposal_the_sink_cannot_apply():
 async def test_replan_apply_maps_an_unappliable_proposal_to_409():
     from fastapi import HTTPException
     from app.routers import assist as assist_router
-    db = AsyncMock()
+    db = mock_session()
     with patch.object(assist_router.assist_agent, "get_session", AsyncMock(return_value={"id": "s"})), \
          patch.object(assist_router.assist_agent, "apply_pending_replan",
                       AsyncMock(side_effect=ValueError("apply_note_replan: unknown proposal action(s) ['None']"))):
@@ -342,7 +343,7 @@ async def test_replan_apply_maps_an_unappliable_proposal_to_409():
 @pytest.mark.asyncio
 async def test_plan_correction_silent_when_no_match():
     from app.modules.assist_memory import _propose_plan_correction
-    db = AsyncMock()
+    db = mock_session()
     rows = MagicMock()
     rows.mappings.return_value.all.return_value = [
         {"node_key": "T18", "prompt_template": "Configure quality profiles"}]
@@ -709,7 +710,7 @@ def test_find_contradicted_facts_needs_both_a_claim_and_a_known_value():
 
 
 async def test_prescriptions_the_operator_never_ran_are_not_repeats():
-    db = AsyncMock()
+    db = mock_session()
     rows = MagicMock()
     rows.mappings.return_value.all.return_value = [
         _turn(1, "assistant", "```bash\nqm set 106 --boot order=scsi0\n```"),
@@ -724,7 +725,7 @@ async def test_prescriptions_the_operator_never_ran_are_not_repeats():
 
 async def test_an_echoed_command_counts_as_tried():
     """The live shape: the operator pastes `root@pve:~# <cmd>` with its output."""
-    db = AsyncMock()
+    db = mock_session()
     rows = MagicMock()
     rows.mappings.return_value.all.return_value = [
         _turn(1, "assistant", "```bash\nqm destroy 106 --purge\n```"),
@@ -738,7 +739,7 @@ async def test_an_echoed_command_counts_as_tried():
 async def test_a_shell_error_next_turn_counts_as_tried_without_an_echo():
     """Operators often paste only the OUTPUT. A shell error in the turn
     immediately after a prescription is proof they ran it."""
-    db = AsyncMock()
+    db = mock_session()
     rows = MagicMock()
     rows.mappings.return_value.all.return_value = [
         _turn(1, "assistant", "```bash\nqm set 106 --boot order=ide2\n```"),
@@ -752,7 +753,7 @@ async def test_a_shell_error_next_turn_counts_as_tried_without_an_echo():
 async def test_a_vague_complaint_is_not_proof_of_execution():
     """Only a SHELL error counts for the no-echo path — 'it didn't work' is not
     evidence that any particular command was run."""
-    db = AsyncMock()
+    db = mock_session()
     rows = MagicMock()
     rows.mappings.return_value.all.return_value = [
         _turn(1, "assistant", "```bash\nqm set 106 --boot order=ide2\n```"),
@@ -765,7 +766,7 @@ async def test_a_vague_complaint_is_not_proof_of_execution():
 
 async def test_a_prescription_with_no_later_operator_turn_is_not_tried():
     """The last fix in a session has not been acted on yet."""
-    db = AsyncMock()
+    db = mock_session()
     rows = MagicMock()
     rows.mappings.return_value.all.return_value = [
         _turn(1, "operator", "root@pve:~# qm start 106"),
@@ -782,7 +783,7 @@ async def test_still_broken_retires_a_prescription_even_if_unrun():
     ubuntu server install and it getting hung up on the install" → turn 1447
     re-issued the same commands. Whether or not the operator ran it, they have
     said it did not resolve the step."""
-    db = AsyncMock()
+    db = mock_session()
     rows = MagicMock()
     rows.mappings.return_value.all.return_value = [
         _turn(1, "assistant", "```bash\nqm set 106 --boot order=scsi0\n```"),
@@ -798,7 +799,7 @@ async def test_still_broken_retires_a_prescription_even_if_unrun():
 async def test_a_neutral_reply_still_does_not_retire_a_prescription():
     """The §17.916 contract must survive: only a PERSISTENCE assertion counts,
     not any reply."""
-    db = AsyncMock()
+    db = mock_session()
     rows = MagicMock()
     rows.mappings.return_value.all.return_value = [
         _turn(1, "assistant", "```bash\nqm set 106 --boot order=scsi0\n```"),

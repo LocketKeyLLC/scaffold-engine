@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import uuid
 from unittest.mock import AsyncMock, patch
+from tests.conftest import mock_session
 
 import pytest
 from app.modules import node_editor
@@ -83,7 +84,7 @@ async def test_the_route_clears_then_plans_and_reports_both():
          patch.object(node_editor, "clear_an_unstarted_plan", AsyncMock(return_value={"cleared": 3, "previous_status": "failed"})) as clr, \
          patch.object(jr, "resolve_job_overrides", AsyncMock(return_value={"model_general": "m"})), \
          patch("app.modules.dag_generator.generate_dag", AsyncMock(return_value={"job_id": jid, "task_count": 5})) as gen:
-        out = await jr.replan_endpoint(jid, db=AsyncMock(), principal=ADMIN_PRINCIPAL)
+        out = await jr.replan_endpoint(jid, db=mock_session(), principal=ADMIN_PRINCIPAL)
     assert out == {"job_id": jid, "task_count": 5, "replanned_from": {"cleared": 3, "previous_status": "failed"}}
     assert clr.await_args.kwargs["edited_by"] == ADMIN_PRINCIPAL.identity
     assert gen.await_args.kwargs["model_overrides"] == {"model_general": "m"}
@@ -98,7 +99,7 @@ async def test_a_refused_clear_is_a_409_and_nothing_is_planned():
                       AsyncMock(return_value={"error": "started", "started": ["T1"], "answered": [], "http_status": 409})), \
          patch("app.modules.dag_generator.generate_dag", AsyncMock()) as gen:
         with pytest.raises(HTTPException) as e:
-            await jr.replan_endpoint(str(uuid.uuid4()), db=AsyncMock(), principal=ADMIN_PRINCIPAL)
+            await jr.replan_endpoint(str(uuid.uuid4()), db=mock_session(), principal=ADMIN_PRINCIPAL)
     assert e.value.status_code == 409 and e.value.detail["started"] == ["T1"]
     gen.assert_not_awaited()
 

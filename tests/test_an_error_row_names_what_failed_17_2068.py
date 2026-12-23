@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 from unittest.mock import AsyncMock, MagicMock, patch
+from tests.conftest import mock_session
 
 import asyncpg
 import pytest
@@ -30,7 +31,7 @@ from app.middleware.request_id import RequestIdMiddleware
 def captured():
     """Patch only async_session; return the session mock whose execute()
     receives the INSERT's bind params."""
-    session = AsyncMock()
+    session = mock_session()
     cm = MagicMock()
     cm.__aenter__ = AsyncMock(return_value=session)
     cm.__aexit__ = AsyncMock(return_value=None)

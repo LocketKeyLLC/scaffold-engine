@@ -20,6 +20,7 @@ AsyncMock DB pattern so the suite stays unit-test fast.
 from __future__ import annotations
 
 from unittest.mock import AsyncMock, MagicMock
+from tests.conftest import mock_session
 
 import pytest
 
@@ -72,7 +73,7 @@ def _build_db(*, target_row, all_rows):
            only a failed/blocked job)
     Any extra UPDATEs hit the default _result_update().
     """
-    db = AsyncMock()
+    db = mock_session()
     db.commit = AsyncMock()
     db.execute = AsyncMock(side_effect=_make_execute_side_effect(
         target_row=target_row, all_rows=all_rows,

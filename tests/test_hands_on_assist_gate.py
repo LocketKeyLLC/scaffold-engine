@@ -9,6 +9,7 @@ the classification + parking choreography and the umbrella roll-up propagation.
 from __future__ import annotations
 
 from unittest.mock import AsyncMock, MagicMock
+from tests.conftest import mock_session
 
 import pytest
 
@@ -55,7 +56,7 @@ async def test_classify_hands_on_majority_shell(monkeypatch):
     """The Firewall component shape: 5 Shell + 2 LLM → hands-on."""
     monkeypatch.setattr(settings, "shell_tool_enabled", False)
     monkeypatch.setattr(settings, "hands_on_assist_gate_threshold", 0.5)
-    db = AsyncMock()
+    db = mock_session()
     db.execute.return_value = _tools(
         "LLM", "Shell", "Shell", "Shell", "Shell", "Shell", "LLM"
     )
@@ -68,7 +69,7 @@ async def test_classify_not_hands_on_single_shell(monkeypatch):
     """A mostly-LLM DAG with one Shell step still runs autonomously."""
     monkeypatch.setattr(settings, "shell_tool_enabled", False)
     monkeypatch.setattr(settings, "hands_on_assist_gate_threshold", 0.5)
-    db = AsyncMock()
+    db = mock_session()
     db.execute.return_value = _tools("LLM", "LLM", "LLM", "Shell")
     cls = await execution_agent._classify_dag_executability(db, "job-1")
     assert cls["hands_on"] is False
@@ -77,7 +78,7 @@ async def test_classify_not_hands_on_single_shell(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_classify_empty_dag_not_hands_on():
-    db = AsyncMock()
+    db = mock_session()
     db.execute.return_value = _tools()
     cls = await execution_agent._classify_dag_executability(db, "job-1")
     assert cls == {"total": 0, "nonexec": 0, "hands_on": False, "by_text": 0}
@@ -92,7 +93,7 @@ async def test_park_job_awaiting_assist_sets_status_and_plan(monkeypatch):
     monkeypatch.setattr(
         "app.modules.execution_compile.compile_awaiting_assist_plan", _fake_plan
     )
-    db = AsyncMock()
+    db = mock_session()
     # 1st execute = claim UPDATE ... RETURNING id (owns the row); 2nd = plan write.
     db.execute.side_effect = [_result(first=("job-1",)), _result()]
     out = await execution_agent._park_job_awaiting_assist(
@@ -111,7 +112,7 @@ async def test_park_job_awaiting_assist_sets_status_and_plan(monkeypatch):
 async def test_park_job_lost_ownership_no_write(monkeypatch):
     """If the claim UPDATE matches no row (a racing owner moved it), park
     reports unparked and does NOT write a plan or commit."""
-    db = AsyncMock()
+    db = mock_session()
     db.execute.side_effect = [_result(first=None)]  # claim returns nothing
     out = await execution_agent._park_job_awaiting_assist(
         db, "job-1", {"total": 7, "nonexec": 5, "hands_on": True}
@@ -132,7 +133,7 @@ async def test_rollup_umbrella_awaiting_assist_propagates(monkeypatch):
     # it issues its own db.execute calls. Neutralize it so the side_effect list
     # below maps 1:1 to the count query + the UPDATE this test asserts on.
     monkeypatch.setattr(decomposition, "_refresh_umbrella_children_snapshot", AsyncMock())
-    db = AsyncMock()
+    db = mock_session()
     # roll-up count query: 3 children, all terminal, 2 completed, 1 awaiting.
     count_row = {"total": 3, "terminal": 3, "done": 2, "awaiting": 1}
     db.execute.side_effect = [
@@ -167,7 +168,7 @@ async def test_classify_counts_llm_tagged_host_work(monkeypatch):
     37% Shell; the DAG is nearly all hands-on."""
     monkeypatch.setattr(settings, "shell_tool_enabled", False)
     monkeypatch.setattr(settings, "hands_on_assist_gate_threshold", 0.5)
-    db = AsyncMock()
+    db = mock_session()
     db.execute.return_value = _rows(
         {"tool": "LLM", "node_type": "task", "node_key": "ADD50", "title": "Start container 111",
          "prompt_template": "Bring LXC 111 back up. Done when `pct status 111` reports 'status: running'."},
@@ -186,7 +187,7 @@ async def test_classify_counts_llm_tagged_host_work(monkeypatch):
 @pytest.mark.asyncio
 async def test_a_checkpoint_is_executable_when_nothing_else_is_hands_on(monkeypatch):
     monkeypatch.setattr(settings, "shell_tool_enabled", False)
-    db = AsyncMock()
+    db = mock_session()
     db.execute.return_value = _rows(
         {"tool": "LLM", "node_type": "task", "node_key": "T1", "title": "Draft", "prompt_template": "Write the outline."},
         {"tool": "LLM", "node_type": "checkpoint", "node_key": "T2", "title": "Review", "prompt_template": "Read it back."},

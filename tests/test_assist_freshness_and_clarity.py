@@ -4,6 +4,7 @@ to move on". Every case here is reconstructed from the live session
 613dd1df (node T26, 2026-09-04/05), not invented input.
 """
 from unittest.mock import AsyncMock, MagicMock
+from tests.conftest import mock_session
 
 import pytest
 
@@ -33,7 +34,7 @@ async def test_list_turns_window_is_the_newest_turns():
     1-200, so the transcript and the model's history both froze six days in
     the past while the operator worked in the present.
     """
-    db = AsyncMock()
+    db = mock_session()
     rows = MagicMock()
     rows.mappings.return_value.all.return_value = []
     db.execute = AsyncMock(return_value=rows)
@@ -50,7 +51,7 @@ async def test_list_turns_window_is_the_newest_turns():
 
 async def test_list_turns_returns_rows_oldest_first():
     """The contract every caller relies on is unchanged: oldest-first."""
-    db = AsyncMock()
+    db = mock_session()
     rows = MagicMock()
     rows.mappings.return_value.all.return_value = [
         {"id": 3, "node_key": "T26", "role": "operator", "kind": "message",
@@ -107,7 +108,7 @@ async def test_failure_report_retires_prescription_when_not_the_next_turn():
     prescription was never retired and came back three more times — twice
     byte-identical.
     """
-    db = AsyncMock()
+    db = mock_session()
     rows = MagicMock()
     rows.mappings.return_value.all.return_value = [
         {"id": 1, "role": "assistant", "kind": "fix",
@@ -137,7 +138,7 @@ async def test_failure_report_retires_prescription_when_not_the_next_turn():
 async def test_unreported_prescription_is_not_retired():
     """§17.916 must survive §17.930: a command the operator never ran and never
     complained about is NOT 'already tried'."""
-    db = AsyncMock()
+    db = mock_session()
     rows = MagicMock()
     rows.mappings.return_value.all.return_value = [
         {"id": 1, "role": "assistant", "kind": "fix",

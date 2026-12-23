@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import types
 from unittest.mock import AsyncMock, MagicMock, patch
+from tests.conftest import mock_session
 
 import pytest
 
@@ -51,7 +52,7 @@ class TestAnalyzeNoteImpact:
             {"node_key": "T1", "title": "Install Proxmox", "description": "TPM-backed LUKS"},
             {"node_key": "T2", "title": "ZFS pool", "description": None},
         ]
-        db = AsyncMock()
+        db = mock_session()
         db.execute = AsyncMock(side_effect=[
             _result(all_=rows),
             _result(first_={"refined_brief": {"goals": ["g1"], "constraints": ["c1"]}}),
@@ -80,7 +81,7 @@ class TestAnalyzeNoteImpact:
         # to LEAVE THE PLAN ALONE unless a concrete fact contradicts a step, so a
         # help request isn't hallucinated into a re-plan.
         rows = [{"node_key": "T1", "title": "Install Proxmox", "description": None}]
-        db = AsyncMock()
+        db = mock_session()
         db.execute = AsyncMock(side_effect=[_result(all_=rows), _result(first_=None)])
         resp = _resp({"affected": []})
         with patch("app.model_router.tool_call", AsyncMock(return_value=resp)) as tc:
@@ -97,7 +98,7 @@ class TestAnalyzeNoteImpact:
         # §17.763 — the explicit-note path (default strict=False) keeps the liberal
         # err-toward-flagging bias: the operator deliberately recorded a constraint.
         rows = [{"node_key": "T1", "title": "Install Proxmox", "description": None}]
-        db = AsyncMock()
+        db = mock_session()
         db.execute = AsyncMock(side_effect=[_result(all_=rows), _result(first_=None)])
         resp = _resp({"affected": []})
         with patch("app.model_router.tool_call", AsyncMock(return_value=resp)) as tc:
@@ -109,7 +110,7 @@ class TestAnalyzeNoteImpact:
         assert "LEAVING THE PLAN ALONE" not in prompt
 
     async def test_no_pending_nodes_short_circuits(self):
-        db = AsyncMock()
+        db = mock_session()
         db.execute = AsyncMock(side_effect=[_result(all_=[])])
         with patch("app.model_router.tool_call", AsyncMock()) as tc:
             out = await assist_replan.analyze_note_impact(
@@ -120,7 +121,7 @@ class TestAnalyzeNoteImpact:
 
     async def test_model_failure_is_fail_soft(self):
         rows = [{"node_key": "T1", "title": "t", "description": None}]
-        db = AsyncMock()
+        db = mock_session()
         db.execute = AsyncMock(side_effect=[_result(all_=rows), _result(first_=None)])
         with patch("app.model_router.tool_call",
                    AsyncMock(side_effect=RuntimeError("ollama offline"))):
@@ -130,8 +131,7 @@ class TestAnalyzeNoteImpact:
         assert out == {"affected": []}
 
     async def test_empty_note_is_noop(self):
-        db = AsyncMock()
-        db.execute = AsyncMock()
+        db = mock_session()
         out = await assist_replan.analyze_note_impact(
             db=db, job_id=_JID, note_text="   ", note_kind="constraint",
         )
@@ -140,7 +140,7 @@ class TestAnalyzeNoteImpact:
 
     async def test_bad_action_is_filtered(self):
         rows = [{"node_key": "T1", "title": "t", "description": None}]
-        db = AsyncMock()
+        db = mock_session()
         db.execute = AsyncMock(side_effect=[_result(all_=rows), _result(first_=None)])
         resp = _resp({"affected": [{"node_key": "T1", "action": "delete_everything"}]})
         with patch("app.model_router.tool_call", AsyncMock(return_value=resp)):
@@ -159,7 +159,7 @@ class TestAnalyzeNoteImpact:
             {"node_key": "T13", "title": "Install Ubuntu", "output_text": "logged into VM"},
             {"node_key": "ADD1", "title": "Networking", "output_text": "VM has internet"},
         ]
-        db = AsyncMock()
+        db = mock_session()
         db.execute = AsyncMock(side_effect=[
             _result(all_=pending),   # pending nodes
             _result(all_=done),      # done nodes (include_done_reopen)
@@ -182,7 +182,7 @@ class TestAnalyzeNoteImpact:
         # Default (no pivot): done nodes are never fetched, reopen never proposed
         # — the pending-only §17.677 behavior is byte-identical.
         pending = [{"node_key": "T14", "title": "t", "description": None}]
-        db = AsyncMock()
+        db = mock_session()
         db.execute = AsyncMock(side_effect=[_result(all_=pending), _result(first_=None)])
         resp = _resp({"affected": [{"node_key": "T13", "action": "reopen"}]})
         with patch("app.model_router.tool_call", AsyncMock(return_value=resp)):
@@ -211,7 +211,7 @@ class TestRecordPlanImpactTool:
 @pytest.mark.smoke
 class TestApplyNoteReplan:
     async def test_drop_marks_node_and_step_skipped(self):
-        db = AsyncMock()
+        db = mock_session()
         db.execute = AsyncMock(side_effect=[
             _result(all_=[{"node_key": "T5"}]),  # drop dag_nodes RETURNING
             _result(),                            # drop assist_steps
@@ -226,7 +226,7 @@ class TestApplyNoteReplan:
         db.commit.assert_awaited_once()
 
     async def test_revise_appends_description_and_busts_guidance(self):
-        db = AsyncMock()
+        db = mock_session()
         db.execute = AsyncMock(side_effect=[
             _result(first_={"node_key": "T1"}),  # revise dag_nodes RETURNING
             _result(),                            # bust guidance
@@ -248,7 +248,7 @@ class TestApplyNoteReplan:
         assert any("guidance_status = 'none'" in s for s in sqls)
 
     async def test_revise_that_touches_no_pending_row_is_dropped_from_result(self):
-        db = AsyncMock()
+        db = mock_session()
         db.execute = AsyncMock(side_effect=[_result(first_=None)])  # node not pending
         db.commit = AsyncMock()
         out = await assist_replan.apply_note_replan(
@@ -262,7 +262,7 @@ class TestApplyNoteReplan:
         # §17.747 — reopen captures the prior output, resets the done node +
         # its step to pending (so it drops from the done-only upstream block),
         # and returns the prior for the caller to preserve.
-        db = AsyncMock()
+        db = mock_session()
         db.execute = AsyncMock(side_effect=[
             # §17.1176 — the reopen closure: one full-DAG SELECT, so a node whose
             # result DERIVES from the output being deleted is reopened too. Here
@@ -303,8 +303,7 @@ class TestApplyNoteReplan:
 @pytest.mark.smoke
 class TestAssessNoteImpact:
     async def test_generic_note_skips_analysis(self):
-        db = AsyncMock()
-        db.execute = AsyncMock()
+        db = mock_session()
         out = await assist_agent.assess_note_impact(
             session_id=_SID, note_kind="note", note_text="remember X", db=db,
         )
@@ -312,8 +311,7 @@ class TestAssessNoteImpact:
         db.execute.assert_not_called()
 
     async def test_toggle_off_skips_analysis(self):
-        db = AsyncMock()
-        db.execute = AsyncMock()
+        db = mock_session()
         with patch.object(settings, "assist_note_replan_enabled", False):
             out = await assist_agent.assess_note_impact(
                 session_id=_SID, note_kind="constraint", note_text="no TPM", db=db,
@@ -322,7 +320,7 @@ class TestAssessNoteImpact:
         db.execute.assert_not_called()
 
     async def test_affected_stores_proposal_and_returns_it(self):
-        db = AsyncMock()
+        db = mock_session()
 
         # Query-dispatching mock (robust to call-count: §17.753 get_project_recap
         # reads + the §17.771 suppression metadata SELECT run before the UPDATE).
@@ -351,7 +349,7 @@ class TestAssessNoteImpact:
         assert "pending_replan" in json.loads(patch_param["patch"])
 
     async def test_no_affected_returns_none_no_write(self):
-        db = AsyncMock()
+        db = mock_session()
         db.execute = AsyncMock(side_effect=[_result(first_={"job_id": _JID, "status": "active"})])
         db.commit = AsyncMock()
         with patch.object(settings, "assist_note_replan_enabled", True), \
@@ -371,7 +369,7 @@ class TestAssessNoteImpact:
 class TestApplyPendingReplan:
     async def test_apply_calls_replan_and_clears(self):
         meta = {"pending_replan": {"proposals": [{"node_key": "T1", "action": "revise"}]}}
-        db = AsyncMock()
+        db = mock_session()
         db.execute = AsyncMock(side_effect=[
             _result(first_={"job_id": _JID, "metadata": meta}),  # session read
             _result(),                                            # clear metadata key
@@ -405,7 +403,7 @@ class TestApplyPendingReplan:
                 return m
             return _result()
 
-        db = AsyncMock()
+        db = mock_session()
         db.execute = AsyncMock(side_effect=_exec)
         db.commit = AsyncMock()
         with patch.object(assist_replan, "apply_note_replan",
@@ -432,7 +430,7 @@ class TestApplyPendingReplan:
                 return m
             return _result()
 
-        db = AsyncMock()
+        db = mock_session()
         db.execute = AsyncMock(side_effect=_exec)
         db.commit = AsyncMock()
         with patch.object(assist_replan, "apply_note_replan",
@@ -446,7 +444,7 @@ class TestApplyPendingReplan:
 
     async def test_discard_clears_without_replan(self):
         meta = {"pending_replan": {"proposals": [{"node_key": "T1", "action": "revise"}]}}
-        db = AsyncMock()
+        db = mock_session()
 
         # §17.771 (Phase 4) — discard now records a suppression signature (one
         # extra UPDATE) before clearing pending_replan; dispatch by query so the
@@ -465,7 +463,7 @@ class TestApplyPendingReplan:
         ap.assert_not_awaited()
 
     async def test_no_pending_is_noop(self):
-        db = AsyncMock()
+        db = mock_session()
         db.execute = AsyncMock(side_effect=[_result(first_={"job_id": _JID, "metadata": {}})])
         db.commit = AsyncMock()
         out = await assist_agent.apply_pending_replan(

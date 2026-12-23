@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 from unittest.mock import AsyncMock, MagicMock
+from tests.conftest import mock_session
 
 import pytest
 
@@ -28,7 +29,7 @@ LLM = {**SHELL, "node_key": "T1", "title": "Summarise the options", "tool": "LLM
 
 def _db(rows=(), metadata=None, brief=""):
     """A session that answers the three reads by their SQL and records every statement."""
-    db = AsyncMock()
+    db = mock_session()
     db.sql = []
 
     async def execute(stmt, params=None):

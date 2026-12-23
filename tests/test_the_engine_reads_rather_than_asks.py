@@ -18,6 +18,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
+from tests.conftest import mock_session
 
 import pytest
 
@@ -135,7 +136,7 @@ def _nodes(status="done", node_type="decision"):
 
 
 def _db(prior="Decision (operator): four things"):
-    db = AsyncMock()
+    db = mock_session()
     res = MagicMock(); res.scalar.return_value = prior
     db.execute = AsyncMock(return_value=res); db.commit = AsyncMock()
     return db

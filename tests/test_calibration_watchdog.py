@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from unittest.mock import AsyncMock, MagicMock, patch
+from tests.conftest import mock_session
 
 import pytest
 
@@ -62,7 +63,7 @@ def _watchdog_db(saw_today: bool):
             return result
         return result
 
-    db = AsyncMock()
+    db = mock_session()
     db.execute = AsyncMock(side_effect=_execute)
     db.commit = AsyncMock()
     return db

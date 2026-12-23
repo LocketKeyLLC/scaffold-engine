@@ -21,6 +21,7 @@ from __future__ import annotations
 import uuid
 from typing import Any
 from unittest.mock import AsyncMock
+from tests.conftest import mock_session
 
 import httpx
 import pytest
@@ -83,7 +84,7 @@ async def test_success_propagates_sidecar_fields(monkeypatch, patched_insert):
 
     result = await ngspice_mod.run_ngspice(
         "R1 in out 1k\nC1 out 0 1u\n.end\n",
-        db=AsyncMock(),
+        db=mock_session(),
         timeout_s=10.0,
         seed=7,
     )
@@ -115,7 +116,7 @@ async def test_sidecar_500_yields_unreachable_result(monkeypatch, patched_insert
     client = _make_client(handler)
     monkeypatch.setattr(ngspice_mod, "get_ngspice_client", lambda: client)
 
-    result = await ngspice_mod.run_ngspice("V1 0 1 1\n.end\n", db=AsyncMock())
+    result = await ngspice_mod.run_ngspice("V1 0 1 1\n.end\n", db=mock_session())
 
     assert result.ok is False
     assert result.exit_code == -1
@@ -136,7 +137,7 @@ async def test_network_failure_yields_unreachable_result(monkeypatch, patched_in
     client = _make_client(handler)
     monkeypatch.setattr(ngspice_mod, "get_ngspice_client", lambda: client)
 
-    result = await ngspice_mod.run_ngspice("R1 0 1 1\n.end\n", db=AsyncMock())
+    result = await ngspice_mod.run_ngspice("R1 0 1 1\n.end\n", db=mock_session())
     assert result.ok is False
     assert "unreachable" in result.stderr.lower()
 
@@ -153,7 +154,7 @@ async def test_timeout_yields_unreachable_result(monkeypatch, patched_insert):
     client = _make_client(handler)
     monkeypatch.setattr(ngspice_mod, "get_ngspice_client", lambda: client)
 
-    result = await ngspice_mod.run_ngspice("R1 0 1 1\n.end\n", db=AsyncMock())
+    result = await ngspice_mod.run_ngspice("R1 0 1 1\n.end\n", db=mock_session())
     assert result.ok is False
     assert result.timed_out is False  # transport-level, not sidecar-reported
 
@@ -170,7 +171,7 @@ async def test_malformed_json_yields_unreachable_result(monkeypatch, patched_ins
     client = _make_client(handler)
     monkeypatch.setattr(ngspice_mod, "get_ngspice_client", lambda: client)
 
-    result = await ngspice_mod.run_ngspice("R1 0 1 1\n.end\n", db=AsyncMock())
+    result = await ngspice_mod.run_ngspice("R1 0 1 1\n.end\n", db=mock_session())
     assert result.ok is False
     assert "unreachable" in result.stderr.lower()
 
@@ -196,7 +197,7 @@ async def test_nonzero_exit_is_data_not_exception(monkeypatch, patched_insert):
     client = _make_client(handler)
     monkeypatch.setattr(ngspice_mod, "get_ngspice_client", lambda: client)
 
-    result = await ngspice_mod.run_ngspice("invalid\n.end\n", db=AsyncMock())
+    result = await ngspice_mod.run_ngspice("invalid\n.end\n", db=mock_session())
     assert result.ok is False
     assert result.exit_code == 1
     assert "undefined parameter" in result.stderr
@@ -220,7 +221,7 @@ async def test_measurement_int_coerces_to_float(monkeypatch, patched_insert):
     client = _make_client(handler)
     monkeypatch.setattr(ngspice_mod, "get_ngspice_client", lambda: client)
 
-    result = await ngspice_mod.run_ngspice("R1 0 1 1\n.end\n", db=AsyncMock())
+    result = await ngspice_mod.run_ngspice("R1 0 1 1\n.end\n", db=mock_session())
     assert result.measurements == {"count": 5.0}
     assert isinstance(result.measurements["count"], float)
 
@@ -232,9 +233,9 @@ async def test_measurement_int_coerces_to_float(monkeypatch, patched_insert):
 
 async def test_empty_netlist_raises_value_error():
     with pytest.raises(ValueError, match="netlist must be non-empty"):
-        await ngspice_mod.run_ngspice("", db=AsyncMock())
+        await ngspice_mod.run_ngspice("", db=mock_session())
     with pytest.raises(ValueError, match="netlist must be non-empty"):
-        await ngspice_mod.run_ngspice("   \n\t  ", db=AsyncMock())
+        await ngspice_mod.run_ngspice("   \n\t  ", db=mock_session())
 
 
 # ---------------------------------------------------------------------------
@@ -252,8 +253,8 @@ async def test_netlist_sha256_is_content_addressable(monkeypatch, patched_insert
     client = _make_client(handler)
     monkeypatch.setattr(ngspice_mod, "get_ngspice_client", lambda: client)
     netlist = "R1 0 1 1k\n.end\n"
-    r1 = await ngspice_mod.run_ngspice(netlist, db=AsyncMock())
-    r2 = await ngspice_mod.run_ngspice(netlist, db=AsyncMock())
+    r1 = await ngspice_mod.run_ngspice(netlist, db=mock_session())
+    r2 = await ngspice_mod.run_ngspice(netlist, db=mock_session())
     assert r1.netlist_sha256 == r2.netlist_sha256
     # Each run gets its own audit row though.
     assert len(patched_insert.calls) == 2

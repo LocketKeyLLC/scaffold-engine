@@ -18,6 +18,7 @@ from __future__ import annotations
 import uuid
 from typing import Any
 from unittest.mock import AsyncMock
+from tests.conftest import mock_session
 
 import httpx
 import pytest
@@ -81,7 +82,7 @@ async def test_pass_verdict_sets_ok_true_and_depth_measurement(
 
     result = await sby_mod.run_symbiyosys(
         "module tb; default clocking @(posedge clk); endclocking; endmodule\n",
-        top_module="tb", db=AsyncMock(), mode="bmc", depth=20,
+        top_module="tb", db=mock_session(), mode="bmc", depth=20,
     )
 
     assert result.ok is True
@@ -119,7 +120,7 @@ async def test_fail_verdict_carries_counterexample_in_dataclass_only(
 
     result = await sby_mod.run_symbiyosys(
         "module tb; assert property (1 == 0); endmodule\n",
-        top_module="tb", db=AsyncMock(),
+        top_module="tb", db=mock_session(),
     )
 
     assert result.ok is False
@@ -154,7 +155,7 @@ async def test_unrecognized_verdict_coerced_to_error(monkeypatch, patched_insert
     monkeypatch.setattr(sby_mod, "get_symbiyosys_client", lambda: client)
 
     result = await sby_mod.run_symbiyosys(
-        "module tb; endmodule\n", top_module="tb", db=AsyncMock(),
+        "module tb; endmodule\n", top_module="tb", db=mock_session(),
     )
 
     assert result.ok is False
@@ -180,7 +181,7 @@ async def test_verdict_normalized_to_uppercase(monkeypatch, patched_insert):
     monkeypatch.setattr(sby_mod, "get_symbiyosys_client", lambda: client)
 
     result = await sby_mod.run_symbiyosys(
-        "module tb; endmodule\n", top_module="tb", db=AsyncMock(),
+        "module tb; endmodule\n", top_module="tb", db=mock_session(),
     )
     assert result.verdict == VERDICT_PASS
     assert result.ok is True
@@ -208,7 +209,7 @@ async def test_timeout_verdict_keeps_ok_false(monkeypatch, patched_insert):
     monkeypatch.setattr(sby_mod, "get_symbiyosys_client", lambda: client)
 
     result = await sby_mod.run_symbiyosys(
-        "module tb; endmodule\n", top_module="tb", db=AsyncMock(),
+        "module tb; endmodule\n", top_module="tb", db=mock_session(),
     )
     assert result.ok is False
     assert result.verdict == VERDICT_TIMEOUT
@@ -233,7 +234,7 @@ async def test_unknown_verdict_kept_as_unknown(monkeypatch, patched_insert):
     monkeypatch.setattr(sby_mod, "get_symbiyosys_client", lambda: client)
 
     result = await sby_mod.run_symbiyosys(
-        "module tb; endmodule\n", top_module="tb", db=AsyncMock(),
+        "module tb; endmodule\n", top_module="tb", db=mock_session(),
     )
     assert result.ok is False
     assert result.verdict == VERDICT_UNKNOWN
@@ -251,7 +252,7 @@ async def test_sidecar_500_yields_error_verdict(monkeypatch, patched_insert):
     monkeypatch.setattr(sby_mod, "get_symbiyosys_client", lambda: client)
 
     result = await sby_mod.run_symbiyosys(
-        "module tb; endmodule\n", top_module="tb", db=AsyncMock(),
+        "module tb; endmodule\n", top_module="tb", db=mock_session(),
     )
     assert result.ok is False
     assert result.verdict == VERDICT_ERROR
@@ -265,7 +266,7 @@ async def test_network_failure_yields_error_verdict(monkeypatch, patched_insert)
     client = _make_client(handler)
     monkeypatch.setattr(sby_mod, "get_symbiyosys_client", lambda: client)
     result = await sby_mod.run_symbiyosys(
-        "module tb; endmodule\n", top_module="tb", db=AsyncMock(),
+        "module tb; endmodule\n", top_module="tb", db=mock_session(),
     )
     assert result.verdict == VERDICT_ERROR
     assert result.ok is False
@@ -278,7 +279,7 @@ async def test_timeout_yields_error_verdict(monkeypatch, patched_insert):
     client = _make_client(handler)
     monkeypatch.setattr(sby_mod, "get_symbiyosys_client", lambda: client)
     result = await sby_mod.run_symbiyosys(
-        "module tb; endmodule\n", top_module="tb", db=AsyncMock(),
+        "module tb; endmodule\n", top_module="tb", db=mock_session(),
     )
     assert result.verdict == VERDICT_ERROR
 
@@ -290,7 +291,7 @@ async def test_malformed_json_yields_error_verdict(monkeypatch, patched_insert):
     client = _make_client(handler)
     monkeypatch.setattr(sby_mod, "get_symbiyosys_client", lambda: client)
     result = await sby_mod.run_symbiyosys(
-        "module tb; endmodule\n", top_module="tb", db=AsyncMock(),
+        "module tb; endmodule\n", top_module="tb", db=mock_session(),
     )
     assert result.verdict == VERDICT_ERROR
 
@@ -301,13 +302,13 @@ async def test_malformed_json_yields_error_verdict(monkeypatch, patched_insert):
 
 async def test_empty_sv_source_raises_value_error():
     with pytest.raises(ValueError, match="sv_source"):
-        await sby_mod.run_symbiyosys("", top_module="tb", db=AsyncMock())
+        await sby_mod.run_symbiyosys("", top_module="tb", db=mock_session())
 
 
 async def test_empty_top_module_raises_value_error():
     with pytest.raises(ValueError, match="top_module"):
         await sby_mod.run_symbiyosys(
-            "module tb; endmodule\n", top_module="", db=AsyncMock(),
+            "module tb; endmodule\n", top_module="", db=mock_session(),
         )
 
 
@@ -328,7 +329,7 @@ async def test_no_depth_means_empty_measurements(monkeypatch, patched_insert):
     client = _make_client(handler)
     monkeypatch.setattr(sby_mod, "get_symbiyosys_client", lambda: client)
     result = await sby_mod.run_symbiyosys(
-        "module tb; endmodule\n", top_module="tb", db=AsyncMock(),
+        "module tb; endmodule\n", top_module="tb", db=mock_session(),
     )
     assert result.depth_reached is None
     assert patched_insert.calls[0]["measurements"] == {}

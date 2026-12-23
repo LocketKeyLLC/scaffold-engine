@@ -13,6 +13,7 @@ import logging
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
+from tests.conftest import mock_session
 
 import pytest
 
@@ -296,7 +297,7 @@ async def test_cost_comes_from_the_pricing_table_and_unknown_hosted_is_null(monk
     from app.config import settings
     monkeypatch.setattr(settings, "model_pricing_usd_per_1m", {"deepseek-v4-pro:cloud": [0.5, 2.0]})
     ct._ZERO_COST_WARNED.clear()
-    db = AsyncMock()
+    db = mock_session()
     miss = MagicMock()
     miss.first.return_value = None
     db.execute = AsyncMock(return_value=miss)

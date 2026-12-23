@@ -4,6 +4,7 @@ Split from the original test_execution_agent.py (#9.6). Shared imports
 and helpers live in _execution_agent_shared.
 """
 from tests._execution_agent_shared import *  # noqa: F401, F403
+from tests.conftest import mock_session as session_double
 
 
 @pytest.fixture(autouse=True)
@@ -238,7 +239,7 @@ class TestExecuteAllNodesAbnormalExit:
         # status='running' RETURNING prior_status), no SELECT-then-UPDATE.
         cleanup_update = MagicMock(); cleanup_update.first.return_value = ("running",)
 
-        db = AsyncMock()
+        db = session_double()
         db.execute = AsyncMock(side_effect=[
             guard_result,     # Session 1 guard UPDATE
             dag_check,        # Session 3 DAG COUNT
@@ -291,7 +292,7 @@ class TestExecuteAllNodesAbnormalExit:
         prog_count.mappings.return_value.first.return_value = {"total": 1, "done": 0}
         cleanup_update = MagicMock(); cleanup_update.first.return_value = ("running",)  # §17.1107
 
-        db = AsyncMock()
+        db = session_double()
         db.execute = AsyncMock(side_effect=[
             guard_result, dag_check, dag_tools, prog_count, cleanup_update,
         ])
@@ -350,7 +351,7 @@ class TestExecuteAllNodesAbnormalExit:
         cleanup_status_completed.first.return_value = None
         cleanup_status_completed.scalar.return_value = "completed"
 
-        db = AsyncMock()
+        db = session_double()
         db.execute = AsyncMock(side_effect=[
             guard_result,            # guard
             dag_check,               # DAG count
@@ -392,7 +393,7 @@ class TestExecuteAllNodesCompletedGuard:
     async def test_completed_job_returns_409(self):
         guard_result = MagicMock(); guard_result.rowcount = 0  # guard blocks
         guard_result.first.return_value = None  # §17.2136 — transition() refused
-        db = AsyncMock()
+        db = session_double()
         db.execute = AsyncMock(return_value=guard_result)
         db.commit = AsyncMock()
 

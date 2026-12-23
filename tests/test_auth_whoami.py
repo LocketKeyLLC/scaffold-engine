@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from unittest.mock import AsyncMock, patch
+from tests.conftest import mock_session
 
 import pytest
 
@@ -60,5 +61,5 @@ async def test_node_delete_threads_attribution():
          patch.object(nodes, "assert_visible", new=AsyncMock()):
         await nodes.node_delete(
             "91a94870-f38c-48e3-877a-225766039969", "T1",
-            edited_by="operator", db=AsyncMock(), principal=p)
+            edited_by="operator", db=mock_session(), principal=p)
     assert ed.call_args.kwargs["edited_by"] == "alice"

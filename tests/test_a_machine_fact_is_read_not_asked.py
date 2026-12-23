@@ -9,6 +9,7 @@ from __future__ import annotations
 import copy
 
 from app.modules import dag_generator as g
+from tests.conftest import mock_session
 
 
 def _t(i, name, desc, deps, tool="LLM"):
@@ -94,7 +95,7 @@ async def test_generate_dag_stores_the_read_not_the_question():
         if params and "node_key" in params and "prompt_template" in params:
             inserted.append(dict(params))
         return row
-    db = AsyncMock()
+    db = mock_session()
     db.execute = AsyncMock(side_effect=_execute)
     with patch.object(g, "_generate_dag_with_validator", _stub), patch.object(g, "_fail_job", new_callable=AsyncMock):
         await g.generate_dag(str(uuid4()), db)

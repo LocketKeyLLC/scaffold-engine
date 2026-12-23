@@ -11,6 +11,7 @@ from tests._execution_agent_shared import *  # noqa: F401,F403
 import pytest
 
 from app.modules.execution_compile import _prepend_plan_only_banner
+from tests.conftest import mock_session
 
 
 def _force_no_synthesis(monkeypatch):
@@ -165,14 +166,14 @@ class TestComputeDeliverableKind:
 
     async def test_assist_completed(self):
         from app.modules.execution_compile import compute_deliverable_kind
-        db = AsyncMock()  # noqa: F405 — assist path returns before any query
+        db = mock_session()  # noqa: F405 — assist path returns before any query
         assert await compute_deliverable_kind("j", db, assist_completed=True) \
             == "assist_completed"
 
     @staticmethod
     def _done(*rows):
         """§17.1183 — the kind is read off the done rows (tool + text), not a COUNT."""
-        db = AsyncMock(); res = MagicMock()  # noqa: F405
+        db = mock_session(); res = MagicMock()  # noqa: F405
         res.mappings.return_value.all.return_value = list(rows)
         db.execute = AsyncMock(return_value=res)  # noqa: F405
         return db

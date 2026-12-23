@@ -34,6 +34,7 @@ with three operator-facing gaps:
 These tests pin both the precedence logic and the response shape.
 """
 from unittest.mock import AsyncMock, MagicMock, patch
+from tests.conftest import mock_session
 
 import pytest
 
@@ -79,7 +80,7 @@ def _make_blocked_branch_db(rows: list) -> AsyncMock:
     peek_result = MagicMock()
     peek_result.mappings.return_value.first.return_value = None
 
-    db = AsyncMock()
+    db = mock_session()
     db.execute = AsyncMock(side_effect=[
         peek_result,           # SELECT ... (the §17.1223 peek)
         cached_result,         # SELECT compiled_output + the fingerprint it was compiled from

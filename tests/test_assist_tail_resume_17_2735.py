@@ -4,6 +4,7 @@ SPA re-appending) every frame."""
 from __future__ import annotations
 
 from unittest.mock import AsyncMock, MagicMock, patch
+from tests.conftest import mock_session
 
 import pytest
 
@@ -23,7 +24,7 @@ def _session(rows):
     """async_session() factory whose execute() answers the tail's slice query from `rows` (the real
     query asks the DATABASE for frames with ordinality > :sent — emulated here)."""
     def _mk():
-        db = AsyncMock()
+        db = mock_session()
 
         async def _exec(sql, params=None):
             r = rows.pop(0)

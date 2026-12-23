@@ -4,6 +4,7 @@ Split from the original test_ideation_workflow.py (#9.6).
 Shared imports + module-loader live in _ideation_workflow_shared.
 """
 from tests._ideation_workflow_shared import *  # noqa: F401, F403
+from tests.conftest import mock_session
 
 @pytest.mark.smoke
 async def test_analyze_happy_path():
@@ -26,7 +27,7 @@ async def test_analyze_happy_path():
         return_value=_tool_response(feasibility)
     )
 
-    db = AsyncMock()
+    db = mock_session()
     result = await _mod.analyze_and_confirm(idea_text="Build a RAG chatbot", db=db)
 
     assert result["status"] == "awaiting_confirmation"
@@ -41,7 +42,7 @@ async def test_analyze_refinement_fails():
     _mod.refine_idea = AsyncMock(return_value={
         "status": "failed", "error": "LLM garbage",
     })
-    db = AsyncMock()
+    db = mock_session()
     result = await _mod.analyze_and_confirm(idea_text="nonsense", db=db)
 
     assert result["status"] == "failed"
@@ -63,7 +64,7 @@ async def test_analyze_feasibility_llm_fails():
         return_value=_tool_response(None, success=False)
     )
 
-    db = AsyncMock()
+    db = mock_session()
     result = await _mod.analyze_and_confirm(idea_text="build something", db=db)
 
     assert result["status"] == "awaiting_confirmation"
@@ -89,7 +90,7 @@ async def test_analyze_uses_model_router_not_general():
     from app.config import settings as _real_settings
     _mod.settings.ideation_model_role = _real_settings.ideation_model_role
 
-    db = AsyncMock()
+    db = mock_session()
     await _mod.analyze_and_confirm(idea_text="x", db=db)
 
     # §17.580: feasibility routes through model_router.tool_call (was generate).
@@ -126,7 +127,7 @@ async def test_feasibility_tool_call_immune_to_reasoning_prose():
     _mod.model_router = MagicMock()
     _mod.model_router.tool_call = AsyncMock(return_value=resp)
 
-    db = AsyncMock()
+    db = mock_session()
     result = await _mod.analyze_and_confirm(idea_text="build an intake parser", db=db)
 
     # tool_call was used, with the feasibility tool.
@@ -151,7 +152,7 @@ async def test_feasibility_empty_args_dict_falls_back():
     _mod.model_router = MagicMock()
     _mod.model_router.tool_call = AsyncMock(return_value=_tool_response({}))
 
-    db = AsyncMock()
+    db = mock_session()
     result = await _mod.analyze_and_confirm(idea_text="x", db=db)
 
     assert result["feasibility"]["fallback"] is True

@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import uuid
 from unittest.mock import AsyncMock, MagicMock
+from tests.conftest import mock_session
 
 import pytest
 
@@ -43,7 +44,7 @@ def _db(tool_config):
     one = MagicMock(); one.fetchone.return_value = row
     topo = MagicMock(); topo.fetchall.return_value = [MagicMock(node_key="T8", status="failed", depends_on=[])]
     queue = [one, topo]
-    db = AsyncMock(); db.commit = AsyncMock()
+    db = mock_session(); db.commit = AsyncMock()
     db.execute = AsyncMock(side_effect=lambda *a, **k: queue.pop(0) if queue else MagicMock())
     return db
 

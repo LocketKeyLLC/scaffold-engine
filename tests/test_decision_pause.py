@@ -9,6 +9,7 @@ from __future__ import annotations
 import inspect
 import json
 from unittest.mock import AsyncMock, MagicMock, patch
+from tests.conftest import mock_session
 
 import pytest
 
@@ -22,7 +23,7 @@ DECISION = {"node_key": "T2", "title": "Decide P40 GPU passthrough strategy", "d
 
 
 def _db(*, scalar=None, first=None, rowcount=1):
-    db = AsyncMock()
+    db = mock_session()
     res = MagicMock()
     res.scalar.return_value = scalar
     res.mappings.return_value.first.return_value = first

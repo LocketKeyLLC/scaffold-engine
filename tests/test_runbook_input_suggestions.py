@@ -4,6 +4,7 @@ secret is never prefilled. Deterministic; no model."""
 from __future__ import annotations
 
 from unittest.mock import AsyncMock, MagicMock, patch
+from tests.conftest import mock_session
 
 import pytest
 
@@ -73,7 +74,7 @@ def test_the_frame_carries_the_suggestions():
 
 @pytest.mark.asyncio
 async def test_job_environment_prefers_the_sessions_ledger_then_the_job_row():
-    db = AsyncMock()
+    db = mock_session()
     sess = MagicMock(); sess.mappings.return_value.first.return_value = {"metadata": {"environment": ENV}}
     db.execute = AsyncMock(return_value=sess)
     env = await ri.job_environment(db, "j")

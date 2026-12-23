@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 from unittest.mock import AsyncMock, MagicMock, patch
+from tests.conftest import mock_session
 from uuid import uuid4
 
 import pytest
@@ -39,7 +40,7 @@ def _mock_db(*, dedup_hit: bool = False, insert_id: str | None = None):
             return result
         return result
 
-    db = AsyncMock()
+    db = mock_session()
     db.execute = AsyncMock(side_effect=_execute)
     db.commit = AsyncMock()
     return db
@@ -239,7 +240,7 @@ class TestEmit:
                 return r
             raise RuntimeError("disk full")
 
-        db = AsyncMock()
+        db = mock_session()
         db.execute = AsyncMock(side_effect=_execute)
         db.commit = AsyncMock()
         result = await _alerts.emit(
@@ -262,7 +263,7 @@ class TestEmit:
                 return r
             raise RuntimeError("deadlock detected")
 
-        db = AsyncMock()
+        db = mock_session()
         db.execute = AsyncMock(side_effect=_execute)
         db.commit = AsyncMock()
         db.rollback = AsyncMock()
@@ -420,7 +421,7 @@ class TestCooldownResolution:
                 return result
             return result
 
-        db = AsyncMock()
+        db = mock_session()
         db.execute = AsyncMock(side_effect=fake_execute)
         db.commit = AsyncMock()
         await _alerts.emit(
@@ -454,7 +455,7 @@ class TestCooldownResolution:
                 return result
             return result
 
-        db = AsyncMock()
+        db = mock_session()
         db.execute = AsyncMock(side_effect=fake_execute)
         db.commit = AsyncMock()
         await _alerts.emit(

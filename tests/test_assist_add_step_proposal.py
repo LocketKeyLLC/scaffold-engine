@@ -14,6 +14,7 @@ never be inserted.
 from __future__ import annotations
 
 from unittest.mock import AsyncMock, MagicMock, patch
+from tests.conftest import mock_session
 
 import pytest
 
@@ -274,7 +275,7 @@ def _result_all(rows):
 
 @pytest.mark.asyncio
 async def test_add_step_bare_request_resolves_the_proposal_and_chains_three_steps():
-    db = AsyncMock()
+    db = mock_session()
     db.execute = AsyncMock(side_effect=[
         _result({"job_id": "j1", "status": "active", "current_node_key": "T37",
                  "metadata": {}, "notes": []}),                                  # session
@@ -314,7 +315,7 @@ async def test_add_step_bare_request_resolves_the_proposal_and_chains_three_step
 
 @pytest.mark.asyncio
 async def test_add_step_bare_request_with_no_proposal_refuses_a_placeholder():
-    db = AsyncMock()
+    db = mock_session()
     db.execute = AsyncMock(side_effect=[
         _result({"job_id": "j1", "status": "active", "current_node_key": "T37",
                  "metadata": {}, "notes": []}),
@@ -333,7 +334,7 @@ async def test_add_step_bare_request_with_no_proposal_refuses_a_placeholder():
 
 @pytest.mark.asyncio
 async def test_add_step_empty_draft_refuses_to_insert():
-    db = AsyncMock()
+    db = mock_session()
     db.execute = AsyncMock(side_effect=[
         _result({"job_id": "j1", "status": "active", "current_node_key": "T37",
                  "metadata": {}, "notes": []}),

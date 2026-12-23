@@ -13,6 +13,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
+from tests.conftest import mock_session
 
 import pytest
 
@@ -30,7 +31,7 @@ def _mock_db_with_rows(rows: list[dict]):
     mapping_result.__iter__ = lambda self: iter(rows)
     result = MagicMock()
     result.mappings.return_value = mapping_result
-    db = AsyncMock()
+    db = mock_session()
     db.execute = AsyncMock(return_value=result)
     return db
 
@@ -169,7 +170,7 @@ async def test_already_executing_409_includes_diagnostic(monkeypatch):
     diag_result = MagicMock()
     diag_result.mappings.return_value = diag_rows
 
-    db = AsyncMock()
+    db = mock_session()
     # Four execute() calls in this code path (§17.2136 — the guard is job_state.transition):
     #   1) UPDATE jobs SET status = :to ... (guard)  1b) SELECT status (the refusal read)
     #   2) SELECT ... FROM jobs WHERE id=:id (_get_job inside guard branch)
@@ -215,7 +216,7 @@ async def test_diagnostic_failure_falls_back_to_minimal_payload(monkeypatch):
         "id": "job-1", "status": "running", "refined_brief": "x",
     }
 
-    db = AsyncMock()
+    db = mock_session()
     # Third call (diagnostic) explodes
     db.execute = AsyncMock(side_effect=[
         guard_update, refusal_read, job_lookup, RuntimeError("db kaboom"),
@@ -254,7 +255,7 @@ async def test_already_completed_409_unchanged(monkeypatch):
         "id": "job-1", "status": "completed", "refined_brief": "x",
     }
 
-    db = AsyncMock()
+    db = mock_session()
     db.execute = AsyncMock(side_effect=[guard_update, refusal_read, job_lookup])
     db.__aenter__ = AsyncMock(return_value=db)
     db.__aexit__ = AsyncMock(return_value=False)

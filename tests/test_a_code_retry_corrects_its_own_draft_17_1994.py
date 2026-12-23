@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import uuid
 from unittest.mock import AsyncMock, patch
+from tests.conftest import mock_session
 
 import pytest
 
@@ -128,7 +129,7 @@ async def test_a_long_draft_keeps_its_head_and_its_tail():
     long = "# app/modules/big.py\n" + "x = 1\n" * 20_000 + "# tests/test_big.py\ndef test_last():\n    pass\n"
     res = AsyncMock()
     res.scalars = lambda: type("S", (), {"first": lambda self: long})()
-    db = AsyncMock()
+    db = mock_session()
     db.execute = AsyncMock(return_value=res)
     kept = await xa.prior_draft(db, "j", "n")
     assert len(kept) < xa._PRIOR_DRAFT_KEEP + 100

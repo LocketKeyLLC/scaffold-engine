@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import uuid
 from unittest.mock import patch
+from tests.conftest import mock_session
 
 import pytest
 from sqlalchemy import text
@@ -342,7 +343,7 @@ async def test_a_park_under_an_auto_handoff_policy_hands_nothing_to_the_executor
     sess = {"status": "active", "handoff_policy": policy, "current_node_key": "T37"}
     spawn = MagicMock()
     submit_step = AsyncMock(return_value={"status": "skipped", "node_key": "T37", "committed": False})
-    db = AsyncMock()
+    db = mock_session()
     db.execute = AsyncMock(return_value=MagicMock(rowcount=1))
     with patch.object(assist_agent, "get_session", AsyncMock(return_value=sess)), \
          patch.object(assist_agent, "ingest_turn", AsyncMock()), \

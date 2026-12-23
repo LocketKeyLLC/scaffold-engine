@@ -8,6 +8,7 @@ MISSING: ['T11', 'T12', 'T13', …]".
 from __future__ import annotations
 
 from app.modules.execution_verify import check_validation_citation_coverage, upstream_codegen_keys
+from tests.conftest import mock_session
 
 
 def _n(key, deps=(), tool="CodeGen", status="done"):
@@ -60,7 +61,7 @@ async def _run_validator(output: str):
     from types import SimpleNamespace
     from unittest.mock import AsyncMock, MagicMock, patch
     import app.modules.execution_agent as xa
-    db = AsyncMock(); db.commit = AsyncMock()
+    db = mock_session(); db.commit = AsyncMock()
     rows = MagicMock(); rows.mappings.return_value.all.return_value = [dict(r) for r in ROWS]
     rows.fetchall.return_value = [(r["node_key"],) for r in ROWS if r["tool"] == "CodeGen" and r["status"] == "done"]
     db.execute = AsyncMock(return_value=rows)

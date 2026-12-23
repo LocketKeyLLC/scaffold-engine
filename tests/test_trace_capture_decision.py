@@ -10,6 +10,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
+from tests.conftest import mock_session
 
 import pytest
 
@@ -31,7 +32,7 @@ async def test_sweep_deletes_rows_older_than_the_retention(monkeypatch):
     from app.modules import cleanup
     monkeypatch.setattr(settings, "trace_retention_days", 14)
     res = MagicMock(); res.rowcount = 37
-    db = AsyncMock(); db.execute = AsyncMock(return_value=res); db.commit = AsyncMock()
+    db = mock_session(); db.execute = AsyncMock(return_value=res); db.commit = AsyncMock()
     assert await cleanup.sweep_llm_traces(db) == 37
     sql = str(db.execute.await_args.args[0]); params = db.execute.await_args.args[1]
     assert "DELETE FROM llm_traces" in sql and "make_interval(days => :d)" in sql and params == {"d": 14}
@@ -43,7 +44,7 @@ async def test_sweep_is_a_noop_when_retention_is_zero(monkeypatch):
     from app.config import settings
     from app.modules import cleanup
     monkeypatch.setattr(settings, "trace_retention_days", 0)
-    db = AsyncMock(); db.execute = AsyncMock()
+    db = mock_session(); db.execute = AsyncMock()
     assert await cleanup.sweep_llm_traces(db) == 0
     db.execute.assert_not_awaited()
 

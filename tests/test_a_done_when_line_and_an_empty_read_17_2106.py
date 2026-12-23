@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
+from tests.conftest import mock_session
 
 import pytest
 
@@ -74,7 +75,7 @@ def _judge(empty_verdict: str):
 
 
 async def _run(node: dict, executed: list[dict], key: str, empty_verdict: str = "unknown"):
-    db = AsyncMock()
+    db = mock_session()
     claim = MagicMock(); claim.rowcount = 1
     db.execute = AsyncMock(return_value=claim); db.commit = AsyncMock()
     cmds = [str(e["command"]) for e in executed]

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
+from tests.conftest import mock_session
 
 import pytest
 from fastapi import HTTPException
@@ -22,7 +23,7 @@ _REQ = SimpleNamespace(client=SimpleNamespace(host="192.168.50.20"))
 
 
 def _db_scalar(value):
-    db = AsyncMock()
+    db = mock_session()
     r = MagicMock()
     r.scalar.return_value = value
     db.execute = AsyncMock(return_value=r)
@@ -89,7 +90,7 @@ async def test_status_claimed_but_no_master_key():
 
 @pytest.mark.asyncio
 async def test_setup_upserts_flag_and_hashes():
-    db = AsyncMock()
+    db = mock_session()
     body = oa.AccountSetup(display_name="  Adam ", password="pw123456")
     out = await oa.account_setup(body=body, db=db)
     assert out == {"claimed": True, "display_name": "Adam"}

@@ -9,6 +9,7 @@ The static read refuses it before the sandbox, names the keys the function does 
 from __future__ import annotations
 
 from unittest.mock import AsyncMock, MagicMock
+from tests.conftest import mock_session
 
 import pytest
 
@@ -144,7 +145,7 @@ async def test_the_gate_refuses_the_live_batch_and_passes_the_fixed_one():
     """§17.1850 bites at the production chokepoint (`engine_findings`), in the refusal the next attempt is drafted from."""
     out = f"```python\n{BATCH}```"
     for attempt, text_ in ((out, LIVE), (out.replace('equity=context.get("equity")', "equity=equity"), None)):
-        db = AsyncMock()
+        db = mock_session()
         nodes = MagicMock(); nodes.mappings.return_value.all.return_value = [T5, T1F2, T6D, ME]
         cols = MagicMock(); cols.all.return_value = [("jobs", "id")]
         db.execute = AsyncMock(side_effect=[nodes, cols])

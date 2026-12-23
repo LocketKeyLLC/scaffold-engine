@@ -4,6 +4,7 @@ Split from the original test_research_agent.py (#9.6).
 Shared imports + helpers live in _research_agent_shared.
 """
 from tests._research_agent_shared import *  # noqa: F401, F403
+from tests.conftest import mock_session
 
 class TestResolveConfidence:
     def test_uses_llm_value_when_valid(self):
@@ -148,8 +149,7 @@ class TestTouchLastActivity:
         from unittest.mock import AsyncMock, MagicMock, patch
         from app.modules.research_state import _touch_last_activity
 
-        session = AsyncMock()
-        session.execute = AsyncMock()
+        session = mock_session()
         session.commit = AsyncMock()
         cm = MagicMock()
         cm.__aenter__ = AsyncMock(return_value=session)

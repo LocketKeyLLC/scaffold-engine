@@ -12,6 +12,7 @@ status defeats the flip.
 """
 import re
 from unittest.mock import AsyncMock, MagicMock
+from tests.conftest import mock_session
 
 import pytest
 
@@ -20,7 +21,7 @@ from app.modules.execution_agent import _all_nodes_done
 
 def _make_count_db(count: int) -> AsyncMock:
     """db.execute(...).scalar() returns ``count``."""
-    db = AsyncMock()
+    db = mock_session()
     result = MagicMock()
     result.scalar.return_value = count
     db.execute.return_value = result
@@ -111,7 +112,7 @@ class TestAllNodesDoneRegressionGuard:
 
 def _make_flip_db(returned_id):
     """db.execute(...).fetchone() → returned_id (a row or None); records SQL."""
-    db = AsyncMock()
+    db = mock_session()
     result = MagicMock()
     result.fetchone.return_value = returned_id
     db.execute.return_value = result

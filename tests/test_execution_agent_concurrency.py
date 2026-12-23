@@ -12,6 +12,7 @@ from tests._execution_agent_shared import *  # noqa: F401, F403
 
 from app.config import settings
 from app.modules import execution_agent as ea
+from tests.conftest import mock_session
 
 
 @pytest.fixture(autouse=True)
@@ -51,7 +52,7 @@ def _make_happy_path_session(*, dag_node_count: int = 1):
     # then a SELECT for the refusal log line.
     cleanup_status = MagicMock(); cleanup_status.first.return_value = None
     cleanup_status.scalar.return_value = "completed"
-    db = AsyncMock()
+    db = mock_session()
     db.execute = AsyncMock(side_effect=[
         guard_result,    # Session 1 atomic guard
         dag_check,       # Session 3 DAG count
@@ -249,7 +250,7 @@ class TestExecutionConcurrencyCap:
         cleanup_update_jobs = MagicMock(); cleanup_update_jobs.first.return_value = ("running",)  # §17.1107
         cleanup_update_nodes = MagicMock()
 
-        db = AsyncMock()
+        db = mock_session()
         db.execute = AsyncMock(side_effect=[
             guard_result,        # Session 1 atomic guard UPDATE
             dag_check,           # Session 3 SELECT COUNT(*) FROM dag_nodes

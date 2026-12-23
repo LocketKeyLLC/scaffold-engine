@@ -7,6 +7,7 @@ artifact_type mapping, and the empty-compiled_output no-op.
 from __future__ import annotations
 
 from unittest.mock import AsyncMock, MagicMock
+from tests.conftest import mock_session
 
 import pytest
 
@@ -44,7 +45,7 @@ class TestArtifactTypeMapping:
 @pytest.mark.smoke
 @pytest.mark.asyncio
 async def test_persist_writes_job_and_codegen_and_back_pointer():
-    db = AsyncMock()
+    db = mock_session()
     db.execute.side_effect = [
         _result(),                                              # UPDATE reset
         _result(),                                              # DELETE artifacts
@@ -72,7 +73,7 @@ async def test_persist_writes_job_and_codegen_and_back_pointer():
 @pytest.mark.smoke
 @pytest.mark.asyncio
 async def test_persist_plan_only_job_level_type():
-    db = AsyncMock()
+    db = mock_session()
     db.execute.side_effect = [
         _result(), _result(),
         _result(mappings_first={"title": "X", "compiled_output": "plan body"}),
@@ -87,7 +88,7 @@ async def test_persist_plan_only_job_level_type():
 @pytest.mark.smoke
 @pytest.mark.asyncio
 async def test_persist_no_compiled_output_is_noop():
-    db = AsyncMock()
+    db = mock_session()
     db.execute.side_effect = [
         _result(),                          # UPDATE reset
         _result(),                          # DELETE

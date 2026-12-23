@@ -14,6 +14,7 @@ step was judged against another. Separately every paste rendered twice
 from __future__ import annotations
 
 from unittest.mock import AsyncMock, MagicMock, patch
+from tests.conftest import mock_session
 
 import pytest
 
@@ -55,7 +56,7 @@ def _result(row):
 @pytest.mark.asyncio
 async def test_build_claims_skips_history_steps_and_destructive_titles_and_clips_on_a_word():
     long_evidence = "root@pve:~# pct create 104 local:vztmpl/debian-12 " + "x" * 230 + " -tags media -unprivileged 1"
-    db = AsyncMock()
+    db = mock_session()
     db.execute = AsyncMock(side_effect=[
         _result({"job_id": "j1", "metadata": {}, "current_node_key": "ADD13"}),
         _result_all([
@@ -124,7 +125,7 @@ class _Res:
 
 @pytest.mark.asyncio
 async def test_repairs_anchor_on_the_original_step_in_order_and_pointer_lands_on_the_first():
-    db = AsyncMock()
+    db = mock_session()
     db.execute = AsyncMock(return_value=_Res(scalar="ADD13"))
     db.commit = AsyncMock()
     calls = []
@@ -144,7 +145,7 @@ async def test_repairs_anchor_on_the_original_step_in_order_and_pointer_lands_on
 
 @pytest.mark.asyncio
 async def test_reopen_without_repair_clears_the_pointer_so_the_dep_gate_decides():
-    db = AsyncMock()
+    db = mock_session()
     # reopen path: SELECT prior → rows, UPDATE dag_nodes RETURNING → rows, then UPDATE steps …
     db.execute = AsyncMock(side_effect=lambda *a, **k: _Res(scalar=None, rows=[{"node_key": "T6", "output_text": "x"}]))
     db.commit = AsyncMock()

@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import time
 from unittest.mock import AsyncMock, MagicMock
+from tests.conftest import mock_session
 
 import pytest
 
@@ -82,7 +83,7 @@ class TestBuildProvenance:
 
 @pytest.mark.asyncio
 async def test_write_provenance_executes_upsert():
-    session = AsyncMock()
+    session = mock_session()
     prov = {
         "source_ref": "release/v2.32.0",
         "fetched_at": 1700000000,
@@ -106,7 +107,7 @@ async def test_write_provenance_batch_single_multirow_insert():
     """§17.616 (audit #33) — one multi-row INSERT for N rows, deduped by
     entry_id (last wins) so a repeated id can't double-affect ON CONFLICT."""
     from app.modules.provenance import write_provenance_batch
-    session = AsyncMock()
+    session = mock_session()
     rows = [
         ("e1", {"source_ref": "a"}, "h1"),
         ("e2", {"source_ref": "b"}, None),
@@ -128,14 +129,14 @@ async def test_write_provenance_batch_single_multirow_insert():
 @pytest.mark.asyncio
 async def test_write_provenance_batch_empty_short_circuits():
     from app.modules.provenance import write_provenance_batch
-    session = AsyncMock()
+    session = mock_session()
     await write_provenance_batch(session, [])
     session.execute.assert_not_called()
 
 
 @pytest.mark.asyncio
 async def test_get_provenance_batch_empty_short_circuits():
-    session = AsyncMock()
+    session = mock_session()
     out = await get_provenance_batch(session, [])
     assert out == {}
     session.execute.assert_not_called()
@@ -143,7 +144,7 @@ async def test_get_provenance_batch_empty_short_circuits():
 
 @pytest.mark.asyncio
 async def test_get_provenance_batch_returns_map():
-    session = AsyncMock()
+    session = mock_session()
     mock_result = MagicMock()
     mock_result.mappings.return_value = [
         {

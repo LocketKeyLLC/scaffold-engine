@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from unittest.mock import AsyncMock, MagicMock, patch
+from tests.conftest import mock_session
 
 import pytest
 
@@ -11,7 +12,7 @@ from app.routers import models as models_router
 
 def _db_scalars(values):
     """db.execute(...).scalar() returns values in order."""
-    db = AsyncMock()
+    db = mock_session()
     results = []
     for v in values:
         r = MagicMock()
@@ -47,7 +48,7 @@ async def test_first_run_heuristic_exempts_used_install():
 
 @pytest.mark.asyncio
 async def test_complete_first_run_upserts_flag():
-    db = AsyncMock()
+    db = mock_session()
     out = await m.complete_first_run(db=db)
     assert out["first_run"] is False
     sql = str(db.execute.call_args.args[0])

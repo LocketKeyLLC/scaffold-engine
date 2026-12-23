@@ -20,6 +20,7 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
+from tests.conftest import mock_session
 
 import pytest
 
@@ -131,7 +132,7 @@ def test_layout_check_is_memoized_per_client_but_an_error_is_not():
 
 
 async def _ingest(collection, n=3):
-    session = AsyncMock()
+    session = mock_session()
     session.__aenter__ = AsyncMock(return_value=session)
     session.__aexit__ = AsyncMock(return_value=False)
     entries = [{"title": f"Widget fact {i}", "content": f"distinct body number {i} " * 3,

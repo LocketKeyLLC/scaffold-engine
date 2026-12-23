@@ -1,6 +1,7 @@
 """Tests for app/modules/execution_handler.py (#9.29)."""
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
+from tests.conftest import mock_session
 from uuid import uuid4
 
 import pytest
@@ -45,7 +46,7 @@ def _mock_db(job_row, node_rows):
     job_result.fetchone.return_value = job_row
     nodes_result = MagicMock()
     nodes_result.fetchall.return_value = node_rows
-    db = AsyncMock()
+    db = mock_session()
     db.execute.side_effect = [job_result, nodes_result]
     return db
 
@@ -53,7 +54,7 @@ def _mock_db(job_row, node_rows):
 async def test_execution_status_returns_error_when_job_missing():
     job_result = MagicMock()
     job_result.fetchone.return_value = None
-    db = AsyncMock()
+    db = mock_session()
     db.execute.return_value = job_result
     result = await execution_handler.execution_status(uuid4(), db)
     assert "error" in result
@@ -197,7 +198,7 @@ async def test_next_actions_for_completed_renders_view_output():
 async def test_node_outputs_returns_error_when_job_missing():
     job_result = MagicMock()
     job_result.fetchone.return_value = None
-    db = AsyncMock()
+    db = mock_session()
     db.execute.return_value = job_result
     result = await execution_handler.node_outputs(uuid4(), db)
     assert "error" in result

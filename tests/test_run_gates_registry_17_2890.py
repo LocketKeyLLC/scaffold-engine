@@ -11,6 +11,7 @@ import ast
 import contextlib
 import pathlib
 from unittest.mock import AsyncMock, MagicMock, patch
+from tests.conftest import mock_session
 
 import pytest
 
@@ -230,7 +231,7 @@ async def test_the_assist_route_refuses_a_secret_on_the_guest_command_line_with_
             st.enter_context(p)
         out = await ar.assist_run_block("eba60360-4153-4c7b-a0ee-c42d99768eb1",
                                         MagicMock(block=block, node_key="T4", history=[]), MagicMock(),
-                                        db=AsyncMock(), principal=ADMIN_PRINCIPAL)
+                                        db=mock_session(), principal=ADMIN_PRINCIPAL)
     assert out["executed"] == [] and out["run_id"] is None
     assert [r["code"] for r in out["refused"]] == ["spliced_into_pct_exec_command_line"]
     run_block.assert_not_awaited()

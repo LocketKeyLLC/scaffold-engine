@@ -5,6 +5,7 @@ nudge folded into the fix."""
 from __future__ import annotations
 
 from unittest.mock import AsyncMock, MagicMock, patch
+from tests.conftest import mock_session
 
 import pytest
 
@@ -30,7 +31,7 @@ PRE = {"node_key": "T3", "step_status": "committed", "evidence": "VM 100 destroy
 
 @pytest.mark.asyncio
 async def test_restore_puts_the_step_back_with_its_evidence_and_drops_the_preimage():
-    db = AsyncMock()
+    db = mock_session()
     db.execute = AsyncMock(side_effect=[
         _Res(first={"job_id": "j1", "current_node_key": "T3", "metadata": {"reopen_preimages": [PRE]}}),
         _Res(scalar="presented"),   # step status
@@ -51,7 +52,7 @@ async def test_restore_puts_the_step_back_with_its_evidence_and_drops_the_preima
 
 @pytest.mark.asyncio
 async def test_restore_refuses_when_the_operator_worked_on_the_step_since():
-    db = AsyncMock()
+    db = mock_session()
     db.execute = AsyncMock(side_effect=[
         _Res(first={"job_id": "j1", "current_node_key": "T3", "metadata": {"reopen_preimages": [PRE]}}),
         _Res(scalar="presented"),
@@ -64,7 +65,7 @@ async def test_restore_refuses_when_the_operator_worked_on_the_step_since():
 
 @pytest.mark.asyncio
 async def test_restore_refuses_without_a_preimage_or_on_a_finished_step():
-    db = AsyncMock()
+    db = mock_session()
     db.execute = AsyncMock(side_effect=[_Res(first={"job_id": "j1", "current_node_key": None, "metadata": {}})])
     with pytest.raises(ValueError, match="no reopen pre-image"):
         await assist_notes.restore_reopened_step(session_id="s1", node_key="T3", db=db)

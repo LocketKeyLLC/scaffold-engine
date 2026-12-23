@@ -25,6 +25,7 @@ import socket
 import time
 from contextlib import contextmanager
 from unittest.mock import AsyncMock, MagicMock, patch
+from tests.conftest import mock_session
 
 import httpx
 import pytest
@@ -51,7 +52,7 @@ from app.middleware.error_logging import ErrorLoggingMiddleware
 def captured():
     """Patch only the middleware's async_session; the session mock's
     execute() receives the error_logs INSERT's bind params."""
-    session = AsyncMock()
+    session = mock_session()
     cm = MagicMock()
     cm.__aenter__ = AsyncMock(return_value=session)
     cm.__aexit__ = AsyncMock(return_value=None)
@@ -217,7 +218,7 @@ def test_a_row_write_that_hangs_after_a_pool_timeout_is_cut_off():
     async def _hang(*_a, **_k):
         await asyncio.sleep(20)
 
-    session = AsyncMock()
+    session = mock_session()
     session.execute = _hang
     cm = MagicMock()
     cm.__aenter__ = AsyncMock(return_value=session)

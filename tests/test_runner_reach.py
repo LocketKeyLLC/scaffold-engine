@@ -10,6 +10,7 @@ import asyncio
 import json
 from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock, patch
+from tests.conftest import mock_session
 
 import pytest
 
@@ -205,7 +206,7 @@ async def test_tick_pushes_once_then_recovers():
     answers = iter([{"class": "token", "detail": "rejected"}] * 2 + [{"class": "ok", "detail": ""}] * 2)
     async def diag(_):
         return next(answers)
-    session = AsyncMock()
+    session = mock_session()
     session.__aenter__.return_value = session
     session.execute.side_effect = RuntimeError("no alert store")                # falls back to memory
     with patch("app.database.async_session", return_value=session), \
@@ -221,7 +222,7 @@ async def test_tick_pushes_once_then_recovers():
 
 
 async def test_tick_skips_a_paused_or_missing_runner():
-    session = AsyncMock()
+    session = mock_session()
     session.__aenter__.return_value = session
     with patch("app.database.async_session", return_value=session), \
          patch("app.modules.assist_local_runner.runner_spec", AsyncMock(return_value=None)):

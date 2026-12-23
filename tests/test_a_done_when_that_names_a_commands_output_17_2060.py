@@ -17,6 +17,7 @@ import re
 import subprocess
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
+from tests.conftest import mock_session
 
 import pytest
 
@@ -59,7 +60,7 @@ def _executed(before):
 
 
 async def _resolve(waiting, executed):
-    db = AsyncMock()
+    db = mock_session()
     claim = MagicMock()
     claim.rowcount = 1
     db.execute = AsyncMock(return_value=claim)

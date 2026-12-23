@@ -21,6 +21,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
+from tests.conftest import mock_session
 
 import pytest
 
@@ -158,7 +159,7 @@ async def test_a_reset_node_recovers_its_record_from_the_pre_image():
     INERT after a `reset`, which is the ordinary way to retry. ADD115 had seven
     reset pre-images, the largest holding 23,201 bytes."""
     from unittest.mock import MagicMock
-    db = AsyncMock()
+    db = mock_session()
     res = MagicMock()
     res.scalar.return_value = {"output_text": REPORT, "last_verification_reason": "exited 1"}
     db.execute = AsyncMock(return_value=res)
@@ -170,7 +171,7 @@ async def test_a_reset_node_recovers_its_record_from_the_pre_image():
 
 @pytest.mark.asyncio
 async def test_a_live_record_is_never_overwritten():
-    db = AsyncMock()
+    db = mock_session()
     db.execute = AsyncMock(side_effect=AssertionError("must not query when the row still has it"))
     kept = await sr.recover_prior_attempt(
         db, "j", {"node_key": "X", "output_text": "live", "last_verification_reason": "r"})
@@ -179,7 +180,7 @@ async def test_a_live_record_is_never_overwritten():
 
 @pytest.mark.asyncio
 async def test_recovery_fails_soft():
-    db = AsyncMock()
+    db = mock_session()
     db.execute = AsyncMock(side_effect=RuntimeError("no such table"))
     blank = {"node_key": "X", "output_text": None, "last_verification_reason": None}
     assert await sr.recover_prior_attempt(db, "j", blank) == blank
@@ -211,7 +212,7 @@ async def test_a_successful_run_reports_what_it_executed():
     waiting = {"kind": "run", "node_key": "ADD116", "runbook": "r",
                "commands": ["pct set 102 --nameserver \"192.168.50.30 1.1.1.1\""],
                "verify": [], "refused": []}
-    db = AsyncMock()
+    db = mock_session()
     row = MagicMock()
     row.mappings.return_value.first.return_value = {
         "status": "awaiting_decision", "metadata": {"awaiting_decision": waiting}}
@@ -239,7 +240,7 @@ async def test_a_failed_run_reports_its_reason_and_diagnosis():
     waiting = {"kind": "run", "node_key": "ADD116", "runbook": "r",
                "commands": ["pct set 102 --nameserver 192.168.50.30 1.1.1.1"],
                "verify": [], "refused": []}
-    db = AsyncMock()
+    db = mock_session()
     row = MagicMock()
     row.mappings.return_value.first.return_value = {
         "status": "awaiting_decision", "metadata": {"awaiting_decision": waiting}}
@@ -266,7 +267,7 @@ async def test_a_plain_decision_carries_no_run_detail():
     from unittest.mock import MagicMock
     from app.modules import decision_pause as dp
 
-    db = AsyncMock()
+    db = mock_session()
     row = MagicMock()
     row.mappings.return_value.first.return_value = {
         "status": "awaiting_decision", "metadata": {"awaiting_decision": {"node_key": "ADD99"}}}

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import time
 from unittest.mock import AsyncMock, MagicMock, patch
+from tests.conftest import mock_session
 
 import pytest
 
@@ -28,7 +29,7 @@ class _Spec:
 
 
 def _db():
-    db = AsyncMock()
+    db = mock_session()
 
     async def execute(stmt, params=None):
         r = MagicMock()

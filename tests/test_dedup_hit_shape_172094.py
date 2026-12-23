@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
+from tests.conftest import mock_session
 
 from pymilvus.client.search_result import Hit
 
@@ -63,7 +64,7 @@ async def _ingest(script: dict[str, list], order: list[str]):
     collection.query.return_value = []  # no exact-hash match; walker finds no successor
     collection.search.side_effect = lambda **_kw: script[next(calls)]
 
-    session = AsyncMock()
+    session = mock_session()
     session.__aenter__ = AsyncMock(return_value=session)
     session.__aexit__ = AsyncMock(return_value=False)
 

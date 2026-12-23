@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 from unittest.mock import AsyncMock, MagicMock, patch
+from tests.conftest import mock_session
 
 import pytest
 
@@ -19,7 +20,7 @@ from app.modules import assist_environment as E
 def _db_with_metadata(metadata):
     res = MagicMock()
     res.mappings.return_value.first.return_value = {"metadata": metadata}
-    db = AsyncMock()
+    db = mock_session()
     db.execute = AsyncMock(return_value=res)
     return db
 
@@ -91,7 +92,7 @@ async def test_learn_stores_node_scoped():
             "substitutions_by_node": {"T4": {"NAME": "DarthSidious"}},
         }, extracted={"NAME": "palworld"})
         new = await learn_from_submit(
-            session_id="s1", node_key="T22", evidence="--name palworld ok", db=AsyncMock(),
+            session_id="s1", node_key="T22", evidence="--name palworld ok", db=mock_session(),
         )
     assert new == {"NAME": "palworld"}
     assert se.call_args.kwargs["substitutions_by_node"] == {"T22": {"NAME": "palworld"}}
@@ -107,7 +108,7 @@ async def test_learn_same_node_existing_key_wins():
             "substitutions_by_node": {"T22": {"NAME": "palworld"}},
         }, extracted={"NAME": "different"})
         new = await learn_from_submit(
-            session_id="s1", node_key="T22", evidence="…", db=AsyncMock(),
+            session_id="s1", node_key="T22", evidence="…", db=mock_session(),
         )
     assert new == {}
     se.assert_not_awaited()
@@ -122,7 +123,7 @@ async def test_learn_operator_global_pin_wins():
             "substitutions_by_node": {},
         }, extracted={"NAME": "scraped"})
         new = await learn_from_submit(
-            session_id="s1", node_key="T22", evidence="…", db=AsyncMock(),
+            session_id="s1", node_key="T22", evidence="…", db=mock_session(),
         )
     assert new == {}
     se.assert_not_awaited()

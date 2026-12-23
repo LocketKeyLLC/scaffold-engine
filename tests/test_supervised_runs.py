@@ -267,7 +267,7 @@ def test_executor_wiring():
 async def test_gate_counts_hands_on_steps_as_executable_when_the_channel_is_open(monkeypatch):
     monkeypatch.setattr(settings, "shell_tool_enabled", False)
     monkeypatch.setattr(settings, "hands_on_assist_gate_threshold", 0.5)
-    db = AsyncMock(); res = MagicMock()
+    db = mock_session(); res = MagicMock()
     res.mappings.return_value.all.return_value = [
         {"tool": "Shell", "node_type": "task", "node_key": "T1", "title": "x", "prompt_template": ""},
         {"tool": "LLM", "node_type": "task", "node_key": "T2", "title": "Start", "prompt_template": "Done when `pct status 111` reports running."},

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 from unittest.mock import AsyncMock, MagicMock, patch
+from tests.conftest import mock_session
 
 import pytest
 
@@ -62,7 +63,7 @@ class TestRegenerateSubgraph:
     async def test_empty_affected_returns_zero_no_llm_call(self):
         from app.modules.dag_generator import regenerate_subgraph
 
-        db = AsyncMock()
+        db = mock_session()
         mock_gen = AsyncMock()
         with patch(
             "app.modules.dag_generator.model_router.generate", new=mock_gen,
@@ -79,7 +80,7 @@ class TestRegenerateSubgraph:
         from app.modules.dag_generator import regenerate_subgraph
         from app.config import settings
 
-        db = AsyncMock()
+        db = mock_session()
         mock_gen = AsyncMock()
         with patch.object(settings, "assist_replan_regen_enabled", False), \
              patch(
@@ -102,7 +103,7 @@ class TestRegenerateSubgraph:
         # 2. root title fetch
         # 3. UPDATE T2
         # 4. UPDATE T3
-        db = AsyncMock()
+        db = mock_session()
         db.execute = AsyncMock(side_effect=[
             _result(_subgraph_rows()),
             _result([{"title": "Pick libraries"}]),
@@ -147,7 +148,7 @@ class TestRegenerateSubgraph:
         """RuntimeError from model_router.generate → return 0 + error, no DB writes."""
         from app.modules.dag_generator import regenerate_subgraph
 
-        db = AsyncMock()
+        db = mock_session()
         db.execute = AsyncMock(side_effect=[
             _result(_subgraph_rows()),
             _result([{"title": "Pick libraries"}]),
@@ -171,7 +172,7 @@ class TestRegenerateSubgraph:
     async def test_malformed_json_fails_open(self):
         from app.modules.dag_generator import regenerate_subgraph
 
-        db = AsyncMock()
+        db = mock_session()
         db.execute = AsyncMock(side_effect=[
             _result(_subgraph_rows()),
             _result([{"title": "Pick libraries"}]),
@@ -195,7 +196,7 @@ class TestRegenerateSubgraph:
         """LLM hallucinates an update for T99 (not in subgraph) → skipped."""
         from app.modules.dag_generator import regenerate_subgraph
 
-        db = AsyncMock()
+        db = mock_session()
         db.execute = AsyncMock(side_effect=[
             _result(_subgraph_rows()),
             _result([{"title": "Pick libraries"}]),
@@ -233,7 +234,7 @@ class TestRegenerateSubgraph:
     async def test_unsuccessful_response_fails_open(self):
         from app.modules.dag_generator import regenerate_subgraph
 
-        db = AsyncMock()
+        db = mock_session()
         db.execute = AsyncMock(side_effect=[
             _result(_subgraph_rows()),
             _result([{"title": "Pick libraries"}]),
@@ -257,7 +258,7 @@ class TestRegenerateSubgraph:
         """Parseable JSON but missing 'updates' key → 0 regen + error."""
         from app.modules.dag_generator import regenerate_subgraph
 
-        db = AsyncMock()
+        db = mock_session()
         db.execute = AsyncMock(side_effect=[
             _result(_subgraph_rows()),
             _result([{"title": "Pick libraries"}]),
@@ -301,7 +302,7 @@ class TestApplySelectiveReplanCallsRegen:
             return {"regenerated": 2, "errors": []}
 
         # Mock DB so the UPDATEs in the reset block don't matter.
-        db = AsyncMock()
+        db = mock_session()
         # §17.1179 — the dag_nodes reset now consumes its own RETURNING (it
         # re-asserts status so it cannot clobber a node an executor holds), so
         # a bare AsyncMock hands `.fetchall()` back a coroutine. Give every
@@ -338,7 +339,7 @@ class TestApplySelectiveReplanCallsRegen:
             return []
 
         regen_mock = AsyncMock()
-        db = AsyncMock()
+        db = mock_session()
 
         with patch.object(assist_replan, "downstream_node_keys", fake_downstream), \
              patch("app.modules.dag_generator.regenerate_subgraph", regen_mock):
@@ -383,7 +384,7 @@ class TestContextOnlyAsync:
             # Tight timeout proves we returned without awaiting the verifier.
             result = await _aio.wait_for(
                 assist_replan.maybe_replan(
-                    db=AsyncMock(), session_id="sid-1", job_id="jid-1",
+                    db=mock_session(), session_id="sid-1", job_id="jid-1",
                     node_key="T1", title="t", prompt="p",
                     evidence="ev", policy="context_only",
                 ),
@@ -418,7 +419,7 @@ class TestContextOnlyAsync:
         with patch.object(assist_replan, "detect_divergence", det_mock), \
              patch("app.database.async_session", _FakeBgSession):
             await assist_replan.maybe_replan(
-                db=AsyncMock(), session_id="sid-2", job_id="jid-2",
+                db=mock_session(), session_id="sid-2", job_id="jid-2",
                 node_key="T7", title="t", prompt="p",
                 evidence="ev", policy="context_only",
             )
@@ -451,7 +452,7 @@ class TestContextOnlyAsync:
         with patch.object(assist_replan, "detect_divergence", det_mock), \
              patch("app.database.async_session", _FakeBgSession):
             await assist_replan.maybe_replan(
-                db=AsyncMock(), session_id="sid-3", job_id="jid-3",
+                db=mock_session(), session_id="sid-3", job_id="jid-3",
                 node_key="T1", title="t", prompt="p",
                 evidence="ev", policy="context_only",
             )
@@ -471,7 +472,7 @@ class TestContextOnlyAsync:
 
         with patch.object(assist_replan, "detect_divergence", det_mock):
             await assist_replan.maybe_replan(
-                db=AsyncMock(), session_id="sid-4", job_id="jid-4",
+                db=mock_session(), session_id="sid-4", job_id="jid-4",
                 node_key="T1", title="t", prompt="p",
                 evidence="ev", policy="context_only",
             )
@@ -495,7 +496,7 @@ class TestContextOnlyAsync:
         with patch.object(assist_replan, "detect_divergence", det_mock), \
              patch.object(assist_replan, "apply_selective_replan", sel_mock):
             result = await assist_replan.maybe_replan(
-                db=AsyncMock(), session_id="sid-5", job_id="jid-5",
+                db=mock_session(), session_id="sid-5", job_id="jid-5",
                 node_key="T1", title="t", prompt="p",
                 evidence="ev", policy="selective",
             )
@@ -511,7 +512,7 @@ class TestContextOnlyAsync:
         det_mock = AsyncMock()
         with patch.object(assist_replan, "detect_divergence", det_mock):
             result = await assist_replan.maybe_replan(
-                db=AsyncMock(), session_id="sid-6", job_id="jid-6",
+                db=mock_session(), session_id="sid-6", job_id="jid-6",
                 node_key="T1", title="t", prompt="p",
                 evidence="ev", policy="disabled",
             )
@@ -538,7 +539,7 @@ def test_no_trailing_comma_in_sql_in_lists():
 async def test_all_pending_node_keys_excludes_terminal_and_root():
     """A2 — the full-replan node set is all non-terminal nodes minus the root."""
     from app.modules import assist_replan
-    db = AsyncMock()
+    db = mock_session()
     db.execute.return_value = _result(rows=[
         {"node_key": "T1"},  # the just-submitted root — excluded explicitly
         {"node_key": "T2"},
@@ -562,7 +563,7 @@ async def test_full_policy_replans_all_pending_not_just_downstream():
         captured.update(kwargs)
         return {"scope": kwargs.get("scope"), "affected_nodes": kwargs.get("affected_override")}
 
-    db = AsyncMock()
+    db = mock_session()
     with patch.object(assist_replan, "detect_divergence", AsyncMock(return_value=div)), \
          patch.object(assist_replan, "all_pending_node_keys",
                       AsyncMock(return_value=["T2", "T3", "T4"])) as m_all, \
@@ -593,7 +594,7 @@ async def test_replan_reset_clears_cached_guidance():
                          affected_keys, db, model_overrides=None):
         return {"regenerated": 2, "errors": []}
 
-    db = AsyncMock()
+    db = mock_session()
     # §17.1179 — see above: the reset reads its RETURNING now.
     db.execute = AsyncMock(return_value=_result())
     db.commit = AsyncMock()

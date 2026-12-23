@@ -6,6 +6,7 @@ size cap, weights the per-node char budget by confidence×length (NULL→0.5).
 """
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
+from tests.conftest import mock_session
 
 import pytest
 
@@ -84,7 +85,7 @@ async def test_fetch_upstream_outputs_returns_confidence():
         SimpleNamespace(node_key="T1", output_text="hello", confidence=0.77),
         SimpleNamespace(node_key="T2", output_text=None, confidence=None),
     ]
-    db = AsyncMock()
+    db = mock_session()
     db.execute = AsyncMock(return_value=rows)
     result = await execution_agent._fetch_upstream_outputs(db, "job-1", ["T1", "T2"])
     assert result["T1"] == ("hello", 0.77)
@@ -93,6 +94,6 @@ async def test_fetch_upstream_outputs_returns_confidence():
 
 @pytest.mark.smoke
 async def test_fetch_upstream_outputs_empty_deps():
-    db = AsyncMock()
+    db = mock_session()
     result = await execution_agent._fetch_upstream_outputs(db, "job-1", [])
     assert result == {}

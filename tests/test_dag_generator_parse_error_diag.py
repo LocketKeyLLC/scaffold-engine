@@ -22,6 +22,7 @@ with no line/column/expected-token guidance.
 These tests pin both layers.
 """
 from unittest.mock import AsyncMock, MagicMock, patch
+from tests.conftest import mock_session
 from uuid import uuid4
 
 import pytest
@@ -142,7 +143,7 @@ class TestGenerateDagParseErrorField:
             # §17.1081b — prescriptive flag joined it too.
             "planning", {"title": "test"}, None, None, None, 0, False,
         )
-        db = AsyncMock()
+        db = mock_session()
         db.execute = AsyncMock(return_value=job_result)
         db.commit = AsyncMock()
         db.rollback = AsyncMock()

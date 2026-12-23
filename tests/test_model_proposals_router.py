@@ -7,6 +7,7 @@ them directly with a mocked module + AsyncMock db so we assert the HTTP-shape
 from __future__ import annotations
 
 from unittest.mock import AsyncMock, patch
+from tests.conftest import mock_session
 
 import pytest
 from fastapi import HTTPException
@@ -17,7 +18,7 @@ from app.authz import ADMIN_PRINCIPAL
 
 @pytest.mark.smoke
 async def test_list_endpoint_wraps_count():
-    db = AsyncMock()
+    db = mock_session()
     with patch.object(rt._mrl, "list_open_proposals",
                       AsyncMock(return_value=[{"id": 1}, {"id": 2}])):
         out = await rt.list_proposals_endpoint(db)
@@ -26,7 +27,7 @@ async def test_list_endpoint_wraps_count():
 
 @pytest.mark.smoke
 async def test_accept_endpoint_passthrough():
-    db = AsyncMock()
+    db = mock_session()
     payload = {"id": 5, "role": "model_coder", "model": "cand:cloud", "applied": True}
     with patch.object(rt._mrl, "accept_proposal", AsyncMock(return_value=payload)):
         out = await rt.accept_proposal_endpoint(5, db, principal=ADMIN_PRINCIPAL)
@@ -35,7 +36,7 @@ async def test_accept_endpoint_passthrough():
 
 @pytest.mark.smoke
 async def test_accept_endpoint_404_when_not_open():
-    db = AsyncMock()
+    db = mock_session()
     with patch.object(rt._mrl, "accept_proposal", AsyncMock(return_value=None)):
         with pytest.raises(HTTPException) as ei:
             await rt.accept_proposal_endpoint(5, db, principal=ADMIN_PRINCIPAL)
@@ -44,7 +45,7 @@ async def test_accept_endpoint_404_when_not_open():
 
 @pytest.mark.smoke
 async def test_dismiss_endpoint_404_when_not_open():
-    db = AsyncMock()
+    db = mock_session()
     with patch.object(rt._mrl, "dismiss_proposal", AsyncMock(return_value=None)):
         with pytest.raises(HTTPException) as ei:
             await rt.dismiss_proposal_endpoint(9, db)

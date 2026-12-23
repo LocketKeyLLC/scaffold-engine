@@ -9,6 +9,7 @@ import ast
 import inspect
 import logging
 from unittest.mock import AsyncMock, patch
+from tests.conftest import mock_session
 
 import pytest
 
@@ -41,7 +42,7 @@ def test_every_capture_failure_is_a_warning(module):
 
 @pytest.mark.asyncio
 async def test_a_failed_ingest_is_visible_at_the_default_level(caplog):
-    db = AsyncMock()
+    db = mock_session()
     db.execute = AsyncMock(side_effect=RuntimeError("column \"turn_kind\" does not exist"))
     with patch("app.config.settings.assist_unified_memory_enabled", True), \
          patch("app.config.settings.assist_umem_capture", True):

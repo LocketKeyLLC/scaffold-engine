@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 from unittest.mock import AsyncMock, patch
+from tests.conftest import mock_session
 
 import pytest
 
@@ -211,7 +212,7 @@ def test_the_approval_guidance_says_the_handler_does_the_work():
 async def test_engine_findings_refuses_the_live_t16():
     from unittest.mock import MagicMock
     from app.modules import engine_source as es
-    db = AsyncMock()
+    db = mock_session()
     nodes = MagicMock(); nodes.mappings.return_value.all.return_value = [
         {"node_key": "T16", "title": "Implement operator approval gate", "description": "",
          "prompt_template": "Python module `paper_operator_approval_gate.py`.", "output_text": ""}]

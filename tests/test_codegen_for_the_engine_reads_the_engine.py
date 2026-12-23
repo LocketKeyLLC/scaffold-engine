@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
+from tests.conftest import mock_session
 
 import pytest
 
@@ -413,7 +414,7 @@ def _session(db):
 async def _run(output: str, brief: dict, *, exec_check: bool = False, node_extra: dict | None = None,
                chat_tokens: int = 1, outputs: list[str] | None = None, job_extra: dict | None = None):
     from app.modules import execution_agent as xa
-    db = AsyncMock(); db.commit = AsyncMock()
+    db = mock_session(); db.commit = AsyncMock()
     rows = MagicMock(); rows.mappings.return_value.all.return_value = [
         {"node_key": "T9", "title": "Implement Alpaca paper client",
          "description": "", "prompt_template": "Python module `alpaca_client.py`", "output_text": ""}]

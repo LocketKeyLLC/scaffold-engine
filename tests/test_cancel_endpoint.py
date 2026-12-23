@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
+from tests.conftest import mock_session
 from uuid import uuid4
 
 import pytest
@@ -36,10 +37,10 @@ def _mock_db_for_cancel(updated_rows, status_lookup=None):
     if status_lookup is not None or updated_rows is None:
         status_result = MagicMock()
         status_result.fetchone.return_value = status_lookup
-        db = AsyncMock()
+        db = mock_session()
         db.execute = AsyncMock(side_effect=[update_result, status_result])
     else:
-        db = AsyncMock()
+        db = mock_session()
         db.execute = AsyncMock(return_value=update_result)
     return db
 

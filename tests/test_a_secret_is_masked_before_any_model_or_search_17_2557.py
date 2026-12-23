@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import uuid
 from unittest.mock import AsyncMock, MagicMock, patch
+from tests.conftest import mock_session
 
 import pytest
 from sqlalchemy import text
@@ -111,7 +112,7 @@ async def test_run_turn_hands_the_masked_paste_and_history_on():
         async for _ in at.run_turn(session_id="6f1c2a52-6b1f-4c1e-9a43-0d0f3c1f2b10", message=PASTE,
                                    command="message", node_key="T1",
                                    history=[{"role": "user", "content": PASTE}, {"role": "assistant", "content": "ok"}],
-                                   db=AsyncMock()):
+                                   db=mock_session()):
             pass
     assert seen, "run_turn never reached the turn"
     assert _clean(seen["message"]) and _clean(seen["history"]), seen

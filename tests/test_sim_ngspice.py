@@ -22,6 +22,7 @@ import asyncio
 import hashlib
 import uuid
 from unittest.mock import AsyncMock, MagicMock, patch
+from tests.conftest import mock_session
 
 import httpx
 import pytest
@@ -38,7 +39,7 @@ def _mock_db_for_insert():
     sim_run_id = uuid.uuid4()
     row = MagicMock()
     row.scalar_one.return_value = sim_run_id
-    db = AsyncMock()
+    db = mock_session()
     db.execute = AsyncMock(return_value=row)
     db.commit = AsyncMock()
     return db, sim_run_id

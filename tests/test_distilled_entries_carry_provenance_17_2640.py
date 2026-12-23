@@ -7,6 +7,7 @@ not.) The entries `_extract_entries` returns are fed to the real `ingest_entries
 from __future__ import annotations
 
 from unittest.mock import AsyncMock, MagicMock, patch
+from tests.conftest import mock_session
 
 import pytest
 
@@ -33,7 +34,7 @@ async def test_distilled_entries_reach_ingest_with_provenance_and_write_rows():
     collection = MagicMock()
     collection.query.return_value = []
     collection.search.side_effect = lambda **_kw: [[]]
-    session = AsyncMock()
+    session = mock_session()
     session.__aenter__ = AsyncMock(return_value=session)
     session.__aexit__ = AsyncMock(return_value=False)
     writes = AsyncMock()

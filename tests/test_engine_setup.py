@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import pathlib
 from unittest.mock import AsyncMock, MagicMock, patch
+from tests.conftest import mock_session
 
 from types import SimpleNamespace
 
@@ -961,7 +962,7 @@ async def test_recipe_context_reuses_the_registered_token():
 
     spec = SimpleNamespace(name="pve-runner", headers={"X-Runner-Token": "already-registered"})
     with patch("app.modules.assist_local_runner.runner_spec", AsyncMock(return_value=spec)):
-        db = AsyncMock()
+        db = mock_session()
         db.execute = AsyncMock(return_value=_MappingsResult(first_=None))
         a = await es.recipe_context(db, "11111111-1111-1111-1111-111111111111")
         b = await es.recipe_context(db, "11111111-1111-1111-1111-111111111111")
@@ -974,7 +975,7 @@ async def test_a_first_run_with_no_registered_runner_still_mints_one():
     from app.modules import engine_setup as es
 
     with patch("app.modules.assist_local_runner.runner_spec", AsyncMock(return_value=None)):
-        db = AsyncMock()
+        db = mock_session()
         db.execute = AsyncMock(return_value=_MappingsResult(first_=None))
         ctx = await es.recipe_context(db, "11111111-1111-1111-1111-111111111111")
     assert ctx["token"] and ctx["token"] != es._UNKNOWN["token"] and len(ctx["token"]) >= 32
@@ -987,7 +988,7 @@ async def test_a_lookup_failure_does_not_block_the_recipe():
 
     with patch("app.modules.assist_local_runner.runner_spec",
                AsyncMock(side_effect=RuntimeError("registry down"))):
-        db = AsyncMock()
+        db = mock_session()
         db.execute = AsyncMock(return_value=_MappingsResult(first_=None))
         ctx = await es.recipe_context(db, "11111111-1111-1111-1111-111111111111")
     assert ctx["token"], "a registry hiccup must not leave the recipe tokenless"

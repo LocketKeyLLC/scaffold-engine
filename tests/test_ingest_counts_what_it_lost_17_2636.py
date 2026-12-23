@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 from unittest.mock import AsyncMock, MagicMock, patch
+from tests.conftest import mock_session
 
 import pytest
 
@@ -26,7 +27,7 @@ async def _ingest(*, embed, upsert_raises: bool):
     collection.search.side_effect = lambda **_kw: [[]]
     if upsert_raises:
         collection.upsert.side_effect = RuntimeError("milvus unavailable")
-    session = AsyncMock()
+    session = mock_session()
     session.__aenter__ = AsyncMock(return_value=session)
     session.__aexit__ = AsyncMock(return_value=False)
     with patch("app.modules.rag_pipeline._get_client", return_value=collection), \

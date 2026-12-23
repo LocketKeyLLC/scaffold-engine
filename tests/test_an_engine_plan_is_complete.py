@@ -12,6 +12,7 @@ import copy
 import json
 from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock, MagicMock, patch
+from tests.conftest import mock_session
 from uuid import uuid4
 
 import pytest
@@ -106,7 +107,7 @@ async def _generate(brief: dict, input_text: str | None = None) -> tuple[list[di
         if params and "node_key" in params and "prompt_template" in params:
             inserted.append(dict(params))
         return row
-    db = AsyncMock()
+    db = mock_session()
     db.execute = AsyncMock(side_effect=_execute)
 
     @asynccontextmanager

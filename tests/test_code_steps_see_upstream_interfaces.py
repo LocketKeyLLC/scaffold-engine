@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
+from tests.conftest import mock_session
 
 import pytest
 
@@ -79,7 +80,7 @@ def test_a_code_step_gets_interfaces_for_what_does_not_fit_and_whole_text_for_wh
 @pytest.mark.asyncio
 @pytest.mark.parametrize("tool,expected", [("CodeGen", True), ("LLM", False)])
 async def test_the_executor_asks_for_interfaces_only_for_a_code_step(tool, expected):
-    db = AsyncMock(); db.commit = AsyncMock()
+    db = mock_session(); db.commit = AsyncMock()
     rows = MagicMock(); rows.mappings.return_value.all.return_value = []
     db.execute = AsyncMock(return_value=rows)
     sess = MagicMock(); sess.return_value.__aenter__ = AsyncMock(return_value=db)

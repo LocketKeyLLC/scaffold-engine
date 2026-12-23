@@ -9,6 +9,7 @@ now lives on IdeaInput (min_length + validators), so every consumer
 from __future__ import annotations
 
 from unittest.mock import AsyncMock, patch
+from tests.conftest import mock_session
 
 import pytest
 from fastapi.testclient import TestClient
@@ -131,7 +132,7 @@ class TestConfirmFeedbackNormalization:
             body = ConfirmInput(job_id="123e4567-e89b-12d3-a456-426614174000",
                                 feedback="   \n ")
             out = await w.ideate_confirm_endpoint(
-                body, db=AsyncMock(),
+                body, db=mock_session(),
                 principal=Principal(identity="admin", role="admin"),
             )
         assert out == {"status": "ok"}

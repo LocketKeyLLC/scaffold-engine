@@ -3,6 +3,7 @@ snapshot; the pipeline leads the reconnect with it instead of a raw step dump, a
 the step header no longer shows a bare "Step N" that reads as a node key.
 """
 from unittest.mock import AsyncMock, MagicMock
+from tests.conftest import mock_session
 
 import pytest
 
@@ -20,13 +21,13 @@ def _r(first=None, all_=None):
 @pytest.mark.asyncio
 async def test_orientation_disabled_returns_none(monkeypatch):
     monkeypatch.setattr(settings, "assist_reconnect_orientation_enabled", False, raising=False)
-    assert await assist_agent.build_reconnect_orientation(session_id="s", db=AsyncMock()) is None
+    assert await assist_agent.build_reconnect_orientation(session_id="s", db=mock_session()) is None
 
 
 @pytest.mark.asyncio
 async def test_orientation_snapshot(monkeypatch):
     monkeypatch.setattr(settings, "assist_reconnect_orientation_enabled", True, raising=False)
-    db = AsyncMock()
+    db = mock_session()
     db.execute = AsyncMock(side_effect=[
         _r(first={"job_id": "j1", "current_node_key": "ADD2"}),                       # session
         _r(first={"title": "DeFruscio HomeLab — P40", "project_recap": "GOAL: build"}),  # job

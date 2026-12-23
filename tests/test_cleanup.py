@@ -10,6 +10,7 @@ from len(fetchall()) rather than the driver-dependent `rowcount` attribute.
 import asyncio
 import contextlib
 from unittest.mock import AsyncMock, MagicMock, patch
+from tests.conftest import mock_session
 
 import pytest
 
@@ -39,7 +40,7 @@ def _db_with_counts(*counts, orphan_rows=None):
     assert len(counts) == 10, (
         f"_db_with_counts expects 10 counts (orphan + 9 reapers), got {len(counts)}"
     )
-    db = AsyncMock()
+    db = mock_session()
     results = []
     orphan_count = counts[0]
     if orphan_count:

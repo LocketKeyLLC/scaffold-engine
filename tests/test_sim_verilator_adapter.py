@@ -14,6 +14,7 @@ from __future__ import annotations
 import uuid
 from typing import Any
 from unittest.mock import AsyncMock
+from tests.conftest import mock_session
 
 import httpx
 import pytest
@@ -73,7 +74,7 @@ async def test_success_propagates_both_phase_fields(monkeypatch, patched_insert)
 
     result = await verilator_mod.run_verilator(
         "module tb; initial $finish; endmodule\n",
-        top_module="tb", db=AsyncMock(),
+        top_module="tb", db=mock_session(),
     )
 
     assert result.ok is True
@@ -118,7 +119,7 @@ async def test_build_failure_surfaces_build_stderr_in_audit_row(
 
     result = await verilator_mod.run_verilator(
         "module tb; logic x = wrong_id; endmodule\n",
-        top_module="tb", db=AsyncMock(),
+        top_module="tb", db=mock_session(),
     )
 
     assert result.ok is False
@@ -157,7 +158,7 @@ async def test_run_failure_does_not_get_build_prefix(monkeypatch, patched_insert
 
     result = await verilator_mod.run_verilator(
         "module tb; initial $fatal; endmodule\n",
-        top_module="tb", db=AsyncMock(),
+        top_module="tb", db=mock_session(),
     )
 
     assert result.ok is False
@@ -179,7 +180,7 @@ async def test_sidecar_500_yields_unreachable_result(monkeypatch, patched_insert
     monkeypatch.setattr(verilator_mod, "get_verilator_client", lambda: client)
 
     result = await verilator_mod.run_verilator(
-        "module tb; endmodule\n", top_module="tb", db=AsyncMock(),
+        "module tb; endmodule\n", top_module="tb", db=mock_session(),
     )
 
     assert result.ok is False
@@ -199,7 +200,7 @@ async def test_network_failure_yields_unreachable_result(monkeypatch, patched_in
     client = _make_client(handler)
     monkeypatch.setattr(verilator_mod, "get_verilator_client", lambda: client)
     result = await verilator_mod.run_verilator(
-        "module tb; endmodule\n", top_module="tb", db=AsyncMock(),
+        "module tb; endmodule\n", top_module="tb", db=mock_session(),
     )
     assert result.ok is False
     assert "unreachable" in result.stderr.lower()
@@ -212,7 +213,7 @@ async def test_timeout_yields_unreachable_result(monkeypatch, patched_insert):
     client = _make_client(handler)
     monkeypatch.setattr(verilator_mod, "get_verilator_client", lambda: client)
     result = await verilator_mod.run_verilator(
-        "module tb; endmodule\n", top_module="tb", db=AsyncMock(),
+        "module tb; endmodule\n", top_module="tb", db=mock_session(),
     )
     assert result.ok is False
 
@@ -228,7 +229,7 @@ async def test_malformed_json_yields_unreachable_result(monkeypatch, patched_ins
     client = _make_client(handler)
     monkeypatch.setattr(verilator_mod, "get_verilator_client", lambda: client)
     result = await verilator_mod.run_verilator(
-        "module tb; endmodule\n", top_module="tb", db=AsyncMock(),
+        "module tb; endmodule\n", top_module="tb", db=mock_session(),
     )
     assert result.ok is False
 
@@ -239,11 +240,11 @@ async def test_malformed_json_yields_unreachable_result(monkeypatch, patched_ins
 
 async def test_empty_sv_source_raises_value_error():
     with pytest.raises(ValueError, match="sv_source"):
-        await verilator_mod.run_verilator("", top_module="tb", db=AsyncMock())
+        await verilator_mod.run_verilator("", top_module="tb", db=mock_session())
 
 
 async def test_empty_top_module_raises_value_error():
     with pytest.raises(ValueError, match="top_module"):
         await verilator_mod.run_verilator(
-            "module tb; endmodule\n", top_module="", db=AsyncMock(),
+            "module tb; endmodule\n", top_module="", db=mock_session(),
         )

@@ -12,6 +12,7 @@ Coverage:
 from __future__ import annotations
 
 from unittest.mock import AsyncMock, MagicMock
+from tests.conftest import mock_session
 
 import pytest
 
@@ -48,7 +49,7 @@ def _mock_db(*, budget_row, totals_row, update_row=("id",)):
       2. get_job_cost_totals    → .mappings().first() = totals_row
       3. (enforce) UPDATE       → .first() = update_row
     """
-    db = AsyncMock()
+    db = mock_session()
     db.execute = AsyncMock(side_effect=[
         _mapping_result(budget_row),
         _mapping_result(totals_row),
@@ -92,7 +93,7 @@ class TestResolveJobBudget:
 class TestGetBudgetStatus:
     async def test_under_token_budget_not_exceeded(self, monkeypatch):
         monkeypatch.setattr(cost_budget.settings, "cost_budget_enforcement_enabled", True)
-        db = AsyncMock()
+        db = mock_session()
         db.execute = AsyncMock(side_effect=[
             _mapping_result({"token_budget": 1000, "cost_budget_usd": None}),
             _mapping_result(_totals(prompt=100, completion=100)),
@@ -106,7 +107,7 @@ class TestGetBudgetStatus:
 
     async def test_over_token_budget_flags_tokens(self, monkeypatch):
         monkeypatch.setattr(cost_budget.settings, "cost_budget_enforcement_enabled", True)
-        db = AsyncMock()
+        db = mock_session()
         db.execute = AsyncMock(side_effect=[
             _mapping_result({"token_budget": 150, "cost_budget_usd": None}),
             _mapping_result(_totals(prompt=100, completion=100)),
@@ -118,7 +119,7 @@ class TestGetBudgetStatus:
 
     async def test_over_cost_budget_flags_cost(self, monkeypatch):
         monkeypatch.setattr(cost_budget.settings, "cost_budget_enforcement_enabled", True)
-        db = AsyncMock()
+        db = mock_session()
         db.execute = AsyncMock(side_effect=[
             _mapping_result({"token_budget": 0, "cost_budget_usd": 1.0}),  # tokens unlimited
             _mapping_result(_totals(cost=2.5)),
@@ -129,7 +130,7 @@ class TestGetBudgetStatus:
 
     async def test_failopen_read_never_reports_breach(self, monkeypatch):
         monkeypatch.setattr(cost_budget.settings, "cost_budget_enforcement_enabled", True)
-        db = AsyncMock()
+        db = mock_session()
         # The totals query RAISES → get_job_cost_totals fails open to a zero
         # shape tagged data_source="error"; the budget read must not report a
         # breach off numbers it couldn't trust.
@@ -148,15 +149,14 @@ class TestGetBudgetStatus:
 class TestEnforceJobBudget:
     async def test_valve_off_is_noop(self, monkeypatch):
         monkeypatch.setattr(cost_budget.settings, "cost_budget_enforcement_enabled", False)
-        db = AsyncMock()
-        db.execute = AsyncMock()
+        db = mock_session()
         result = await enforce_job_budget(db, JOB_ID)
         assert result is None
         db.execute.assert_not_called()  # short-circuits before any query
 
     async def test_under_budget_returns_none(self, monkeypatch):
         monkeypatch.setattr(cost_budget.settings, "cost_budget_enforcement_enabled", True)
-        db = AsyncMock()
+        db = mock_session()
         db.execute = AsyncMock(side_effect=[
             _mapping_result({"token_budget": 1000, "cost_budget_usd": None}),
             _mapping_result(_totals(prompt=100, completion=100)),
@@ -193,7 +193,7 @@ class TestEnforceJobBudget:
 
     async def test_failopen_read_does_not_stop_job(self, monkeypatch):
         monkeypatch.setattr(cost_budget.settings, "cost_budget_enforcement_enabled", True)
-        db = AsyncMock()
+        db = mock_session()
         db.execute = AsyncMock(side_effect=[
             _mapping_result({"token_budget": 10, "cost_budget_usd": None}),
             RuntimeError("db down"),  # totals query raises → fail-open
@@ -207,7 +207,7 @@ class TestEnforceJobBudget:
         monkeypatch.setattr(cost_budget.settings, "cost_budget_enforcement_enabled", True)
         monkeypatch.setattr(cost_budget.settings, "cost_budget_default_max_tokens", 0)
         monkeypatch.setattr(cost_budget.settings, "cost_budget_default_max_usd", 0.0)
-        db = AsyncMock()
+        db = mock_session()
         db.execute = AsyncMock(side_effect=[
             _mapping_result({"token_budget": None, "cost_budget_usd": None}),
             _mapping_result(_totals(prompt=10**9)),
