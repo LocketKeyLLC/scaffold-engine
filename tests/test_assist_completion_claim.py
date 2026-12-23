@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import contextlib
 from unittest.mock import AsyncMock, MagicMock, patch
+from tests.conftest import make_mock_db, mock_session
 
 import pytest
 
@@ -168,7 +169,7 @@ async def test_blocked_verdict_with_claim_commits_operator_affirmed(outcome):
             "sid-1",
             AssistSubmitInput(node_key="T1", action="submit",
                               output="I did that already"),
-            AsyncMock(),
+            make_mock_db([]),
         )
     assert result["status"] == "committed"
     assert result["success_verdict"]["operator_affirmed"] is True
@@ -214,7 +215,7 @@ def _track_patches(es, *, message_verdict):
     row = {"job_id": "j1", "current_node_key": "T22"}
     res = MagicMock()
     res.mappings.return_value.first.return_value = row
-    db = AsyncMock()
+    db = mock_session()
     db.execute = AsyncMock(return_value=res)
     from app.modules import assist_tracker
     es.enter_context(patch.object(assist_router.assist_agent, "get_session",
@@ -294,7 +295,7 @@ async def test_blocked_verdict_with_evidence_paste_still_blocks():
             "sid-1",
             AssistSubmitInput(node_key="T1", action="submit",
                               output="root@pve:~# wget https://x/installer.iso\nsaved 'installer.iso'"),
-            AsyncMock(),
+            make_mock_db([]),
         )
     assert result["status"] == "step_incomplete"
     assert result["committed"] is False

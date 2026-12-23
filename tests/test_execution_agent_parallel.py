@@ -16,6 +16,7 @@ under that race), so the stubs patch _all_nodes_done.
 import asyncio
 import time
 
+from tests.conftest import mock_session
 from tests._execution_agent_shared import *  # noqa: F401,F403
 
 from app.config import settings
@@ -24,7 +25,7 @@ from app.modules import execution_agent as ea
 
 class _DummyDB:
     async def __aenter__(self):
-        return AsyncMock()  # noqa: F405
+        return mock_session()  # noqa: F405
 
     async def __aexit__(self, *a):
         return False

@@ -10,6 +10,7 @@ import asyncio
 import contextlib
 import logging
 from unittest.mock import AsyncMock, patch
+from tests.conftest import make_mock_db, mock_session
 
 import pytest
 
@@ -42,7 +43,7 @@ def test_best_effort_never_swallows_a_cancel():
 @pytest.mark.asyncio
 async def test_rollback_quietly_says_a_failed_rollback_at_debug(caplog):
     caplog.set_level(logging.DEBUG, logger="scaffold")
-    db = AsyncMock()
+    db = mock_session()
     db.rollback.side_effect = ConnectionError("connection is closed")
     await be.rollback_quietly(db, where="unit")
     assert any('event="rollback_failed"' in m and "where='unit'" in m for m in _events(caplog, logging.DEBUG))
@@ -255,7 +256,7 @@ async def test_submit_learn_step_failure_is_logged_and_the_commit_stands(caplog)
         ):
             es.enter_context(p)
         result = await assist_router.assist_submit(
-            "sid-1", AssistSubmitInput(node_key="T1", action="submit", output="did it"), AsyncMock())
+            "sid-1", AssistSubmitInput(node_key="T1", action="submit", output="did it"), make_mock_db([]))
     assert result["status"] == "committed" and "learned_substitutions" not in result
     warns = _events(caplog, logging.WARNING)
     assert any("assist_submit_learn_substitutions_failed" in m and "extractor down" in m for m in warns)

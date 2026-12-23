@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
+from tests.conftest import mock_session
 
 import pytest
 
@@ -27,7 +28,7 @@ def _session(db):
 async def _run(optimize_enabled: bool, retry: dict | None = None, *, task: str = "Write the analysis from T1's findings.",
                preserved: bool = True, min_words: int = 0):
     from app.modules import execution_agent as xa
-    db = AsyncMock(); db.execute = AsyncMock(); db.commit = AsyncMock()
+    db = mock_session()
     job = AsyncMock(return_value={"id": "job-1", "status": "running",
                                   "refined_brief": {"description": "Project P", "goals": ["G"]}})
     node = AsyncMock(return_value={

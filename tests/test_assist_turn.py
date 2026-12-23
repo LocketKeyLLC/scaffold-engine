@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 from unittest.mock import AsyncMock, MagicMock, patch
+from tests.conftest import mock_session
 
 import pytest
 
@@ -20,7 +21,7 @@ async def _collect(**kw):
     out = []
     async for name, data in assist_turn.run_turn(
         session_id=_SID, message=kw.get("message"), command=kw.get("command", "message"),
-        node_key=kw.get("node_key"), history=[], db=AsyncMock(),
+        node_key=kw.get("node_key"), history=[], db=mock_session(),
     ):
         out.append((name, data))
     return out
@@ -185,7 +186,7 @@ def _fake_async_session(rows):
     from unittest.mock import MagicMock
 
     def _mk():
-        db = AsyncMock()
+        db = mock_session()
 
         async def _exec(sql, params=None):
             r = _as_db_slices(rows.pop(0), params)
@@ -257,7 +258,7 @@ async def test_sweep_zombie_runs_marks_dead():
     executed = {}
 
     def _mk():
-        db = AsyncMock()
+        db = mock_session()
 
         async def _exec(sql, params=None):
             executed["sql"] = str(sql)
@@ -362,7 +363,7 @@ async def test_claim_and_guide_repairs_pending_pointer_step():
     from unittest.mock import MagicMock
     p1, p2 = _guide_patches(node_key="T14")
     nxt = AsyncMock(return_value={"node_key": "T14"})
-    db = AsyncMock()
+    db = mock_session()
     probe = MagicMock()
     probe.scalar.return_value = "pending"
     db.execute = AsyncMock(return_value=probe)
@@ -386,7 +387,7 @@ async def test_claim_repair_guides_the_step_the_claim_took():
         guided.append(kw.get("node_key"))
         yield {"type": "delta", "text": "x"}
         yield {"type": "done", "status": "presented"}
-    db = AsyncMock()
+    db = mock_session()
     probe = MagicMock()
     probe.scalar.return_value = "pending"
     db.execute = AsyncMock(return_value=probe)
@@ -408,7 +409,7 @@ async def test_claim_and_guide_heals_terminal_pointer_forward():
     from unittest.mock import MagicMock
     p1, p2 = _guide_patches(node_key="T14")
     nxt = AsyncMock(return_value={"node_key": "T15", "premise_check": {}})
-    db = AsyncMock()
+    db = mock_session()
     probe = MagicMock()
     probe.scalar.return_value = "committed"
     db.execute = AsyncMock(return_value=probe)
@@ -428,7 +429,7 @@ async def test_claim_and_guide_live_pointer_untouched():
     from unittest.mock import MagicMock
     p1, p2 = _guide_patches(node_key="T14")
     nxt = AsyncMock()
-    db = AsyncMock()
+    db = mock_session()
     probe = MagicMock()
     probe.scalar.return_value = "presented"
     db.execute = AsyncMock(return_value=probe)
@@ -445,7 +446,7 @@ async def test_retire_step_mirrored_advances_pointer():
     """§17.880 root cause: the tracker's retire path must move the session
     pointer to the next claimable step, like the submit-commit path does."""
     from app.routers.assist import _retire_step_mirrored
-    db = AsyncMock()
+    db = mock_session()
     # §17.1112 — the retire reads the step's prior status (presented) and the
     # session cursor (T14 = the step being retired → the pointer MOVES; a
     # different cursor would keep it, see test_cursor_goto_retire).
@@ -779,7 +780,7 @@ async def test_a_cancelled_turn_is_finalized_as_an_error_with_a_terminal_frame()
 
     @contextlib.asynccontextmanager
     async def fake_session():
-        db = AsyncMock()
+        db = mock_session()
         db.execute = AsyncMock(return_value=MagicMock(scalar=MagicMock(return_value=None)))
         yield db
 

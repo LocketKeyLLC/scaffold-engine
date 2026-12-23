@@ -14,6 +14,7 @@ These run the PRODUCTION paths with the retrieval layer mocked at its boundary
 from __future__ import annotations
 
 from unittest.mock import AsyncMock, MagicMock, patch
+from tests.conftest import mock_session
 
 import pytest
 
@@ -281,7 +282,7 @@ async def test_stream_guide_union_path_streams_and_stores_the_line(monkeypatch):
                       new=AsyncMock(side_effect=lambda t, **k: (t, {}))), \
          patch.object(assist_guide, "persist_guidance", new=AsyncMock()) as persist:
         events = [ev async for ev in assist_guide.generate_guidance_stream(
-            session_id="s", node_key="T3", ctx=_ctx("shell"), research=True, force=True, db=AsyncMock())]
+            session_id="s", node_key="T3", ctx=_ctx("shell"), research=True, force=True, db=mock_session())]
     deltas = "".join(e["text"] for e in events if e["type"] == "delta")
     assert "_No sources were found when this walkthrough was written" in deltas
     assert "the knowledge base had nothing relevant" in deltas

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import types
 from unittest.mock import AsyncMock, MagicMock, patch
+from tests.conftest import mock_session
 
 import pytest
 
@@ -60,7 +61,7 @@ async def test_summarize_project_prompt_carries_nodes_and_ledgers():
 @pytest.mark.asyncio
 async def test_get_project_recap_disabled_returns_empty(monkeypatch):
     monkeypatch.setattr(settings, "assist_project_recap_enabled", False, raising=False)
-    out = await assist_agent.get_project_recap(job_id=_JID, db=AsyncMock())
+    out = await assist_agent.get_project_recap(job_id=_JID, db=mock_session())
     assert out == ""
 
 
@@ -69,7 +70,7 @@ async def test_get_project_recap_uses_cache_when_not_grown(monkeypatch):
     monkeypatch.setattr(settings, "assist_project_recap_enabled", True, raising=False)
     monkeypatch.setattr(settings, "assist_project_recap_every", 1, raising=False)
     monkeypatch.setattr(settings, "assist_project_recap_min_nodes", 1, raising=False)
-    db = AsyncMock()
+    db = mock_session()
     db.execute = AsyncMock(side_effect=[
         _result(first_={"refined_brief": {"description": "g"},
                         "project_recap": "GOAL: cached", "project_recap_nodes": 2}),
@@ -90,7 +91,7 @@ async def test_get_project_recap_refreshes_when_grown(monkeypatch):
     monkeypatch.setattr(settings, "assist_project_recap_enabled", True, raising=False)
     monkeypatch.setattr(settings, "assist_project_recap_every", 1, raising=False)
     monkeypatch.setattr(settings, "assist_project_recap_min_nodes", 1, raising=False)
-    db = AsyncMock()
+    db = mock_session()
     db.execute = AsyncMock(side_effect=[
         _result(first_={"project_recap": "GOAL: stale", "project_recap_nodes": 1}),
         _result(all_=[
@@ -109,7 +110,7 @@ async def test_get_project_recap_refreshes_when_grown(monkeypatch):
     ])
     db.commit = AsyncMock()
     # §17.812 — the cache persist runs on its OWN session, never the caller's.
-    cache_db = AsyncMock()
+    cache_db = mock_session()
     acm = MagicMock()
     acm.__aenter__ = AsyncMock(return_value=cache_db)
     acm.__aexit__ = AsyncMock(return_value=False)
@@ -145,7 +146,7 @@ async def test_funnel_prepends_project_recap_to_digest():
          patch.object(assist_agent, "_history_or_transcript",
                       new=AsyncMock(return_value=[])):
         mem = await assist_agent.assemble_generation_memory(
-            session_id="s1", nk="T3", sess=sess, db=AsyncMock(), digest_excludes=set(),
+            session_id="s1", nk="T3", sess=sess, db=mock_session(), digest_excludes=set(),
         )
     assert mem.project_recap == "GOAL: the arc"
     # the distilled recap leads the project-context block, raw outputs follow
@@ -161,7 +162,7 @@ async def test_funnel_prepends_project_recap_to_digest():
 @pytest.mark.asyncio
 async def test_note_impact_prompt_carries_project_recap():
     rows = [{"node_key": "T5", "title": "Deploy SaaS billing", "description": None}]
-    db = AsyncMock()
+    db = mock_session()
     db.execute = AsyncMock(side_effect=[
         _result(all_=rows),                                    # pending nodes
         _result(first_={"refined_brief": {"goals": ["g1"]}}),  # brief

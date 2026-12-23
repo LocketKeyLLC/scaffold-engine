@@ -7,6 +7,7 @@ LLM draw (the cloud thinking models can return success=True + empty content,
 from __future__ import annotations
 
 from unittest.mock import AsyncMock, MagicMock, patch
+from tests.conftest import mock_session
 
 import pytest
 
@@ -59,8 +60,7 @@ def _tool_resp(queries, success: bool = True):
 
 
 def _db():
-    db = AsyncMock()
-    db.execute = AsyncMock()
+    db = mock_session()
     db.commit = AsyncMock()
     return db
 
@@ -363,7 +363,7 @@ async def test_persist_guidance_writes_and_commits():
 
 @pytest.mark.asyncio
 async def test_read_cached_guidance_returns_none_when_not_ready():
-    db = AsyncMock()
+    db = mock_session()
     row = {"guidance": "x", "guidance_meta": {}, "guidance_status": "failed",
            "guidance_generated_at": None}
     result = MagicMock()
@@ -374,7 +374,7 @@ async def test_read_cached_guidance_returns_none_when_not_ready():
 
 @pytest.mark.asyncio
 async def test_ensure_guidance_cache_hit_skips_llm():
-    db = AsyncMock()
+    db = mock_session()
     with patch.object(assist_guide, "read_cached_guidance",
                       new=AsyncMock(return_value={"guidance": "cached", "status": "ready", "cached": True})), \
          patch.object(assist_guide.model_router, "chat", new=AsyncMock()) as chat, \
@@ -390,7 +390,7 @@ async def test_ensure_guidance_cache_hit_skips_llm():
 
 @pytest.mark.asyncio
 async def test_ensure_guidance_force_regenerates_and_persists():
-    db = AsyncMock()
+    db = mock_session()
     with patch.object(assist_guide, "read_cached_guidance", new=AsyncMock()) as cache, \
          patch.object(assist_guide.model_router, "chat",
                       new=AsyncMock(return_value=_resp("fresh"))), \
@@ -1356,7 +1356,7 @@ def _astream(chunks):
 
 @pytest.mark.asyncio
 async def test_generate_guidance_stream_streams_then_done_and_persists():
-    db = AsyncMock()
+    db = mock_session()
     # Pin the §17.932 done-when footer ON (its code default is off, but compose
     # sets it on) so this test is deterministic regardless of the lane's env —
     # otherwise the footer's presence flips with ASSIST_DONE_CRITERION_ENABLED.
@@ -1381,7 +1381,7 @@ async def test_generate_guidance_stream_streams_then_done_and_persists():
 async def test_generate_guidance_stream_annotates_unverified_values_and_persists_them():
     """§17.1029 — the stream path verifies annotate-only: the footer arrives as
     a trailing delta and the persisted copy carries it."""
-    db = AsyncMock()
+    db = mock_session()
     draft = "## Run\n1. Install release 22.04.3 on 192.168.77.5"
     with patch("app.modules.assist_guide.read_cached_guidance", new=AsyncMock(return_value=None)), \
          patch.object(assist_guide.model_router, "stream_chat", new=_astream([draft])), \
@@ -1400,7 +1400,7 @@ async def test_generate_guidance_stream_annotates_unverified_values_and_persists
 
 @pytest.mark.asyncio
 async def test_generate_guidance_stream_values_in_the_task_are_not_flagged():
-    db = AsyncMock()
+    db = mock_session()
     import dataclasses
     ctx = dataclasses.replace(_ctx("shell"),
                               base_prompt="Install release 22.04.3 on the host at 192.168.77.5")
@@ -1432,7 +1432,7 @@ async def test_generate_guidance_regenerates_then_annotates_unverified_values():
 
 @pytest.mark.asyncio
 async def test_generate_guidance_stream_cache_hit_no_model_call():
-    db = AsyncMock()
+    db = mock_session()
     with patch("app.modules.assist_guide.read_cached_guidance",
                new=AsyncMock(return_value={"guidance": "cached walk", "guidance_meta": {"x": 1}})), \
          patch.object(assist_guide.model_router, "stream_chat") as stream, \
@@ -1447,7 +1447,7 @@ async def test_generate_guidance_stream_cache_hit_no_model_call():
 
 @pytest.mark.asyncio
 async def test_generate_guidance_stream_empty_falls_back_to_nonstream():
-    db = AsyncMock()
+    db = mock_session()
     empty = _astream([])  # stream yields nothing (thinking-model empty draw)
     with patch("app.modules.assist_guide.read_cached_guidance", new=AsyncMock(return_value=None)), \
          patch.object(assist_guide.model_router, "stream_chat", new=empty), \
@@ -1465,7 +1465,7 @@ async def test_generate_guidance_stream_empty_falls_back_to_nonstream():
 @pytest.mark.asyncio
 async def test_generate_guidance_stream_done_meta_has_destructive(monkeypatch):
     monkeypatch.setattr(assist_guide.settings, "assist_destructive_scan", True)
-    db = AsyncMock()
+    db = mock_session()
     with patch("app.modules.assist_guide.read_cached_guidance", new=AsyncMock(return_value=None)), \
          patch.object(assist_guide.model_router, "stream_chat", new=_astream(["rm -rf /opt/old"])), \
          patch.object(assist_guide, "persist_guidance", new=AsyncMock()):
@@ -2024,7 +2024,7 @@ async def test_stream_prepass_passes_environment_block():
 
 def _stale_db(*, operator_turns=0, advanced=0, replanned=0, row=True):
     """A db whose staleness probe returns the given signal counts (§17.894)."""
-    db = AsyncMock()
+    db = mock_session()
     result = MagicMock()
     result.mappings.return_value.first.return_value = (
         {"operator_turns": operator_turns, "advanced": advanced,
@@ -2111,7 +2111,7 @@ async def test_cached_guidance_is_stale_missing_session_row_serves_cache():
 @pytest.mark.asyncio
 async def test_cached_guidance_is_stale_false_without_generated_at():
     """No timestamp (legacy rows / mocked caches) → serve cache, never probe."""
-    db = AsyncMock()
+    db = mock_session()
     assert await assist_guide.cached_guidance_is_stale(
         session_id="s", node_key="T3", generated_at=None, db=db,
     ) is False
@@ -2120,7 +2120,7 @@ async def test_cached_guidance_is_stale_false_without_generated_at():
 
 @pytest.mark.asyncio
 async def test_cached_guidance_is_stale_valve_off_serves_cache():
-    db = AsyncMock()
+    db = mock_session()
     with patch.object(assist_guide.settings, "assist_guide_stale_cache_refresh", False):
         assert await assist_guide.cached_guidance_is_stale(
             session_id="s", node_key="T3", generated_at="2026-08-29T00:00:00Z", db=db,
@@ -2132,7 +2132,7 @@ async def test_cached_guidance_is_stale_valve_off_serves_cache():
 async def test_ensure_guidance_stale_cache_regenerates():
     """The live incident: 'Guide me' hours into troubleshooting re-served the
     step-claim-time walkthrough. Stale cache → regenerate + persist."""
-    db = AsyncMock()
+    db = mock_session()
     cached = {"guidance": "old walkthrough", "status": "ready", "cached": True,
               "_generated_at_raw": "2026-08-29T00:00:00Z"}
     with patch.object(assist_guide, "read_cached_guidance",
@@ -2155,7 +2155,7 @@ async def test_ensure_guidance_stale_cache_regenerates():
 async def test_ensure_guidance_fresh_cache_served_without_sentinel():
     """Non-stale cache is served as before, with the raw-timestamp sentinel
     stripped (it's internal plumbing, not part of the API shape)."""
-    db = AsyncMock()
+    db = mock_session()
     cached = {"guidance": "cached", "status": "ready", "cached": True,
               "_generated_at_raw": "2026-10-11T00:00:00Z"}  # after GUIDE_RULES_EPOCH (§17.1444)
     with patch.object(assist_guide, "read_cached_guidance",

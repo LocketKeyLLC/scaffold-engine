@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import contextlib
 from unittest.mock import AsyncMock, patch
+from tests.conftest import make_mock_db
 
 import pytest
 
@@ -57,7 +58,7 @@ def _patch(policy):
 async def test_skip_auto_on_skip_spawns_single_handoff():
     gs, sp, ss = _patch("auto_on_skip")
     with gs, sp as spawn, ss as submit:
-        result = await assist_router.assist_submit("sid-1", _skip_body(), AsyncMock())
+        result = await assist_router.assist_submit("sid-1", _skip_body(), make_mock_db([]))
     assert result["status"] == "auto_handoff"
     assert result["handoff_mode"] == "single"
     spawn.assert_called_once()
@@ -70,7 +71,7 @@ async def test_skip_auto_on_skip_spawns_single_handoff():
 async def test_skip_auto_all_remaining_spawns_all_remaining():
     gs, sp, ss = _patch("auto_all_remaining")
     with gs, sp as spawn, ss as submit:
-        result = await assist_router.assist_submit("sid-1", _skip_body(), AsyncMock())
+        result = await assist_router.assist_submit("sid-1", _skip_body(), make_mock_db([]))
     assert result["handoff_mode"] == "all_remaining"
     assert spawn.call_args.kwargs["mode"] == "all_remaining"
     submit.assert_not_called()
@@ -80,7 +81,7 @@ async def test_skip_auto_all_remaining_spawns_all_remaining():
 async def test_skip_manual_policy_does_not_handoff():
     gs, sp, ss = _patch("manual")
     with gs, sp as spawn, ss as submit:
-        result = await assist_router.assist_submit("sid-1", _skip_body(), AsyncMock())
+        result = await assist_router.assist_submit("sid-1", _skip_body(), make_mock_db([]))
     spawn.assert_not_called()
     submit.assert_called_once()  # normal skip path
     assert result["status"] == "skipped"
@@ -101,7 +102,7 @@ async def test_submit_action_never_auto_handoffs():
         submit = es.enter_context(patch.object(assist_router.assist_agent, "submit_step",
                          new=AsyncMock(return_value={"status": "committed"})))
         result = await assist_router.assist_submit(
-            "sid-1", AssistSubmitInput(node_key="T1", action="submit", output="did it"), AsyncMock(),
+            "sid-1", AssistSubmitInput(node_key="T1", action="submit", output="did it"), make_mock_db([]),
         )
     spawn.assert_not_called()
     submit.assert_called_once()
@@ -141,7 +142,7 @@ async def test_failed_verdict_suppresses_substitution_learning():
         for p in (gs, ver, ss, *_quiet_submit_side_effects()):
             es.enter_context(p)
         learn_mock = es.enter_context(learn)
-        result = await assist_router.assist_submit("sid-1", _submit_body(), AsyncMock())
+        result = await assist_router.assist_submit("sid-1", _submit_body(), make_mock_db([]))
     assert result["status"] == "committed"
     learn_mock.assert_not_called()
     assert "learned_substitutions" not in result
@@ -157,6 +158,6 @@ async def test_nonfailed_verdict_still_learns(outcome):
         for p in (gs, ver, ss, *_quiet_submit_side_effects()):
             es.enter_context(p)
         learn_mock = es.enter_context(learn)
-        result = await assist_router.assist_submit("sid-1", _submit_body(), AsyncMock())
+        result = await assist_router.assist_submit("sid-1", _submit_body(), make_mock_db([]))
     learn_mock.assert_called_once()
     assert result["learned_substitutions"] == {"STORAGE": "4TB"}

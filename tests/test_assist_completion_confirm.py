@@ -15,6 +15,7 @@ Widening §17.890 would be the wrong fix: it would let genuine not-done reports
 commit steps. The right fix is to ASK, then honour the answer.
 """
 from unittest.mock import AsyncMock, MagicMock, patch
+from tests.conftest import mock_session
 
 import re
 
@@ -203,7 +204,7 @@ async def _drive_blocked_submit(**extra_patches):
             # §17.2200 — the offer is asked when the operator CLAIMS the step in prose (the §17.970 shape:
             # a claim with the evidence pasted under it); a bare report no longer gets it on a first verdict.
             session_id=_OFFER_SID, message="all of that was downloaded, its done\nroot@pve:~# ls /opt\njupyter",
-            command="message", node_key="T29", history=[], db=AsyncMock(),
+            command="message", node_key="T29", history=[], db=mock_session(),
         ):
             out.append((name, data))
         return out
@@ -456,7 +457,7 @@ async def test_a_claim_with_evidence_commits_and_advances():
         out = []
         async for name, data in assist_turn.run_turn(
             session_id=_OFFER_SID, message=_LIVE_1800, command="message",
-            node_key="T35", history=[], db=AsyncMock(),
+            node_key="T35", history=[], db=mock_session(),
         ):
             out.append((name, data))
 

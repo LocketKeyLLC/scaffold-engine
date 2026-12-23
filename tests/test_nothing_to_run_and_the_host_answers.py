@@ -21,6 +21,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
+from tests.conftest import mock_session
 
 import pytest
 
@@ -217,7 +218,7 @@ def test_both_candidate_queries_select_the_order_they_are_compared_on():
 @pytest.mark.asyncio
 async def test_an_assist_branch_with_no_live_session_is_handed_to_the_executor():
     from contextlib import asynccontextmanager
-    db = AsyncMock()
+    db = mock_session()
 
     @asynccontextmanager
     async def _s():
@@ -242,7 +243,7 @@ async def test_an_assist_branch_with_no_live_session_is_handed_to_the_executor()
 @pytest.mark.asyncio
 async def test_a_LIVE_assist_session_keeps_its_job():
     from contextlib import asynccontextmanager
-    db = AsyncMock()
+    db = mock_session()
 
     @asynccontextmanager
     async def _s():
@@ -259,14 +260,14 @@ async def test_a_LIVE_assist_session_keeps_its_job():
 
 @pytest.mark.asyncio
 async def test_liveness_fails_soft_to_the_assist_branch_keeping_it():
-    db = AsyncMock()
+    db = mock_session()
     db.execute = AsyncMock(side_effect=RuntimeError("no table"))
     assert await ea._assist_session_live(db, "j") is True
 
 
 @pytest.mark.asyncio
 async def test_a_finished_session_is_not_live():
-    db = AsyncMock()
+    db = mock_session()
     res = MagicMock(); res.first.return_value = None
     db.execute = AsyncMock(return_value=res)
     assert await ea._assist_session_live(db, "j") is False

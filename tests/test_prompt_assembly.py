@@ -24,6 +24,7 @@ result object suffices. No DB, no live LLM.
 from __future__ import annotations
 
 from unittest.mock import AsyncMock, MagicMock
+from tests.conftest import mock_session
 
 import pytest
 
@@ -273,7 +274,7 @@ class _FakeRow:
 
 
 def _fake_db(rows: list[_FakeRow]) -> AsyncMock:
-    db = AsyncMock()
+    db = mock_session()
     result = MagicMock()
     result.fetchall.return_value = rows
     db.execute = AsyncMock(return_value=result)
@@ -282,7 +283,7 @@ def _fake_db(rows: list[_FakeRow]) -> AsyncMock:
 
 class TestFetchUpstreamOutputs:
     async def test_empty_depends_on_returns_empty_dict_without_db_call(self):
-        db = AsyncMock()
+        db = mock_session()
         out = await pa.fetch_upstream_outputs(db, "j1", [])
         assert out == {}
         db.execute.assert_not_awaited()
@@ -413,7 +414,7 @@ class TestAssembleStepContext:
                 "domain": None, "depends_on": []}
         brief = {"description": "the goal"}
         ctx = await pa.assemble_step_context(
-            db=AsyncMock(), job_id="j1", node=node, brief=brief,
+            db=mock_session(), job_id="j1", node=node, brief=brief,
         )
         assert isinstance(ctx, pa.StepContext)
         assert ctx.node_key == "T1"
@@ -442,7 +443,7 @@ class TestAssembleStepContext:
         node = {"node_key": "T1", "title": "Implement X", "tool": "CodeGen",
                 "domain": None, "depends_on": []}
         ctx = await pa.assemble_step_context(
-            db=AsyncMock(), job_id="j1", node=node, brief={"description": "g"},
+            db=mock_session(), job_id="j1", node=node, brief={"description": "g"},
         )
         assert ctx.system_prompt == pa.EXECUTION_SYSTEM_CODEGEN
 
@@ -454,7 +455,7 @@ class TestAssembleStepContext:
         node = {"node_key": "T1", "title": "T", "tool": "LLM",
                 "domain": None, "depends_on": []}
         ctx = await pa.assemble_step_context(
-            db=AsyncMock(), job_id="j1", node=node,
+            db=mock_session(), job_id="j1", node=node,
             brief={"description": "g"}, fetch_grounding=fake_grounding,
         )
         assert "Knowledge Base Results" in ctx.assembled_prompt
@@ -468,7 +469,7 @@ class TestAssembleStepContext:
         node = {"node_key": "T1", "title": "T", "tool": "SearXNG",
                 "domain": None, "depends_on": []}
         ctx = await pa.assemble_step_context(
-            db=AsyncMock(), job_id="j1", node=node,
+            db=mock_session(), job_id="j1", node=node,
             brief={"description": "g"}, fetch_grounding=fake_grounding,
         )
         assert "Web Search Results" in ctx.assembled_prompt
@@ -483,7 +484,7 @@ class TestAssembleStepContext:
         node = {"node_key": "T1", "title": "T", "tool": "LLM",
                 "domain": "eng", "depends_on": []}
         ctx = await pa.assemble_step_context(
-            db=AsyncMock(), job_id="j1", node=node,
+            db=mock_session(), job_id="j1", node=node,
             brief={"description": "g"}, fetch_grounding=fake_grounding,
         )
         assert "GROUND TRUTH" in ctx.assembled_prompt
@@ -499,7 +500,7 @@ class TestAssembleStepContext:
         node = {"node_key": "T1", "title": "T", "tool": "LLM",
                 "domain": None, "depends_on": []}
         ctx = await pa.assemble_step_context(
-            db=AsyncMock(), job_id="j1", node=node,
+            db=mock_session(), job_id="j1", node=node,
             brief={"description": "g"}, fetch_grounding=fake_grounding,
         )
         assert "Knowledge Base Results" not in ctx.assembled_prompt
@@ -525,7 +526,7 @@ class TestAssembleStepContext:
         node = {"node_key": "T1", "title": "T", "tool": "LLM",
                 "domain": None, "depends_on": []}
         ctx = await pa.assemble_step_context(
-            db=AsyncMock(), job_id="j1", node=node,
+            db=mock_session(), job_id="j1", node=node,
             brief={"description": "g"},
         )
         with pytest.raises((AttributeError, Exception)):
@@ -535,7 +536,7 @@ class TestAssembleStepContext:
 def _fake_digest_db(rows: list[dict]) -> AsyncMock:
     """A db whose execute(...).mappings().all() yields the given dict rows —
     the shape assemble_job_digest reads (§17.650)."""
-    db = AsyncMock()
+    db = mock_session()
     result = MagicMock()
     result.mappings.return_value.all.return_value = rows
     db.execute = AsyncMock(return_value=result)

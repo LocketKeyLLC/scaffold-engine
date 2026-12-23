@@ -5,6 +5,7 @@ this verifies node-key resolution, session validation, and result shaping.
 from __future__ import annotations
 
 from unittest.mock import AsyncMock, MagicMock, patch
+from tests.conftest import mock_session
 
 import pytest
 
@@ -45,7 +46,7 @@ def _result(row):
 def _db_with_session(sess_row, extra_rows=None):
     """db.execute returns the session row first, then any extra rows in order."""
     rows = [sess_row] + list(extra_rows or [])
-    db = AsyncMock()
+    db = mock_session()
     db.execute = AsyncMock(side_effect=[_result(r) for r in rows])
     db.commit = AsyncMock()
     return db
@@ -233,7 +234,7 @@ async def test_run_step_research_notes_reach_context_on_legacy_path_too():
 
 @pytest.mark.asyncio
 async def test_run_step_research_empty_question_raises():
-    db = AsyncMock()
+    db = mock_session()
     with pytest.raises(ValueError, match="empty"):
         await assist_agent.run_step_research(session_id="s", question="  ", db=db)
 
@@ -266,7 +267,7 @@ def test_environment_from_metadata_variants():
 @pytest.mark.asyncio
 async def test_set_environment_appends_and_dedups_facts():
     # §17.709 — facts append to the ledger, de-dup case-insensitively.
-    db = AsyncMock()
+    db = mock_session()
     db.execute = AsyncMock(side_effect=[
         _result({"metadata": {"environment": {
             "profile": "", "substitutions": {}, "facts": ["Existing PVE 9.2.6"]}}}),
@@ -283,7 +284,7 @@ async def test_set_environment_appends_and_dedups_facts():
 
 @pytest.mark.asyncio
 async def test_capture_session_facts_distills_and_stores():
-    db = AsyncMock()
+    db = mock_session()
     db.execute = AsyncMock(return_value=_result(
         {"title": "Audit", "prompt_template": "run the audit"}))
     with patch("app.modules.assist_guide.distill_facts",
@@ -299,7 +300,7 @@ async def test_capture_session_facts_distills_and_stores():
 
 @pytest.mark.asyncio
 async def test_capture_session_facts_no_facts_skips_write():
-    db = AsyncMock()
+    db = mock_session()
     db.execute = AsyncMock(return_value=_result({"title": "x", "prompt_template": "y"}))
     with patch("app.modules.assist_guide.distill_facts",
                new=AsyncMock(return_value={"facts": [], "superseded": []})), \
@@ -315,7 +316,7 @@ async def test_capture_session_facts_no_facts_skips_write():
 async def test_set_environment_merges_substitutions():
     # First execute = SELECT metadata FOR UPDATE (existing profile + one sub),
     # second = UPDATE.
-    db = AsyncMock()
+    db = mock_session()
     db.execute = AsyncMock(side_effect=[
         _result({"metadata": {"environment": {"profile": "Ubuntu", "substitutions": {"A": "1"}}}}),
         _result(None),
@@ -331,7 +332,7 @@ async def test_set_environment_merges_substitutions():
 
 @pytest.mark.asyncio
 async def test_set_environment_missing_session_raises():
-    db = AsyncMock()
+    db = mock_session()
     db.execute = AsyncMock(side_effect=[_result(None)])
     with pytest.raises(ValueError, match="not found"):
         await assist_agent.set_environment(session_id="s", profile="x", db=db)
@@ -339,7 +340,7 @@ async def test_set_environment_missing_session_raises():
 
 @pytest.mark.asyncio
 async def test_get_environment_returns_shape():
-    db = AsyncMock()
+    db = mock_session()
     db.execute = AsyncMock(side_effect=[
         _result({"metadata": {"environment": {"profile": "P", "substitutions": {}}}}),
     ])
@@ -360,7 +361,7 @@ async def test_get_environment_returns_shape():
 
 @pytest.mark.asyncio
 async def test_verify_submit_outcome_presented_returns_verdict():
-    db = AsyncMock()
+    db = mock_session()
     db.execute = AsyncMock(side_effect=[
         _result({"status": "presented", "metadata": {}, "title": "t",
                  "prompt_template": "p", "tool": "shell"}),
@@ -375,7 +376,7 @@ async def test_verify_submit_outcome_presented_returns_verdict():
 
 @pytest.mark.asyncio
 async def test_verify_submit_outcome_not_presented_returns_none():
-    db = AsyncMock()
+    db = mock_session()
     db.execute = AsyncMock(side_effect=[
         _result({"status": "committed", "metadata": {}, "title": "t",
                  "prompt_template": "p", "tool": "shell"}),
@@ -416,7 +417,7 @@ async def test_run_step_fix_resolves_node_and_records_friction():
 
 @pytest.mark.asyncio
 async def test_run_step_fix_empty_error_raises():
-    db = AsyncMock()
+    db = mock_session()
     with pytest.raises(ValueError, match="empty"):
         await assist_agent.run_step_fix(session_id="s", error="  ", db=db)
 
@@ -426,7 +427,7 @@ async def test_run_step_fix_empty_error_raises():
 
 @pytest.mark.asyncio
 async def test_learn_from_submit_no_cached_guidance_returns_empty():
-    db = AsyncMock()
+    db = mock_session()
     with patch("app.modules.assist_guide.read_cached_guidance",
                new=AsyncMock(return_value=None)), \
          patch("app.modules.assist_guide.extract_substitutions", new=AsyncMock()) as ex:
@@ -439,7 +440,7 @@ async def test_learn_from_submit_no_cached_guidance_returns_empty():
 
 @pytest.mark.asyncio
 async def test_learn_from_submit_only_adds_new_keys():
-    db = AsyncMock()
+    db = mock_session()
     with patch("app.modules.assist_guide.read_cached_guidance",
                new=AsyncMock(return_value={"guidance": "ssh <HOST_IP>; <PORT>"})), \
          patch("app.modules.assist_guide.extract_substitutions",
@@ -459,7 +460,7 @@ async def test_learn_from_submit_only_adds_new_keys():
 
 @pytest.mark.asyncio
 async def test_learn_from_submit_nothing_new_skips_write():
-    db = AsyncMock()
+    db = mock_session()
     with patch("app.modules.assist_guide.read_cached_guidance",
                new=AsyncMock(return_value={"guidance": "<HOST_IP>"})), \
          patch("app.modules.assist_guide.extract_substitutions",
@@ -487,7 +488,7 @@ def _capture_env(profile: str):
 
 @pytest.mark.asyncio
 async def test_capture_execution_context_captures_when_empty():
-    db = AsyncMock()
+    db = mock_session()
     with _capture_env(""), \
          patch.object(assist_environment, "set_environment", new=AsyncMock()) as setenv:
         out = await assist_agent.capture_execution_context(
@@ -503,7 +504,7 @@ async def test_capture_execution_context_captures_when_empty():
 async def test_capture_execution_context_captures_from_failed_paste():
     # The reported bug: an error paste still carries the real prompt. It MUST
     # capture (the router calls this before the failed-verdict early return).
-    db = AsyncMock()
+    db = mock_session()
     evidence = "root@pve:/etc/pve# systemctl start x\nJob failed. See systemctl status."
     with _capture_env(""), \
          patch.object(assist_environment, "set_environment", new=AsyncMock()) as setenv:
@@ -516,7 +517,7 @@ async def test_capture_execution_context_captures_from_failed_paste():
 
 @pytest.mark.asyncio
 async def test_capture_execution_context_no_prompt_is_noop():
-    db = AsyncMock()
+    db = mock_session()
     with patch.object(assist_environment, "get_environment", new=AsyncMock()) as getenv, \
          patch.object(assist_environment, "set_environment", new=AsyncMock()) as setenv:
         out = await assist_agent.capture_execution_context(
@@ -529,7 +530,7 @@ async def test_capture_execution_context_no_prompt_is_noop():
 
 @pytest.mark.asyncio
 async def test_capture_execution_context_same_host_noop():
-    db = AsyncMock()
+    db = mock_session()
     prior = assist_agent._exec_context_profile("root", "pve")
     with _capture_env(prior), \
          patch.object(assist_environment, "set_environment", new=AsyncMock()) as setenv:
@@ -542,7 +543,7 @@ async def test_capture_execution_context_same_host_noop():
 
 @pytest.mark.asyncio
 async def test_capture_execution_context_switch_updates():
-    db = AsyncMock()
+    db = mock_session()
     prior = assist_agent._exec_context_profile("root", "pve")
     with _capture_env(prior), \
          patch.object(assist_environment, "set_environment", new=AsyncMock()) as setenv:
@@ -555,7 +556,7 @@ async def test_capture_execution_context_switch_updates():
 
 @pytest.mark.asyncio
 async def test_capture_execution_context_respects_operator_profile():
-    db = AsyncMock()
+    db = mock_session()
     with _capture_env("I run ansible from a laptop across 3 nodes"), \
          patch.object(assist_environment, "set_environment", new=AsyncMock()) as setenv:
         out = await assist_agent.capture_execution_context(
@@ -568,7 +569,7 @@ async def test_capture_execution_context_respects_operator_profile():
 @pytest.mark.asyncio
 async def test_capture_execution_context_fail_soft():
     # A raising set_environment must not propagate out of the monitor.
-    db = AsyncMock()
+    db = mock_session()
     with _capture_env(""), \
          patch.object(assist_environment, "set_environment",
                       new=AsyncMock(side_effect=RuntimeError("db down"))):
@@ -589,7 +590,7 @@ def _result_all(rows):
 
 @pytest.mark.asyncio
 async def test_build_inputs_checklist():
-    db = AsyncMock()
+    db = mock_session()
     sess = {"job_id": "j1",
             "metadata": {"environment": {"substitutions": {"HOST_IP": "10.0.0.5"}}}}
     nodes = [
@@ -615,7 +616,7 @@ async def test_build_inputs_checklist():
 
 @pytest.mark.asyncio
 async def test_build_inputs_checklist_missing_session():
-    db = AsyncMock()
+    db = mock_session()
     db.execute = AsyncMock(side_effect=[_result(None)])
     with pytest.raises(ValueError, match="not found"):
         await assist_agent.build_inputs_checklist(session_id="nope", db=db)
@@ -626,7 +627,7 @@ async def test_build_inputs_checklist_missing_session():
 
 @pytest.mark.asyncio
 async def test_ingest_turn_noop_when_valve_off():
-    db = AsyncMock()
+    db = mock_session()
     with patch.object(_settings, "assist_unified_memory_enabled", False):
         out = await assist_agent.ingest_turn(
             session_id="s", role="operator", kind="submit", content="x", db=db)
@@ -636,7 +637,7 @@ async def test_ingest_turn_noop_when_valve_off():
 
 @pytest.mark.asyncio
 async def test_ingest_turn_writes_when_valve_on():
-    db = AsyncMock()
+    db = mock_session()
     db.execute = AsyncMock(return_value=_result_rowcount(1))
     db.commit = AsyncMock()
     with patch.object(_settings, "assist_unified_memory_enabled", True), \
@@ -656,7 +657,7 @@ async def test_ingest_turn_writes_when_valve_on():
 
 @pytest.mark.asyncio
 async def test_ingest_turn_skips_empty_non_skip():
-    db = AsyncMock()
+    db = mock_session()
     with patch.object(_settings, "assist_unified_memory_enabled", True), \
          patch.object(_settings, "assist_umem_capture", True):
         out = await assist_agent.ingest_turn(
@@ -668,7 +669,7 @@ async def test_ingest_turn_skips_empty_non_skip():
 @pytest.mark.asyncio
 async def test_ingest_turn_records_empty_skip():
     # A skip carries no content but IS a real turn.
-    db = AsyncMock()
+    db = mock_session()
     db.execute = AsyncMock(return_value=_result_rowcount(1))
     db.commit = AsyncMock()
     with patch.object(_settings, "assist_unified_memory_enabled", True), \
@@ -680,7 +681,7 @@ async def test_ingest_turn_records_empty_skip():
 
 @pytest.mark.asyncio
 async def test_ingest_turn_failsoft():
-    db = AsyncMock()
+    db = mock_session()
     db.execute = AsyncMock(side_effect=RuntimeError("db down"))
     with patch.object(_settings, "assist_unified_memory_enabled", True), \
          patch.object(_settings, "assist_umem_capture", True):
@@ -694,7 +695,7 @@ async def test_ingest_turn_failsoft():
 
 @pytest.mark.asyncio
 async def test_check_submit_grounding_noop_when_valve_off():
-    db = AsyncMock()
+    db = mock_session()
     with patch.object(_settings, "assist_unified_memory_enabled", False):
         out = await assist_agent.check_submit_grounding(
             session_id="s", node_key="T1", evidence="x", db=db)
@@ -704,7 +705,7 @@ async def test_check_submit_grounding_noop_when_valve_off():
 
 @pytest.mark.asyncio
 async def test_check_submit_grounding_returns_reason_on_contradiction():
-    db = AsyncMock()
+    db = mock_session()
     db.execute = AsyncMock(return_value=_result({"notes": []}))
     with patch.object(_settings, "assist_unified_memory_enabled", True), \
          patch.object(_settings, "assist_umem_grounding", True), \
@@ -721,7 +722,7 @@ async def test_check_submit_grounding_returns_reason_on_contradiction():
 
 @pytest.mark.asyncio
 async def test_check_submit_grounding_none_when_consistent():
-    db = AsyncMock()
+    db = mock_session()
     db.execute = AsyncMock(return_value=_result({"notes": []}))
     with patch.object(_settings, "assist_unified_memory_enabled", True), \
          patch.object(_settings, "assist_umem_grounding", True), \
@@ -777,7 +778,7 @@ def test_verbosity_from_metadata():
 
 @pytest.mark.asyncio
 async def test_set_environment_sets_verbosity():
-    db = AsyncMock()
+    db = mock_session()
     db.execute = AsyncMock(side_effect=[
         _result({"metadata": {}}),  # FOR UPDATE read
         _result(None),              # UPDATE
@@ -792,7 +793,7 @@ async def test_set_environment_sets_verbosity():
 
 @pytest.mark.asyncio
 async def test_set_environment_rejects_bad_verbosity():
-    db = AsyncMock()
+    db = mock_session()
     with pytest.raises(ValueError, match="verbosity must be"):
         await assist_agent.set_environment(session_id="s", verbosity="loud", db=db)
 
@@ -818,7 +819,7 @@ async def test_generate_step_guidance_threads_verbosity():
 async def test_set_environment_retracts_contradicted_facts():
     # §17.725 — retract_facts removes normalized matches BEFORE new facts fold
     # in; non-matching retractions are ignored.
-    db = AsyncMock()
+    db = mock_session()
     db.execute = AsyncMock(side_effect=[
         _result({"metadata": {"environment": {
             "profile": "", "substitutions": {},
@@ -843,7 +844,7 @@ async def test_set_environment_retracts_contradicted_facts():
 async def test_capture_session_facts_applies_retraction_under_valve():
     # §17.725 — with master+supersede on, the distiller sees the known ledger
     # and its verbatim retractions reach set_environment(retract_facts=…).
-    db = AsyncMock()
+    db = mock_session()
     db.execute = AsyncMock(return_value=_result(
         {"title": "Audit", "prompt_template": "run the audit"}))
     distilled = {"facts": ["Tesla P40 (02:00.0) is in IOMMU group 37"],
@@ -869,7 +870,7 @@ async def test_capture_session_facts_applies_retraction_under_valve():
 @pytest.mark.asyncio
 async def test_capture_session_facts_valve_off_no_known_no_retract():
     # Valves off → distiller gets no known ledger, no retraction is applied.
-    db = AsyncMock()
+    db = mock_session()
     db.execute = AsyncMock(return_value=_result(
         {"title": "Audit", "prompt_template": "run the audit"}))
     with patch.object(_settings, "assist_unified_memory_enabled", False), \
@@ -957,7 +958,7 @@ async def test_add_step_inserts_node_and_points_session():
     # session, anchor (T14) lookup, brief lookup, existing-keys, INSERT node,
     # INSERT step, UPDATE anchor deps, §17.911 UPDATE anchor dag_node (reopen),
     # UPDATE anchor step, UPDATE session.
-    db = AsyncMock()
+    db = mock_session()
     db.execute = AsyncMock(side_effect=[
         _result({"job_id": "j1", "status": "active", "current_node_key": "T14",
                  "metadata": {}, "notes": []}),               # session
@@ -1006,7 +1007,7 @@ async def test_add_step_inserts_node_and_points_session():
 
 @pytest.mark.asyncio
 async def test_add_step_rejects_bad_session():
-    db = AsyncMock()
+    db = mock_session()
     db.execute = AsyncMock(return_value=_result(None))
     with pytest.raises(ValueError, match="not found"):
         await assist_agent.add_step(session_id="nope", request="x", db=db)
@@ -1017,7 +1018,7 @@ async def test_add_step_rejects_bad_session():
 
 @pytest.mark.asyncio
 async def test_get_step_recap_valve_off_returns_empty():
-    db = AsyncMock()
+    db = mock_session()
     # §17.741 — the recap gate is `step_recap OR status_panel`; pin BOTH off so
     # this stays deterministic when the container env sets ASSIST_STATUS_PANEL_
     # ENABLED=true (the §17.710d container-valve gotcha).
@@ -1033,7 +1034,7 @@ async def test_get_step_recap_valve_off_returns_empty():
 async def test_get_step_recap_uses_cache_when_not_grown():
     # cached recap + turn count hasn't grown past the watermark → return cache,
     # no LLM call.
-    db = AsyncMock()
+    db = mock_session()
     db.execute = AsyncMock(side_effect=[
         _result({"progress_recap": "GOAL: cached", "progress_recap_turns": 10}),  # step row
         _result_all([{"role": "operator", "content": "x"}] * 11),                 # 11 turns
@@ -1051,7 +1052,7 @@ async def test_get_step_recap_uses_cache_when_not_grown():
 
 @pytest.mark.asyncio
 async def test_get_step_recap_refreshes_when_grown():
-    db = AsyncMock()
+    db = mock_session()
     db.execute = AsyncMock(side_effect=[
         _result({"progress_recap": "GOAL: stale", "progress_recap_turns": 4}),   # step row
         _result_all([{"role": "operator", "content": f"m{i}"} for i in range(20)]),  # 20 turns
@@ -1061,7 +1062,7 @@ async def test_get_step_recap_refreshes_when_grown():
     ])
     db.commit = AsyncMock()
     # §17.812 — the cache persist runs on its OWN session, never the caller's.
-    cache_db = AsyncMock()
+    cache_db = mock_session()
     acm = MagicMock()
     acm.__aenter__ = AsyncMock(return_value=cache_db)
     acm.__aexit__ = AsyncMock(return_value=False)
@@ -1090,7 +1091,7 @@ async def test_get_step_recap_refreshes_when_grown():
 
 @pytest.mark.asyncio
 async def test_get_step_recap_below_min_turns_no_refresh():
-    db = AsyncMock()
+    db = mock_session()
     db.execute = AsyncMock(side_effect=[
         _result({"progress_recap": None, "progress_recap_turns": 0}),
         _result_all([{"role": "operator", "content": "x"}] * 2),   # only 2 turns

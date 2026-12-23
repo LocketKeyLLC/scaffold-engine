@@ -11,7 +11,7 @@ Run:  docker exec scaffold-orchestrator pytest tests/test_idea_refinement.py -m 
 import asyncio
 import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
-from tests.conftest import make_mock_db
+from tests.conftest import make_mock_db, mock_session
 
 
 def _run(coro):
@@ -37,7 +37,7 @@ def _make_db():
     # Generic result for UPDATEs
     update_result = MagicMock()
 
-    db = AsyncMock()
+    db = mock_session()
     db.execute = AsyncMock(side_effect=[insert_result, update_result,
                                          update_result, update_result,
                                          update_result, update_result])

@@ -53,10 +53,11 @@ def test_a_plan_edit_carries_the_node_type_and_the_editor_takes_it():
 
 async def test_the_editor_refuses_a_node_type_outside_the_vocabulary():
     from unittest.mock import AsyncMock, patch
+    from tests.conftest import mock_session
 
     node = {"node_key": "T2", "status": "pending", "depends_on": [], "edit_version": 1}
     with patch.object(node_editor, "_load_nodes", AsyncMock(return_value=[node])):
-        out = await node_editor.edit_node("job", "T2", {"node_type": "question"}, db=AsyncMock())
+        out = await node_editor.edit_node("job", "T2", {"node_type": "question"}, db=mock_session())
     assert out == {"error": "node_type must be one of ['checkpoint', 'decision', 'parallel_group', 'task']",
                    "http_status": 400}
 
