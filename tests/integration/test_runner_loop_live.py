@@ -329,7 +329,7 @@ async def test_runner_loop_end_to_end(session, helper):
     if ran > 4:                                                                               # more than one batch's worth
         assert any(s.startswith("🩺 Batch 2:") for s in statuses), statuses
     else:
-        warnings.warn(f"the plan gave only {ran} probes tonight: the multi-batch loop was not exercised")
+        warnings.warn(f"the plan gave only {ran} probes tonight: the multi-batch loop was not exercised", stacklevel=2)
     async with async_session() as db:
         pend = (await db.execute(text("SELECT metadata ? 'pending_state_check' FROM assist_sessions WHERE id = :s"), {"s": sid})).scalar()
     assert pend is False                                                                     # nothing left pending
