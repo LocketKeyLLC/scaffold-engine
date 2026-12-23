@@ -29,12 +29,14 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import socket
 import subprocess
 import sys
 import tempfile
 import time
 import uuid
+import warnings
 from pathlib import Path
 
 import httpx
@@ -311,12 +313,23 @@ async def test_runner_loop_end_to_end(session, helper):
     frames = await _turn(sid, {"command": "verify_state"}, budget_s=600)
     statuses = [d.get("text", "") for e, d in frames if e == "assist_turn_status"]
     assert any("read-only checks through your local runner" in s for s in statuses), statuses[:6]
-    assert any(s.startswith("🩺 Batch 2:") for s in statuses), statuses                     # 8 probes, cap 4 → two batches
+    # §17.3380 — how many probes the check has is the live model's plan: 8 most nights, 3 on 2026-12-21 (one batch,
+    # and "Batch 2" never came). What the engine owes: no first batch over the cap (4 here), every batch through the
+    # runner, and a second batch whenever there was more than one batch's worth (`ran` > cap, asserted below).
+    # The cap is the FIRST script's budget (§17.1138); what is left comes out together in the next batch.
+    done = [tuple(map(int, m.groups())) for s in statuses
+            if (m := re.match(r"🩺 Local runner: (\d+) of (\d+) checks done", s))]
+    sizes = [n for k, n in done if k == n]                                                    # one per finished batch
+    assert sizes and sizes[0] <= 4, (sizes, statuses)
     answers = [d["text"] for e, d in frames if e == "assist_answer" and d.get("kind") == "ask"]
     assert answers and "State check result" in answers[-1], answers[-1][:200]
     assert 'echo "== ' not in answers[-1] and "Paste the output back" not in answers[-1]   # no script handed to the operator
     ran = _helper_runs() - helper_log_before
-    assert ran >= 8, ran
+    assert ran >= sum(sizes), (ran, sizes)
+    if ran > 4:                                                                               # more than one batch's worth
+        assert any(s.startswith("🩺 Batch 2:") for s in statuses), statuses
+    else:
+        warnings.warn(f"the plan gave only {ran} probes tonight: the multi-batch loop was not exercised", stacklevel=2)
     async with async_session() as db:
         pend = (await db.execute(text("SELECT metadata ? 'pending_state_check' FROM assist_sessions WHERE id = :s"), {"s": sid})).scalar()
     assert pend is False                                                                     # nothing left pending
