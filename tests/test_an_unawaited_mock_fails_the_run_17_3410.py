@@ -58,3 +58,11 @@ def test_the_two_optional_reads_use_the_shared_savepoint(path):
     src = Path(path).read_text()
     assert "async with db.begin_nested()" not in src
     assert "async with savepoint(db)" in src
+
+
+def test_a_connection_left_checked_out_fails_the_session(capsys):
+    """§17.3440 — SQLAlchemy's GC reap of a checked-out pooled connection fails the run too."""
+    s = _session("SAWarning: The garbage collector is trying to clean up non-checked-in connection <AdaptedConnection>")
+    conftest.pytest_sessionfinish(s, 0)
+    assert s.exitstatus == 1
+    assert "§17.3440" in capsys.readouterr().out

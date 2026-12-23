@@ -430,6 +430,16 @@ def pytest_sessionfinish(session, exitstatus):
         for w in unawaited:
             print(f"  {w.nodeid or '(no test)'} at {w.fslocation}")
         session.exitstatus = 1
+    # §17.3440 — a pooled connection left checked out (SQLAlchemy reaps it at GC: "non-checked-in connection") is a
+    # unit test that reached the real database with its awaits patched away; same reading, same verdict.
+    orphaned = [w for w in ((reporter.stats.get("warnings") or []) if reporter else [])
+                if "non-checked-in connection" in str(getattr(w, "message", ""))]
+    if orphaned:
+        print("\n§17.3440: a database connection was left checked out — a test reached the real database (stub the "
+              "call, or give it mock_session()):")
+        for w in orphaned:
+            print(f"  {w.nodeid or '(no test)'} at {w.fslocation}")
+        session.exitstatus = 1
 
 
 @pytest.fixture

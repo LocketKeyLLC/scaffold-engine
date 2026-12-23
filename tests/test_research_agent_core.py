@@ -1,9 +1,20 @@
+import pytest
 """Tests for research_agent — decomposition, search_queries, extract_entries, analyze_gaps, run_research top-level orchestration.
 
 Split from the original test_research_agent.py (#9.6).
 Shared imports + helpers live in _research_agent_shared.
 """
 from tests._research_agent_shared import *  # noqa: F401, F403
+
+@pytest.fixture(autouse=True)
+def _no_activity_touch(monkeypatch):
+    """§17.3440 — the forward-progress touch is a real UPDATE; under these tests' module-wide ``asyncio`` patches
+    (``research_agent.asyncio`` IS ``asyncio``) the driver's own awaits never resolve, the connection is left
+    checked out, and SQLAlchemy reaps it at GC ("non-checked-in connection"). A unit test stubs it."""
+    from unittest.mock import AsyncMock as _AM
+    from app.modules import research_agent as _ra, research_state as _rs
+    monkeypatch.setattr(_ra, "_touch_last_activity", _AM())
+    monkeypatch.setattr(_rs, "_touch_last_activity", _AM())
 
 
 def _make_create_task_side_effect(result):
@@ -354,9 +365,6 @@ class TestRunResearch:
              patch("app.modules.research_agent._guard_and_create_session", new_callable=AsyncMock, return_value=("test-session-id", None)), \
              patch("app.modules.research_agent._update_session_iteration", new_callable=AsyncMock), \
              patch("app.modules.research_agent._finalize_session", new_callable=AsyncMock), \
-             patch("app.modules.research_agent._guard_and_create_session", new_callable=AsyncMock, return_value=("test-session-id", None)), \
-             patch("app.modules.research_agent._update_session_iteration", new_callable=AsyncMock), \
-             patch("app.modules.research_agent._finalize_session", new_callable=AsyncMock), \
              patch("app.modules.research_agent.asyncio.sleep", new_callable=AsyncMock), \
              patch("app.modules.research_agent.asyncio.create_task") as mock_task:
             mock_mr.tool_call = mock_mr.generate = AsyncMock(return_value=_make_generate_response(GOOD_DECOMPOSITION))
@@ -380,9 +388,6 @@ class TestRunResearch:
              patch("app.modules.research_agent._search_queries", new_callable=AsyncMock, return_value=[]), \
              patch("app.modules.research_agent._generate_summary", new_callable=AsyncMock, return_value="Done."), \
              patch("app.modules.research_agent.get_model", return_value="qwen3:4b"), \
-             patch("app.modules.research_agent._guard_and_create_session", new_callable=AsyncMock, return_value=("test-session-id", None)), \
-             patch("app.modules.research_agent._update_session_iteration", new_callable=AsyncMock), \
-             patch("app.modules.research_agent._finalize_session", new_callable=AsyncMock), \
              patch("app.modules.research_agent._guard_and_create_session", new_callable=AsyncMock, return_value=("test-session-id", None)), \
              patch("app.modules.research_agent._update_session_iteration", new_callable=AsyncMock), \
              patch("app.modules.research_agent._finalize_session", new_callable=AsyncMock), \
@@ -411,9 +416,6 @@ class TestRunResearch:
              patch("app.modules.research_agent.ingest_entries", new_callable=AsyncMock, return_value={"new": 1, "versioned": 0, "rejected": 0, "skipped_hash": 0}), \
              patch("app.modules.research_agent._generate_summary", new_callable=AsyncMock, return_value="Done."), \
              patch("app.modules.research_agent.get_model", return_value="qwen3:4b"), \
-             patch("app.modules.research_agent._guard_and_create_session", new_callable=AsyncMock, return_value=("test-session-id", None)), \
-             patch("app.modules.research_agent._update_session_iteration", new_callable=AsyncMock), \
-             patch("app.modules.research_agent._finalize_session", new_callable=AsyncMock), \
              patch("app.modules.research_agent._guard_and_create_session", new_callable=AsyncMock, return_value=("test-session-id", None)), \
              patch("app.modules.research_agent._update_session_iteration", new_callable=AsyncMock), \
              patch("app.modules.research_agent._finalize_session", new_callable=AsyncMock), \
@@ -449,9 +451,6 @@ class TestRunResearch:
              patch("app.modules.research_agent._search_queries", new_callable=AsyncMock, return_value=[]), \
              patch("app.modules.research_agent._generate_summary", new_callable=AsyncMock, return_value="No data."), \
              patch("app.modules.research_agent.get_model", return_value="qwen3:4b"), \
-             patch("app.modules.research_agent._guard_and_create_session", new_callable=AsyncMock, return_value=("test-session-id", None)), \
-             patch("app.modules.research_agent._update_session_iteration", new_callable=AsyncMock), \
-             patch("app.modules.research_agent._finalize_session", new_callable=AsyncMock), \
              patch("app.modules.research_agent._guard_and_create_session", new_callable=AsyncMock, return_value=("test-session-id", None)), \
              patch("app.modules.research_agent._update_session_iteration", new_callable=AsyncMock), \
              patch("app.modules.research_agent._finalize_session", new_callable=AsyncMock), \

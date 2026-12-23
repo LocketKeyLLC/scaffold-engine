@@ -26,6 +26,16 @@ import pytest
 
 from app.modules.research_agent import _classify_extract_no_entries_reason
 
+@pytest.fixture(autouse=True)
+def _no_activity_touch(monkeypatch):
+    """§17.3440 — the forward-progress touch is a real UPDATE; under these tests' module-wide ``asyncio`` patches
+    (``research_agent.asyncio`` IS ``asyncio``) the driver's own awaits never resolve, the connection is left
+    checked out, and SQLAlchemy reaps it at GC ("non-checked-in connection"). A unit test stubs it."""
+    from unittest.mock import AsyncMock as _AM
+    from app.modules import research_agent as _ra, research_state as _rs
+    monkeypatch.setattr(_ra, "_touch_last_activity", _AM())
+    monkeypatch.setattr(_rs, "_touch_last_activity", _AM())
+
 
 def _resp(*, success=True, error=None):
     r = types.SimpleNamespace()
