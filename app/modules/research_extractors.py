@@ -900,17 +900,25 @@ _engine_cooldown_until: dict[str, float] = {}
 _last_search: dict = {"at": 0.0, "asked": [], "dead": [], "error": None}
 
 
-def engine_health_snapshot(category: str = "general") -> dict:
+def engine_health_snapshot(category: str = "general", loaded: set[str] | None = None) -> dict:
     """§17.2178 — what real research searches have said about the engines, for /health to report WITHOUT searching.
 
-    ``{"backbone", "cooling", "answering", "degraded", "last_search": {"age_s", "asked", "suspended"} | None}``.
+    ``{"backbone", "cooling", "missing", "answering", "degraded", "last_search": {"age_s", "asked", "suspended"} | None}``.
     Degraded when fewer than ``_MIN_ENGINES`` of the category's engines are out of cooldown (research has fallen back
-    onto engines that keep failing), or the last real search found every engine it asked unresponsive."""
+    onto engines that keep failing), or the last real search found every engine it asked unresponsive.
+
+    §17.3480 — ``loaded`` is the engine set SearXNG itself loaded (its ``/config``). An engine it never loaded (marked
+    ``inactive`` upstream, or its setup failed) is dropped from an explicit ``engines=`` list WITHOUT appearing in
+    ``unresponsive_engines``, so nothing above ever saw it fail: searxng 2026.12 made startpage + mojeek inactive and
+    wikipedia/wikidata refuse to load without ``general.contact_url``, and all four still counted as answering.
+    ``missing`` names them (backbone and the 0-results fallback); ``None`` = not known, nothing is assumed."""
     import time as _t
 
     backbone = [e.strip() for e in CATEGORY_ENGINES.get(category, _GENERAL_BACKBONE).split(",") if e.strip()]
     cooling = sorted(_engines_in_cooldown() & set(backbone))
-    answering = [e for e in backbone if e not in cooling]
+    asked = list(dict.fromkeys(backbone + [e.strip() for e in SEARXNG_FALLBACK_ENGINES.split(",") if e.strip()]))
+    missing = [e for e in asked if loaded is not None and e not in loaded]
+    answering = [e for e in backbone if e not in cooling and e not in missing]
     last = None
     if _last_search["at"]:
         last = {"age_s": int(_t.monotonic() - _last_search["at"]), "asked": list(_last_search["asked"]),
@@ -919,7 +927,7 @@ def engine_health_snapshot(category: str = "general") -> dict:
                 "error": _last_search.get("error")}
     all_dead = bool(last and last["asked"] and {p[0] for p in last["suspended"]} >= set(last["asked"]))
     failed = bool(last and last["error"])
-    return {"backbone": backbone, "cooling": cooling, "answering": answering,
+    return {"backbone": backbone, "cooling": cooling, "missing": missing, "answering": answering,
             "degraded": len(answering) < _MIN_ENGINES or all_dead or failed, "last_search": last}
 
 

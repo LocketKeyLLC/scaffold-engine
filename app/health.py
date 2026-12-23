@@ -157,6 +157,24 @@ _SEARXNG_PROBE_TTL_S = 60.0
 _searxng_probe_cache: dict = {"at": 0.0, "result": None}
 
 
+async def _searxng_loaded_engines(budget_s: float) -> set[str] | None:
+    """§17.3480 — the engine names SearXNG loaded, from its ``/config``; ``None`` when it cannot say in ``budget_s``."""
+    if budget_s <= 0:
+        return None
+    try:
+        from app.utils.http_clients import get_searxng_client
+        resp = await asyncio.wait_for(get_searxng_client().get("/config", timeout=budget_s), timeout=budget_s)
+        if resp.status_code != 200:
+            return None
+        engines = resp.json().get("engines")
+        if not isinstance(engines, list):
+            return None
+        return {str(e["name"]) for e in engines if isinstance(e, dict) and e.get("name")}
+    except Exception as e:  # noqa: BLE001 — advisory; the probe reports what it knows
+        logger.info("searxng_config_unreadable: %s", type(e).__name__)
+        return None
+
+
 async def _check_searxng() -> dict:
     """§17.983 — SearXNG was the one dependency /health never watched.
 
@@ -221,10 +239,14 @@ async def _check_searxng() -> dict:
             return out
         # §17.2178 — the engines' state as REAL research searches found it (the set research actually queries,
         # §17.985): engines cooling down after repeated failures, and the last search's unresponsive list.
-        snap = engine_health_snapshot("general")
+        # §17.3480 — the engines SearXNG actually LOADED (its own /config; no upstream engine is asked). One it
+        # never loaded is silently dropped from research's explicit engine list, so only this can name it.
+        loaded = await _searxng_loaded_engines(_SEARXNG_PROBE_BUDGET_S - (_t.monotonic() - t0))
+        snap = engine_health_snapshot("general", loaded=loaded)
         last = snap["last_search"] or {}
         out["engines"] = snap["backbone"]
         out["cooling_engines"] = snap["cooling"]
+        out["missing_engines"] = snap["missing"]
         out["suspended_engines"] = (last.get("suspended") or [])[:6]
         out["engines_observed_age_s"] = last.get("age_s")
         # §17.2221 — SearXNG itself refused/failed the last real search (every
@@ -239,6 +261,9 @@ async def _check_searxng() -> dict:
             out["hint"] = ("the primary search engines are suspended or "
                            "CAPTCHA'd — research is falling back to the wider "
                            "engine net and may return less, or nothing")
+        if snap["missing"]:
+            out["missing_hint"] = (f"SearXNG has not loaded {', '.join(snap['missing'])} — research asks for them and "
+                                   "gets nothing (inactive in its settings.yml, or its setup failed: docker logs searxng)")
     except asyncio.TimeoutError:
         out["latency_ms"] = int((_t.monotonic() - t0) * 1000)
         out["status"] = "down"
@@ -938,6 +963,8 @@ async def build_health_response(app, migration_state, *, detail: bool) -> dict:
             warnings.append(f"ollama pool member {_m.get('url')} is down — its calls go to the other servers")
     if ollama_up:
         warnings.extend(_model_role_warnings(set(ollama.get("models_loaded") or [])))
+    if isinstance(searxng, dict) and searxng.get("missing_hint"):
+        warnings.append(searxng["missing_hint"])
     if checks["alerts"].get("reaches_someone") is False:
         from app.observability.alerts import NO_DESTINATION_WARNING
         warnings.append(NO_DESTINATION_WARNING)
