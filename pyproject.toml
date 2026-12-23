@@ -92,6 +92,11 @@ asyncio_mode = "auto"
 # mock-based tests are unaffected.
 asyncio_default_fixture_loop_scope = "session"
 asyncio_default_test_loop_scope = "session"
+# §17.3460 — trafilatura imports urllib3's optional SOCKS manager (`from urllib3.contrib.socks import …`), which
+# warns that PySocks is absent. The engine sets no SOCKS proxy; production's default filters already hide it.
+filterwarnings = [
+    "ignore:SOCKS support in urllib3 requires:urllib3.exceptions.DependencyWarning",
+]
 markers = [
     "smoke: Fast sanity checks - unit tests, extraction pipeline (<2 min)",
     "validate: Integration tests - API, reranker, verifier (<15 min)",

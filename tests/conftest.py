@@ -46,17 +46,6 @@ import app.model_router  # noqa: F401  — load-bearing; see note above
 import pytest
 from unittest.mock import AsyncMock, MagicMock
 
-# §17.3450 — CI mounts the checkout read-only, so Hypothesis could not create `.hypothesis/` and warned on every run
-# before falling back to an in-memory example database. Say so up front instead of warning.
-if not os.access(os.getcwd(), os.W_OK):
-    try:
-        from hypothesis import settings as _hypothesis_settings
-    except ImportError:            # requirements-ci.txt (Tier 1) has no Hypothesis
-        pass
-    else:
-        _hypothesis_settings.register_profile("read-only-checkout", database=None)
-        _hypothesis_settings.load_profile("read-only-checkout")
-
 # Cloud CI Tier 1 (`make ci-smoke`) installs only requirements-ci.txt — a
 # strict subset of prod deps that omits redis, apscheduler, pypdf, the
 # opentelemetry-* tree, sentence-transformers, etc. Test modules whose
