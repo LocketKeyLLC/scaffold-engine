@@ -310,6 +310,10 @@ services:
     image: postgres:18.7@sha256:768da55bc59463b98ff61568830df30af8bd092a37cd58b96de65ce3ceb8b2a1
     container_name: scaffold-postgres
     logging: *default-logging
+    # §17.3510 — the user and database on every log line (`%q` drops them for background processes). The live engine
+    # and every test lane share this server; with the default prefix (`%m [%p] `) a day's 329 ERROR lines (test DBs'
+    # SELECT 1/0, append-only refusals, read-only transactions) could not be told from the engine's own.
+    command: ["postgres", "-c", "log_line_prefix=%m [%p] %q%u@%d "]
     mem_limit: 1g
     ports:
       - "127.0.0.1:5432:5432"
