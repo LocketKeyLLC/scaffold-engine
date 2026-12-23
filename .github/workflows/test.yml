@@ -325,8 +325,11 @@ jobs:
           # env bisect showed they only needed PARALLEL_EXECUTION_ENABLED=false
           # (the live box's pin); each module now pins sequential mode via an
           # autouse fixture, so they pass here on just Postgres.
+          # §17.3460 — /code is the image's (not writable by the runner user): Hypothesis warned on every run and fell
+          # back to an in-memory example DB. A tmpfs gives it the directory it looks for.
           docker run --rm \
             --network host \
+            --tmpfs /code/.hypothesis:rw,mode=1777 \
             -e DATABASE_URL=$DATABASE_URL \
             -e OLLAMA_BASE_URL=$OLLAMA_BASE_URL \
             -e MILVUS_URI=$MILVUS_URI \
@@ -438,8 +441,11 @@ jobs:
       - name: Integration lane (tests/integration/*_db, Postgres only)
         if: matrix.shard == 1
         run: |
+          # §17.3460 — /code is the image's (not writable by the runner user): Hypothesis warned on every run and fell
+          # back to an in-memory example DB. A tmpfs gives it the directory it looks for.
           docker run --rm \
             --network host \
+            --tmpfs /code/.hypothesis:rw,mode=1777 \
             -e DATABASE_URL=$DATABASE_URL \
             -e OLLAMA_BASE_URL=$OLLAMA_BASE_URL \
             -e MILVUS_URI=$MILVUS_URI \
