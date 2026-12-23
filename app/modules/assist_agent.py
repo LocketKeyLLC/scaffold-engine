@@ -953,7 +953,7 @@ class GenerationMemory:
     operator_notes: list[dict]
     job_digest: str  # §17.753 — the distilled whole-project recap is prepended here
     history: list[dict]
-    recap: str
+    recap: str | None  # §17.3410 — None on a fresh pass (no recap yet); every renderer takes None
     conversation: str
     project_recap: str  # §17.753 — the cross-step "living project recap" (raw)
 

@@ -4,6 +4,7 @@ sibling components of the same umbrella into a later component's grounding.
 from __future__ import annotations
 
 from unittest.mock import AsyncMock, MagicMock
+from tests.conftest import mock_session
 
 import pytest
 
@@ -26,13 +27,13 @@ def _rows_result(metadatas):
 @pytest.mark.asyncio
 async def test_disabled_returns_empty(monkeypatch):
     monkeypatch.setattr(settings, "assist_cross_component_facts_enabled", False, raising=False)
-    assert await assist_agent._sibling_facts(job_id="j", db=AsyncMock()) == []
+    assert await assist_agent._sibling_facts(job_id="j", db=mock_session()) == []
 
 
 @pytest.mark.asyncio
 async def test_standalone_job_no_parent(monkeypatch):
     monkeypatch.setattr(settings, "assist_cross_component_facts_enabled", True, raising=False)
-    db = AsyncMock()
+    db = mock_session()
     db.execute = AsyncMock(return_value=_scalar_result(None))   # no parent_job_id
     assert await assist_agent._sibling_facts(job_id="j", db=db) == []
 
@@ -42,7 +43,7 @@ async def test_collects_and_dedups_sibling_facts(monkeypatch):
     monkeypatch.setattr(settings, "assist_cross_component_facts_enabled", True, raising=False)
     monkeypatch.setattr(settings, "assist_cross_component_durable_only", False, raising=False)
     monkeypatch.setattr(settings, "assist_cross_component_facts_cap", 40, raising=False)
-    db = AsyncMock()
+    db = mock_session()
     db.execute = AsyncMock(side_effect=[
         _scalar_result("umbrella-1"),                          # parent lookup
         _rows_result([
@@ -59,7 +60,7 @@ async def test_cap_is_respected(monkeypatch):
     monkeypatch.setattr(settings, "assist_cross_component_facts_enabled", True, raising=False)
     monkeypatch.setattr(settings, "assist_cross_component_durable_only", False, raising=False)
     monkeypatch.setattr(settings, "assist_cross_component_facts_cap", 2, raising=False)
-    db = AsyncMock()
+    db = mock_session()
     db.execute = AsyncMock(side_effect=[
         _scalar_result("umbrella-1"),
         _rows_result([{"environment": {"facts": ["a", "b", "c", "d"]}}]),
@@ -85,7 +86,7 @@ async def test_funnel_merges_sibling_facts_own_first(monkeypatch):
     with_patches.setattr(assist_agent, "_history_or_transcript", AsyncMock(return_value=[]))
     try:
         mem = await assist_agent.assemble_generation_memory(
-            session_id="s", nk="T1", sess=sess, db=AsyncMock(), digest_excludes=set())
+            session_id="s", nk="T1", sess=sess, db=mock_session(), digest_excludes=set())
     finally:
         with_patches.undo()
     facts = mem.environment.get("facts")

@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
+from tests.conftest import mock_session
 
 import pytest
 
@@ -97,7 +98,7 @@ async def test_fix_turn_frames_land_in_order_on_the_run_row():
 
     def _session():
         cm = MagicMock()
-        cm.__aenter__ = AsyncMock(return_value=AsyncMock())
+        cm.__aenter__ = AsyncMock(return_value=mock_session())
         cm.__aexit__ = AsyncMock(return_value=False)
         return cm
 
@@ -175,7 +176,7 @@ async def test_notes_said_back_to_back_land_in_the_order_said():
 
     def _session():
         cm = MagicMock()
-        cm.__aenter__ = AsyncMock(return_value=AsyncMock())
+        cm.__aenter__ = AsyncMock(return_value=mock_session())
         cm.__aexit__ = AsyncMock(return_value=False)
         return cm
 
@@ -316,7 +317,7 @@ def test_rewrite_lines_speak_plainly_and_carry_the_offender():
 
 def _rows_session(rows):
     def _mk():
-        db = AsyncMock()
+        db = mock_session()
 
         async def _exec(sql, params=None):
             r = rows.pop(0) if len(rows) > 1 else rows[0]
@@ -384,7 +385,7 @@ async def test_a_detached_note_carries_its_stamp_on_the_row():
     seen: list = []
 
     def _mk():
-        db = AsyncMock()
+        db = mock_session()
 
         async def _exec(sql, params=None):
             if params and "f" in params:

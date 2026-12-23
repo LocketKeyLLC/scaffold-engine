@@ -7,6 +7,7 @@ AsyncMock DB sessions; the classifier LLM call is patched.
 from __future__ import annotations
 
 from unittest.mock import AsyncMock, MagicMock, patch
+from tests.conftest import mock_session
 
 import pytest
 
@@ -28,7 +29,7 @@ def _result(mappings_first=None, mappings_all=None):
 @pytest.mark.smoke
 @pytest.mark.asyncio
 async def test_classify_turn_empty_message_is_question():
-    db = AsyncMock()
+    db = mock_session()
     out = await assist_agent.classify_session_turn(
         session_id="s1", message="   ", db=db,
     )
@@ -39,7 +40,7 @@ async def test_classify_turn_empty_message_is_question():
 @pytest.mark.smoke
 @pytest.mark.asyncio
 async def test_classify_turn_disabled_toggle_is_question():
-    db = AsyncMock()
+    db = mock_session()
     # `settings` is a function-local import; patch the singleton's attribute.
     with patch("app.config.settings.assist_nl_turns_enabled", False):
         out = await assist_agent.classify_session_turn(
@@ -51,7 +52,7 @@ async def test_classify_turn_disabled_toggle_is_question():
 @pytest.mark.smoke
 @pytest.mark.asyncio
 async def test_classify_turn_no_current_step_is_question():
-    db = AsyncMock()
+    db = mock_session()
     # session exists + active but has no current_node_key and none supplied.
     db.execute = AsyncMock(return_value=_result(mappings_first={
         "id": "s1", "job_id": "j1", "status": "active", "current_node_key": None,
@@ -66,7 +67,7 @@ async def test_classify_turn_no_current_step_is_question():
 @pytest.mark.smoke
 @pytest.mark.asyncio
 async def test_classify_turn_delegates_and_threads_context():
-    db = AsyncMock()
+    db = mock_session()
     db.execute = AsyncMock(return_value=_result(mappings_first={
         "id": "s1", "job_id": "j1", "status": "active", "current_node_key": "T1",
     }))
@@ -99,7 +100,7 @@ async def test_list_candidates_filters_umbrella_and_zero_node():
         {"id": "j3", "title": "Empty", "status": "planning",
          "job_type": "legacy", "node_count": 0},
     ]
-    db = AsyncMock()
+    db = mock_session()
     db.execute = AsyncMock(return_value=_result(mappings_all=rows))
     out = await assist_agent.list_assist_candidates(db=db)
     ids = [c["job_id"] for c in out]
@@ -120,7 +121,7 @@ async def test_list_candidates_threads_last_activity():
         {"id": "j2", "title": "Firewall", "status": "awaiting_assist",
          "job_type": "legacy", "node_count": 5, "last_activity_at": None},
     ]
-    db = AsyncMock()
+    db = mock_session()
     db.execute = AsyncMock(return_value=_result(mappings_all=rows))
     out = await assist_agent.list_assist_candidates(db=db)
     assert out[0]["last_activity_at"] == ts.isoformat()
@@ -132,7 +133,7 @@ async def test_list_candidates_threads_last_activity():
 
 @pytest.mark.asyncio
 async def test_derive_turn_memory_valve_off_noops():
-    db = AsyncMock()
+    db = mock_session()
     with patch("app.config.settings.assist_unified_memory_enabled", False):
         out = await assist_agent.derive_turn_memory(
             session_id="s1", node_key="T2",
@@ -143,7 +144,7 @@ async def test_derive_turn_memory_valve_off_noops():
 
 @pytest.mark.asyncio
 async def test_derive_turn_memory_trivial_turn_skips_llm_and_db():
-    db = AsyncMock()
+    db = mock_session()
     with patch("app.config.settings.assist_unified_memory_enabled", True), \
          patch("app.config.settings.assist_umem_derive", True):
         out = await assist_agent.derive_turn_memory(
@@ -154,7 +155,7 @@ async def test_derive_turn_memory_trivial_turn_skips_llm_and_db():
 
 @pytest.mark.asyncio
 async def test_derive_turn_memory_dedups_and_records_new():
-    db = AsyncMock()
+    db = mock_session()
     db.execute = AsyncMock(return_value=_result(mappings_first={
         "status": "active",
         "notes": [{"kind": "decision",
@@ -190,7 +191,7 @@ async def test_derive_turn_memory_dedups_and_records_new():
 
 @pytest.mark.asyncio
 async def test_apply_shell_context_switches_auto_captured_host():
-    db = AsyncMock()
+    db = mock_session()
     prior = assist_agent._EXEC_CTX_SENTINEL + "root@pve in ONE interactive shell …"
     with patch.object(assist_environment, "get_environment",
                       new=AsyncMock(return_value={"profile": prior})), \
@@ -204,7 +205,7 @@ async def test_apply_shell_context_switches_auto_captured_host():
 
 @pytest.mark.asyncio
 async def test_apply_shell_context_respects_operator_set_profile():
-    db = AsyncMock()
+    db = mock_session()
     with patch.object(assist_environment, "get_environment",
                       new=AsyncMock(return_value={"profile": "I use tmux with 3 panes"})), \
          patch.object(assist_environment, "set_environment", new=AsyncMock()) as se:
@@ -216,7 +217,7 @@ async def test_apply_shell_context_respects_operator_set_profile():
 
 @pytest.mark.asyncio
 async def test_apply_shell_context_rejects_garbage_host():
-    db = AsyncMock()
+    db = mock_session()
     with patch.object(assist_environment, "set_environment", new=AsyncMock()) as se:
         out = await assist_agent._apply_shell_context(
             session_id="s1", user="root", host="not a host!", db=db)
@@ -228,7 +229,7 @@ async def test_apply_shell_context_rejects_garbage_host():
 async def test_derive_turn_memory_updates_profile_from_prose():
     # §17.716 — the reported miss: a PROSE host change (no prompt line) now
     # updates the profile via the LLM's execution_context.
-    db = AsyncMock()
+    db = mock_session()
     db.execute = AsyncMock(return_value=_result(mappings_first={
         "status": "active", "notes": [],
         "metadata": {"environment": {
@@ -253,7 +254,7 @@ async def test_derive_turn_memory_updates_profile_from_prose():
 async def test_derive_turn_memory_captures_prompt_line_in_nonsubmit_message():
     # §17.716 — a prompt line pasted in a message (deterministic) wins over the
     # LLM prose path.
-    db = AsyncMock()
+    db = mock_session()
     db.execute = AsyncMock(return_value=_result(mappings_first={
         "status": "active", "notes": [], "metadata": {"environment": {}},
     }))
@@ -276,7 +277,7 @@ async def test_derive_turn_memory_captures_prompt_line_in_nonsubmit_message():
 
 @pytest.mark.asyncio
 async def test_derive_turn_memory_applies_supersession_under_valve():
-    db = AsyncMock()
+    db = mock_session()
     db.execute = AsyncMock(return_value=_result(mappings_first={
         "status": "active", "notes": [],
         "metadata": {"environment": {"facts": ["P40 GPU is in IOMMU group 13"]}},
@@ -300,7 +301,7 @@ async def test_derive_turn_memory_applies_supersession_under_valve():
 
 @pytest.mark.asyncio
 async def test_derive_turn_memory_supersede_valve_off_ignores_retractions():
-    db = AsyncMock()
+    db = mock_session()
     db.execute = AsyncMock(return_value=_result(mappings_first={
         "status": "active", "notes": [],
         "metadata": {"environment": {"facts": ["OLD"]}},
@@ -323,7 +324,7 @@ async def test_capture_assistant_reply_ingests_as_assistant_role():
                       new=AsyncMock(return_value=True)) as ing:
         ok = await assist_agent.capture_assistant_reply(
             session_id="s1", node_key="T2", kind="guide",
-            content="walkthrough text", db=AsyncMock())
+            content="walkthrough text", db=mock_session())
     assert ok is True
     assert ing.await_args.kwargs["role"] == "assistant"
     assert ing.await_args.kwargs["kind"] == "guide"
@@ -335,7 +336,7 @@ async def test_capture_assistant_reply_bounds_content():
                       new=AsyncMock(return_value=True)) as ing:
         await assist_agent.capture_assistant_reply(
             session_id="s1", node_key=None, kind="ask",
-            content="x" * 20000, db=AsyncMock())
+            content="x" * 20000, db=mock_session())
     assert len(ing.await_args.kwargs["content"]) == 8000
 
 
@@ -350,7 +351,7 @@ async def test_history_from_turns_maps_dedups_and_excludes_tail():
         {"role": "operator", "content": "pasted output"},        # submit row
         {"role": "operator", "content": "pasted output"},        # message row (dup)
     ]
-    db = AsyncMock()
+    db = mock_session()
     db.execute = AsyncMock(return_value=_result(mappings_all=rows))
     out = await assist_agent.history_from_turns(
         session_id="s1", db=db, exclude_tail="what next?")
@@ -392,7 +393,7 @@ def test_apply_fact_merges_skips_degraded_groups():
 
 @pytest.mark.asyncio
 async def test_consolidate_session_facts_below_threshold_skips_llm():
-    db = AsyncMock()
+    db = mock_session()
     db.execute = AsyncMock(return_value=_result(mappings_first={
         "metadata": {"environment": {"facts": ["a", "b", "c"]}},
     }))
@@ -409,7 +410,7 @@ async def test_consolidate_session_facts_below_threshold_skips_llm():
 async def test_consolidate_session_facts_watermark_debounces():
     # Ledger at threshold but unchanged since the last pass → no model call.
     facts = [f"F{i}" for i in range(10)]
-    db = AsyncMock()
+    db = mock_session()
     db.execute = AsyncMock(return_value=_result(mappings_first={
         "metadata": {"environment": {"facts": facts}, "facts_consolidated_n": 10},
     }))
@@ -425,7 +426,7 @@ async def test_consolidate_session_facts_watermark_debounces():
 async def test_consolidate_session_facts_applies_and_watermarks():
     facts = [f"F{i}" for i in range(6)] + ["oasis pool", "oasis pool active 5.7TB"]
     meta = {"environment": {"facts": facts}}
-    db = AsyncMock()
+    db = mock_session()
     db.execute = AsyncMock(side_effect=[
         _result(mappings_first={"metadata": meta}),   # read
         _result(mappings_first={"metadata": meta}),   # FOR UPDATE re-read
@@ -478,7 +479,7 @@ async def test_capture_assistant_reply_dedupes_backtoback_replay():
     """A cached re-present identical to the node's most recent assistant turn
     writes nothing; new content still lands."""
     from app.config import settings
-    db = AsyncMock()
+    db = mock_session()
     scal = MagicMock()
     scal.scalar.return_value = "walkthrough text"
     db.execute = AsyncMock(return_value=scal)
@@ -498,7 +499,7 @@ async def test_capture_assistant_reply_replay_after_other_turns_records():
     """The same walkthrough re-shown AFTER intervening dialogue IS new thread
     context — captured."""
     from app.config import settings
-    db = AsyncMock()
+    db = mock_session()
     scal = MagicMock()
     scal.scalar.return_value = "something else was said since"
     db.execute = AsyncMock(return_value=scal)
@@ -522,7 +523,7 @@ async def test_consolidate_raced_noop_watermarks_locked_length():
     # Under the lock the two merge members are already gone (retracted) and the
     # ledger grew elsewhere: 9 entries, none matching the merge group twice.
     fresh = {"environment": {"facts": [f"G{i}" for i in range(9)]}}
-    db = AsyncMock()
+    db = mock_session()
     db.execute = AsyncMock(side_effect=[
         _result(mappings_first={"metadata": stale}),   # read
         _result(mappings_first={"metadata": fresh}),   # FOR UPDATE re-read
@@ -556,7 +557,7 @@ async def test_ingest_turn_schedules_derive_for_operator(monkeypatch):
     with patch.object(assist_agent, "schedule_derive_turn_memory", new=sched):
         ok = await assist_agent.ingest_turn(
             session_id="s1", role="operator", kind="message",
-            content="I only have 2 NICs on this box", node_key="T3", db=AsyncMock())
+            content="I only have 2 NICs on this box", node_key="T3", db=mock_session())
     assert ok is True
     sched.assert_called_once()
     assert sched.call_args.kwargs["message"] == "I only have 2 NICs on this box"
@@ -575,7 +576,7 @@ async def test_ingest_turn_submit_does_not_schedule_derive(monkeypatch):
     with patch.object(assist_agent, "schedule_derive_turn_memory", new=sched):
         ok = await assist_agent.ingest_turn(
             session_id="s1", role="operator", kind="submit",
-            content="qm create 100 done, VM boots", node_key="T3", db=AsyncMock())
+            content="qm create 100 done, VM boots", node_key="T3", db=mock_session())
     assert ok is True
     sched.assert_not_called()
 
@@ -590,7 +591,7 @@ async def test_ingest_turn_assistant_reply_not_derived(monkeypatch):
     with patch.object(assist_agent, "schedule_derive_turn_memory", new=sched):
         await assist_agent.ingest_turn(
             session_id="s1", role="assistant", kind="guide",
-            content="here is the walkthrough", node_key="T3", db=AsyncMock())
+            content="here is the walkthrough", node_key="T3", db=mock_session())
     sched.assert_not_called()
 
 
@@ -626,7 +627,7 @@ async def test_fix_endpoint_captures_operator_error():
     with patch.object(assist_router.assist_agent, "ingest_turn", new=ing), \
          patch.object(assist_router.assist_agent, "run_step_fix",
                       new=AsyncMock(return_value={"fix": "escape the semicolon"})):
-        out = await assist_router.assist_fix("s1", body, db=AsyncMock())
+        out = await assist_router.assist_fix("s1", body, db=mock_session())
     ing.assert_awaited_once()
     assert ing.call_args.kwargs["kind"] == "fix"
     assert ing.call_args.kwargs["role"] == "operator"

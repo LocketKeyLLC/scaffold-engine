@@ -10,6 +10,7 @@ time (§17.650 / §17.687 / §17.720 / §17.726 / §17.738 / §17.745, each titl
 """
 import inspect
 from unittest.mock import AsyncMock
+from tests.conftest import make_mock_db, mock_session
 
 import pytest
 
@@ -31,8 +32,12 @@ async def test_assemble_generation_memory_carries_env_and_notes(monkeypatch):
                                      "substitutions": {"HOST": "pve"}}},
         "notes": [{"kind": "constraint", "text": "only 2 NICs"}],
     }
+    # An empty database, except that T3 is claimed (presented_at set): a step in progress, not a fresh pass.
+    db = make_mock_db([])
+    empty, claimed = db.execute.return_value, make_mock_db([], scalar="2026-01-01T00:00:00Z").execute.return_value
+    db.execute.side_effect = lambda sql, *a, **kw: claimed if "SELECT presented_at" in str(sql) else empty
     mem = await assist_agent.assemble_generation_memory(
-        session_id="s1", nk="T3", sess=sess, db=AsyncMock(),
+        session_id="s1", nk="T3", sess=sess, db=db,
         exclude_tail="done", history=[{"role": "operator", "content": "hi"}],
         digest_excludes=set(),
     )
@@ -144,7 +149,7 @@ async def test_funnel_prepends_brief_essentials(monkeypatch):
 
     sess = {"job_id": "job-1", "metadata": {}, "notes": []}
     mem = await assist_agent.assemble_generation_memory(
-        session_id="s1", nk="T1", sess=sess, db=AsyncMock(),
+        session_id="s1", nk="T1", sess=sess, db=mock_session(),
         history=[], digest_excludes=set(),
     )
     assert "HP V1910-24G switch" in mem.job_digest

@@ -7,6 +7,7 @@ import json
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
+from tests.conftest import make_mock_db, mock_session
 
 import pytest
 
@@ -73,7 +74,7 @@ def test_frame_offers_run_only_when_the_gate_is_clean():
 
 @pytest.mark.asyncio
 async def test_pending_hands_on_skips_decided_and_decision_nodes_and_human_steps():
-    db = AsyncMock()
+    db = mock_session()
     # §17.1245 — presence alone no longer hides a node: the decision has to still
     # belong to the CURRENT attempt, so it carries `at` and the node's updated_at
     # is older than it.
@@ -110,20 +111,20 @@ async def test_pending_hands_on_skips_decided_and_decision_nodes_and_human_steps
 @pytest.mark.asyncio
 async def test_channel_is_none_when_off_or_without_a_runner_or_policy(monkeypatch):
     monkeypatch.setattr(settings, "execution_supervised_runs_enabled", False)
-    assert await sr.channel(AsyncMock()) is None
+    assert await sr.channel(make_mock_db([])) is None
     monkeypatch.setattr(settings, "execution_supervised_runs_enabled", True)
     monkeypatch.setattr(settings, "mcp_tool_enabled", True)
     with patch("app.modules.assist_local_runner.runner_spec", new=AsyncMock(return_value=None)):
-        assert await sr.channel(AsyncMock()) is None
+        assert await sr.channel(make_mock_db([])) is None
     with patch("app.modules.assist_local_runner.runner_spec", new=AsyncMock(return_value=_spec())), \
          patch("app.modules.assist_supervised.write_policy", new=AsyncMock(return_value=None)):
-        assert await sr.channel(AsyncMock()) is None
+        assert await sr.channel(make_mock_db([])) is None
     with patch("app.modules.assist_local_runner.runner_spec", new=AsyncMock(return_value=_spec())), \
          patch("app.modules.assist_supervised.write_policy", new=AsyncMock(return_value=POLICY)), \
          patch("app.modules.runner_secrets.list_secrets",
                new=AsyncMock(return_value=[{"name": "DB_PASSWORD", "for_operator": True,
                                             "hint": "the postgres password"}])):
-        spec, pol = await sr.channel(AsyncMock())
+        spec, pol = await sr.channel(make_mock_db([]))
     assert spec.name == "pve-runner" and {k: v for k, v in pol.items() if k not in ("held", "held_logins")} == POLICY
     assert pol["held"] == ["DB_PASSWORD"]          # §17.1193 — names the ENGINE holds
     assert pol["held_logins"] == []                # §17.1548 — a password with no named user is not a login
@@ -139,14 +140,14 @@ async def test_the_write_channel_survives_a_missing_secret_store(monkeypatch):
     with patch("app.modules.assist_local_runner.runner_spec", new=AsyncMock(return_value=_spec())), \
          patch("app.modules.assist_supervised.write_policy", new=AsyncMock(return_value=POLICY)), \
          patch("app.modules.runner_secrets.list_secrets", new=AsyncMock(side_effect=RuntimeError("no such table"))):
-        ch = await sr.channel(AsyncMock())
+        ch = await sr.channel(make_mock_db([]))
     assert ch is not None and ch[1]["allow"] == POLICY["allow"] and ch[1]["held"] == [] and ch[1]["held_logins"] == []
 
 
 # ── resolution ───────────────────────────────────────────────────────────
 
 def _db(rowcounts):
-    db = AsyncMock()
+    db = mock_session()
     results = []
     for rc in rowcounts:
         r = MagicMock(); r.rowcount = rc; results.append(r)
@@ -223,7 +224,7 @@ async def test_run_is_refused_when_the_frame_carried_refusals_or_the_channel_clo
 @pytest.mark.asyncio
 async def test_resolve_decision_dispatches_a_run_pause_and_records_the_result():
     waiting = {"kind": "run", "node_key": "ADD50", "runbook": RUNBOOK, "commands": ["pct start 111"], "verify": [], "refused": []}
-    db = AsyncMock()
+    db = mock_session()
     row = MagicMock(); row.mappings.return_value.first.return_value = {"status": "awaiting_decision", "metadata": {"awaiting_decision": waiting}}
     meta = MagicMock(); meta.rowcount = 1
     db.execute = AsyncMock(side_effect=[row, meta])
@@ -476,7 +477,7 @@ async def test_a_refused_prefix_is_remembered_so_it_can_be_offered():
     runs is the drafted RUNBOOK, and it reaches for more. Live: ADD65's text
     named `qm agent 106 ping` while its runbook needed `qm start 106`, so the
     run stopped on a prefix the recommendation could not have known about."""
-    db = AsyncMock()
+    db = mock_session()
     frame = {"node_key": "ADD65", "refused": [
         {"command": "qm status 106 | grep -q running || qm start 106",
          "why": "not on the write-allow list: qm start 106"},
@@ -491,7 +492,7 @@ async def test_a_refused_prefix_is_remembered_so_it_can_be_offered():
 
 @pytest.mark.asyncio
 async def test_nothing_is_recorded_when_nothing_was_refused_for_permission():
-    db = AsyncMock()
+    db = mock_session()
     assert await sr.record_wanted_prefixes(db, "j", {"refused": []}) == []
     assert await sr.record_wanted_prefixes(
         db, "j", {"refused": [{"command": "reboot", "why": "host power — do that by hand"}]}) == []
@@ -600,7 +601,7 @@ async def test_a_failed_read_is_reported_as_privilege_not_as_a_broken_step():
         {"command": "qm start 106", "output": "", "exit": 0, "ok": True, "approval_id": "a", "refused": False},
         {"command": "qm agent 106 ping", "output": PVE_DENIAL, "exit": 255, "ok": False, "approval_id": "b", "refused": False},
     ]
-    db = AsyncMock()
+    db = mock_session()
     claim = MagicMock(); claim.rowcount = 1
     db.execute = AsyncMock(return_value=claim)
     with patch.object(sr, "channel", new=AsyncMock(return_value=(_spec(), {"allow": ["qm start"], "sudo": True}))), \
@@ -618,7 +619,7 @@ async def test_a_failed_read_is_reported_as_privilege_not_as_a_broken_step():
 
 @pytest.mark.asyncio
 async def test_the_read_grant_is_recorded_as_a_prefix():
-    db = AsyncMock()
+    db = mock_session()
     got = await sr.record_needs_root(db, "job-1", ["qm agent 106 ping", "qm agent 110 ping", "pct config 111"])
     assert got == ["qm agent", "pct config"]            # de-duplicated, narrowed to prefixes
     sql = " ".join(str(db.execute.await_args[0][0]).split())
@@ -649,7 +650,7 @@ async def test_single_step_execute_parks_instead_of_returning_a_bare_needs_appro
     monkeypatch.setattr(settings, "execution_supervised_runs_enabled", True)
     monkeypatch.setattr(settings, "shell_tool_enabled", False)
 
-    db = AsyncMock()
+    db = mock_session()
 
     @asynccontextmanager
     async def _sess():
@@ -681,7 +682,7 @@ async def test_single_step_execute_still_claims_an_ordinary_step(monkeypatch):
     from contextlib import asynccontextmanager
 
     monkeypatch.setattr(settings, "execution_supervised_runs_enabled", True)
-    db = AsyncMock()
+    db = mock_session()
 
     @asynccontextmanager
     async def _sess():
@@ -774,7 +775,7 @@ async def test_a_lost_response_with_the_goal_met_is_done_not_failed(monkeypatch)
     had an open read-only channel to."""
     from contextlib import asynccontextmanager
 
-    db = AsyncMock()
+    db = mock_session()
     claim = MagicMock(); claim.rowcount = 1
     db.execute = AsyncMock(return_value=claim)
     db.commit = AsyncMock()
@@ -808,7 +809,7 @@ async def test_a_lost_response_with_the_goal_NOT_met_still_fails(monkeypatch):
     """The vacuity check: the drop path must not become a rubber stamp."""
     from contextlib import asynccontextmanager
 
-    db = AsyncMock()
+    db = mock_session()
     claim = MagicMock(); claim.rowcount = 1
     db.execute = AsyncMock(return_value=claim)
     db.commit = AsyncMock()
@@ -839,7 +840,7 @@ async def test_a_real_command_failure_never_reaches_the_drop_path():
     `indeterminate` requires that NOTHING actually failed."""
     from contextlib import asynccontextmanager
 
-    db = AsyncMock()
+    db = mock_session()
     claim = MagicMock(); claim.rowcount = 1
     db.execute = AsyncMock(return_value=claim); db.commit = AsyncMock()
     spec = SimpleNamespace(name="pve-runner")
@@ -883,7 +884,7 @@ async def test_a_SPENT_decision_no_longer_hides_a_node(monkeypatch):
     five-second clock, the step was reset, and it could never be offered again
     because their approval from the FAILED attempt was still on the job."""
     answered = datetime(2026, 9, 30, 12, 0, 0, tzinfo=timezone.utc)
-    db = AsyncMock()
+    db = mock_session()
     r1 = MagicMock(); r1.first.return_value = (
         {"ADD111": {"by": "operator", "choice": "run", "at": answered.isoformat()}},
         "")  # §17.1539 — (decisions, refined_brief)

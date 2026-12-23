@@ -8,6 +8,7 @@ bodies and `file_after` into the redraft prompt.
 import contextlib
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
+from tests.conftest import mock_session
 
 import pytest
 
@@ -63,7 +64,7 @@ async def test_submit_step_masks_what_it_stores():
 
     class _Stop(Exception):
         pass
-    db = AsyncMock()
+    db = mock_session()
     stored: list[dict] = []
 
     async def ex(stmt, params=None):

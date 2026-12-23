@@ -45,7 +45,7 @@ def _conversation_block_for(history: list[dict] | None) -> str:
         return ""
 
 
-def _with_step_recap(conversation: str, recap: str) -> str:
+def _with_step_recap(conversation: str, recap: str | None) -> str:
     """§17.738 — prepend the running step recap to the conversation block so it
     leads the recall context in guidance/fix prompts. Either part may be ""; the
     recap comes FIRST (the load-bearing full-thread state) so a budget trim on

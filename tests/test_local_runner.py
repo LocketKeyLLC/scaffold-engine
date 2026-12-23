@@ -2,6 +2,7 @@
 import importlib.util
 import pathlib
 from unittest.mock import AsyncMock, MagicMock, patch
+from tests.conftest import make_mock_db
 
 import json
 import pytest
@@ -20,10 +21,10 @@ def _load_runner_script():
 @pytest.mark.asyncio
 async def test_off_by_default_and_unregistered_name_is_off():
     assert settings.assist_local_runner_server == ""
-    assert await lr.runner_spec(AsyncMock()) is None
+    assert await lr.runner_spec(make_mock_db([])) is None
     with patch.object(settings, "assist_local_runner_server", "pve-runner"), \
          patch("app.modules.mcp_registry.get_server", new=AsyncMock(return_value=None)):
-        assert await lr.runner_spec(AsyncMock()) is None
+        assert await lr.runner_spec(make_mock_db([])) is None
 
 
 @pytest.mark.asyncio

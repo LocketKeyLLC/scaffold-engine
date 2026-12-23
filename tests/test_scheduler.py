@@ -90,7 +90,7 @@ class TestAddRemoveSchedule:
         # commits. The test passes a session-shaped mock and asserts the
         # UPDATE executed and the returned next_run matches the job's.
         mock_db = MagicMock()
-        mock_db.execute = AsyncMock()
+        mock_db.execute = AsyncMock(return_value=MagicMock())
 
         next_run = await sched_mod.add_schedule(
             mock_db, 42, "test", "medium", "0 9 * * 1",
@@ -176,7 +176,7 @@ class TestTimezoneThreading:
         sched_mod._scheduler = mock_scheduler
 
         mock_db = MagicMock()
-        mock_db.execute = AsyncMock()
+        mock_db.execute = AsyncMock(return_value=MagicMock())
 
         with patch("app.scheduler.CronTrigger.from_crontab") as mock_crontab:
             mock_crontab.return_value = MagicMock()
@@ -205,7 +205,7 @@ class TestExecuteResearchJob:
         mock_session = MagicMock()
         mock_session.__aenter__ = AsyncMock(return_value=mock_session)
         mock_session.__aexit__ = AsyncMock(return_value=None)
-        mock_session.execute = AsyncMock()
+        mock_session.execute = AsyncMock(return_value=MagicMock())
         mock_session.commit = AsyncMock()
 
         original_timeout = settings.scheduler_job_timeout
@@ -327,7 +327,7 @@ class TestExecuteResearchJob:
         mock_session = MagicMock()
         mock_session.__aenter__ = AsyncMock(return_value=mock_session)
         mock_session.__aexit__ = AsyncMock(return_value=None)
-        mock_session.execute = AsyncMock()
+        mock_session.execute = AsyncMock(return_value=MagicMock())
         mock_session.commit = AsyncMock()
         sched_mod._scheduler = None
 
@@ -353,7 +353,7 @@ class TestExecuteResearchJob:
         mock_session = MagicMock()
         mock_session.__aenter__ = AsyncMock(return_value=mock_session)
         mock_session.__aexit__ = AsyncMock(return_value=None)
-        mock_session.execute = AsyncMock()
+        mock_session.execute = AsyncMock(return_value=MagicMock())
         mock_session.commit = AsyncMock()
         sched_mod._scheduler = None
 

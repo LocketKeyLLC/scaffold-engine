@@ -16,6 +16,7 @@ information; a transport error is an unknown outcome and says so.
 from __future__ import annotations
 
 from unittest.mock import AsyncMock, MagicMock, patch
+from tests.conftest import make_mock_db, mock_session
 
 import pytest
 
@@ -90,7 +91,7 @@ async def test_the_block_succeeds_when_only_reads_answered_no():
         {"command": "qm config 106 | grep scsi0", "output": "", "exit": 1, "ok": False,
          "approval_id": "b", "refused": False, "informational": True, "unreachable": False},
     ]
-    db = AsyncMock()
+    db = mock_session()
     claim = MagicMock(); claim.rowcount = 1
     db.execute = AsyncMock(return_value=claim)
     with patch.object(sr, "channel", new=AsyncMock(return_value=(_spec(), {"allow": ["qm set"], "sudo": True}))), \
@@ -106,7 +107,7 @@ async def test_a_dropped_connection_says_the_outcome_is_unknown():
     executed = [{"command": "qm agent 106 ping", "output": "(runner error: SSE stream ended without a response)",
                  "exit": None, "ok": False, "approval_id": "a", "refused": False,
                  "informational": False, "unreachable": True}]
-    db = AsyncMock()
+    db = mock_session()
     claim = MagicMock(); claim.rowcount = 1
     db.execute = AsyncMock(return_value=claim)
     with patch.object(sr, "channel", new=AsyncMock(return_value=(_spec(), {"allow": ["qm set"], "sudo": True}))), \
@@ -139,7 +140,7 @@ async def test_a_failed_block_is_diagnosed_with_the_real_error_and_research():
                new=AsyncMock(return_value={"facts": ["the pool is called local"]})), \
          patch("app.modules.assist_guide.generate_fix", new=fake_fix):
         out = await sr.diagnose_failure(
-            AsyncMock(), "j", "ADD81",
+            make_mock_db([]), "j", "ADD81",
             [{"command": "qm set 106 --scsi0 local-lvm:100", "output": "storage 'local-lvm' does not exist",
               "exit": 2, "ok": False, "informational": False}],
             "`qm set …` exited 2")
@@ -163,7 +164,7 @@ async def test_the_diagnosis_skips_the_read_that_merely_answered_no():
                new=AsyncMock(return_value=({}, MagicMock()))), \
          patch("app.modules.runbook_inputs.job_environment", new=AsyncMock(return_value={})), \
          patch("app.modules.assist_guide.generate_fix", new=fake_fix):
-        await sr.diagnose_failure(AsyncMock(), "j", "ADD81", [
+        await sr.diagnose_failure(make_mock_db([]), "j", "ADD81", [
             {"command": "qm set 106 --scsi0 bad", "output": "no such storage", "exit": 2,
              "ok": False, "informational": False},
             {"command": "qm config 106 | grep scsi0", "output": "", "exit": 1,
@@ -177,9 +178,9 @@ async def test_a_diagnosis_that_cannot_be_produced_never_loses_the_failure():
     """Fail-soft: the node must still be recorded failed with its reason."""
     with patch("app.modules.assist_agent._assemble_ctx_for_node",
                new=AsyncMock(side_effect=RuntimeError("model down"))):
-        assert await sr.diagnose_failure(AsyncMock(), "j", "ADD81", [
+        assert await sr.diagnose_failure(make_mock_db([]), "j", "ADD81", [
             {"command": "x", "output": "y", "exit": 1, "ok": False, "informational": False}], "r") == ""
-    assert await sr.diagnose_failure(AsyncMock(), "j", "ADD81", [], "r") == ""
+    assert await sr.diagnose_failure(make_mock_db([]), "j", "ADD81", [], "r") == ""
 
 
 # ── §17.1202 — accuracy: check the machine before reasoning about it ─────
@@ -196,7 +197,7 @@ async def test_the_diagnosis_reads_the_machine_on_the_subject_of_the_failure():
 
     with patch("app.modules.assist_local_runner.runner_spec", new=AsyncMock(return_value=MagicMock())), \
          patch("app.modules.assist_local_runner.run_probes", new=fake_probes):
-        state = await sr._failure_state(AsyncMock(), [
+        state = await sr._failure_state(make_mock_db([]), [
             {"command": "qm set 106 --scsi0 local-lvm:100",
              "output": "storage 'local-lvm' does not exist", "exit": 2, "ok": False, "informational": False}])
     assert "pvesm status" in asked["cmds"], asked["cmds"]
@@ -214,7 +215,7 @@ async def test_the_real_state_is_handed_to_the_model_with_the_error():
          patch("app.modules.runbook_inputs.job_environment", new=AsyncMock(return_value={})), \
          patch.object(sr, "_failure_state", new=AsyncMock(return_value="local-zfs   zfspool active")), \
          patch("app.modules.assist_guide.generate_fix", new=fake_fix):
-        await sr.diagnose_failure(AsyncMock(), "j", "ADD81", [
+        await sr.diagnose_failure(make_mock_db([]), "j", "ADD81", [
             {"command": "qm set 106 --scsi0 local-lvm:100", "output": "storage 'local-lvm' does not exist",
              "exit": 2, "ok": False, "informational": False}], "reason")
     assert "WHAT THIS MACHINE ACTUALLY REPORTS RIGHT NOW" in seen["error_text"]
@@ -223,15 +224,15 @@ async def test_the_real_state_is_handed_to_the_model_with_the_error():
 
 async def test_an_unrelated_failure_probes_nothing():
     """This is context for a diagnosis, not an investigation."""
-    assert await sr._failure_state(AsyncMock(), [
+    assert await sr._failure_state(make_mock_db([]), [
         {"command": "systemctl restart nginx", "output": "Job failed", "exit": 1,
          "ok": False, "informational": False}]) == ""
-    assert await sr._failure_state(AsyncMock(), []) == ""
+    assert await sr._failure_state(make_mock_db([]), []) == ""
 
 
 async def test_a_probe_that_cannot_run_leaves_the_diagnosis_alone():
     with patch("app.modules.assist_local_runner.runner_spec",
                new=AsyncMock(side_effect=RuntimeError("no runner"))):
-        assert await sr._failure_state(AsyncMock(), [
+        assert await sr._failure_state(make_mock_db([]), [
             {"command": "pvesm status", "output": "storage gone", "exit": 2,
              "ok": False, "informational": False}]) == ""

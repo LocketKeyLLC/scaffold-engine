@@ -8,6 +8,7 @@ session fde3ad18). The turn now claims the next step first.
 from __future__ import annotations
 
 from unittest.mock import AsyncMock, patch
+from tests.conftest import mock_session
 
 import pytest
 
@@ -33,7 +34,7 @@ async def _turn(*, pointer, next_step, node_key=None):
          patch("app.modules.assist_agent.run_step_fix", new=fixer):
         ev = [e async for e in assist_turn.run_turn(
             session_id=_SID, message=_PASTE, command="message",
-            node_key=node_key, history=[], db=AsyncMock())]
+            node_key=node_key, history=[], db=mock_session())]
     return ev, decide, nxt
 
 
