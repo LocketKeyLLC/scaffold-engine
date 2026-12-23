@@ -236,8 +236,9 @@ async def test_health_probes_the_engine_set_research_actually_queries():
     with patch("app.utils.http_clients.get_searxng_client", return_value=client):
         out = await health._check_searxng()
 
-    assert [c.args[0] for c in client.get.await_args_list] == ["/healthz"]
-    assert "params" not in client.get.await_args.kwargs                 # no query, no engines: nothing upstream
+    # §17.3480 — plus SearXNG's own /config (which engines it LOADED); neither asks an upstream engine
+    assert [c.args[0] for c in client.get.await_args_list] == ["/healthz", "/config"]
+    assert all("params" not in c.kwargs for c in client.get.await_args_list)  # no query, no engines: nothing upstream
     assert out["engines"] == [e for e in CATEGORY_ENGINES.get("general", _GENERAL_BACKBONE).split(",") if e]
 
 
@@ -412,8 +413,8 @@ async def test_the_probe_reuses_a_recent_reading_instead_of_requerying():
         for _ in range(9):
             again = await health._check_searxng()
 
-    assert client.get.await_count == 1, (
-        "ten polls must cost ONE upstream search, not ten")
+    assert [c.args[0] for c in client.get.await_args_list].count("/healthz") == 1, (
+        "ten polls must cost ONE probe, not ten")
     assert first["status"] == again["status"] == "up"
     # The age of the reading is reported, so a cached value is never mistaken
     # for a live one.
@@ -440,7 +441,7 @@ async def test_the_cached_reading_expires():
         await health._check_searxng()
         await health._check_searxng()
 
-    assert client.get.await_count == 2, "an expired reading must be re-probed"
+    assert [c.args[0] for c in client.get.await_args_list].count("/healthz") == 2, "an expired reading must be re-probed"
 
 
 @pytest.mark.asyncio
