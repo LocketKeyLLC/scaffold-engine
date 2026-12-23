@@ -325,7 +325,17 @@ async def test_runner_loop_end_to_end(session, helper):
     assert answers and "State check result" in answers[-1], answers[-1][:200]
     assert 'echo "== ' not in answers[-1] and "Paste the output back" not in answers[-1]   # no script handed to the operator
     ran = _helper_runs() - helper_log_before
-    assert ran >= sum(sizes), (ran, sizes)
+    # §17.3500 — the progress count is probes, the helper's RUN: lines are commands: run_probes runs an identical
+    # command ONCE per batch (2026-12-23: batch 1 had 4 probes and 3 distinct commands → ran 11 of "12"). Each batch's
+    # record names the commands that ran through the runner; their distinct count per batch is what the helper owes.
+    async with async_session() as db:
+        records = (await db.execute(text(
+            "SELECT content FROM assist_turns WHERE session_id = :s AND role = 'operator' "
+            "AND content LIKE '[local-runner] the state check ran %' ORDER BY id"), {"s": sid})).scalars().all()
+    distinct = [len({m.group(1) for m in re.finditer(r"^  \S+: (.+)$", rec.partition("\n\n")[0], re.M)})
+                for rec in records]
+    assert len(records) == len(sizes), (len(records), sizes)                                 # one record per batch
+    assert ran >= sum(distinct), (ran, distinct, sizes)
     if ran > 4:                                                                               # more than one batch's worth
         assert any(s.startswith("🩺 Batch 2:") for s in statuses), statuses
     else:
