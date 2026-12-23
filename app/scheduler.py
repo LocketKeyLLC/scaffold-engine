@@ -12,10 +12,14 @@ import logging
 from datetime import datetime, timezone
 from typing import Optional
 
+import pickle
+
+from apscheduler.jobstores.base import ConflictingIdError
 from apscheduler.jobstores.sqlalchemy import SQLAlchemyJobStore
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.interval import IntervalTrigger
+from apscheduler.util import datetime_to_utc_timestamp
 from sqlalchemy import text
 
 from app.config import settings
@@ -33,6 +37,30 @@ def get_scheduler() -> Optional[AsyncIOScheduler]:
     """
     return _scheduler
 
+
+
+class _UpsertingJobStore(SQLAlchemyJobStore):
+    """§17.3490 — ``add_job(replace_existing=True)`` without a failed INSERT in the Postgres log.
+
+    APScheduler's store INSERTs and turns the IntegrityError into ``ConflictingIdError``, on which the scheduler
+    UPDATEs. Every boot re-registers the same ids (the paper lab's four jobs, each rehydrated ``schedule_<n>``), so
+    every restart logged one ``duplicate key value violates unique constraint "apscheduler_jobs_pkey"`` ERROR per job
+    — 5 per boot live, indistinguishable from a real constraint failure. ``ON CONFLICT DO NOTHING`` reports the
+    conflict by its row count instead; the scheduler's semantics (raise → update) are unchanged."""
+
+    def add_job(self, job):
+        if self.engine.dialect.name != "postgresql":
+            return super().add_job(job)
+        from sqlalchemy.dialects.postgresql import insert as pg_insert
+
+        stmt = pg_insert(self.jobs_t).values(
+            id=job.id,
+            next_run_time=datetime_to_utc_timestamp(job.next_run_time),
+            job_state=pickle.dumps(job.__getstate__(), self.pickle_protocol),
+        ).on_conflict_do_nothing(index_elements=[self.jobs_t.c.id])
+        with self.engine.begin() as connection:
+            if connection.execute(stmt).rowcount == 0:
+                raise ConflictingIdError(job.id)
 
 async def init_scheduler() -> Optional[AsyncIOScheduler]:
     """Create the scheduler, rehydrate from DB, start it.
@@ -52,7 +80,7 @@ async def init_scheduler() -> Optional[AsyncIOScheduler]:
         return None
 
     jobstore_url = settings.scheduler_jobstore_url or settings.sync_database_url
-    jobstore = SQLAlchemyJobStore(url=jobstore_url, tablename="apscheduler_jobs")
+    jobstore = _UpsertingJobStore(url=jobstore_url, tablename="apscheduler_jobs")
     _scheduler = AsyncIOScheduler(
         jobstores={"default": jobstore},
         timezone=settings.scheduler_timezone,
