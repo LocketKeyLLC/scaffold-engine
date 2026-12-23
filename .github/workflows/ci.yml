@@ -272,10 +272,25 @@ jobs:
         # gone: an advisory against a pinned dep fails this step until it is fixed or a new, dated ignore is added.
         # §17.3210 (2026-12-19) — the orjson ignore (§17.2287/§17.2859, four advisories with no fixed release) is gone
         # with orjson itself: pymilvus 3.0.5 dropped the dependency, and nothing else pulls it in.
+        # §17.3400 (2026-12-23) — pillow <= 13.0.0 (latest on PyPI), CVE-2026-137940 / GHSA-rr9w-vmjp-9cg9, medium,
+        # NO fixed release: ImageMath integer divide/modulo traps on INT32_MIN / -1. pillow arrives only through
+        # pdfplumber, pypdf, pdfminer.six, transformers and huggingface_hub; neither the engine nor any installed
+        # package calls ImageMath (tests/test_pillow_imagemath_unreached_17_3400.py holds both). Ignored with an
+        # expiry: on PILLOW_IGNORE_UNTIL the step fails again until someone re-checks; when Dependabot bumps pillow
+        # to a fixed version, delete this ignore (and the test) with it.
+        env:
+          PILLOW_IGNORE_UNTIL: "2027-01-13"
         run: |
+          ign=()
+          if [[ "$(date -u +%F)" < "$PILLOW_IGNORE_UNTIL" ]]; then
+            ign=(--ignore-vuln CVE-2026-137940 --ignore-vuln GHSA-rr9w-vmjp-9cg9)
+            echo "pillow ImageMath advisory ignored until $PILLOW_IGNORE_UNTIL (§17.3400)"
+          else
+            echo "::warning::the pillow ignore expired on $PILLOW_IGNORE_UNTIL: re-check the advisory (§17.3400)"
+          fi
           for f in requirements.txt requirements-ci.txt requirements-dev.txt requirements-torch.txt; do
             printf '\n== pip-audit -r %s ==\n' "$f"
-            pip-audit --strict -r "$f"
+            pip-audit --strict "${ign[@]}" -r "$f"
           done
           # §17.2840 — and the hash-locked graphs the images actually install (every transitive dep, exact). torch is
           # the CPU build (2.14.0+cpu), a local version PyPI's advisory lookup cannot resolve, so --strict would fail
@@ -283,7 +298,7 @@ jobs:
           for f in requirements.lock requirements-dev.lock requirements-ci.lock; do
             printf '\n== pip-audit -r %s (locked) ==\n' "$f"
             awk '/^torch==/{skip=1; next} skip && /^ /{next} {skip=0; print}' "$f" > "/tmp/audit-$f"
-            pip-audit --strict --require-hashes --no-deps --disable-pip -r "/tmp/audit-$f"
+            pip-audit --strict "${ign[@]}" --require-hashes --no-deps --disable-pip -r "/tmp/audit-$f"
           done
 
   # ──────────────────────────────────────────────────────────
