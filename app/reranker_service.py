@@ -13,6 +13,8 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field
@@ -21,7 +23,17 @@ from app import rerankers
 from app.rerankers import _get_cross_encoder, predict_bounded, predict_raw
 
 logger = logging.getLogger("scaffold")
-app = FastAPI(title="scaffold reranker sidecar", docs_url=None, redoc_url=None)
+
+
+@asynccontextmanager
+async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    # §17.3420 — the warm-up runs in the lifespan (FastAPI deprecated ``on_event``); off the loop, as before.
+    loop = asyncio.get_running_loop()
+    await loop.run_in_executor(None, _get_cross_encoder)
+    yield
+
+
+app = FastAPI(title="scaffold reranker sidecar", docs_url=None, redoc_url=None, lifespan=_lifespan)
 
 
 class RerankRequest(BaseModel):
@@ -29,12 +41,6 @@ class RerankRequest(BaseModel):
     texts: list[str] = Field(default_factory=list)
     raw_scores: bool = True
     truncate: bool = True
-
-
-@app.on_event("startup")
-async def _warm() -> None:
-    loop = asyncio.get_running_loop()
-    await loop.run_in_executor(None, _get_cross_encoder)
 
 
 @app.get("/health")
