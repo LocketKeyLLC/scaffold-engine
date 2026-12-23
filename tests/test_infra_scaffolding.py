@@ -32,23 +32,25 @@ import pytest
 # For unit tests, we parse app/main.py via AST and inspect the function body
 # as a structured tree (not a regex over source text). This catches the same
 # regressions the original grep tests did, but via AST traversal.
+@pytest.fixture(scope="module")  # §17.3450 — was a class-scoped instance method (deprecated by pytest)
+def check_milvus_fn():
+    """Return the ast.AsyncFunctionDef node for _check_milvus.
+
+    §17.855 — the /health probe body (incl. the _check_milvus closure) moved
+    from app/main.py to app/health.py::build_health_response; ast.walk still
+    recurses into the nested closure there."""
+    import ast
+    health_path = Path(__file__).resolve().parent.parent / "app" / "health.py"
+    tree = ast.parse(health_path.read_text())
+    for node in ast.walk(tree):
+        if isinstance(node, ast.AsyncFunctionDef) and node.name == "_check_milvus":
+            return node
+    pytest.fail("_check_milvus function not found in app/health.py")
+
+
 class TestMilvusHealthBehavior:
     """AST inspection of the _check_milvus closure body."""
 
-    @pytest.fixture(scope="class")
-    def check_milvus_fn(self):
-        """Return the ast.AsyncFunctionDef node for _check_milvus.
-
-        §17.855 — the /health probe body (incl. the _check_milvus closure) moved
-        from app/main.py to app/health.py::build_health_response; ast.walk still
-        recurses into the nested closure there."""
-        import ast
-        health_path = Path(__file__).resolve().parent.parent / "app" / "health.py"
-        tree = ast.parse(health_path.read_text())
-        for node in ast.walk(tree):
-            if isinstance(node, ast.AsyncFunctionDef) and node.name == "_check_milvus":
-                return node
-        pytest.fail("_check_milvus function not found in app/health.py")
 
     def test_no_flush_call(self, check_milvus_fn):
         """Body must not contain any .flush() attribute access."""
@@ -139,23 +141,25 @@ class TestConfidenceInSchema:
 # =====================================================================
 # Task #15 - Confidence in execution_agent SQL (AST-based)
 # =====================================================================
+@pytest.fixture(scope="module")  # §17.3450 — was a class-scoped instance method (deprecated by pytest)
+def sql_literals():
+    """Collect all string literals from execution_agent.py via AST."""
+    import ast
+    ea_path = (
+        Path(__file__).resolve().parent.parent
+        / "app" / "modules" / "execution_agent.py"
+    )
+    tree = ast.parse(ea_path.read_text())
+    literals = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            literals.append(node.value)
+    return literals
+
+
 class TestConfidenceInExecutionAgent:
     """Check the SQL string literal inside execution_agent via AST inspection."""
 
-    @pytest.fixture(scope="class")
-    def sql_literals(self):
-        """Collect all string literals from execution_agent.py via AST."""
-        import ast
-        ea_path = (
-            Path(__file__).resolve().parent.parent
-            / "app" / "modules" / "execution_agent.py"
-        )
-        tree = ast.parse(ea_path.read_text())
-        literals = []
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Constant) and isinstance(node.value, str):
-                literals.append(node.value)
-        return literals
 
     def test_no_hardcoded_null_confidence_sql(self, sql_literals):
         """No string literal contains 'SET confidence = NULL'."""

@@ -510,7 +510,7 @@ jobs:
             -v "$PWD/sdk:/code/sdk:ro" \
             -w /code/cli \
             scaffold-orchestrator:ci \
-            python -m pytest tests/ --timeout=10 -q
+            python -m pytest tests/ --timeout=10 -q -p no:cacheprovider  # §17.3450 — the mount is read-only
 
       - name: SDK suite (sdk/tests)
         if: matrix.shard == 1
@@ -519,7 +519,7 @@ jobs:
             -v "$PWD/sdk:/code/sdk:ro" \
             -w /code/sdk \
             scaffold-orchestrator:ci \
-            python -m pytest tests/ --timeout=10 -q
+            python -m pytest tests/ --timeout=10 -q -p no:cacheprovider  # §17.3450 — the mount is read-only
 
   # §17.2248 — the coverage gate over ALL shards (a shard alone covers a quarter of app/), and the skip count
   # over the whole run. Pulls the prebuilt image for its `coverage` (the same one the shards ran).
