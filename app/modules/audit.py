@@ -214,8 +214,16 @@ def record_soon(action: str, **kw: Any) -> None:
 
 
 async def drain() -> None:
-    """Wait for every ``record_soon`` write (tests; shutdown)."""
-    while _pending:
+    """Wait for every ``record_soon`` write (tests; shutdown).
+
+    §17.3530 — finished tasks are dropped HERE, not left to their done-callback: that callback is only scheduled
+    (``call_soon``) when a task finishes, and awaiting a ``gather`` of already-finished tasks never yields to the
+    loop, so a drain entered in that window spun forever on ``while _pending`` (CI 2026-12-23: a finished
+    ``write_row`` task, ``result=True``, still pending after 900 s)."""
+    while True:
+        _pending.difference_update([t for t in _pending if t.done()])
+        if not _pending:
+            return
         await asyncio.gather(*list(_pending), return_exceptions=True)
 
 
