@@ -276,17 +276,28 @@ async def test_reattaching_to_a_real_run_does_not_start_a_second_one(engine):
     await _seed_job_with_dag(job_id)
     try:
         async with httpx.AsyncClient(base_url=BASE_URL, headers=AUTH, timeout=300) as client:
+            first_epoch = None
             async with client.stream("POST", "/execute/all", json={"job_id": job_id}) as resp:
                 async for line in resp.aiter_lines():
+                    if line.startswith("id: "):
+                        first_epoch = line[4:].partition("-")[0]
                     if "node_start" in line:
                         break
+            assert first_epoch, "the first stream carried no `id: <epoch>-<seq>` frame"
 
             # Reattach while the first run is still going.
             assert await _detached_running(client, job_id) is True
+            second_epoch = None
             async with client.stream("POST", "/execute/all", json={"job_id": job_id}) as resp2:
                 assert resp2.status_code == 200
-                async for _ in resp2.aiter_lines():
-                    break
+                async for line in resp2.aiter_lines():
+                    if line.startswith("id: "):
+                        second_epoch = line[4:].partition("-")[0]
+                        break
+            # §17.3380 — the reattach replays the SAME run: every run_broker run has its own epoch in its frame ids,
+            # so a second walk would show a new one. (The old check, retry_count == 0, also caught the verifier's
+            # own retry of a wrong model answer — live 2026-12-23: "Red" for "name one animal" → T2 retried once.)
+            assert second_epoch == first_epoch, f"the reattach started a second run ({first_epoch} → {second_epoch})"
 
             status = (await client.get(f"/exec/status/{job_id}")).json()
             assert status["detached_running"] is True
@@ -294,13 +305,14 @@ async def test_reattaching_to_a_real_run_does_not_start_a_second_one(engine):
         async with httpx.AsyncClient(base_url=BASE_URL, headers=AUTH, timeout=60) as probe:
             await _await_run_end(probe, job_id)
 
-        # Every node runs exactly once: a second walk would have reset and
-        # re-executed them, which shows up as a retry_count above zero.
+        # Every node finished, and none past the verifier's own retry budget (a second walk resetting nodes on top
+        # of the verifier's retries would push retry_count past max_retries).
         async with async_session() as db:
             rows = (await db.execute(
-                text("SELECT node_key, retry_count FROM dag_nodes WHERE job_id = :j"),
+                text("SELECT node_key, status, retry_count, max_retries FROM dag_nodes WHERE job_id = :j"),
                 {"j": job_id},
             )).all()
-        assert all(r[1] == 0 for r in rows), f"nodes were executed more than once: {rows}"
+        assert all(r[1] in ("done", "failed", "skipped") for r in rows), f"nodes left unfinished: {rows}"
+        assert all(r[2] <= r[3] for r in rows), f"a node ran past its retry budget: {rows}"
     finally:
         await _cleanup(job_id)
