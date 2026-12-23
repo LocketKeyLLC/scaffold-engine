@@ -6,6 +6,7 @@ path, and `_set_node_status` writing the reason to the new column.
 from __future__ import annotations
 
 from unittest.mock import AsyncMock, MagicMock
+from tests.conftest import mock_session
 
 import pytest
 
@@ -132,7 +133,7 @@ def test_build_prompt_retry_count_zero_with_reason_still_no_block():
 
 @pytest.mark.asyncio
 async def test_set_node_status_writes_verification_reason():
-    db = AsyncMock()
+    db = mock_session()
     db.commit = AsyncMock()
 
     await _set_node_status(
@@ -155,7 +156,7 @@ async def test_set_node_status_passes_none_when_caller_omits_reason():
     """Backwards compat: non-W.1 callers (e.g., 'done' transitions) leave
     the reason untouched via COALESCE(NULL, prior_value).
     """
-    db = AsyncMock()
+    db = mock_session()
     db.commit = AsyncMock()
 
     await _set_node_status(db, "node-uuid", "done", output="great output")
@@ -176,7 +177,7 @@ async def test_set_node_status_default_has_no_status_predicate():
     """Without expected_status the write is byte-compatible: no status guard,
     no bind param — every existing caller is unchanged."""
     from unittest.mock import MagicMock
-    db = AsyncMock()
+    db = mock_session()
     db.commit = AsyncMock()
     res = MagicMock()
     res.fetchone.return_value = ("node-uuid",)
@@ -197,7 +198,7 @@ async def test_set_node_status_expected_status_blocks_stale_write():
     returns False, so the caller discards the stale result instead of flipping
     a cleanup-marked 'failed' node back to 'done'."""
     from unittest.mock import MagicMock
-    db = AsyncMock()
+    db = mock_session()
     db.commit = AsyncMock()
     res = MagicMock()
     res.fetchone.return_value = None  # WHERE ... AND status='running' matched nothing
@@ -264,8 +265,7 @@ async def test_execute_next_node_wires_retry_feedback_through_to_llm_prompt():
         captured_messages["all"] = messages
         raise _ShortCircuit()
 
-    db = AsyncMock()
-    db.execute = AsyncMock()
+    db = mock_session()
     db.commit = AsyncMock()
 
     job_row = {
@@ -344,8 +344,7 @@ async def test_execute_next_node_first_attempt_has_no_feedback_block():
         captured_messages["all"] = messages
         raise _ShortCircuit()
 
-    db = AsyncMock()
-    db.execute = AsyncMock()
+    db = mock_session()
     db.commit = AsyncMock()
 
     job_row = {

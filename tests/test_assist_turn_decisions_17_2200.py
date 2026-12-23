@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 from unittest.mock import AsyncMock, MagicMock, patch
+from tests.conftest import mock_session
 
 import pytest
 
@@ -203,7 +204,7 @@ async def test_a_typo_whats_next_goes_straight_to_claim_and_guide():
          patch("app.modules.assist_agent.ingest_turn", new=AsyncMock()), \
          patch("app.modules.assist_decide.decide_turn", new=decide):
         ev = [e async for e in assist_turn.run_turn(session_id=_SID, message="whta next?", command="message",
-                                                    node_key=None, history=[], db=AsyncMock())]
+                                                    node_key=None, history=[], db=mock_session())]
     decide.assert_not_awaited()
     assert ev[-1][1]["handled"] == "status"
 
@@ -270,7 +271,7 @@ async def _blocked_turn(msg, verdict, *, state=(0, False), history=None, fix_tex
          patch("app.modules.assist_notes.stage_completion_confirm", new=stage), \
          patch("app.modules.assist_turn._confirm_offer_state", new=AsyncMock(return_value=state)):
         ev = [e async for e in assist_turn.run_turn(session_id=_SID, message=msg, command="message",
-                                                    node_key="T37", history=history or [], db=AsyncMock())]
+                                                    node_key="T37", history=history or [], db=mock_session())]
     answers = [d["text"] for n, d in ev if n == "assist_answer"]
     return ev, answers, fix, capture, stage
 
@@ -391,7 +392,7 @@ async def _fix_flow(meta, *, streak, last="", circles_ok=True):
          patch("app.modules.assist_turn._last_reply_on_step", new=AsyncMock(return_value=last)), \
          patch("app.modules.assist_agent.capture_assistant_reply", new=capture), \
          patch.object(settings, "assist_state_check_enabled", False):
-        ev = [e async for e in assist_turn._fix_flow(_SID, "T37", "it failed", [], AsyncMock(),
+        ev = [e async for e in assist_turn._fix_flow(_SID, "T37", "it failed", [], mock_session(),
                                                       status_text="…", circles_ok=circles_ok)]
     return [d for n, d in ev if n == "assist_answer"], capture
 
@@ -468,7 +469,7 @@ async def test_the_different_approach_fix_is_told_what_was_asked_and_never_answe
          patch.object(settings, "assist_state_check_enabled", False):
         ev = [e async for e in assist_turn.run_turn(session_id=_SID, message="different approach",
                                                     command="message", node_key="T37", history=[],
-                                                    db=AsyncMock())]
+                                                    db=mock_session())]
     assert "DIFFERENT APPROACH" in seen["error"]
     answers = [d for n, d in ev if n == "assist_answer"]
     assert answers[-1]["kind"] == "fix" and not any(assist_turn.CIRCLES_MARK in a["text"] for a in answers)

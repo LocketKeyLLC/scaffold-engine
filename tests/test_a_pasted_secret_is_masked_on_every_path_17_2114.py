@@ -8,7 +8,7 @@ bodies and `file_after` into the redraft prompt.
 import contextlib
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
-from tests.conftest import mock_session
+from tests.conftest import mock_session, make_mock_db
 
 import pytest
 
@@ -50,7 +50,7 @@ async def test_submit_masks_the_paste_before_every_consumer():
         es.enter_context(patch.object(r.assist_agent, "get_session",
                                       AsyncMock(return_value={"status": "active", "handoff_policy": "manual"})))
         await r.assist_submit("6f1c2a52-6b1f-4c1e-9a43-0d0f3c1f2b10",
-                              AssistSubmitInput(node_key="T1", action="submit", output=PASTE), AsyncMock())
+                              AssistSubmitInput(node_key="T1", action="submit", output=PASTE), make_mock_db([]))
     assert {"ingest_turn", "capture_execution_context", "verify_submit_outcome", "submit_step"} <= set(seen), seen
     for k, v in seen.items():
         assert _clean(v), k
