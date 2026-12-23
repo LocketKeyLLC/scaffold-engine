@@ -26,6 +26,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
+from app.utils.savepoint import savepoint
 
 logger = logging.getLogger("scaffold.mcp")
 
@@ -228,7 +229,7 @@ async def _db_rows(db: AsyncSession) -> list:
     """The registry rows, with ``tls_fingerprint`` when the column exists (§17.2900)."""
     from sqlalchemy.exc import DBAPIError
     try:
-        async with db.begin_nested():
+        async with savepoint(db):   # §17.3410 — the shared helper, as its siblings use
             return list((await db.execute(text(f"SELECT {_SELECT_COLS_TLS} FROM mcp_servers"))).mappings().all())  # noqa: S608 — column-list constant
     except DBAPIError as exc:
         if "tls_fingerprint" not in str(exc):

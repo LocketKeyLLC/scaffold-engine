@@ -176,6 +176,26 @@ def _capture_thread_exceptions():
     threading.excepthook = prev_hook
 
 
+def mock_session(result=None):
+    """§17.3410 — an ``AsyncSession`` double whose awaited methods are async and whose plain methods are not.
+
+    A bare ``AsyncMock()`` session hands every ``await db.execute(...)`` back an AsyncMock, so the code's own
+    ``res.first()`` / ``rows.mappings().all()`` got an un-awaited coroutine: always truthy (``res.first() is not
+    None`` held for a row that was never there), or an AttributeError the module's ``except`` swallowed (the
+    test ran the fallback, not the path it named) — and CI printed "coroutine … was never awaited". Here
+    ``execute`` returns ``result`` (a MagicMock by default: truthy rows, empty iteration), ``begin_nested()`` is
+    an async context, and ``add``/``expunge``/… are plain calls, as on SQLAlchemy's AsyncSession."""
+    db = AsyncMock()
+    db.execute.return_value = MagicMock() if result is None else result
+    for name in ("add", "add_all", "expunge", "expunge_all", "expire", "expire_all", "in_transaction", "get_bind"):
+        setattr(db, name, MagicMock())
+    nested = MagicMock()
+    nested.__aenter__ = AsyncMock(return_value=nested)
+    nested.__aexit__ = AsyncMock(return_value=False)
+    db.begin_nested = MagicMock(return_value=nested)
+    return db
+
+
 def make_mock_db(rows: list[dict] | None = None, *, scalar=None, rowcount=None):
     """
     Build a mock AsyncSession whose .execute() returns a result object
@@ -225,9 +245,7 @@ def make_mock_db(rows: list[dict] | None = None, *, scalar=None, rowcount=None):
     result_obj.scalar_one_or_none.return_value = inferred_scalar
     result_obj.rowcount = rowcount if rowcount is not None else len(rows)
 
-    db = AsyncMock()
-    db.execute.return_value = result_obj
-    return db
+    return mock_session(result_obj)
 
 
 # ---------------------------------------------------------------------------
@@ -398,6 +416,19 @@ def pytest_sessionfinish(session, exitstatus):
               "(Makefile _TEST_MOUNTS and .github/workflows/test.yml):")
         for line in _missing_file_skips:
             print("  " + line)
+        session.exitstatus = 1
+    # §17.3410 — an AsyncMock awaited nowhere is a test double the code under test used wrong (a sync call on an
+    # async mock: always-truthy rows, or an AttributeError the module swallowed). pyproject's "known noise" note
+    # was wrong: every one named an engine line. The warning fires at GC, outside any one test, so it is read
+    # from the session's warning reports here, not with filterwarnings.
+    reporter = session.config.pluginmanager.get_plugin("terminalreporter")
+    unawaited = [w for w in ((reporter.stats.get("warnings") or []) if reporter else [])
+                 if "AsyncMockMixin._execute_mock_call' was never awaited" in str(getattr(w, "message", ""))]
+    if unawaited:
+        print("\n§17.3410: an AsyncMock coroutine was never awaited — the code made a sync call on an async test "
+              "double; build the session with tests.conftest.mock_session() / make_mock_db():")
+        for w in unawaited:
+            print(f"  {w.nodeid or '(no test)'} at {w.fslocation}")
         session.exitstatus = 1
 
 

@@ -7,6 +7,7 @@ and returns the same dict contract as the timeout/exec-error paths.
 from __future__ import annotations
 
 from unittest.mock import AsyncMock, MagicMock, patch
+from tests.conftest import mock_session
 
 import pytest
 
@@ -28,8 +29,7 @@ class TestPromptBuildFailureContract:
         the failed-shape dict instead of letting the exception bubble."""
         from app.modules.execution_agent import execute_next_node
 
-        db = AsyncMock()
-        db.execute = AsyncMock()
+        db = mock_session()
         db.commit = AsyncMock()
 
         mock_get_job = AsyncMock(return_value={
@@ -83,8 +83,7 @@ class TestPromptBuildFailureContract:
         to a meaningful string."""
         from app.modules.execution_agent import execute_next_node
 
-        db = AsyncMock()
-        db.execute = AsyncMock()
+        db = mock_session()
         db.commit = AsyncMock()
 
         mock_get_job = AsyncMock(return_value={
@@ -132,8 +131,7 @@ class TestPromptBuildFailureContract:
         _build_prompt failures."""
         from app.modules.execution_agent import execute_next_node
 
-        db = AsyncMock()
-        db.execute = AsyncMock()
+        db = mock_session()
         db.commit = AsyncMock()
 
         mock_get_job = AsyncMock(return_value={
@@ -178,8 +176,7 @@ class TestPromptBuildSuccessUnaffected:
         path. Proves the W.4 wrap is scoped only to the assembly phase."""
         from app.modules.execution_agent import execute_next_node
 
-        db = AsyncMock()
-        db.execute = AsyncMock()
+        db = mock_session()
         db.commit = AsyncMock()
 
         mock_get_job = AsyncMock(return_value={
@@ -238,7 +235,7 @@ class TestGroundingDomainFanout:
         from app.modules import execution_agent
         from app.modules.execution_agent import execute_next_node
 
-        db = AsyncMock(); db.execute = AsyncMock(); db.commit = AsyncMock()
+        db = mock_session(); db.commit = AsyncMock()
         mock_get_job = AsyncMock(return_value={
             "id": "job-1", "status": "running",
             "refined_brief": {"description": "x", "goals": ["y"], "domain": "eng"},

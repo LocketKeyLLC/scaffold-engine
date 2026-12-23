@@ -21,6 +21,7 @@ import json
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
+from tests.conftest import mock_session
 
 import pytest
 
@@ -72,8 +73,7 @@ class _Sentinel(Exception):
 async def _drive(job_id, *, stream_mock=None, chat_mock=None, token_q=None,
                  streaming_enabled=True):
     verify_mock = AsyncMock(side_effect=_Sentinel())
-    db = AsyncMock()
-    db.execute = AsyncMock()
+    db = mock_session()
     db.commit = AsyncMock()
     if stream_mock is None:
         async def stream_mock(messages, **kw):  # noqa: ARG001

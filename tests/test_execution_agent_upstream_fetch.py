@@ -12,6 +12,7 @@ last_verification_reason NULL — defeating W.1.
 from __future__ import annotations
 
 from unittest.mock import AsyncMock, MagicMock, patch
+from tests.conftest import mock_session
 
 import pytest
 
@@ -34,8 +35,7 @@ class TestUpstreamFetchFailureContract:
         the exception bubble to execute_all_nodes' generic handler."""
         from app.modules.execution_agent import execute_next_node
 
-        db = AsyncMock()
-        db.execute = AsyncMock()
+        db = mock_session()
         db.commit = AsyncMock()
 
         mock_get_job = AsyncMock(return_value={
@@ -86,8 +86,7 @@ class TestUpstreamFetchFailureContract:
         being persisted. X.4 must call _set_node_status with the reason set."""
         from app.modules.execution_agent import execute_next_node
 
-        db = AsyncMock()
-        db.execute = AsyncMock()
+        db = mock_session()
         db.commit = AsyncMock()
 
         mock_get_job = AsyncMock(return_value={
@@ -137,8 +136,7 @@ class TestUpstreamFetchHappyPathUnaffected:
         guard against accidentally fetching for leaf nodes."""
         from app.modules.execution_agent import execute_next_node
 
-        db = AsyncMock()
-        db.execute = AsyncMock()
+        db = mock_session()
         db.commit = AsyncMock()
 
         mock_get_job = AsyncMock(return_value={
@@ -178,8 +176,7 @@ class TestUpstreamFetchHappyPathUnaffected:
         propagate into the W.4 wrap, this test catches it."""
         from app.modules.execution_agent import execute_next_node
 
-        db = AsyncMock()
-        db.execute = AsyncMock()
+        db = mock_session()
         db.commit = AsyncMock()
 
         mock_get_job = AsyncMock(return_value={

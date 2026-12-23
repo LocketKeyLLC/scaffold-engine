@@ -20,6 +20,7 @@ from app import model_router
 from app.providers.base import Tool
 from app.modules.job_state import transition
 from app.utils.job_utils import fail_job as _fail_job
+from app.utils.savepoint import savepoint
 from app.utils.tool_call_args import read_tool_args
 
 logger = logging.getLogger("scaffold.refine")
@@ -435,7 +436,7 @@ async def refine_idea(
     # (and the job it builds on), not re-read from the refiner's paraphrase by every later step.
     try:
         from app.modules.engine_source import job_targets_the_engine
-        async with db.begin_nested():
+        async with savepoint(db):   # §17.3410 — the shared helper, as its siblings use
             if await job_targets_the_engine(db, job_id, idea_text, brief):
                 brief["targets_engine"] = True
     except Exception as exc:

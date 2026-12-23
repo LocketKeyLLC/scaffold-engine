@@ -32,7 +32,7 @@ import pytest
 import asyncio
 
 
-from tests.conftest import make_mock_db
+from tests.conftest import make_mock_db, mock_session
 
 
 import json
@@ -68,7 +68,7 @@ def _make_sse_db(dag_node_count=2):
     scalar_result.scalar.return_value = dag_node_count
     guard_result = MagicMock()
     guard_result.rowcount = 1
-    db = AsyncMock()
+    db = mock_session()
     db.execute = AsyncMock(side_effect=[guard_result] + [scalar_result] * 20)
     db.commit = AsyncMock()
     mock_session_ctx = AsyncMock()
@@ -82,7 +82,7 @@ def _make_sse_db_guard_fails():
     """Mock where guard fails (job not found)."""
     guard_result = MagicMock()
     guard_result.rowcount = 0
-    db = AsyncMock()
+    db = mock_session()
     db.execute = AsyncMock(return_value=guard_result)
     db.commit = AsyncMock()
     mock_session_ctx = AsyncMock()

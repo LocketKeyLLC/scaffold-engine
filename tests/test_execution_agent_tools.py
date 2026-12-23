@@ -3,6 +3,7 @@
 Split from the original test_execution_agent.py (#9.6). Shared imports
 and helpers live in _execution_agent_shared.
 """
+from tests.conftest import mock_session
 from tests._execution_agent_shared import *  # noqa: F401, F403
 
 @pytest.mark.smoke
@@ -114,7 +115,7 @@ class TestSkipNodeReturnShape:
         row_result.mappings.return_value.first.return_value = {
             "id": "node-uuid-1", "status": "pending", "last_verification_reason": None}
         row_result.scalar.return_value = "executing"
-        db = AsyncMock()
+        db = mock_session()
         db.execute = AsyncMock(return_value=row_result)
         db.commit = AsyncMock()
 
@@ -136,7 +137,7 @@ class TestSkipNodeReturnShape:
 
         row_result = MagicMock()
         row_result.mappings.return_value.first.return_value = None
-        db = AsyncMock()
+        db = mock_session()
         db.execute = AsyncMock(return_value=row_result)
 
         result = await skip_node("job-1", "T99", db)
@@ -603,8 +604,7 @@ class TestHumanNodeSummaryVerified:
         from unittest.mock import AsyncMock, MagicMock, patch
         from app.modules import execution_agent as ea
 
-        db = AsyncMock()
-        db.execute = AsyncMock()
+        db = mock_session()
         db.commit = AsyncMock()
         sess_ctx = MagicMock()
         sess_ctx.__aenter__ = AsyncMock(return_value=db)

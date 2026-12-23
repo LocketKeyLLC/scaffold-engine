@@ -18,6 +18,7 @@ from __future__ import annotations
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
+from tests.conftest import mock_session
 
 import pytest
 
@@ -73,8 +74,7 @@ async def _drive(job_id, chat_mock, *, verify_mock=None):
     generation produced a non-empty output."""
     if verify_mock is None:
         verify_mock = AsyncMock(side_effect=_Sentinel())
-    db = AsyncMock()
-    db.execute = AsyncMock()
+    db = mock_session()
     db.commit = AsyncMock()
     with patch.object(
         execution_agent, "async_session", _fake_session_factory(db),

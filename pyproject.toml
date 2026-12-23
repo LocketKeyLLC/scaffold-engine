@@ -107,16 +107,10 @@ markers = [
     # §17.1939 — the engine's pyright/vulture gate runs for real only in tests so marked (tests/conftest.py stubs it)
     "tool_audit: Runs the engine's pyright/vulture gate (~12 s a call); every other test sees no findings",
 ]
-# Known noise: ~6-8 RuntimeWarnings per full-suite run with messages
-# `coroutine 'AsyncMockMixin._execute_mock_call' was never awaited` and
-# `coroutine 'Connection._cancel' was never awaited`. These fire from
-# pytest's internal stash teardown (_pytest/stash.py:108) AFTER the
-# warning-capture context exits, so neither `filterwarnings = [...]`
-# in this table nor `-W` via addopts catches them. Tracemalloc traces
-# show no user-code frames — they originate in asyncio/unittest.mock
-# internals — and warning attribution shifts by test order, confirming
-# they aren't per-test bugs. CLI-supplied `-W` does suppress them;
-# leaving them visible here so a future investigator has a record.
+# §17.3410 — the `AsyncMockMixin._execute_mock_call' was never awaited` warnings once listed here as
+# "known noise" were not: each named an engine line where a sync call (`res.first()`, `.mappings()`,
+# `begin_nested()`) hit a bare AsyncMock session. tests/conftest.py's mock_session() models the session, and
+# pytest_sessionfinish fails a run that still emits one. asyncpg's `Connection._cancel` warning remains noise.
 
 # §17.553 — coverage config (coverage.py namespace; `--strict-config` only
 # validates pytest keys, so these are safe). Consumed only when `--cov` is
