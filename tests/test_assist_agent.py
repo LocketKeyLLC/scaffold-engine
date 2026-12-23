@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 from unittest.mock import AsyncMock, MagicMock
+from tests.conftest import mock_session
 
 import pytest
 
@@ -43,7 +44,7 @@ def _scalars(values):
 @pytest.mark.smoke
 @pytest.mark.asyncio
 async def test_start_session_rejects_unknown_job():
-    db = AsyncMock()
+    db = mock_session()
     db.execute.side_effect = [
         _result(mappings_first=None),  # SELECT jobs WHERE id=...
     ]
@@ -59,7 +60,7 @@ async def test_start_session_rejects_invalid_status():
     # 'researching' is neither a valid live-start status nor a terminal re-open
     # status (§17.623), so it is still rejected. ('completed' now re-opens — see
     # test_start_session_reopens_completed_job.)
-    db = AsyncMock()
+    db = mock_session()
     db.execute.side_effect = [
         _result(mappings_first={
             "id": "abc", "status": "researching",
@@ -78,7 +79,7 @@ async def test_start_session_reopens_completed_job():
     """§17.623 — /assist on a 'completed' job re-opens it for a hands-on redo:
     it resets DAG nodes + assist_steps to pending and returns reopened=True,
     instead of the old confusing "already completed" 409."""
-    db = AsyncMock()
+    db = mock_session()
     db.execute.side_effect = [
         _result(mappings_first={
             "id": "job-9", "status": "completed",
@@ -128,7 +129,7 @@ async def test_start_session_reopens_completed_job():
 async def test_start_session_rejects_non_uuid_job_id():
     """§17.521 — a non-UUID job_id (e.g. a pasted title) is rejected with a
     clean ValueError BEFORE the query, not a raw asyncpg DataError → HTTP 500."""
-    db = AsyncMock()
+    db = mock_session()
     with pytest.raises(ValueError, match="not a job id"):
         await assist_agent.start_assist_session(job_id="DeFruscio", db=db)
     db.execute.assert_not_called()  # never reaches the uuid-cast query
@@ -137,7 +138,7 @@ async def test_start_session_rejects_non_uuid_job_id():
 @pytest.mark.smoke
 @pytest.mark.asyncio
 async def test_start_session_returns_session_dict_and_commits():
-    db = AsyncMock()
+    db = mock_session()
     db.execute.side_effect = [
         _result(mappings_first={
             "id": "job-1", "status": "planning",
@@ -168,7 +169,7 @@ async def test_start_session_on_awaiting_assist_seeds_directly():
     """§17.624 — a job parked in 'awaiting_assist' by the hands-on gate starts
     assist WITHOUT a re-open reset (nodes are already pending): reopened is
     False and the normal seed path runs (no dag_nodes/assist_steps reset)."""
-    db = AsyncMock()
+    db = mock_session()
     db.execute.side_effect = [
         _result(mappings_first={
             "id": "job-h", "status": "awaiting_assist",
@@ -222,7 +223,7 @@ async def test_start_session_seeds_environment_from_sibling():
         "facts": ["ZFS pool 'oasis' active"],
         "substitutions": {"POOL_NAME": "oasis"},
     }
-    db = AsyncMock()
+    db = mock_session()
     db.execute.side_effect = [
         _result(mappings_first={
             "id": "job-c2", "status": "awaiting_assist",
@@ -258,7 +259,7 @@ async def test_start_session_seeds_environment_from_sibling():
 async def test_start_session_existing_session_does_not_seed():
     """§17.723 — reconnecting to an EXISTING session (ON CONFLICT path,
     inserted=False) must never overwrite the environment it already gathered."""
-    db = AsyncMock()
+    db = mock_session()
     db.execute.side_effect = [
         _result(mappings_first={
             "id": "job-c3", "status": "assisted_executing",
@@ -290,7 +291,7 @@ async def test_start_session_existing_session_does_not_seed():
 async def test_start_session_umbrella_returns_assist_unavailable():
     """§17.561 — /assist on an umbrella job returns structured guidance, not a
     phantom empty session. No INSERT/UPDATE, no commit; child rollup attached."""
-    db = AsyncMock()
+    db = mock_session()
     db.execute.side_effect = [
         _result(mappings_first={
             "id": "u-1", "status": "aggregating",
@@ -319,7 +320,7 @@ async def test_start_session_umbrella_returns_assist_unavailable():
 async def test_start_session_zero_node_job_returns_assist_unavailable():
     """A non-umbrella job with 0 DAG nodes also gets the friendly guard
     (reason='no_dag') instead of an empty session."""
-    db = AsyncMock()
+    db = mock_session()
     db.execute.side_effect = [
         _result(mappings_first={
             "id": "j-0", "status": "planning",
@@ -339,7 +340,7 @@ async def test_start_session_zero_node_job_returns_assist_unavailable():
 @pytest.mark.smoke
 @pytest.mark.asyncio
 async def test_submit_step_rejects_invalid_action():
-    db = AsyncMock()
+    db = mock_session()
     with pytest.raises(ValueError, match="action must be"):
         await assist_agent.submit_step(
             session_id="s1", node_key="T1",
@@ -350,7 +351,7 @@ async def test_submit_step_rejects_invalid_action():
 @pytest.mark.smoke
 @pytest.mark.asyncio
 async def test_submit_step_requires_evidence_for_submit():
-    db = AsyncMock()
+    db = mock_session()
     with pytest.raises(ValueError, match="non-empty evidence"):
         await assist_agent.submit_step(
             session_id="s1", node_key="T1",
@@ -361,7 +362,7 @@ async def test_submit_step_requires_evidence_for_submit():
 @pytest.mark.smoke
 @pytest.mark.asyncio
 async def test_submit_step_idempotent_on_already_committed():
-    db = AsyncMock()
+    db = mock_session()
     db.execute.side_effect = [
         _result(mappings_first={
             "step_id": "x", "status": "committed",
@@ -381,7 +382,7 @@ async def test_submit_step_idempotent_on_already_committed():
 async def test_submit_step_rejects_pending_step():
     """Pending step → structured `must_claim_first:` ValueError so the
     router can map it to a 409 the OWUI pipeline detects."""
-    db = AsyncMock()
+    db = mock_session()
     db.execute.side_effect = [
         _result(mappings_first={
             "step_id": "x", "status": "pending",
@@ -401,7 +402,7 @@ async def test_submit_step_rejects_non_claimable_non_pending():
     """Statuses other than pending/committed/skipped fall to the generic
     rejection (e.g., 'applied' before commit). Must NOT use the
     must_claim_first prefix — that's reserved for pending."""
-    db = AsyncMock()
+    db = mock_session()
     db.execute.side_effect = [
         _result(mappings_first={
             "step_id": "x", "status": "applied",
@@ -459,7 +460,7 @@ class _FakeSession:
 
 def _handoff_db():
     """The injected `db`: SELECT active session, then UPDATE handed_off."""
-    db = AsyncMock()
+    db = mock_session()
     db.execute.side_effect = [
         _result(mappings_first={"id": "sess-1", "job_id": "job-1"}),
         _result(),
@@ -752,7 +753,7 @@ async def test_cancelling_the_job_stops_an_in_flight_handoff(monkeypatch):
 
     monkeypatch.setattr("app.modules.execution_agent.execute_next_node", _fake_exec_next)
     job_id = "6f1c2b3a-4d5e-4f60-8a7b-9c0d1e2f3a4b"
-    db = AsyncMock()
+    db = mock_session()
     db.execute.side_effect = [_result(mappings_first={"id": "sess-1", "job_id": job_id}), _result()]
 
     async def _drive():
@@ -767,7 +768,7 @@ async def test_cancelling_the_job_stops_an_in_flight_handoff(monkeypatch):
     monkeypatch.setattr(jobs_router, "assert_visible", AsyncMock(return_value=None))
     monkeypatch.setattr(jobs_router, "cancel_active_job", AsyncMock(return_value={
         "outcome": "cancelled", "status_before": "executing", "status_after": "cancelled"}))
-    out = await jobs_router.cancel_job_endpoint(job_id, None, db=AsyncMock(), principal=MagicMock())
+    out = await jobs_router.cancel_job_endpoint(job_id, None, db=mock_session(), principal=MagicMock())
     assert out.cancelled is True
     await asyncio.wait_for(task, timeout=3)
 
@@ -787,7 +788,7 @@ async def test_get_next_step_represents_inflight_before_claiming(monkeypatch):
     """When a step is already presented-but-unsubmitted, `next` re-presents THAT
     instead of claiming a new (possibly far) node — no CLAIM UPDATE runs. §17.1103
     adds a cursor-repoint UPDATE (the invariant self-heal), so three execs run."""
-    db = AsyncMock()
+    db = mock_session()
     db.execute.side_effect = [
         _result(mappings_first={"id": "s1", "job_id": "j1", "status": "active"}),
         # §17.699 — the divergence-notice metadata SELECT (no proposal staged).
@@ -810,7 +811,7 @@ async def test_get_next_step_represents_inflight_before_claiming(monkeypatch):
 async def test_get_next_step_claims_when_nothing_inflight(monkeypatch):
     """With nothing in flight, it proceeds to the claim path (here nothing is
     claimable → falls through to the None fallback)."""
-    db = AsyncMock()
+    db = mock_session()
     db.execute.side_effect = [
         _result(mappings_first={"id": "s1", "job_id": "j1", "status": "active"}),
         # §17.699 — the divergence-notice metadata SELECT (no proposal staged).

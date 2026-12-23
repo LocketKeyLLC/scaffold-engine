@@ -11,6 +11,7 @@ import sys
 import types
 from datetime import datetime, timezone
 from unittest.mock import AsyncMock, MagicMock, patch
+from tests.conftest import mock_session
 
 import pytest
 from fastapi import HTTPException
@@ -103,7 +104,7 @@ def _make_db(execute_side_effects):
     execute_side_effects: list of return values for successive db.execute() calls.
     Each value should be a MagicMock with .first() or iteration support.
     """
-    db = AsyncMock()
+    db = mock_session()
     db.execute = AsyncMock(side_effect=execute_side_effects)
     db.commit = AsyncMock()
     return db

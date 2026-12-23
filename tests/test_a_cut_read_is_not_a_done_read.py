@@ -4,6 +4,7 @@ import subprocess
 import tempfile
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
+from tests.conftest import mock_session
 
 import pytest
 
@@ -63,7 +64,7 @@ SCRIPT = {"path": "/tmp/in_ct_105.sh",
 
 
 async def _resolve(output):
-    db = AsyncMock()
+    db = mock_session()
     claim = MagicMock(); claim.rowcount = 1
     db.execute = AsyncMock(return_value=claim); db.commit = AsyncMock()
     cmd = "pct exec 105 -- sh -c 'curl -s -b /tmp/qb_cookies.txt \"http://127.0.0.1:8080/api/v2/torrents/info\"'"

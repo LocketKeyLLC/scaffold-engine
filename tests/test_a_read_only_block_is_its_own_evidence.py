@@ -1,6 +1,7 @@
 """§17.1680 — a template block the engine marked read-only is its own evidence (live, job c2518102 T2 "Fetch Sonarr wanted
 missing": one read of Sonarr's missing list was refused "this block has no check at all")."""
 from unittest.mock import MagicMock
+from tests.conftest import mock_session
 
 from app.modules import runbook_templates as rt
 from app.modules import supervised_runs as sr
@@ -45,7 +46,7 @@ SCRIPT = {"path": "/tmp/in_ct_104.sh",
 
 
 async def _resolve(output):
-    db = AsyncMock()
+    db = mock_session()
     claim = MagicMock(); claim.rowcount = 1
     db.execute = AsyncMock(return_value=claim); db.commit = AsyncMock()
     cmd = "bash /tmp/in_ct_104.sh start"

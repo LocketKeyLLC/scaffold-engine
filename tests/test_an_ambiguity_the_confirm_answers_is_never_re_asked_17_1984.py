@@ -13,6 +13,7 @@ import json
 import pathlib
 import re
 from unittest.mock import AsyncMock, MagicMock, patch
+from tests.conftest import mock_session
 
 from app.modules import prompt_assembly as pa
 from app.modules import unanswered as ua
@@ -141,7 +142,7 @@ def _resp(args, done):
 def _db():
     ins = MagicMock()
     ins.scalar_one.return_value = "job-1984"
-    db = AsyncMock()
+    db = mock_session()
     db.execute = AsyncMock(side_effect=[ins] + [MagicMock()] * 8)
     db.commit = AsyncMock()
     return db

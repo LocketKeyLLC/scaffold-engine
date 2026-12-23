@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 import types
 from unittest.mock import AsyncMock, MagicMock, patch
+from tests.conftest import mock_session
 
 import pytest
 
@@ -57,7 +58,7 @@ async def _stage(db, **over):
 @pytest.mark.smoke
 class TestStageDivergenceReplan:
     async def test_happy_path_stages_divergence_tagged_proposal(self):
-        db = AsyncMock()
+        db = mock_session()
 
         # Query-dispatching mock (robust to call-count: §17.753 get_project_recap
         # and other reads run between the session lookup and the UPDATE).
@@ -91,15 +92,14 @@ class TestStageDivergenceReplan:
         db.commit.assert_awaited_once()
 
     async def test_toggle_off_is_noop(self):
-        db = AsyncMock()
-        db.execute = AsyncMock()
+        db = mock_session()
         with patch.object(settings, "assist_divergence_replan_enabled", False):
             out = await _stage(db)
         assert out is None
         db.execute.assert_not_called()
 
     async def test_non_active_session_is_noop(self):
-        db = AsyncMock()
+        db = mock_session()
         db.execute = AsyncMock(side_effect=[_result(first_={"status": "completed"})])
         with patch.object(settings, "assist_divergence_replan_enabled", True), \
              patch.object(assist_replan, "analyze_note_impact", AsyncMock()) as ana:
@@ -108,7 +108,7 @@ class TestStageDivergenceReplan:
         ana.assert_not_awaited()  # never analyze a finished session
 
     async def test_no_affected_pending_nodes_stages_nothing(self):
-        db = AsyncMock()
+        db = mock_session()
         db.execute = AsyncMock(side_effect=[_result(first_={"status": "active"})])
         db.commit = AsyncMock()
         with patch.object(settings, "assist_divergence_replan_enabled", True), \
@@ -119,7 +119,7 @@ class TestStageDivergenceReplan:
         db.commit.assert_not_called()
 
     async def test_analyzer_error_is_fail_soft(self):
-        db = AsyncMock()
+        db = mock_session()
         db.execute = AsyncMock(side_effect=[_result(first_={"status": "active"})])
         db.commit = AsyncMock()
         with patch.object(settings, "assist_divergence_replan_enabled", True), \
@@ -140,7 +140,7 @@ class TestTakeDivergenceNotice:
             "note_kind": "divergence", "surfaced": False,
             "source_node": "T5", "proposals": _AFFECTED,
         }}
-        db = AsyncMock()
+        db = mock_session()
         db.execute = AsyncMock(side_effect=[
             _result(first_={"metadata": meta}),  # SELECT metadata
             _result(),                            # flip UPDATE
@@ -160,7 +160,7 @@ class TestTakeDivergenceNotice:
         meta = {"pending_replan": {
             "note_kind": "constraint", "surfaced": False, "proposals": _AFFECTED,
         }}
-        db = AsyncMock()
+        db = mock_session()
         db.execute = AsyncMock(side_effect=[_result(first_={"metadata": meta})])
         out = await assist_agent._take_divergence_notice(session_id=_SID, db=db)
         assert out is None
@@ -170,14 +170,14 @@ class TestTakeDivergenceNotice:
         meta = {"pending_replan": {
             "note_kind": "divergence", "surfaced": True, "proposals": _AFFECTED,
         }}
-        db = AsyncMock()
+        db = mock_session()
         db.execute = AsyncMock(side_effect=[_result(first_={"metadata": meta})])
         out = await assist_agent._take_divergence_notice(session_id=_SID, db=db)
         assert out is None
         assert len(db.execute.await_args_list) == 1
 
     async def test_no_pending_replan_is_noop(self):
-        db = AsyncMock()
+        db = mock_session()
         db.execute = AsyncMock(side_effect=[_result(first_={"metadata": {}})])
         out = await assist_agent._take_divergence_notice(session_id=_SID, db=db)
         assert out is None
@@ -202,7 +202,7 @@ async def test_discarded_divergence_proposal_is_suppressed():
             return _result(all_=[], first_=None)
         return _result()  # any UPDATE (should NOT happen when suppressed)
 
-    db = AsyncMock()
+    db = mock_session()
     db.execute = AsyncMock(side_effect=_exec)
     db.commit = AsyncMock()
     with patch.object(settings, "assist_divergence_replan_enabled", True), \

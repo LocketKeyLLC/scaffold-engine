@@ -21,6 +21,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
+from tests.conftest import mock_session
 
 import pytest
 
@@ -160,7 +161,7 @@ async def test_capture_records_the_writing_step():
             patch.object(settings, "assist_unified_memory_enabled", False):
         await assist_turns.capture_assistant_reply(
             session_id="s", node_key="RDV80", kind="guide", content=reply,
-            db=AsyncMock())
+            db=mock_session())
     kw = se.await_args.kwargs
     assert kw["file_writes"] and kw["file_node_key"] == "RDV80"
 

@@ -11,6 +11,7 @@ import logging
 import sys
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
+from tests.conftest import mock_session
 
 import pytest
 
@@ -79,7 +80,7 @@ def _mock_db_for_stage(new_id: int = 42):
     supersede_res = MagicMock()
     insert_res = MagicMock()
     insert_res.scalar.return_value = new_id
-    db = AsyncMock()
+    db = mock_session()
     db.execute = AsyncMock(side_effect=[supersede_res, insert_res])
     db.commit = AsyncMock()
     return db
@@ -88,7 +89,7 @@ def _mock_db_for_stage(new_id: int = 42):
 @pytest.mark.smoke
 async def test_cycle_skips_roles_without_candidates(monkeypatch):
     monkeypatch.setattr(mrl.settings, "model_role_learning_candidates", {})
-    db = AsyncMock()
+    db = mock_session()
     out = await mrl.run_learning_cycle(db)
     assert out["staged"] == []
     assert set(out["skipped"]) == set(mrl.ROLE_TASKS)   # every role skipped
@@ -141,7 +142,7 @@ async def test_cycle_no_stage_when_incumbent_holds(monkeypatch):
     summary = _summary(**{"inc:cloud": (2, 2, 0, 4.0), "cand:cloud": (2, 2, 0, 9.0)})
     fake_ab = SimpleNamespace(run_model_ab_task=AsyncMock(return_value={"summary": summary}))
     fake_http = SimpleNamespace(init_clients=MagicMock())
-    db = AsyncMock()
+    db = mock_session()
 
     with patch.dict(sys.modules, {"scripts.model_ab": fake_ab,
                                   "app.utils.http_clients": fake_http}):
@@ -163,7 +164,7 @@ async def test_cycle_failsoft_per_role(monkeypatch):
 
     fake_ab = SimpleNamespace(run_model_ab_task=AsyncMock(side_effect=RuntimeError("boom")))
     fake_http = SimpleNamespace(init_clients=MagicMock())
-    db = AsyncMock()
+    db = mock_session()
 
     with patch.dict(sys.modules, {"scripts.model_ab": fake_ab,
                                   "app.utils.http_clients": fake_http}):
@@ -187,7 +188,7 @@ async def test_accept_applies_override_and_marks(monkeypatch):
         id=1, role="model_coder", candidate_model="cand:cloud", status="open",
     )
     mark_res = MagicMock()
-    db = AsyncMock()
+    db = mock_session()
     db.execute = AsyncMock(side_effect=[get_res, mark_res])
     db.commit = AsyncMock()
 
@@ -207,7 +208,7 @@ async def test_accept_rejects_non_open_no_override(monkeypatch):
     get_res.fetchone.return_value = _row(
         id=1, role="model_coder", candidate_model="cand:cloud", status="accepted",
     )
-    db = AsyncMock()
+    db = mock_session()
     db.execute = AsyncMock(return_value=get_res)
 
     with patch.object(mrl, "set_override", AsyncMock()) as mock_set:
@@ -221,7 +222,7 @@ async def test_accept_rejects_non_open_no_override(monkeypatch):
 async def test_accept_missing_returns_none(monkeypatch):
     get_res = MagicMock()
     get_res.fetchone.return_value = None
-    db = AsyncMock()
+    db = mock_session()
     db.execute = AsyncMock(return_value=get_res)
     with patch.object(mrl, "set_override", AsyncMock()) as mock_set:
         assert await mrl.accept_proposal(999, db, actor="admin") is None
@@ -250,7 +251,7 @@ async def test_fallback_cloud_candidate_warns(monkeypatch, caplog):
     summary = _summary(**{"qwen3.5:latest": (2, 2, 0, 4.0), "glm-5.2:cloud": (2, 2, 0, 9.0)})
     fake_ab = SimpleNamespace(run_model_ab_task=AsyncMock(return_value={"summary": summary}))
     fake_http = SimpleNamespace(init_clients=MagicMock())
-    db = AsyncMock()
+    db = mock_session()
     with patch.dict(sys.modules, {"scripts.model_ab": fake_ab,
                                   "app.utils.http_clients": fake_http}), \
             caplog.at_level(logging.WARNING, logger="scaffold.model_role_learning"):
@@ -262,7 +263,7 @@ async def test_fallback_cloud_candidate_warns(monkeypatch, caplog):
 @pytest.mark.smoke
 async def test_dismiss_open_and_missing():
     hit = MagicMock(); hit.rowcount = 1
-    db = AsyncMock(); db.execute = AsyncMock(return_value=hit); db.commit = AsyncMock()
+    db = mock_session(); db.execute = AsyncMock(return_value=hit); db.commit = AsyncMock()
     assert await mrl.dismiss_proposal(1, db) == {"id": 1, "dismissed": True}
 
     miss = MagicMock(); miss.rowcount = 0

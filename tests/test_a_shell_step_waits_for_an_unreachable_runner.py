@@ -1,6 +1,7 @@
 """§17.1685 — a Shell step is never recorded done as runbook prose because the runner did not answer (live, job c2518102:
 the Proxmox host went down mid-run, and M1–M3 were written up as runbooks and marked done)."""
 from unittest.mock import AsyncMock, MagicMock, patch
+from tests.conftest import mock_session
 
 import pytest
 
@@ -11,7 +12,7 @@ NODE = {"id": "00000000-0000-0000-0000-000000000001", "node_key": "M1", "title":
 
 
 def _db():
-    db = AsyncMock()
+    db = mock_session()
     calls = []
 
     async def execute(stmt, params=None):

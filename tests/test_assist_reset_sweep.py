@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import types
 from unittest.mock import AsyncMock, MagicMock, patch
+from tests.conftest import mock_session
 
 import pytest
 
@@ -21,7 +22,7 @@ def _resp(args):
 
 
 def _db_with_facts(facts):
-    db = AsyncMock()
+    db = mock_session()
     r = MagicMock()
     r.mappings.return_value.first.return_value = {"metadata": {"environment": {"facts": facts}}}
     db.execute = AsyncMock(return_value=r)
@@ -59,7 +60,7 @@ async def test_classify_failsoft_on_error():
 async def test_sweep_disabled_is_noop(monkeypatch):
     monkeypatch.setattr(settings, "assist_reset_facts_sweep_enabled", False, raising=False)
     out = await assist_agent.sweep_superseded_facts(
-        session_id="s", note_text="reset", db=AsyncMock())
+        session_id="s", note_text="reset", db=mock_session())
     assert out["retracted"] == []
 
 

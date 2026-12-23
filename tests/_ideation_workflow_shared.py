@@ -29,6 +29,7 @@ import os
 import sys
 
 from unittest.mock import AsyncMock, MagicMock, patch
+from tests.conftest import mock_session
 
 import pytest
 
@@ -194,7 +195,7 @@ def _mock_db_for_claim(claimed_row, existing_row_after_fail=None):
         final_result = MagicMock()
         call_results.append(final_result)
 
-    db = AsyncMock()
+    db = mock_session()
     db.execute = AsyncMock(side_effect=call_results)
     return db
 

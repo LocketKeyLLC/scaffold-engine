@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import re
 from unittest.mock import AsyncMock, MagicMock, patch
+from tests.conftest import mock_session
 
 import pytest
 
@@ -42,7 +43,7 @@ def _res_all(rows):
 
 
 async def test_build_claims_shapes_ids_kinds_and_order_from_live_rows():
-    db = AsyncMock()
+    db = mock_session()
     db.execute = AsyncMock(side_effect=[
         _res_first({"job_id": "j1", "metadata": {"environment": _ENV}, "current_node_key": "ADD13"}),
         _res_all(_STEP_ROWS),
@@ -67,7 +68,7 @@ async def test_build_claims_shapes_ids_kinds_and_order_from_live_rows():
 
 async def test_build_claims_respects_max_facts_keeping_the_newest():
     env = {"facts": [f"fact number {i} is true" for i in range(30)], "substitutions": {}}
-    db = AsyncMock()
+    db = mock_session()
     db.execute = AsyncMock(side_effect=[_res_first({"job_id": "j1", "metadata": {}, "current_node_key": None}), _res_all([])])
     with patch("app.modules.assist_environment._environment_from_metadata", return_value=env), \
          patch("app.modules.assist_render.parse_recap", return_value={}):

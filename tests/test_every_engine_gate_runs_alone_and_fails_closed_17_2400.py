@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import time
 from unittest.mock import AsyncMock, MagicMock
+from tests.conftest import mock_session
 
 import pytest
 
@@ -33,7 +34,7 @@ def probe(q):
 
 
 def _db() -> AsyncMock:
-    db = AsyncMock()
+    db = mock_session()
     nodes = MagicMock()
     nodes.mappings.return_value.all.return_value = [
         {"node_key": "T1", "title": "Write the probe", "description": "", "prompt_template": "", "output_text": "",

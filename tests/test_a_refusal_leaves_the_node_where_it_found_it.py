@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import asyncio
 from unittest.mock import AsyncMock, MagicMock, patch
+from tests.conftest import mock_session
 
 import pytest
 
@@ -33,7 +34,7 @@ def _spec():
 
 
 def _db(*, first=None, rowcount=1):
-    db = AsyncMock()
+    db = mock_session()
     res = MagicMock()
     res.mappings.return_value.first.return_value = first
     res.rowcount = rowcount
@@ -46,7 +47,7 @@ async def test_a_file_placeholder_nothing_fills_refuses_before_the_node_is_claim
     waiting = {"kind": "run", "runbook": "## Run this\n```\npct exec 111 -- systemctl restart app\n```\n",
                "commands": ["pct exec 111 -- systemctl restart app"], "verify": [], "refused": [], "inputs": [],
                "files": [{"path": "/etc/app/env", "content": "PASSWORD=<MASS_PASSWORD>\n"}]}
-    db = AsyncMock()
+    db = mock_session()
     with patch.object(sr, "channel", new=AsyncMock(return_value=(_spec(), {"allow": ["pct exec"], "sudo": False}))), \
          patch("app.modules.rewrite_guard.destructive_rewrites", new=AsyncMock(return_value=[])), \
          patch("app.modules.address_watch.around_run", new=AsyncMock(return_value=([], {}))), \

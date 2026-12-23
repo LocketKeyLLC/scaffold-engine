@@ -8,6 +8,7 @@ the operator's paste and ✓ did nothing and said nothing.
 import pathlib
 
 import pytest
+from tests.conftest import mock_session
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 
@@ -56,7 +57,7 @@ async def test_pending_step_the_session_points_at_is_claimed_then_processed():
     from unittest.mock import AsyncMock
     from app.modules import assist_agent
 
-    db = AsyncMock()
+    db = mock_session()
     row = {"step_id": "x", "status": "pending", "session_id": "s1", "job_id": "j1",
            "node_key": "T10", "current_node_key": "T10"}
     db.execute.side_effect = [_Res(row), _Res(), RuntimeError("stop here")]
@@ -72,7 +73,7 @@ async def test_pending_step_the_session_does_not_point_at_still_409s():
     from unittest.mock import AsyncMock
     from app.modules import assist_agent
 
-    db = AsyncMock()
+    db = mock_session()
     row = {"step_id": "x", "status": "pending", "session_id": "s1", "job_id": "j1",
            "node_key": "T10", "current_node_key": "T4"}
     db.execute.side_effect = [_Res(row)]

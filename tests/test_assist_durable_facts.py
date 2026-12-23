@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import types
 from unittest.mock import AsyncMock, patch
+from tests.conftest import mock_session
 
 import pytest
 
@@ -53,7 +54,7 @@ async def test_cache_hit_skips_classify():
     meta = {"environment": {"facts": ["a", "b"], "durable_facts": ["a"], "durable_facts_n": 2}}
     with patch.object(assist_guide, "classify_durable_facts", new=AsyncMock()) as cl:
         out = await assist_agent._durable_facts_for_session(
-            session_id="s", metadata=meta, db=AsyncMock())
+            session_id="s", metadata=meta, db=mock_session())
     assert out == ["a"]
     cl.assert_not_awaited()   # served from cache, no LLM at read time
 
@@ -61,7 +62,7 @@ async def test_cache_hit_skips_classify():
 @pytest.mark.asyncio
 async def test_cache_miss_classifies_and_writes():
     meta = {"environment": {"facts": ["host has 2 NICs", "link is DOWN right now"]}}
-    db = AsyncMock()
+    db = mock_session()
     with patch.object(assist_guide, "classify_durable_facts",
                       new=AsyncMock(return_value=[0])) as cl:
         out = await assist_agent._durable_facts_for_session(
@@ -75,7 +76,7 @@ async def test_cache_miss_classifies_and_writes():
 @pytest.mark.asyncio
 async def test_classifier_failure_falls_back_to_all_facts():
     meta = {"environment": {"facts": ["a", "b", "c"]}}
-    db = AsyncMock()
+    db = mock_session()
     with patch.object(assist_guide, "classify_durable_facts",
                       new=AsyncMock(return_value=None)):
         out = await assist_agent._durable_facts_for_session(
@@ -99,7 +100,7 @@ async def test_sibling_facts_uses_durable_subset(monkeypatch):
     monkeypatch.setattr(settings, "assist_cross_component_facts_enabled", True, raising=False)
     monkeypatch.setattr(settings, "assist_cross_component_durable_only", True, raising=False)
     monkeypatch.setattr(settings, "assist_cross_component_facts_cap", 40, raising=False)
-    db = AsyncMock()
+    db = mock_session()
     db.execute = AsyncMock(side_effect=[
         _Rows([]),                                        # parent lookup (.scalar())
         _Rows([{"id": "sib1", "metadata": {"environment": {"facts": ["x"]}}}]),  # siblings

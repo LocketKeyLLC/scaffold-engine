@@ -11,6 +11,7 @@ safe option was to leave a true thing recorded as false.
 from __future__ import annotations
 
 from unittest.mock import AsyncMock, MagicMock, patch
+from tests.conftest import mock_session
 
 import pytest
 
@@ -20,7 +21,7 @@ JOB = "11111111-2222-3333-4444-555555555555"
 
 
 def _db(prior_output: str = "old output"):
-    db = AsyncMock()
+    db = mock_session()
     scalar_res = MagicMock()
     scalar_res.scalar.return_value = prior_output
     db.execute = AsyncMock(return_value=scalar_res)

@@ -8,6 +8,7 @@ from __future__ import annotations
 import pytest
 
 from app.modules import supervised_runs as sr
+from tests.conftest import mock_session
 
 LIVE = "pct exec 101 -- sh -c 'curl -s http://127.0.0.1:8096/Users/Public | grep -E -o \"\\\"Name\\\": *\\\"mark\\\"\"'"
 
@@ -55,7 +56,7 @@ def test_the_run_path_calls_it():
 async def _resolve(verify_out: str):
     from types import SimpleNamespace
     from unittest.mock import AsyncMock, MagicMock, patch
-    db = AsyncMock()
+    db = mock_session()
     claim = MagicMock(); claim.rowcount = 1
     db.execute = AsyncMock(return_value=claim); db.commit = AsyncMock()
     cmd = "pct exec 101 -- sh -c 'curl -s --fail-with-body -X POST http://127.0.0.1:8096/Users/New'"

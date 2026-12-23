@@ -12,6 +12,7 @@ Covers:
 from __future__ import annotations
 
 from unittest.mock import AsyncMock, MagicMock, patch
+from tests.conftest import mock_session as session_double
 
 import httpx
 import pytest
@@ -86,8 +87,7 @@ def app_with_endpoints():
 def mock_session():
     """Patch async_session so the middleware doesn't touch a real DB.
     Returns the AsyncMock for assertion access."""
-    session = AsyncMock()
-    session.execute = AsyncMock()
+    session = session_double()
     session.commit = AsyncMock()
 
     cm = MagicMock()

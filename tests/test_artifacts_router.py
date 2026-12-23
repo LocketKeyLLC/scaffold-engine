@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from unittest.mock import AsyncMock, MagicMock
+from tests.conftest import mock_session
 from uuid import uuid4
 
 import pytest
@@ -44,7 +45,7 @@ def _result(all_rows=None, first_row=None):
 
 
 def _db(result):
-    db = AsyncMock()
+    db = mock_session()
     db.execute = AsyncMock(return_value=result)
     return db
 

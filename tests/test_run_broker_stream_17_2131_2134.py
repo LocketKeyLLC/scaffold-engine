@@ -19,6 +19,7 @@ import logging
 import pytest
 
 from app.modules import run_broker
+from tests.conftest import mock_session
 
 
 @pytest.fixture(autouse=True)
@@ -283,7 +284,7 @@ def _executor_session():
     tools = MagicMock(); tools.mappings.return_value.all.return_value = [{"tool": "LLM"}]
     prog = MagicMock(); prog.mappings.return_value.first.return_value = {"total": 1, "done": 0}
     cleanup = MagicMock(); cleanup.first.return_value = ("running",)
-    db = AsyncMock()
+    db = mock_session()
     db.execute = AsyncMock(side_effect=[guard, dag_check, tools, prog, cleanup])
     db.commit = AsyncMock()
     ctx = AsyncMock()

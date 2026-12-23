@@ -6,6 +6,7 @@ tuning view. Two queries (node + grounding) → SQL-discriminating mock db.
 from __future__ import annotations
 
 from unittest.mock import AsyncMock, MagicMock, patch
+from tests.conftest import mock_session
 
 import pytest
 from fastapi.testclient import TestClient
@@ -27,7 +28,7 @@ def _mock_db(node_rows: list[dict], grounding_row: dict | None):
         result.mappings.return_value = m
         return result
 
-    db = AsyncMock()
+    db = mock_session()
     db.execute = AsyncMock(side_effect=_exec)
     return db
 
@@ -65,7 +66,7 @@ async def test_quality_rollup_pass_rate_none_when_undecided():
 
 @pytest.mark.smoke
 async def test_quality_rollup_fail_open():
-    db = AsyncMock()
+    db = mock_session()
     db.execute = AsyncMock(side_effect=RuntimeError("boom"))
     out = await quality_rollup(window_minutes=60, db=db)
     assert out["data_source"] == "error"

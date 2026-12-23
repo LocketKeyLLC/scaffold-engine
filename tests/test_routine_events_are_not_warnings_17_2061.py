@@ -15,6 +15,7 @@ import logging
 import re
 import subprocess
 from unittest.mock import AsyncMock, MagicMock, patch
+from tests.conftest import mock_session
 
 import pytest
 
@@ -87,7 +88,7 @@ WAITING = {
 
 
 async def _resolve(waiting):
-    db = AsyncMock()
+    db = mock_session()
     claim = MagicMock()
     claim.rowcount = 1
     db.execute = AsyncMock(return_value=claim)

@@ -7,6 +7,7 @@ import importlib.util
 import inspect
 import pathlib
 from unittest.mock import AsyncMock, MagicMock, patch
+from tests.conftest import mock_session
 
 import pytest
 
@@ -305,14 +306,14 @@ async def test_a_second_approval_while_the_first_runs_never_executes_the_block_a
     with contextlib.ExitStack() as st:
         for p in _run_route_patches(run_block, AsyncMock(side_effect=reserve), drive):
             st.enter_context(p)
-        first = asyncio.create_task(ar.assist_run_block(sid, body, MagicMock(), db=AsyncMock(),
+        first = asyncio.create_task(ar.assist_run_block(sid, body, MagicMock(), db=mock_session(),
                                                         principal=ADMIN_PRINCIPAL))
         await started.wait()
-        dup = await ar.assist_run_block(sid, body, MagicMock(), db=AsyncMock(), principal=ADMIN_PRINCIPAL)
+        dup = await ar.assist_run_block(sid, body, MagicMock(), db=mock_session(), principal=ADMIN_PRINCIPAL)
         assert dup["duplicate"] is True and dup["run_id"] == "run-1" and dup["executed"] == []
         at._RECENT_BLOCKS.clear()      # past the duplicate window: a fresh approval meets the reservation
         with pytest.raises(HTTPException) as ei:
-            await ar.assist_run_block(sid, body2, MagicMock(), db=AsyncMock(), principal=ADMIN_PRINCIPAL)
+            await ar.assist_run_block(sid, body2, MagicMock(), db=mock_session(), principal=ADMIN_PRINCIPAL)
         assert ei.value.status_code == 409 and ei.value.detail["run_id"] == "run-1"
         release.set()
         out = await first
@@ -338,6 +339,6 @@ async def test_a_block_that_raises_releases_its_reservation():
         with pytest.raises(RuntimeError):
             await ar.assist_run_block("eba60360-4153-4c7b-a0ee-c42d99768eb1",
                                       MagicMock(block="systemctl restart demo", node_key="T4", history=[]),
-                                      MagicMock(), db=AsyncMock(), principal=ADMIN_PRINCIPAL)
+                                      MagicMock(), db=mock_session(), principal=ADMIN_PRINCIPAL)
     release.assert_awaited_once()
     assert release.await_args.args[0] == "run-9"

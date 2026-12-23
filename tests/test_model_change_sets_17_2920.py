@@ -21,6 +21,7 @@ import re
 from pathlib import Path
 
 import pytest
+from tests.conftest import mock_session
 
 ROOT = Path(__file__).resolve().parents[1]
 APP = ROOT / "app"
@@ -180,7 +181,7 @@ async def test_a_change_without_an_actor_or_with_a_bad_role_writes_nothing():
 
     from app import config
     from app.modules import model_overrides as mo
-    db = AsyncMock()
+    db = mock_session()
     before = config.settings.model_coder
     for kwargs, changes in (
         ({"actor": "", "scope": "role"}, {"model_coder": {"model": "m:1b"}}),
@@ -213,7 +214,7 @@ async def test_a_failed_write_restores_the_live_settings_of_every_role():
                 raise RuntimeError("db went away")
         return ok
 
-    db = AsyncMock()
+    db = mock_session()
     db.execute = AsyncMock(side_effect=_execute)
     snap = (config.settings.model_coder, config.settings.model_general)
     with pytest.raises(RuntimeError):

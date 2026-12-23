@@ -1,6 +1,7 @@
 """Tests for app/modules/prompt_inspector.py (#9.29)."""
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
+from tests.conftest import mock_session
 from uuid import uuid4
 
 import pytest
@@ -18,7 +19,7 @@ def _mock_db_with_rows_and_fetchone(rows=None, fetchone=None):
     result = MagicMock()
     result.fetchall.return_value = rows or []
     result.fetchone.return_value = fetchone
-    db = AsyncMock()
+    db = mock_session()
     db.execute.return_value = result
     return db
 

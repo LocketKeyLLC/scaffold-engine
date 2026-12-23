@@ -13,6 +13,7 @@ from __future__ import annotations
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
+from tests.conftest import mock_session
 
 import pytest
 
@@ -168,7 +169,7 @@ def test_the_engines_own_sql_passes_against_its_own_database():
 
 @pytest.mark.asyncio
 async def test_the_engines_tables_are_read_from_its_database():
-    db = AsyncMock()
+    db = mock_session()
     res = MagicMock(); res.all.return_value = [("jobs", "id"), ("jobs", "status"), ("dag_nodes", "node_key")]
     db.execute = AsyncMock(return_value=res)
     assert await sch.live_tables(db) == {"jobs": {"id", "status"}, "dag_nodes": {"node_key"}}
@@ -237,7 +238,7 @@ def test_the_engines_own_source_passes_its_own_kind_check():
 
 @pytest.mark.asyncio
 async def test_engine_findings_reads_the_jobs_siblings_and_the_database():
-    db = AsyncMock()
+    db = mock_session()
     nodes = MagicMock(); nodes.mappings.return_value.all.return_value = [
         {"node_key": "T2", "title": "Define Postgres audit schema", "description": "", "prompt_template": "",
          "output_text": T2_MIGRATION},
@@ -364,7 +365,7 @@ def test_the_engines_own_source_passes_the_value_checks():
 
 @pytest.mark.asyncio
 async def test_engine_findings_carries_every_check():
-    db = AsyncMock()
+    db = mock_session()
     me = {"node_key": "T12", "title": "Implement kill switch", "description": "",
           "prompt_template": "Python module `kill_switch.py` with `activate_kill_switch() -> dict`.", "output_text": ""}
     nodes = MagicMock(); nodes.mappings.return_value.all.return_value = [T10_STREAM, T16_AUDIT, me]
@@ -380,7 +381,7 @@ async def test_engine_findings_carries_every_check():
 
 @pytest.mark.asyncio
 async def test_engine_findings_checks_the_migration():
-    db = AsyncMock()
+    db = mock_session()
     nodes = MagicMock(); nodes.mappings.return_value.all.return_value = [
         {"node_key": "T2", "title": "Define Postgres audit schema", "description": "", "prompt_template": "",
          "output_text": ""}]
@@ -415,7 +416,7 @@ def test_writing_a_siblings_module_is_refused():
 
 @pytest.mark.asyncio
 async def test_engine_findings_refuses_a_siblings_file():
-    db = AsyncMock()
+    db = mock_session()
     nodes = MagicMock(); nodes.mappings.return_value.all.return_value = [T4_ROW, T6_ROW]
     cols = MagicMock(); cols.all.return_value = []
     db.execute = AsyncMock(side_effect=[nodes, cols])
@@ -565,7 +566,7 @@ def test_the_block_offers_only_written_modules():
 
 @pytest.mark.asyncio
 async def test_engine_findings_refuses_an_unwritten_import():
-    db = AsyncMock()
+    db = mock_session()
     t22 = {"node_key": "T22", "title": "Implement performance metrics calculator", "description": "",
            "prompt_template": "Python module `paper_performance_metrics_calculator.py`.", "output_text": ""}
     nodes = MagicMock(); nodes.mappings.return_value.all.return_value = [t22, T6_ROW]

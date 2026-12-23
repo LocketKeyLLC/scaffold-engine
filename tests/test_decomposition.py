@@ -6,6 +6,7 @@ and umbrella+children creation with per-child spawn. The full child pipeline
 """
 import json
 from unittest.mock import AsyncMock, MagicMock
+from tests.conftest import mock_session
 
 import pytest
 
@@ -96,7 +97,7 @@ class TestDecomposeEndpointGuards:
         monkeypatch.setattr(wf.settings, "decompose_enabled", False)
         ec = AsyncMock()
         monkeypatch.setattr(wf, "extract_components", ec)
-        out = await wf.decompose_endpoint(IdeaInput(idea="a multi-part build"), db=AsyncMock())
+        out = await wf.decompose_endpoint(IdeaInput(idea="a multi-part build"), db=mock_session())
         assert out == {"decomposed": False, "reason": "disabled"}
         ec.assert_not_called()   # no LLM work when disabled
 
@@ -117,7 +118,7 @@ class TestDecomposeEndpointGuards:
         # 19 in flight + 3 new = 22 > cap 20 -> reject
         res = MagicMock()
         res.scalar_one.return_value = 19
-        db = AsyncMock()
+        db = mock_session()
         db.execute = AsyncMock(return_value=res)
         with pytest.raises(wf.HTTPException) as ei:
             await wf.decompose_endpoint(IdeaInput(idea="a multi-part build idea"), db=db)
@@ -132,7 +133,7 @@ class TestResurrectionGuard:
     but must still roll the umbrella up."""
 
     def _wire(self, monkeypatch, *, phase1, phase2=None):
-        db = AsyncMock()
+        db = mock_session()
         monkeypatch.setattr(dc, "async_session", lambda: _ACM(db))
         monkeypatch.setattr(dc, "get_ideation_slot_sem", lambda: _ACM())
         monkeypatch.setattr(dc, "analyze_and_confirm", AsyncMock(return_value=phase1))
@@ -169,7 +170,7 @@ class TestResurrectionGuard:
         roll.assert_awaited()
 
     async def test_happy_path_reaches_execute_then_rolls_up(self, monkeypatch):
-        db = AsyncMock()
+        db = mock_session()
         monkeypatch.setattr(dc, "async_session", lambda: _ACM(db))
         monkeypatch.setattr(dc, "get_ideation_slot_sem", lambda: _ACM())
         monkeypatch.setattr(dc, "analyze_and_confirm",
@@ -223,7 +224,7 @@ class TestUmbrellaCompile:
         # §17.701 — _rollup_umbrella first refreshes the children snapshot; a
         # metadata SELECT whose .scalar() is None short-circuits that refresh.
         rmeta = MagicMock(); rmeta.scalar.return_value = None
-        db = AsyncMock()
+        db = mock_session()
         db.execute = AsyncMock(side_effect=[rmeta, counts, title, kids, upd])
         await dc._rollup_umbrella(db, "u")
         params = db.execute.call_args_list[4].args[1]   # the UPDATE
@@ -239,7 +240,7 @@ class TestUmbrellaCompile:
         upd = MagicMock()
         upd.first.return_value = object()
         rmeta = MagicMock(); rmeta.scalar.return_value = None  # §17.701 refresh short-circuit
-        db = AsyncMock()
+        db = mock_session()
         db.execute = AsyncMock(side_effect=[rmeta, counts, upd])
         await dc._rollup_umbrella(db, "u")
         assert db.execute.await_count == 3    # refresh + counts + UPDATE; no compile SELECTs
@@ -255,7 +256,7 @@ class TestUmbrellaCompile:
         upd = MagicMock()
         upd.first.return_value = None         # another caller already finalized
         rmeta = MagicMock(); rmeta.scalar.return_value = None  # §17.701 refresh short-circuit
-        db = AsyncMock()
+        db = mock_session()
         db.execute = AsyncMock(side_effect=[rmeta, counts, title, kids, upd])
         await dc._rollup_umbrella(db, "u")
         db.commit.assert_not_awaited()        # we lost the race -> no commit
@@ -268,7 +269,7 @@ class TestRollupUmbrella:
         mappings.first.return_value = row
         result = MagicMock()
         result.mappings.return_value = mappings
-        db = AsyncMock()
+        db = mock_session()
         db.execute = AsyncMock(return_value=result)
         return db
 
@@ -322,7 +323,7 @@ class TestCreateAndRun:
             r.scalar_one.return_value = val
             return r
         # umbrella insert, child0 insert, child1 insert, metadata update
-        db = AsyncMock()
+        db = mock_session()
         db.execute = AsyncMock(side_effect=[
             result_with("umb"), result_with("c0"), result_with("c1"), MagicMock(),
         ])

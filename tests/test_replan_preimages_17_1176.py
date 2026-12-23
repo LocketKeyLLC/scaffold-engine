@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import inspect
 from unittest.mock import AsyncMock
+from tests.conftest import mock_session
 
 import pytest
 
@@ -94,7 +95,7 @@ class TestAReopenIsTransitivelyClosed:
 @pytest.mark.parametrize("action", ["revize", "REOPEN", "delete", "", None])
 async def test_an_unknown_proposal_action_is_refused_not_ignored(action):
     from app.modules import assist_replan
-    db = AsyncMock()
+    db = mock_session()
     with pytest.raises(ValueError, match="unknown proposal action"):
         await assist_replan.apply_note_replan(
             db=db, session_id="sid", job_id="jid",

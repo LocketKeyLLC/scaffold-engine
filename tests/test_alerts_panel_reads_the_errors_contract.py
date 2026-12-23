@@ -13,6 +13,7 @@ import re
 from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
+from tests.conftest import mock_session
 from uuid import uuid4
 
 from app.modules.observability_rollups import recent_errors
@@ -23,7 +24,7 @@ ALERTS_JS = Path(__file__).resolve().parents[1] / "app" / "ui" / "static" / "vie
 def _db_with(rows):
     result = MagicMock()
     result.mappings.return_value.all.return_value = rows
-    db = AsyncMock()
+    db = mock_session()
     db.execute = AsyncMock(return_value=result)
     return db
 
@@ -68,7 +69,7 @@ async def test_every_field_the_row_view_reads_is_one_the_rollup_returns():
 
 
 async def test_a_failed_read_is_marked_and_logged_at_warning(caplog):
-    db = AsyncMock()
+    db = mock_session()
     db.execute = AsyncMock(side_effect=RuntimeError("connection refused"))
     with caplog.at_level(logging.WARNING, logger="scaffold.observability"):
         payload = await recent_errors(resolved=False, limit=50, db=db)

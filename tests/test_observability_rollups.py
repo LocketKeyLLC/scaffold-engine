@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from unittest.mock import AsyncMock, MagicMock, patch
+from tests.conftest import mock_session
 from uuid import uuid4
 
 import pytest
@@ -33,13 +34,13 @@ def _mock_db_rows(rows: list[dict]):
     mappings = MagicMock()
     mappings.all.return_value = rows
     result.mappings.return_value = mappings
-    db = AsyncMock()
+    db = mock_session()
     db.execute = AsyncMock(return_value=result)
     return db
 
 
 def _mock_db_raises(exc: Exception):
-    db = AsyncMock()
+    db = mock_session()
     db.execute = AsyncMock(side_effect=exc)
     return db
 
@@ -90,7 +91,7 @@ class TestLlmRollup:
             r.mappings.return_value.all.return_value = []
             return r
 
-        db = AsyncMock()
+        db = mock_session()
         db.execute = _capture
         await llm_rollup(
             window_minutes=120, provider="openai", model="gpt-4o", db=db,
@@ -111,7 +112,7 @@ class TestLlmRollup:
             r.mappings.return_value.all.return_value = []
             return r
 
-        db = AsyncMock()
+        db = mock_session()
         db.execute = _capture
         await llm_rollup(window_minutes=60, db=db)
         assert captured["provider_filter"] is None
@@ -172,7 +173,7 @@ class TestRecentErrors:
             r.mappings.return_value.all.return_value = []
             return r
 
-        db = AsyncMock()
+        db = mock_session()
         db.execute = _capture
         await recent_errors(resolved=False, since_minutes=120, limit=25, db=db)
         assert captured["resolved_filter"] is False
@@ -191,7 +192,7 @@ class TestRecentErrors:
             r.mappings.return_value.all.return_value = []
             return r
 
-        db = AsyncMock()
+        db = mock_session()
         db.execute = _capture
         await recent_errors(db=db)
         assert captured["resolved_filter"] is None

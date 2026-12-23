@@ -14,6 +14,7 @@ The model is always mocked.
 from __future__ import annotations
 
 from unittest.mock import AsyncMock, MagicMock, patch
+from tests.conftest import mock_session
 
 import pytest
 
@@ -113,7 +114,7 @@ async def test_deliberate_failsoft_on_bad_status():
 
 @pytest.mark.asyncio
 async def test_run_step_decision_skips_non_decision_node():
-    db = AsyncMock()
+    db = mock_session()
     db.execute.return_value = _result(mappings_first={
         "status": "presented", "job_id": "j1", "metadata": {}, "notes": None,
         "title": "Run migration", "prompt_template": "…", "node_type": "task",
@@ -126,7 +127,7 @@ async def test_run_step_decision_skips_non_decision_node():
 
 @pytest.mark.asyncio
 async def test_run_step_decision_skips_unclaimed_step():
-    db = AsyncMock()
+    db = mock_session()
     db.execute.return_value = _result(mappings_first={
         "status": "pending", "job_id": "j1", "metadata": {}, "notes": None,
         "title": "Define VLAN plan", "prompt_template": "…", "node_type": "decision",
@@ -139,7 +140,7 @@ async def test_run_step_decision_skips_unclaimed_step():
 
 @pytest.mark.asyncio
 async def test_run_step_decision_needs_input():
-    db = AsyncMock()
+    db = mock_session()
     db.execute.return_value = _result(mappings_first={
         "status": "presented", "job_id": "j1", "metadata": {}, "notes": None,
         "title": "Define VLAN plan", "prompt_template": "Produce a table.",
@@ -158,7 +159,7 @@ async def test_run_step_decision_needs_input():
 
 @pytest.mark.asyncio
 async def test_run_step_decision_resolved_carries_record():
-    db = AsyncMock()
+    db = mock_session()
     db.execute.return_value = _result(mappings_first={
         "status": "presented", "job_id": "j1", "metadata": {}, "notes": None,
         "title": "Define VLAN plan", "prompt_template": "Produce a table.",
@@ -177,7 +178,7 @@ async def test_run_step_decision_resolved_carries_record():
 
 @pytest.mark.asyncio
 async def test_run_step_decision_failsoft_on_deliberation_error():
-    db = AsyncMock()
+    db = mock_session()
     db.execute.return_value = _result(mappings_first={
         "status": "presented", "job_id": "j1", "metadata": {}, "notes": None,
         "title": "Define VLAN plan", "prompt_template": "…", "node_type": "decision",
@@ -242,7 +243,7 @@ async def test_deliberate_gather_lists_missing_items():
 async def test_run_step_decision_gather_needs_input():
     # A 'gather' task node (node_type='task') with a partial answer must NOT
     # commit — run_step_decision returns needs_input with collect_kind='gather'.
-    db = AsyncMock()
+    db = mock_session()
     db.execute.return_value = _result(mappings_first={
         "status": "presented", "job_id": "j1", "metadata": {}, "notes": None,
         "title": "Gather host hardware details",
@@ -265,7 +266,7 @@ async def test_run_step_decision_gather_needs_input():
 
 @pytest.mark.asyncio
 async def test_run_step_decision_plain_task_not_intercepted():
-    db = AsyncMock()
+    db = mock_session()
     db.execute.return_value = _result(mappings_first={
         "status": "presented", "job_id": "j1", "metadata": {}, "notes": None,
         "title": "Install Proxmox", "prompt_template": "Run the installer.",

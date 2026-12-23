@@ -10,6 +10,7 @@ endpoint is thin; /research/verify/{id} is a different payload).
 from __future__ import annotations
 
 from unittest.mock import AsyncMock, MagicMock, patch
+from tests.conftest import mock_session
 
 import pytest
 from fastapi import HTTPException
@@ -76,7 +77,7 @@ class TestResearchSessionDetail:
             "total_queries": 6, "coverage_pct": 80.0, "duration_ms": 1234,
             "created_at": "2026-08-25T00:00:00Z", "completed_at": "2026-08-25T00:20:00Z",
         }
-        db = AsyncMock()
+        db = mock_session()
         db.execute.return_value = MagicMock(
             mappings=MagicMock(return_value=MagicMock(first=MagicMock(return_value=row)))
         )
@@ -87,12 +88,12 @@ class TestResearchSessionDetail:
     @pytest.mark.asyncio
     async def test_bad_uuid_422(self):
         with pytest.raises(HTTPException) as e:
-            await r.get_research_session("not-a-uuid", db=AsyncMock(), principal=_ADMIN)
+            await r.get_research_session("not-a-uuid", db=mock_session(), principal=_ADMIN)
         assert e.value.status_code == 422
 
     @pytest.mark.asyncio
     async def test_missing_session_404(self):
-        db = AsyncMock()
+        db = mock_session()
         db.execute.return_value = MagicMock(
             mappings=MagicMock(return_value=MagicMock(first=MagicMock(return_value=None)))
         )

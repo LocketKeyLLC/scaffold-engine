@@ -14,6 +14,7 @@ from __future__ import annotations
 from contextvars import copy_context
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
+from tests.conftest import mock_session
 
 import pytest
 
@@ -34,7 +35,7 @@ def _mock_db_with_rate(input_rate: float, output_rate: float):
     rate_row = MagicMock()
     rate_row.first.return_value = (input_rate, output_rate)
 
-    db = AsyncMock()
+    db = mock_session()
     db.execute = AsyncMock(return_value=rate_row)
     db.commit = AsyncMock()
     return db
@@ -45,7 +46,7 @@ def _mock_db_no_rate():
     provider/model — falls through to 0)."""
     rate_row = MagicMock()
     rate_row.first.return_value = None
-    db = AsyncMock()
+    db = mock_session()
     db.execute = AsyncMock(return_value=rate_row)
     db.commit = AsyncMock()
     return db

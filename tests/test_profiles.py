@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 from unittest.mock import AsyncMock, MagicMock, patch
+from tests.conftest import mock_session
 
 import pytest
 from fastapi import HTTPException
@@ -34,7 +35,7 @@ def _mock_db(profile_row=None, quick_row=None):
         res.mappings.return_value.all.return_value = []   # model_overrides rows (none stored)
         res.first.return_value = quick_row
         return res
-    db = AsyncMock()
+    db = mock_session()
     db.execute = AsyncMock(side_effect=_execute)
     db.commit = AsyncMock()
     return db

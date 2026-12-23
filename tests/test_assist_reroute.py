@@ -12,6 +12,7 @@ The model / analyzer is always mocked.
 from __future__ import annotations
 
 from unittest.mock import AsyncMock, MagicMock, patch
+from tests.conftest import mock_session
 
 import pytest
 
@@ -36,7 +37,7 @@ def _enable(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_reroute_stages_replan_when_steps_affected():
-    db = AsyncMock()
+    db = mock_session()
     db.execute.return_value = _result(mappings_first={"job_id": "j1", "status": "active"})
     affected = [
         {"node_key": "T3", "action": "drop", "current_assumption": "download ISO",
@@ -66,7 +67,7 @@ async def test_reroute_stages_replan_when_steps_affected():
 async def test_reroute_reset_message_fires_facts_sweep():
     """§17.854 (audit C2) — a reset/rebuild reached via a PIVOT message (not the
     /note endpoint) also sweeps the abandoned-system facts."""
-    db = AsyncMock()
+    db = mock_session()
     db.execute.return_value = _result(mappings_first={"job_id": "j1", "status": "active"})
     affected = [{"node_key": "T3", "action": "drop", "current_assumption": "x",
                  "proposed_change": "y"}]
@@ -91,7 +92,7 @@ async def test_reroute_analyzes_strictly(monkeypatch):
     (strict=True) so a plain request for help isn't read as a plan-changing
     decision and surfaced as a spurious re-plan."""
     monkeypatch.setattr(_settings, "assist_reroute_strict", True)
-    db = AsyncMock()
+    db = mock_session()
     db.execute.return_value = _result(mappings_first={"job_id": "j1", "status": "active"})
     az = AsyncMock(return_value={"affected": []})
     with patch("app.modules.assist_replan.analyze_note_impact", new=az):
@@ -105,7 +106,7 @@ async def test_reroute_analyzes_strictly(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_reroute_dry_run_when_nothing_affected():
-    db = AsyncMock()
+    db = mock_session()
     db.execute.return_value = _result(mappings_first={"job_id": "j1", "status": "active"})
     with patch("app.modules.assist_replan.analyze_note_impact",
                new=AsyncMock(return_value={"affected": []})), \
@@ -122,7 +123,7 @@ async def test_reroute_dry_run_when_nothing_affected():
 @pytest.mark.asyncio
 async def test_reroute_disabled_returns_none(monkeypatch):
     monkeypatch.setattr(_settings, "assist_pivot_detect_enabled", False)
-    db = AsyncMock()
+    db = mock_session()
     with patch("app.modules.assist_replan.analyze_note_impact", new=AsyncMock()) as az:
         out = await assist_agent.detect_reroute(session_id="s1", message="anything at all here", db=db)
     assert out is None
@@ -131,7 +132,7 @@ async def test_reroute_disabled_returns_none(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_reroute_inactive_session_returns_none():
-    db = AsyncMock()
+    db = mock_session()
     db.execute.return_value = _result(mappings_first={"job_id": "j1", "status": "completed"})
     with patch("app.modules.assist_replan.analyze_note_impact", new=AsyncMock()) as az:
         out = await assist_agent.detect_reroute(session_id="s1", message="a longer message here now", db=db)
@@ -141,7 +142,7 @@ async def test_reroute_inactive_session_returns_none():
 
 @pytest.mark.asyncio
 async def test_reroute_failsoft_on_analyzer_error():
-    db = AsyncMock()
+    db = mock_session()
     db.execute.return_value = _result(mappings_first={"job_id": "j1", "status": "active"})
     with patch("app.modules.assist_replan.analyze_note_impact",
                new=AsyncMock(side_effect=RuntimeError("model down"))):

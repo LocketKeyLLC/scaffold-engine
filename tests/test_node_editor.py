@@ -5,6 +5,7 @@ Pure-helper coverage for the graph logic + operation decision branches
 db — the SQL write paths are verified live (see the §17.478 OVERVIEW entry).
 """
 from unittest.mock import AsyncMock, MagicMock, patch
+from tests.conftest import mock_session
 
 import pytest
 
@@ -20,7 +21,7 @@ def _db():
     of this codebase uses everywhere — blew up in the tests while working in
     production. A fake that cannot express the real return type hides the code
     under test."""
-    db = AsyncMock()
+    db = mock_session()
     result = MagicMock()
     result.mappings.return_value.all.return_value = []
     result.mappings.return_value.first.return_value = None

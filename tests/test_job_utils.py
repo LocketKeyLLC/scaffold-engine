@@ -20,6 +20,7 @@ accepted job_id types (UUID + str).
 from __future__ import annotations
 
 from unittest.mock import AsyncMock, MagicMock
+from tests.conftest import mock_session
 from uuid import UUID, uuid4
 
 from app.utils import job_utils as ju
@@ -35,7 +36,7 @@ class TestFailJob:
         """A session whose UPDATE … RETURNING yields a prior row (moved) or
         nothing (guard refused); the refusal path then SELECTs the current
         status."""
-        db = AsyncMock()
+        db = mock_session()
         res = MagicMock()
         res.first.return_value = ("planning",) if moved else None
         res.scalar.return_value = "cancelled"

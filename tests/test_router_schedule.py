@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import datetime as _dt
 from unittest.mock import AsyncMock, MagicMock, patch
+from tests.conftest import mock_session
 
 import pytest
 from fastapi.testclient import TestClient
@@ -39,7 +40,7 @@ def client():
 
 @pytest.fixture
 def mock_db():
-    db = AsyncMock()
+    db = mock_session()
     db.commit = AsyncMock()
     db.rollback = AsyncMock()
 

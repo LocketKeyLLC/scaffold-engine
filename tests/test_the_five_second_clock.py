@@ -83,6 +83,7 @@ def test_the_runner_timeout_is_named_not_inlined():
 
 from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, MagicMock, patch
+from tests.conftest import mock_session
 
 import pytest
 
@@ -96,7 +97,7 @@ def _row(updated_at):
 @pytest.mark.asyncio
 async def test_a_decision_is_stale_once_the_node_has_been_written_since():
     answered = datetime.now(timezone.utc)
-    db = AsyncMock()
+    db = mock_session()
     db.execute = AsyncMock(return_value=_row(answered + timedelta(seconds=5)))
     assert await sr.decision_is_stale(db, "j", "ADD111", {"at": answered.isoformat()}) is True
 
@@ -104,7 +105,7 @@ async def test_a_decision_is_stale_once_the_node_has_been_written_since():
 @pytest.mark.asyncio
 async def test_a_decision_still_belongs_to_the_attempt_it_authorised():
     answered = datetime.now(timezone.utc)
-    db = AsyncMock()
+    db = mock_session()
     db.execute = AsyncMock(return_value=_row(answered - timedelta(seconds=5)))
     assert await sr.decision_is_stale(db, "j", "ADD111", {"at": answered.isoformat()}) is False
 
@@ -113,7 +114,7 @@ async def test_a_decision_still_belongs_to_the_attempt_it_authorised():
 async def test_anything_unreadable_counts_as_stale():
     """Asking once more costs a click; the other way round marks a
     machine-changing step done without running it."""
-    db = AsyncMock(); db.execute = AsyncMock(return_value=_row(None))
+    db = mock_session(); db.execute = AsyncMock(return_value=_row(None))
     assert await sr.decision_is_stale(db, "j", "n", {"at": "2026-01-01T00:00:00+00:00"}) is True
     assert await sr.decision_is_stale(db, "j", "n", {}) is True
     assert await sr.decision_is_stale(db, "j", "n", {"at": "not a date"}) is True

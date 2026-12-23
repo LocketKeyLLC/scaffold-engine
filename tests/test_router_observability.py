@@ -17,6 +17,7 @@ from __future__ import annotations
 import datetime as _dt
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
+from tests.conftest import mock_session
 from uuid import uuid4
 
 import pytest
@@ -44,7 +45,7 @@ def client():
 @pytest.fixture
 def mock_db():
     """Override get_db so PATCH /observability/errors/{id} sees a mock."""
-    db = AsyncMock()
+    db = mock_session()
     db.commit = AsyncMock()
     db.rollback = AsyncMock()
 

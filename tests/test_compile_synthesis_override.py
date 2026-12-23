@@ -19,6 +19,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
+from tests.conftest import mock_session
 
 import pytest
 
@@ -59,7 +60,7 @@ def _db_with_override(value):
     not stubbed — tests that exercise those paths patch _synthesize_*
     directly so the call never reaches further DB use.
     """
-    db = AsyncMock()
+    db = mock_session()
     row_result = MagicMock()
     row_result.scalar.return_value = value
     db.execute = AsyncMock(return_value=row_result)
@@ -104,7 +105,7 @@ class TestResolveSynthesisEnabled:
         we fail open to the global setting — same fail-open pattern that
         already governs synthesis itself. Operators shouldn't lose
         synthesis output because of a flaky read on the override column."""
-        db = AsyncMock()
+        db = mock_session()
         db.execute = AsyncMock(side_effect=RuntimeError("connection refused"))
         with patch.object(settings, "compile_synthesis_enabled", True):
             result = await execution_compile._resolve_synthesis_enabled("jid", db)
@@ -194,7 +195,7 @@ class TestExecutionStatusSurface:
         nodes_result = MagicMock()
         nodes_result.fetchall.return_value = []  # no nodes; counts/total = 0
 
-        db = AsyncMock()
+        db = mock_session()
         db.execute = AsyncMock(side_effect=[job_result, nodes_result])
 
         result = await execution_status("00000000-0000-0000-0000-000000000001", db)
@@ -221,7 +222,7 @@ class TestExecutionStatusSurface:
         nodes_result = MagicMock()
         nodes_result.fetchall.return_value = []
 
-        db = AsyncMock()
+        db = mock_session()
         db.execute = AsyncMock(side_effect=[job_result, nodes_result])
 
         result = await execution_status("00000000-0000-0000-0000-000000000002", db)
@@ -239,7 +240,7 @@ class TestSynthesisReleasesConnectionBeforeLLM:
     async def test_commits_before_tool_call(self):
         order: list[str] = []
 
-        db = AsyncMock()
+        db = mock_session()
         brief_row = MagicMock()
         brief_row.mappings.return_value.first.return_value = {
             "refined_brief": {"description": "a goal"}

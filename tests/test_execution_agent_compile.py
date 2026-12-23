@@ -4,6 +4,7 @@ Split from the original test_execution_agent.py (#9.6). Shared imports
 and helpers live in _execution_agent_shared.
 """
 from tests._execution_agent_shared import *  # noqa: F401, F403
+from tests.conftest import mock_session
 
 
 @pytest.fixture(autouse=True)
@@ -248,7 +249,7 @@ class TestCompileOutputCache:
         peek_result = MagicMock()
         peek_result.mappings.return_value.first.return_value = None
 
-        db = AsyncMock()
+        db = mock_session()
         db.execute = AsyncMock(side_effect=[
             peek_result,           # the §17.1223 peek
             cached_result,         # SELECT compiled_output -> cache hit
@@ -293,7 +294,7 @@ class TestCompileOutputCache:
         peek_result = MagicMock()
         peek_result.mappings.return_value.first.return_value = None
 
-        db = AsyncMock()
+        db = mock_session()
         db.execute = AsyncMock(side_effect=[
             peek_result,           # the §17.1223 peek
             cached_result,         # SELECT compiled_output -> None
@@ -607,7 +608,7 @@ def _make_db_with_brief(rows, brief_description="Build a parser"):
     }
     brief_result.mappings.return_value = brief_mappings
 
-    db = AsyncMock()
+    db = mock_session()
     # First call: SELECT dag_nodes ... (compile path)
     # Second call: SELECT refined_brief ... (synthesis path)
     db.execute = AsyncMock(side_effect=[nodes_result, brief_result])

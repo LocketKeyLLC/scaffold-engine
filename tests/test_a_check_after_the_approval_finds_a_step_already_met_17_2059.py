@@ -18,6 +18,7 @@ import logging
 import re
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
+from tests.conftest import mock_session
 
 import pytest
 
@@ -86,7 +87,7 @@ async def _resolve(waiting, *, health):
             return SimpleNamespace(text=f"[exit 0]\n{health}", structured=None)
         return SimpleNamespace(text="[exit 0]\nscaffold-RD9 finished (exit 0)", structured=None)
 
-    db = AsyncMock()
+    db = mock_session()
     claim = MagicMock()
     claim.rowcount = 1
     db.execute = AsyncMock(return_value=claim)

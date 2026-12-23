@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import types
 from unittest.mock import AsyncMock, MagicMock, patch
+from tests.conftest import mock_session
 
 import pytest
 
@@ -81,7 +82,7 @@ async def test_recap_prompt_includes_facts_and_notes():
 @pytest.mark.asyncio
 async def test_note_impact_prompt_grounds_in_facts():
     rows = [{"node_key": "T1", "title": "Enable Secure Boot", "description": "needs TPM"}]
-    db = AsyncMock()
+    db = mock_session()
     db.execute = AsyncMock(side_effect=[
         _result(all_=rows),                                   # pending nodes
         _result(first_={"refined_brief": {"goals": ["g1"]}}),  # brief
@@ -103,7 +104,7 @@ async def test_note_impact_prompt_grounds_in_facts():
 @pytest.mark.asyncio
 async def test_note_impact_prompt_omits_facts_when_absent():
     rows = [{"node_key": "T1", "title": "Enable Secure Boot", "description": None}]
-    db = AsyncMock()
+    db = mock_session()
     db.execute = AsyncMock(side_effect=[
         _result(all_=rows),
         _result(first_=None),

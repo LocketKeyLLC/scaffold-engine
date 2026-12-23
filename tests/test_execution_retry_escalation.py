@@ -5,6 +5,7 @@ both serial + parallel re-execution); the exhausted branch optionally hands off
 to Assist Mode. All opt-in, fail-soft. AsyncMock-db pattern (no real Postgres).
 """
 from unittest.mock import AsyncMock, MagicMock
+from tests.conftest import mock_session
 
 import pytest
 
@@ -37,7 +38,7 @@ def _build_db(target_row, all_rows):
         u = MagicMock(); u.rowcount = 1
         return u
 
-    db = AsyncMock()
+    db = mock_session()
     db.commit = AsyncMock()
     db.execute = AsyncMock(side_effect=_side_effect)
     return db
@@ -127,7 +128,7 @@ async def test_retry_reset_noop_when_node_changed_status(monkeypatch):
     def _side_effect(*a, **k):
         return queue.pop(0) if queue else MagicMock()
 
-    db = AsyncMock()
+    db = mock_session()
     db.commit = AsyncMock()
     db.execute = AsyncMock(side_effect=_side_effect)
 

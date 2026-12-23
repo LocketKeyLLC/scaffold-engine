@@ -11,6 +11,7 @@ Two concerns:
 from __future__ import annotations
 
 from unittest.mock import AsyncMock, MagicMock
+from tests.conftest import mock_session
 
 import pytest
 
@@ -92,7 +93,7 @@ async def test_record_note_appends_and_commits():
     the existence check (finds nothing) and then the append. The previous mock
     returned a row for EVERY execute, which under the new default reads as a
     duplicate — model the two calls separately instead."""
-    db = AsyncMock()
+    db = mock_session()
     db.execute = AsyncMock(side_effect=[
         MagicMock(first=MagicMock(return_value=None)),   # no duplicate exists
         MagicMock(first=MagicMock(return_value=("s",))),  # the append
@@ -110,7 +111,7 @@ async def test_record_note_appends_and_commits():
 async def test_record_note_dedupes_without_being_asked():
     """The live session held "wants to build a markdown linter" four times.
     A caller that does not opt out must not be able to re-record it."""
-    db = AsyncMock()
+    db = mock_session()
     db.execute = AsyncMock(return_value=MagicMock(first=MagicMock(return_value=(1,))))
     db.commit = AsyncMock()
     note = await assist_agent.record_note(
@@ -124,7 +125,7 @@ async def test_record_note_dedupes_without_being_asked():
 @pytest.mark.asyncio
 async def test_record_note_dedupe_can_be_opted_out():
     """A genuinely repeatable observation can still be appended twice."""
-    db = AsyncMock()
+    db = mock_session()
     db.execute = AsyncMock(return_value=MagicMock(first=MagicMock(return_value=("s",))))
     db.commit = AsyncMock()
     note = await assist_agent.record_note(
@@ -139,7 +140,7 @@ async def test_record_note_dedupe_can_be_opted_out():
 async def test_record_note_dedupe_skips_existing():
     """§17.854 (audit C4) — dedupe=True skips the append when an identical
     (kind, text) note already exists (the re-sent-pivot case)."""
-    db = AsyncMock()
+    db = mock_session()
     # first execute = existence check → a row (duplicate exists)
     db.execute = AsyncMock(return_value=MagicMock(first=MagicMock(return_value=(1,))))
     db.commit = AsyncMock()
@@ -162,7 +163,7 @@ async def test_record_note_dedupe_appends_when_new():
         exists = "jsonb_array_elements" in str(_sql)
         return MagicMock(first=MagicMock(return_value=None if exists else ("s",)))
 
-    db = AsyncMock()
+    db = mock_session()
     db.execute = _exec
     db.commit = AsyncMock()
     note = await assist_agent.record_note(
@@ -175,8 +176,7 @@ async def test_record_note_dedupe_appends_when_new():
 
 @pytest.mark.asyncio
 async def test_record_note_empty_text_is_noop():
-    db = AsyncMock()
-    db.execute = AsyncMock()
+    db = mock_session()
     assert await assist_agent.record_note(session_id="s", text_="   ", db=db) is None
     db.execute.assert_not_called()
 
@@ -189,7 +189,7 @@ async def test_record_note_unknown_kind_coerced_to_note():
         captured.update(params)
         return MagicMock(first=MagicMock(return_value=("s",)))
 
-    db = AsyncMock()
+    db = mock_session()
     db.execute = _exec
     db.commit = AsyncMock()
     note = await assist_agent.record_note(
@@ -201,7 +201,7 @@ async def test_record_note_unknown_kind_coerced_to_note():
 
 @pytest.mark.asyncio
 async def test_record_note_missing_session_rolls_back():
-    db = AsyncMock()
+    db = mock_session()
     db.execute = AsyncMock(return_value=MagicMock(first=MagicMock(return_value=None)))
     db.commit = AsyncMock()
     db.rollback = AsyncMock()
@@ -213,7 +213,7 @@ async def test_record_note_missing_session_rolls_back():
 @pytest.mark.asyncio
 async def test_list_notes_reads_and_coerces():
     row = {"notes": [{"kind": "addition", "text": "add a DMZ"}]}
-    db = AsyncMock()
+    db = mock_session()
     db.execute = AsyncMock(
         return_value=MagicMock(mappings=MagicMock(
             return_value=MagicMock(first=MagicMock(return_value=row))))

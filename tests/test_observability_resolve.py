@@ -15,6 +15,7 @@ import uuid
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
+from tests.conftest import mock_session
 
 import pytest
 from fastapi import HTTPException
@@ -35,7 +36,7 @@ def _row(*, error_id: str, resolved: bool, resolution: str | None, resolved_at: 
 def _mock_db(returning_row):
     """AsyncSession mock whose execute() returns a result whose fetchone()
     yields ``returning_row`` (or None for the 404 case)."""
-    db = AsyncMock()
+    db = mock_session()
     result = MagicMock()
     result.fetchone.return_value = returning_row
     db.execute = AsyncMock(return_value=result)

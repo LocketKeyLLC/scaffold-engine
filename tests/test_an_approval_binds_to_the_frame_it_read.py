@@ -4,6 +4,7 @@ the one they never saw)."""
 import asyncio
 import pathlib
 from unittest.mock import AsyncMock, patch
+from tests.conftest import mock_session
 
 import pytest
 from fastapi import HTTPException
@@ -37,7 +38,7 @@ def _call(given, current):
          patch.object(jr.decision_pause, "resolve_decision", resolved):
         body = DecideInput(node_key="T2", choice="run", frame_id=given)
         try:
-            asyncio.run(jr.decide_endpoint("c2518102-c3d1-4742-8b58-2fec219b2ba0", body, db=AsyncMock(),
+            asyncio.run(jr.decide_endpoint("c2518102-c3d1-4742-8b58-2fec219b2ba0", body, db=mock_session(),
                                            principal=AsyncMock()))
         except HTTPException as e:
             return e, resolved
@@ -57,7 +58,7 @@ def test_a_current_approval_goes_through():
 
 @pytest.mark.asyncio
 async def test_the_park_records_the_id():
-    db = AsyncMock()
+    db = mock_session()
     seen = {}
 
     async def execute(stmt, params=None):

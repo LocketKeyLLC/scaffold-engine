@@ -11,6 +11,7 @@ import inspect
 import re
 
 import pytest
+from tests.conftest import mock_session
 
 
 def code(src: str) -> str:
@@ -163,7 +164,7 @@ async def test_an_unknown_replan_policy_costs_no_inference():
     with patch.object(assist_replan, "detect_divergence", new=AsyncMock()) as det:
         with pytest.raises(ValueError, match="unknown replan_policy"):
             await assist_replan.maybe_replan(
-                db=AsyncMock(), session_id="s", job_id="j", node_key="T1",
+                db=mock_session(), session_id="s", job_id="j", node_key="T1",
                 title="t", prompt="p", evidence="e", policy="nonsense")
     det.assert_not_awaited(), "a bad policy still paid for a model call"
 

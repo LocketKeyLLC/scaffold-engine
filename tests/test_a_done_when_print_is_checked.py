@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
+from tests.conftest import mock_session
 
 import pytest
 
@@ -43,7 +44,7 @@ def test_a_missing_text_is_missing_whatever_the_spacing():
 
 
 async def _run(output):
-    db = AsyncMock()
+    db = mock_session()
     claim = MagicMock(); claim.rowcount = 1
     db.execute = AsyncMock(return_value=claim); db.commit = AsyncMock()
     cmd = 'MASS_PASSWORD="$MASS_PASSWORD" GUEST_USER="aedefruscio" bash /tmp/in_vm_110.sh start'

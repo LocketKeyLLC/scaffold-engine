@@ -14,6 +14,7 @@ gate at either place, so a "Done when `cat /root/api_key.txt`" would have printe
 from __future__ import annotations
 
 from unittest.mock import AsyncMock, MagicMock, patch
+from tests.conftest import mock_session
 
 import pytest
 
@@ -124,7 +125,7 @@ def test_a_frame_that_offers_run_is_one_the_decide_gate_accepts(runbook, node):
 
 
 def _db(rowcount=0):
-    db = AsyncMock()
+    db = mock_session()
     res = MagicMock()
     res.rowcount = rowcount
     db.execute = AsyncMock(return_value=res)

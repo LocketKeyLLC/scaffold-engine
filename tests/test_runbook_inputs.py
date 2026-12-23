@@ -4,6 +4,7 @@ a secret never lands in the record."""
 from __future__ import annotations
 
 from unittest.mock import AsyncMock, MagicMock, patch
+from tests.conftest import mock_session
 
 import pytest
 
@@ -65,7 +66,7 @@ async def test_run_refuses_until_the_values_are_given_then_runs_the_filled_comma
     waiting = {"kind": "run", "runbook": RUNBOOK, "commands": sr.runbook_commands(RUNBOOK),
                "verify": sr.verify_commands(RUNBOOK), "refused": [],
                "inputs": [{"name": "HOST_IP", "hint": "", "secret": False}, {"name": "DNS_IP", "hint": "", "secret": False}]}
-    db = AsyncMock()
+    db = mock_session()
     out = await sr.resolve_run(db, "j", "ADD26", "run", waiting, inputs={"HOST_IP": "192.168.50.129"})
     assert out["outcome"] == "inputs_missing" and out["problems"] == [{"name": "DNS_IP", "why": "missing"}]
     db.execute.assert_not_awaited()
@@ -98,7 +99,7 @@ async def test_a_secret_value_is_not_taken_when_the_frame_said_it_cannot_be(capl
                "commands": ["pct set 111 --password <ADMIN_PASSWORD>"], "verify": [], "refused": [],
                "inputs": [{"name": "ADMIN_PASSWORD", "hint": "", "secret": True}],
                "secrets_missing": ["ADMIN_PASSWORD"]}
-    db = AsyncMock()
+    db = mock_session()
     with patch.object(sr, "channel", new=AsyncMock(return_value=(_spec(), {"allow": ["pct set"], "sudo": False}))), \
          patch("app.modules.assist_supervised.run_block", new=AsyncMock()) as rb:
         out = await sr.resolve_run(db, "j", "T1", "run", waiting, inputs={"ADMIN_PASSWORD": "hunter2"})

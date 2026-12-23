@@ -8,6 +8,7 @@ answer. Paths, addresses and ids below are made up.
 import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
+from tests.conftest import mock_session
 
 import pytest
 
@@ -101,7 +102,7 @@ def test_a_step_that_does_not_test_is_not_rescued():
 
 
 async def _resolve(node, run, verdicts):
-    db = AsyncMock()
+    db = mock_session()
     claim = MagicMock(); claim.rowcount = 1
     db.execute = AsyncMock(return_value=claim); db.commit = AsyncMock()
     cmds = [e["command"] for e in run]

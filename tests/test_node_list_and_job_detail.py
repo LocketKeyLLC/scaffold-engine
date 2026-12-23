@@ -9,6 +9,7 @@ verified against the running orchestrator (see the §17.779 OVERVIEW entry),
 matching the existing test_node_editor.py convention.
 """
 from unittest.mock import AsyncMock, MagicMock
+from tests.conftest import mock_session
 
 import pytest
 
@@ -52,13 +53,13 @@ class TestListNodes:
         assert out["http_status"] == 400 and "error" in out
 
     async def test_job_not_found_404(self):
-        db = AsyncMock()
+        db = mock_session()
         db.execute = AsyncMock(return_value=_result_first(None))
         out = await node_editor.list_nodes(_JOB_ID, db)
         assert out["http_status"] == 404
 
     async def test_returns_full_editable_payload(self):
-        db = AsyncMock()
+        db = mock_session()
         db.execute = AsyncMock(side_effect=[
             _result_first({"status": "planning"}),
             _result_all([_row(edit_version=5)]),
@@ -74,7 +75,7 @@ class TestListNodes:
         assert n["edit_version"] == 5
 
     async def test_tool_config_string_normalized_to_dict(self):
-        db = AsyncMock()
+        db = mock_session()
         db.execute = AsyncMock(side_effect=[
             _result_first({"status": "executing"}),
             _result_all([_row(tool_config='{"server": "s", "tool": "t"}')]),
@@ -83,7 +84,7 @@ class TestListNodes:
         assert out["nodes"][0]["tool_config"] == {"server": "s", "tool": "t"}
 
     async def test_tool_config_bad_string_and_null_deps(self):
-        db = AsyncMock()
+        db = mock_session()
         db.execute = AsyncMock(side_effect=[
             _result_first({"status": "planning"}),
             _result_all([_row(tool_config="{not json", depends_on=None)]),

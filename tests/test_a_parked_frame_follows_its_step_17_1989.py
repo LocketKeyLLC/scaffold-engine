@@ -13,6 +13,7 @@ import inspect
 import json
 import uuid
 from unittest.mock import AsyncMock, patch
+from tests.conftest import mock_session
 
 import pytest
 from fastapi import HTTPException
@@ -224,7 +225,7 @@ def test_a_current_answer_is_not_mistaken_for_a_withdrawn_one():
           dp.WITHDRAWN_KEY: [{"node_key": "T4", "frame_id": "aaaa", "why": "edited"}]}
 
     def call(frame_id):
-        db = AsyncMock()
+        db = mock_session()
         db.execute.return_value.first = lambda: (md,)
         resolved = AsyncMock(return_value={"outcome": "resolved", "node_key": "T4", "record": {}})
         with patch.object(jr, "assert_visible", AsyncMock()), \

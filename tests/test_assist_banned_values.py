@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 from unittest.mock import AsyncMock, MagicMock, patch
+from tests.conftest import mock_session
 
 import pytest
 
@@ -117,7 +118,7 @@ async def test_enforce_model_failure_keeps_original_with_hits():
 def _db_with_metadata(metadata):
     res = MagicMock()
     res.mappings.return_value.first.return_value = {"metadata": metadata}
-    db = AsyncMock()
+    db = mock_session()
     db.execute = AsyncMock(return_value=res)
     return db
 

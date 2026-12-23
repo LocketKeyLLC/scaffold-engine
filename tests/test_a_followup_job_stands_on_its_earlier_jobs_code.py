@@ -11,6 +11,7 @@ import json
 import uuid
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
+from tests.conftest import mock_session
 
 import pytest
 from fastapi import HTTPException
@@ -31,7 +32,7 @@ def _db(rows):
     """A session answering `code_rows`' one read with rows as the query returns them."""
     r = MagicMock()
     r.mappings.return_value.all.return_value = [{"src": 0, "ord": 1, **x} for x in rows]
-    db = AsyncMock()
+    db = mock_session()
     db.execute = AsyncMock(return_value=r)
     return db
 
@@ -134,7 +135,7 @@ async def test_the_executor_shows_the_prompt_the_earlier_jobs_modules():
 # ── the endpoint ─────────────────────────────────────────────────────────────
 
 def _endpoint_db(status):
-    db = AsyncMock()
+    db = mock_session()
     db.execute = AsyncMock(return_value=MagicMock(scalar=MagicMock(return_value=status)))
     db.commit = AsyncMock()
     return db
@@ -183,7 +184,7 @@ async def test_the_name_checks_accept_a_call_to_the_earlier_jobs_module_and_refu
     cols = MagicMock(); cols.all.return_value = []
 
     async def findings(out):
-        db = AsyncMock(); db.execute = AsyncMock(side_effect=[nodes, cols])
+        db = mock_session(); db.execute = AsyncMock(side_effect=[nodes, cols])
         return "\n".join(await es.engine_findings(db, "job-2", "T1", out))
     head = "```python\n# app/modules/paper_order_executor.py\nfrom app.modules.paper_alpaca_paper_client import "
     assert "get_bars" not in await findings(head + "get_bars\n```")
@@ -308,7 +309,7 @@ REWRITE = ("```python\n# app/modules/paper_order_executor.py\nALPACA_PAPER_BASE_
 async def _findings_for(output, rows):
     nodes = MagicMock(); nodes.mappings.return_value.all.return_value = [{"src": 0, "ord": 1, **r} for r in rows]
     cols = MagicMock(); cols.all.return_value = []
-    db = AsyncMock(); db.execute = AsyncMock(side_effect=[nodes, cols])
+    db = mock_session(); db.execute = AsyncMock(side_effect=[nodes, cols])
     return "\n".join(await es.engine_findings(db, "job-2", "T2", output))
 
 

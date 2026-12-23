@@ -7,6 +7,7 @@ past the rollback, leaving the transaction inconsistent.
 import asyncio
 import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
+from tests.conftest import mock_session
 
 
 def _mock_session_ctx():
@@ -17,7 +18,7 @@ def _mock_session_ctx():
       - session_factory_mock is what you pass to patch the async_session
         callable; calling it returns the context manager.
     """
-    session = AsyncMock()
+    session = mock_session()
     session.rollback = AsyncMock()
     session.commit = AsyncMock()
     cm = AsyncMock()

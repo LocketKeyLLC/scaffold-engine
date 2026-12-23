@@ -4,6 +4,7 @@ Mock-DB level: set/clear mutate the live settings singleton AND issue the
 persist/delete; load replays rows onto settings. The in-process validation is
 covered by config.set_runtime_model tests (test_model_valves.py)."""
 from unittest.mock import AsyncMock, MagicMock
+from tests.conftest import mock_session
 
 import pytest
 
@@ -14,7 +15,7 @@ from app.modules import model_overrides as mo
 def _mock_db(rows=None):
     res = MagicMock()
     res.mappings.return_value.all.return_value = rows or []
-    db = AsyncMock()
+    db = mock_session()
     db.execute = AsyncMock(return_value=res)
     db.commit = AsyncMock()
     return db

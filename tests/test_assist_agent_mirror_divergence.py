@@ -24,6 +24,7 @@ branches — plus an OWUI render guard that the pipeline appends a
 from __future__ import annotations
 
 from unittest.mock import AsyncMock, MagicMock, patch
+from tests.conftest import mock_session
 
 import pytest
 
@@ -67,7 +68,7 @@ class TestMirrorDivergenceResponseShape:
     async def test_happy_submit_returns_false(self):
         """Both assist_steps and dag_nodes updated (rowcount=1 each) →
         no divergence; ``mirror_divergence`` is False."""
-        db = AsyncMock()
+        db = mock_session()
         db.execute.side_effect = [
             _result(mappings_first=_claim_row()),       # SELECT step FOR UPDATE
             _result(rowcount=1),                        # UPDATE assist_steps
@@ -89,7 +90,7 @@ class TestMirrorDivergenceResponseShape:
         """§17.286 load-bearing case: assist_steps updated (rowcount=1)
         but dag_nodes was already terminal so its UPDATE matched 0 rows.
         ``mirror_divergence`` is True; the response is still success."""
-        db = AsyncMock()
+        db = mock_session()
         db.execute.side_effect = [
             _result(mappings_first=_claim_row()),
             _result(rowcount=1),                        # UPDATE assist_steps
@@ -113,7 +114,7 @@ class TestMirrorDivergenceResponseShape:
 
     async def test_skip_divergence_surfaced_same_way(self):
         """Skip path uses the same mirror check; same response shape."""
-        db = AsyncMock()
+        db = mock_session()
         db.execute.side_effect = [
             _result(mappings_first=_claim_row()),
             _result(rowcount=1),                        # UPDATE assist_steps to skipped
@@ -133,7 +134,7 @@ class TestMirrorDivergenceResponseShape:
         """§17.708 — a submit whose verify verdict is FAILED (command errored)
         must NOT run divergence detection: it's a recover-and-retry situation,
         not a plan divergence. `_maybe_replan` is never called."""
-        db = AsyncMock()
+        db = mock_session()
         db.execute.side_effect = [
             _result(mappings_first=_claim_row()),        # SELECT step FOR UPDATE
             _result(rowcount=1),                         # UPDATE assist_steps
@@ -155,7 +156,7 @@ class TestMirrorDivergenceResponseShape:
 
     async def test_non_failed_verdict_runs_divergence_replan(self):
         """§17.708 — the default (non-failed) path still runs divergence detection."""
-        db = AsyncMock()
+        db = mock_session()
         db.execute.side_effect = [
             _result(mappings_first=_claim_row()),
             _result(rowcount=1),
@@ -173,7 +174,7 @@ class TestMirrorDivergenceResponseShape:
         mr.assert_awaited_once()
 
     async def test_skip_no_divergence_when_both_rows_updated(self):
-        db = AsyncMock()
+        db = mock_session()
         db.execute.side_effect = [
             _result(mappings_first=_claim_row()),
             _result(rowcount=1),                        # UPDATE assist_steps
@@ -194,7 +195,7 @@ class TestMirrorDivergenceResponseShape:
         ``mirror_divergence`` is False (no race detected because no
         race could happen). Keeps the response key always-present so
         callers can rely on it without ``.get(..., default)``."""
-        db = AsyncMock()
+        db = mock_session()
         db.execute.side_effect = [
             _result(mappings_first=_claim_row(status="committed")),
         ]

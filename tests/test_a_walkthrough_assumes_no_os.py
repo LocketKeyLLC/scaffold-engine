@@ -7,6 +7,7 @@ machine and no check), and "I've done it" would have recorded the step done with
 from __future__ import annotations
 
 from unittest.mock import AsyncMock, MagicMock, patch
+from tests.conftest import mock_session
 
 import pytest
 
@@ -51,7 +52,7 @@ async def test_a_step_with_a_check_still_says_the_engine_checks():
 
 @pytest.mark.asyncio
 async def test_what_the_operator_reports_is_recorded():
-    db = AsyncMock()
+    db = mock_session()
     upd = MagicMock(); upd.rowcount = 1
     db.execute = AsyncMock(return_value=upd)
     waiting = {"kind": "yours", "node_key": "T1", "title": T1["title"], "part": T1["description"], "verify": []}

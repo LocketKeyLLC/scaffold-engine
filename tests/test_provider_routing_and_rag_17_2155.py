@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
+from tests.conftest import mock_session
 
 import pytest
 from fastapi import HTTPException
@@ -162,7 +163,7 @@ def test_clear_runtime_provider_reverts_to_the_env_value(monkeypatch):
 def _mock_db():
     res = MagicMock()
     res.mappings.return_value.all.return_value = []
-    db = AsyncMock()
+    db = mock_session()
     db.execute = AsyncMock(return_value=res)
     db.commit = AsyncMock()
     return db

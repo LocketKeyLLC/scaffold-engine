@@ -12,6 +12,7 @@ where-clauses block, so this level of coverage is appropriate.
 from __future__ import annotations
 
 from unittest.mock import AsyncMock, MagicMock
+from tests.conftest import mock_session
 
 import pytest
 
@@ -20,7 +21,7 @@ from app.authz import ADMIN_PRINCIPAL
 
 def _capture_db():
     """Mocked AsyncSession that records the SQL + params for every execute()."""
-    db = AsyncMock()
+    db = mock_session()
     # First execute is COUNT(*); second is the SELECT page.
     count_result = MagicMock()
     count_result.scalar.return_value = 0

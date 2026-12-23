@@ -1,5 +1,6 @@
 """§17.1064 — secret redaction at the capture funnel."""
 from unittest.mock import AsyncMock, MagicMock, patch
+from tests.conftest import mock_session
 
 import pytest
 
@@ -40,7 +41,7 @@ def test_empty_and_clean_text_pass_through():
 @pytest.mark.asyncio
 async def test_ingest_turn_redacts_operator_turns_only():
     from app.modules import assist_turns
-    db = AsyncMock()
+    db = mock_session()
     res = MagicMock(); res.first.return_value = {"id": 1}; res.mappings.return_value.first.return_value = {"id": 1}
     db.execute = AsyncMock(return_value=res)
     db.commit = AsyncMock()

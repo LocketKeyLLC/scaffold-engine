@@ -30,6 +30,7 @@ import struct
 import threading
 from contextlib import contextmanager
 from unittest.mock import AsyncMock, MagicMock, patch
+from tests.conftest import mock_session
 
 import asyncpg
 import pytest
@@ -138,7 +139,7 @@ _BAD_PASSWORD = ("28P01", 'password authentication failed for user "scaffold"')
 def captured():
     """Patch only the middleware's async_session; the session mock's
     execute() receives the error_logs INSERT's bind params."""
-    session = AsyncMock()
+    session = mock_session()
     cm = MagicMock()
     cm.__aenter__ = AsyncMock(return_value=session)
     cm.__aexit__ = AsyncMock(return_value=None)

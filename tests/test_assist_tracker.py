@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import types
 from unittest.mock import AsyncMock, MagicMock, patch
+from tests.conftest import mock_session
 
 import pytest
 
@@ -36,14 +37,14 @@ def _sess_and_nodes():
 async def test_tracker_disabled_is_noop(monkeypatch):
     monkeypatch.setattr(settings, "assist_progress_tracker_enabled", False, raising=False)
     out = await assist_tracker.assess_progress(
-        session_id="s", message="help me set up the network", db=AsyncMock())
+        session_id="s", message="help me set up the network", db=mock_session())
     assert out["verdict"] == "on_step" and out["reason"] == "tracker_disabled"
 
 
 @pytest.mark.asyncio
 async def test_tracker_detects_uncovered_subtask(monkeypatch):
     monkeypatch.setattr(settings, "assist_progress_tracker_enabled", True, raising=False)
-    db = AsyncMock(); db.execute = _sess_and_nodes()
+    db = mock_session(); db.execute = _sess_and_nodes()
     resp = types.SimpleNamespace(
         text="", success=True, error=None,
         tool_calls=[ToolCall(id="t", name="report_progress", arguments={
@@ -69,7 +70,7 @@ async def test_tracker_detects_uncovered_subtask(monkeypatch):
 @pytest.mark.asyncio
 async def test_tracker_on_step_default(monkeypatch):
     monkeypatch.setattr(settings, "assist_progress_tracker_enabled", True, raising=False)
-    db = AsyncMock(); db.execute = _sess_and_nodes()
+    db = mock_session(); db.execute = _sess_and_nodes()
     resp = types.SimpleNamespace(
         text="", success=True, error=None,
         tool_calls=[ToolCall(id="t", name="report_progress", arguments={
@@ -87,7 +88,7 @@ async def test_tracker_on_step_default(monkeypatch):
 @pytest.mark.asyncio
 async def test_tracker_failsoft_on_model_error(monkeypatch):
     monkeypatch.setattr(settings, "assist_progress_tracker_enabled", True, raising=False)
-    db = AsyncMock(); db.execute = _sess_and_nodes()
+    db = mock_session(); db.execute = _sess_and_nodes()
     with patch.object(assist_agent, "get_step_recap", new=AsyncMock(return_value="")), \
          patch.object(assist_agent, "_history_or_transcript", new=AsyncMock(return_value=[])), \
          patch("app.model_router.tool_call", new=AsyncMock(side_effect=RuntimeError("down"))):
@@ -99,7 +100,7 @@ async def test_tracker_failsoft_on_model_error(monkeypatch):
 @pytest.mark.asyncio
 async def test_tracker_no_current_step(monkeypatch):
     monkeypatch.setattr(settings, "assist_progress_tracker_enabled", True, raising=False)
-    db = AsyncMock()
+    db = mock_session()
     db.execute = AsyncMock(side_effect=[
         _result(first_={"job_id": "j1", "status": "active",
                         "current_node_key": None, "metadata": {}}),
@@ -115,7 +116,7 @@ async def test_tracker_no_current_step(monkeypatch):
 
 
 def _track_db_prior(job_id="j1", node_key="T13"):
-    db = AsyncMock()
+    db = mock_session()
     db.execute = AsyncMock(return_value=_result(
         first_={"job_id": job_id, "current_node_key": node_key}))
     return db
@@ -183,7 +184,7 @@ async def test_tracker_grounds_on_caller_node_key(monkeypatch):
     """A valid caller node_key becomes the assessed step (cross-chat: the step
     DISCUSSED, not the drifted session pointer) and is reported back."""
     monkeypatch.setattr(settings, "assist_progress_tracker_enabled", True, raising=False)
-    db = AsyncMock(); db.execute = _sess_and_nodes()   # pointer sits on T13
+    db = mock_session(); db.execute = _sess_and_nodes()   # pointer sits on T13
     recap = AsyncMock(return_value="")
     with patch.object(assist_agent, "get_step_recap", new=recap), \
          patch.object(assist_agent, "_history_or_transcript", new=AsyncMock(return_value=[])), \
@@ -198,7 +199,7 @@ async def test_tracker_grounds_on_caller_node_key(monkeypatch):
 async def test_tracker_unknown_caller_key_falls_back_to_pointer(monkeypatch):
     """A stale/unknown caller key can't derail the assessment — pointer wins."""
     monkeypatch.setattr(settings, "assist_progress_tracker_enabled", True, raising=False)
-    db = AsyncMock(); db.execute = _sess_and_nodes()
+    db = mock_session(); db.execute = _sess_and_nodes()
     with patch.object(assist_agent, "get_step_recap", new=AsyncMock(return_value="")), \
          patch.object(assist_agent, "_history_or_transcript", new=AsyncMock(return_value=[])), \
          patch("app.model_router.tool_call", new=AsyncMock(return_value=_on_step_resp())):
@@ -212,7 +213,7 @@ async def test_tracker_threads_caller_history(monkeypatch):
     """Caller-supplied history (same-chat OWUI turns) reaches the judgment
     context instead of being silently dropped for the durable transcript."""
     monkeypatch.setattr(settings, "assist_progress_tracker_enabled", True, raising=False)
-    db = AsyncMock(); db.execute = _sess_and_nodes()
+    db = mock_session(); db.execute = _sess_and_nodes()
     hot = [{"role": "user", "content": "I already rebooted it"}]
     hist = AsyncMock(return_value=hot)
     with patch.object(assist_agent, "get_step_recap", new=AsyncMock(return_value="")), \

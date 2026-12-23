@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import inspect
 from unittest.mock import AsyncMock, MagicMock, patch
+from tests.conftest import mock_session
 
 import pytest
 
@@ -16,7 +17,7 @@ from app.modules import node_editor as ne
 
 
 def _db(status: str = "awaiting_decision", parked: str | None = "LT2"):
-    db = AsyncMock()
+    db = mock_session()
     result = MagicMock()
     # §17.1989 — the shared withdrawal reads the whole frame and the withdrawals already written down
     result.mappings.return_value.first.return_value = {"status": status, "asked": {"node_key": parked} if parked else None,

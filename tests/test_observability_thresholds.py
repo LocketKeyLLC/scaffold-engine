@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from unittest.mock import AsyncMock, MagicMock, patch
+from tests.conftest import mock_session
 
 import pytest
 
@@ -29,7 +30,7 @@ def _mock_db(*, unresolved: int = 0):
         # default
         return result
 
-    db = AsyncMock()
+    db = mock_session()
     db.execute = AsyncMock(side_effect=_execute)
     db.commit = AsyncMock()
     return db
@@ -176,7 +177,7 @@ def _mock_gauge_db(*, jobs_rows, sessions_running, unresolved_window,
             return result
         return result
 
-    db = AsyncMock()
+    db = mock_session()
     db.execute = AsyncMock(side_effect=_execute)
     return db
 
@@ -382,7 +383,7 @@ class TestProviderRejections:
             if "INSERT INTO system_alerts" in str(sql):
                 result.scalar.return_value = "alert-id"; return result
             return result
-        db = AsyncMock(); db.execute = AsyncMock(side_effect=_execute); db.commit = AsyncMock()
+        db = mock_session(); db.execute = AsyncMock(side_effect=_execute); db.commit = AsyncMock()
         monkeypatch.setattr(settings, "alert_provider_rejections_threshold", 5)
         monkeypatch.setattr(settings, "alert_eval_window_minutes", 60)
         emitted = []
