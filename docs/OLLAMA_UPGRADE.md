@@ -15,6 +15,23 @@ can break without any error:
 daemon it reproduces the stored corpus vectors at cosine 1.0 (200/200 sampled rows on 0.17.5, 2026-12-23), so the gate
 is strict: 0.9999.
 
+## Result, 2026-12-23 (laptop): 0.40.25 failed, rolled back
+
+**Do not repeat a plain upgrade to 0.40.25.** It computes different vectors from the same model: the
+`nomic-embed-text` digest (`0a109f42…`), the context (2048) and the vector size (768) were all unchanged, yet 0 of 200
+sampled rows matched the baseline (row cosine median 0.94, min 0.69; query cosine median 0.89, min 0.70) and the
+golden top-10 overlap was 0.505. Native tool calls were unaffected (6 models, 3/3 each, before and after). 443
+`MISMATCH` lines, exit 1.
+
+The rollback below restored 0.17.5 seven minutes after the upgrade. `compare` was PARITY again (every vector at 1.0,
+overlap 1.000) and `make deploy-smoke` passed. Nothing had been written with the new vectors: no corpus row
+created or updated in that window, no embedding-cache key younger than the upgrade, and the only `/api/embed` calls
+Ollama logged were the comparison's own 16 batches.
+
+Moving off 0.17.5 is therefore a planned job, not an upgrade: re-embed every `toon_v2` row under the new runtime,
+clear the `embedv4:` embedding cache, and rebaseline the retrieval golden set. Do it only if a newer Ollama brings
+something worth that.
+
 ## What survives the install script
 
 The install script rewrites `/etc/systemd/system/ollama.service` but not the drop-ins in
@@ -103,7 +120,7 @@ sudo systemctl stop ollama
 sudo rm -rf /usr/local/lib/ollama && sudo cp -a /usr/local/lib/ollama-0.17.5 /usr/local/lib/ollama
 sudo cp -a /usr/local/bin/ollama-0.17.5 /usr/local/bin/ollama
 sudo systemctl start ollama
-ollama --version                                                   # ollama version is 0.17.5
+until curl -sf localhost:11434/api/version; do sleep 1; done; echo # {"version":"0.17.5"}
 $PARITY compare --baseline /out/before-0.17.5.json                 # PARITY again
 ```
 
