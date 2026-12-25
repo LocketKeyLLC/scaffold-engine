@@ -121,16 +121,20 @@ DEFAULT_SOURCE_SCORE = 0.50
 # matches, the same shape as the §17.988 Best Buy corpus. Responsive is not the
 # same as useful.
 #
-# `brave`/`startpage`/`mojeek` are kept in the list on purpose: they are
+# `brave`/`mojeek` are kept in the list on purpose: they are
 # currently refused by IP or CAPTCHA, but §17.1003's cooldown drops them
 # automatically after three consecutive failures and retries them later, so
 # they cost little while blocked and return on their own if the block lifts.
+# §17.3550 — `startpage` (and `startpage news`) are NOT: searxng 2026.12 marks them `inactive` (a proof-of-work
+# captcha it cannot answer), so SearXNG never loads them. An engine it never loaded is dropped from `engines=`
+# without appearing in `unresponsive_engines`, so the cooldown never sees it fail and it never comes back on its
+# own — it only kept /health's missing_engines warning lit. Re-add it only with `inactive: false` in settings.yml.
 # §17.1435 — `google cse` FIRST: the instance enables it by default (use_default_settings), and on
 # 2026-10-08 it was the ONLY general engine answering -- brave/mojeek/stackoverflow/superuser/askubuntu
 # suspended, startpage failing -- while it was absent from this list. Every walkthrough's research then
 # came from Bing alone, which answered "Spectrum SAX1V1K port forwarding My Spectrum app steps" with
 # Spectrum's homepage, and the router walkthrough asked the operator to describe their screens.
-_GENERAL_BACKBONE = ("google cse,bing,brave,startpage,mojeek,"
+_GENERAL_BACKBONE = ("google cse,bing,brave,mojeek,"
                      "github,stackoverflow,superuser,askubuntu")
 CATEGORY_ENGINES: dict[str, str] = {
     # §17.1005 — github/stackoverflow/superuser/askubuntu moved INTO the
@@ -151,13 +155,13 @@ CATEGORY_ENGINES: dict[str, str] = {
     # web engines back in pushed quote pages to the top (bing outranks every
     # news engine), so breadth here is the callers' 0-results fallback to
     # SEARXNG_FALLBACK_ENGINES, not the backbone.
-    "news": "bing news,brave.news,startpage news,google news,reuters,wikinews",
+    "news": "bing news,brave.news,google news,reuters,wikinews",   # §17.3550
     "general": _GENERAL_BACKBONE,
 }
 # §17.712 — the 0-results fallback set: the widest general net (adds qwant +
 # wikipedia). Retried once when the category engines return nothing, so a single
 # transient CAPTCHA can't zero a query.
-SEARXNG_FALLBACK_ENGINES = "google cse,bing,brave,startpage,mojeek,qwant,wikipedia"   # §17.991 · §17.1435
+SEARXNG_FALLBACK_ENGINES = "google cse,bing,brave,mojeek,qwant,wikipedia"   # §17.991 · §17.1435 · §17.3550
 
 # §17.729 — generic filler that carries no topic signal, so a result matching
 # ONLY these isn't really relevant. Kept small + deliberately tech-flavored:

@@ -282,11 +282,27 @@ seed_searxng() {
         return 0
     fi
     mkdir -p "$d"
-    {
-        printf '# Seeded by install.sh — SearXNG reads this at /etc/searxng (:ro). The json format is required.\n'
-        printf 'use_default_settings: true\nsearch:\n formats:\n  - html\n  - json\nserver:\n'
-        printf ' secret_key: "%s"\n limiter: false\n image_proxy: true\n' "$(rand_hex 16)"
-    } > "$d/settings.yml"
+    cat > "$d/settings.yml" <<SEARXNG
+# Seeded by the scaffold-engine installer — SearXNG reads this at /etc/searxng (:ro).
+# json format is REQUIRED (the research agent consumes the JSON API).
+use_default_settings: true
+general:
+ # §17.3550 — searxng 2026.12+: wikipedia/wikidata refuse to load without a contact URL (Wikimedia's API policy)
+ contact_url: https://github.com/LocketKeyLLC/scaffold-engine
+search:
+ formats:
+  - html
+  - json
+server:
+ secret_key: "$(rand_hex 16)"
+ limiter: false
+ image_proxy: true
+engines:
+ # §17.3550 — searxng 2026.12 made mojeek inactive (never loaded); research asks for it by name.
+ # startpage stays inactive: upstream now meets it with a proof-of-work captcha it cannot answer.
+ - name: mojeek
+   inactive: false
+SEARXNG
     # the container reads it as uid 977: world-readable, nothing secret beyond its own cookie key
     chmod 755 "$d"
     chmod 644 "$d/settings.yml"
