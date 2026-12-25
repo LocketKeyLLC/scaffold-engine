@@ -105,8 +105,12 @@ def parse_numbered(blob: str, ambiguities: list) -> list[dict]:
     "stick to 2 TB" beside the question it answered. A number maps to the ambiguity in that position; a number with
     no such ambiguity, or a blob with no numbered lines, yields nothing."""
     amb = [str(a) for a in ambiguities or []]
-    pairs = (_numbered_lines(blob or "", amb)
-             or _numbered_lines(_inline_numbers_to_lines(blob or "", len(amb)), amb))   # §17.1984
+    # §17.3560 — the reading that answers MORE questions wins. Line-start first used to win whenever it found anything:
+    # "1. faster … 2. science … 8. a design document first." on one line starts with "1.", so the whole blob read as
+    # answer 1 and the inline reading was never tried (live, job 16dc38cf: five of eight answers re-asked).
+    lines = _numbered_lines(blob or "", amb)
+    inline = _numbered_lines(_inline_numbers_to_lines(blob or "", len(amb)), amb)   # §17.1984
+    pairs = inline if len(inline) > len(lines) else lines
     # §17.1984 — a numbering that is the operator's own, not the brief's: fewer answers than questions AND one of
     # them plainly restates a DIFFERENT question (live, job 6c401b85: seven answers to eight questions, "(4) the
     # operator approves each order individually" answering the brief's 6th). Pairing by number would put that
@@ -118,6 +122,9 @@ def parse_numbered(blob: str, ambiguities: list) -> list[dict]:
 
 #: §17.1984 — "(1) … (2) …" written on one line; never inside a word or a parenthesis ("f(2)", "((2))")
 _INLINE_NUMBER_RE = re.compile(r"(?<![\w(])\((\d{1,2})\)(?=\s)")
+#: §17.3560 — "1. … 2. …" / "1) … 2) …" on one line: the marker starts the text or follows whitespace, and is followed
+#: by whitespace, so "3.5", "v2.", "f(2)" and "e.g. 2.0" are never markers
+_INLINE_DOT_RE = re.compile(r"(?<!\S)(\d{1,2})[.)](?=\s)")
 
 
 def _inline_numbers_to_lines(blob: str, n: int) -> str:
@@ -127,10 +134,17 @@ def _inline_numbers_to_lines(blob: str, n: int) -> str:
     buttons … (5) Proposals: a one-line summary …" — all five answered on one line, and only a number at the START of
     a line was read, so all five came back as "Decide with the operator" steps. Rising only: an aside "(2)" after
     "(4)" is prose, not an answer. Skipped numbers stay skipped ("(1) … (3) …" answers two, the rest stay open)."""
+    paren = _inline_to_lines(blob, n, _INLINE_NUMBER_RE, first_must_be_one=False)
+    # §17.3560 — the bare "k." / "k)" form is far commoner in prose ("costs 2. Then …"), so its run must start at 1
+    dot = _inline_to_lines(blob, n, _INLINE_DOT_RE, first_must_be_one=True)
+    return dot if dot.count("\n") > paren.count("\n") else paren
+
+
+def _inline_to_lines(blob: str, n: int, marker: re.Pattern, *, first_must_be_one: bool) -> str:
     out, last, prev = [], 0, 0
-    for m in _INLINE_NUMBER_RE.finditer(blob):
+    for m in marker.finditer(blob):
         k = int(m.group(1))
-        if not prev < k <= n:
+        if not prev < k <= n or (first_must_be_one and prev == 0 and k != 1):
             continue
         out += [blob[last:m.start()], f"\n{k}) "]
         last, prev = m.end(), k
