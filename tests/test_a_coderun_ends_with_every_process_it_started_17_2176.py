@@ -149,7 +149,7 @@ def test_the_server_started_as_the_image_starts_it_runs_code():
             try:
                 req = urllib.request.Request(f"http://127.0.0.1:{port}/run", data=body,
                                              headers={"Content-Type": "application/json"})
-                out = json.loads(urllib.request.urlopen(req, timeout=20).read())
+                out = json.loads(urllib.request.urlopen(req, timeout=20).read())   # noqa: S310 — loopback, own server
                 break
             except OSError:
                 time.sleep(0.1)
