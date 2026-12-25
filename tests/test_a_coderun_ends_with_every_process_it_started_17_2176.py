@@ -109,3 +109,59 @@ def test_a_bad_name_is_refused():
     workdir, bad = iso.make_workdir({"../x": "y"}, None, lambda n: None)
     assert bad and "invalid filename" in bad
     iso.remove_workdir(workdir, None)
+
+
+# §17.3610 — the server as the image starts it. Every test above calls `preexec` through `subprocess.run`; the server
+# calls it through the event loop uvicorn picks, and with uvloop 0.24.0 (pulled in by uvicorn[standard]) the child's
+# `setuid` failed EPERM: every run from the 2026-12-23 image answered "command not found: [Errno 1] Operation not
+# permitted" while these tests passed.
+def _image_cmd() -> list[str]:
+    import json
+    import re
+    text = pathlib.Path("docker/coderunner/Dockerfile").read_text()
+    return json.loads(re.findall(r"^CMD (\[.*\])$", text, re.M)[-1])
+
+
+def _free_port() -> int:
+    import socket
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def test_the_server_started_as_the_image_starts_it_runs_code():
+    import json
+    import shutil
+    import urllib.request
+    cmd = _image_cmd()
+    if not shutil.which(cmd[0]):
+        pytest.skip(f"{cmd[0]} is not installed here (runs in the coderunner image)")
+    port = _free_port()
+    args = list(cmd)
+    args[args.index("--host") + 1] = "127.0.0.1"
+    args[args.index("--port") + 1] = str(port)
+    srv = subprocess.Popen(args, cwd="docker/coderunner", stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    try:
+        body = json.dumps({"command": [sys.executable, "-c", "import os; print(os.getuid())"], "files": {},
+                           "cpu_seconds": 10, "mem_mb": 256}).encode()
+        out = None
+        for _ in range(100):
+            try:
+                req = urllib.request.Request(f"http://127.0.0.1:{port}/run", data=body,
+                                             headers={"Content-Type": "application/json"})
+                out = json.loads(urllib.request.urlopen(req, timeout=20).read())
+                break
+            except OSError:
+                time.sleep(0.1)
+        assert out is not None, "the server never answered"
+        assert out["ok"] and out["exit_code"] == 0, out
+        if os.geteuid() == 0:                                 # isolated: the run is its own uid, never the server's
+            assert int(out["stdout"].strip()) != 0, out
+    finally:
+        srv.kill()
+        srv.wait(timeout=10)
+
+
+def test_the_image_never_runs_the_server_on_uvloop():
+    cmd = _image_cmd()
+    assert cmd[cmd.index("--loop") + 1] == "asyncio"
