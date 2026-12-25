@@ -87,6 +87,25 @@ def _text(node: Optional[dict]) -> str:
     return str((node or {}).get("description") or (node or {}).get("prompt_template") or "")
 
 
+#: §17.3590 — where an operator review starts (`decision_pause.with_review`, head `decision_pause.REVIEW_HEAD`); reviews
+#: sit after the step's own text, before its "Done when" or at the end
+_REVIEW_START_RE = re.compile(r"\n[ \t]*\n(?=Operator review \d{4}-\d{2}-\d{2} of )")
+_PARAGRAPH_DONE_WHEN_RE = re.compile(r"\n[ \t]*\n(?=Done when\b)")
+
+
+def own_text(body: str) -> str:
+    """§17.3590 — the step's own text, without the operator reviews added to it.
+
+    A review is what the operator said ABOUT the work, not who does it. Live (job 62bcf026 T2, 2026-12-25): a send-back
+    note said "the 'seconds' condition is the operator's 5-second budget"; "is the operator's" read as the operator's
+    part, and the design step the engine writes was parked as "Your turn" with a walkthrough for the operator."""
+    m = _REVIEW_START_RE.search(body or "")
+    if not m:
+        return body or ""
+    end = _PARAGRAPH_DONE_WHEN_RE.search(body, m.end())
+    return body[:m.start()] + (body[end.start():] if end else "")
+
+
 def operators_part(node: Optional[dict]) -> str:
     """The operator's part of a step, in the step's own words ('' when it has none)."""
     tool = str((node or {}).get("tool") or "").lower()
@@ -99,7 +118,7 @@ def operators_part(node: Optional[dict]) -> str:
     # "Your turn" with nothing written.
     if _as_dict_md((node or {}).get("tool_config")).get("fixes_module"):
         return ""
-    work = _DONE_WHEN_RE.split(body, 1)[0]
+    work = _DONE_WHEN_RE.split(own_text(body), 1)[0]
     hits = [s.strip() for s in _SENTENCE_RE.findall(work) if _OPERATORS_RE.search(s)]
     return " ".join(dict.fromkeys(hits)).strip()
 
@@ -111,7 +130,7 @@ def is_wholly_operators(node: Optional[dict]) -> bool:
         return True
     if not operators_part(node):
         return False
-    work = _DONE_WHEN_RE.split(_text(node), 1)[0]
+    work = _DONE_WHEN_RE.split(own_text(_text(node)), 1)[0]
     from app.modules.assist_state_check import read_only_command
     engine_cmds = [c for c in _BACKTICK_RE.findall(work) if _looks_like_command(c) and not read_only_command(c)]
     return not engine_cmds
