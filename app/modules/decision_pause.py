@@ -178,7 +178,9 @@ def _frame_tool():
             "Put ONE decision to the person who owns the outcome. State the question in "
             "plain words, list the options the step names (add one only if the step "
             "clearly implies it), give each a fit and a trade-off, and suggest one — "
-            "the choice stays theirs."
+            "the choice stays theirs. When the step asks them to approve or review work the "
+            "completed steps produced, one option MUST send that work back for changes, "
+            "marked sends_back: true (§17.3570)."
         ),
         input_schema={
             "type": "object",
@@ -192,6 +194,10 @@ def _frame_tool():
                             "label": {"type": "string", "description": "Short name for the option"},
                             "fit": {"type": "string", "description": "When it is the right pick"},
                             "tradeoff": {"type": "string", "description": "What it costs"},
+                            "sends_back": {"type": "boolean", "description": (
+                                "true ONLY when picking this option means the work in the completed steps is "
+                                "not accepted and must be redone with the person's note before this question "
+                                "is asked again")},
                         },
                         "required": ["label", "fit", "tradeoff"],
                     },
@@ -244,7 +250,10 @@ async def frame_decision(node: dict, *, brief: str = "", upstream: str = "") -> 
         f"Step: {node.get('title') or ''}\n"
         f"Step text: {str(node.get('prompt_template') or node.get('description') or '')[:2000]}\n\n"
         + (f"Brief: {brief[:1200]}\n\n" if brief else "")
-        + (f"Completed steps:\n{upstream[:3000]}\n\n" if upstream else "")
+        # §17.3570 — the whole upstream block (already budgeted by `_format_upstream_block`), not its first 3000
+        # characters: live (job 62bcf026 T6) four design steps of ~6,400 words were framed from the first page of
+        # one, so the approval question called that part "cut off" and the other three "not written"
+        + (f"Completed steps:\n{upstream[:settings.max_upstream_chars]}\n\n" if upstream else "")
         + "Call frame_decision."
     )
     try:
@@ -260,7 +269,8 @@ async def frame_decision(node: dict, *, brief: str = "", upstream: str = "") -> 
         return fb
     opts = [
         {"label": str(o.get("label", "")).strip(), "fit": str(o.get("fit", "")).strip(),
-         "tradeoff": str(o.get("tradeoff", "")).strip()}
+         "tradeoff": str(o.get("tradeoff", "")).strip(),
+         **({"sends_back": True} if o.get("sends_back") is True else {})}      # §17.3570
         for o in (parsed.get("options") or []) if isinstance(o, dict) and str(o.get("label", "")).strip()
     ][:MAX_OPTIONS]
     labels = {o["label"] for o in opts}
@@ -466,7 +476,7 @@ def decision_record(choice: str, note: str, frame: dict | None) -> str:
 
 
 #: §17.3031 — what a decision outcome is in the audit log
-_DECISION_OUTCOMES = {"resolved": "ok", "delegated": "ok"}
+_DECISION_OUTCOMES = {"resolved": "ok", "delegated": "ok", "sent_back": "ok"}   # §17.3570
 
 
 def _audited_decision(fn):
@@ -667,6 +677,26 @@ async def resolve_decision(
         entry = {"by": "engine", "at": now}
         outcome = "delegated"
         run_detail = {}
+    elif sends_back_option(choice, waiting):
+        # §17.3570 — "send it back" is not an answer the plan builds on: the work under the question is redone with
+        # the operator's note and the question is asked again. Live (job 62bcf026 T6): "Send Part 1 back for
+        # changes" was written as T6's output, T6 went `done`, and the code steps it gated started on the design the
+        # operator had just refused.
+        if not (note or "").strip():
+            await db.rollback()
+            return {"outcome": "bad_choice", "choices": [o.get("label") for o in waiting.get("options") or []],
+                    "current_status": job["status"], "waiting_on": node_key,
+                    "detail": "sending the work back needs a note: what has to change"}
+        reopened = await send_back(db, job_id, node_key, list(waiting.get("depends_on") or []), note, now)
+        if not reopened:
+            await db.rollback()
+            return {"outcome": "bad_choice", "choices": [o.get("label") for o in waiting.get("options") or []],
+                    "current_status": job["status"], "waiting_on": node_key,
+                    "detail": "there is no finished work under this question to send back"}
+        entry = {"by": "operator", "choice": (choice or "").strip(), "note": note.strip(), "at": now,
+                 "result": "sent_back", "reopened": reopened, "node_status": "pending"}
+        outcome = "sent_back"
+        run_detail = {"reopened": reopened}
     else:
         if waiting.get("fixed"):
             choice = _fixed_choice(choice, waiting)
@@ -698,6 +728,46 @@ async def resolve_decision(
     return {"outcome": outcome, "node_key": node_key, "record": entry, **run_detail}
 
 
+def sends_back_option(choice: str | None, waiting: dict) -> Optional[dict]:
+    """§17.3570 — the framed option ``choice`` names, when that option sends the work back (``sends_back: true``)."""
+    picked = (choice or "").strip().lower()
+    if not picked:
+        return None
+    for o in waiting.get("options") or []:
+        if isinstance(o, dict) and o.get("sends_back") is True and str(o.get("label") or "").strip().lower() == picked:
+            return o
+    return None
+
+
+async def send_back(db: AsyncSession, job_id: str, node_key: str, depends_on: list[str], note: str,
+                    when: str) -> list[str]:
+    """§17.3570 — reopen the finished work a question stands on, with the operator's note in each step it reviewed.
+
+    The steps reopened are the question's own finished, non-decision dependencies (the work the operator read) and
+    every finished step built on them, between them and the question or beside it (stale with that work, as
+    ``node_editor.revise_decision`` treats work built on a changed answer). Decisions are kept: the operator's other
+    answers still hold. The question itself stays ``pending`` and is asked again once the work is done. Pre-images are
+    kept (``node_editor._reset_keys``, §17.1211). Returns the reopened keys, sorted."""
+    from app.modules import node_editor
+    nodes = await node_editor._load_nodes(db, job_id)
+    by_key = {n["node_key"]: n for n in nodes}
+    reviewed = [k for k in depends_on if k in by_key and by_key[k]["status"] == "done"
+                and (by_key[k].get("node_type") or "") != "decision"]
+    if not reviewed:
+        return []
+    stale: set[str] = set(reviewed)
+    for k in reviewed:
+        stale |= node_editor._transitive_downstream(nodes, k)
+    reopen = sorted((k for k in stale if k != node_key and by_key[k]["status"] == "done"
+                     and (by_key[k].get("node_type") or "") != "decision"),
+                    key=lambda k: by_key[k].get("execution_order") or 0)
+    await node_editor._reset_keys(db, job_id, reopen, "operator:send_back")
+    for k in reviewed:
+        await add_review(db, job_id, k, note, when, of=f"the work {node_key} asked them to approve")
+    logger.warning("decision_sent_back job=%s node=%s reopened=%s", job_id, node_key, reopen)
+    return reopen
+
+
 def _fixed_choice(choice: str | None, waiting: dict) -> str | None:
     from app.modules import operator_ask
     return operator_ask.match_choice(choice or "", [str(o.get("label")) for o in waiting.get("options") or []])
@@ -706,16 +776,17 @@ def _fixed_choice(choice: str | None, waiting: dict) -> str | None:
 REVIEW_HEAD = "Operator review"
 
 
-def with_review(step_text: str, note: str, when: str) -> str:
+def with_review(step_text: str, note: str, when: str, of: str = "the drafted block") -> str:
     """The step's text with the operator's review of a drafted block added before its "Done when"."""
-    review = f"{REVIEW_HEAD} {when[:10]} of the drafted block: {note.strip()}"
+    review = f"{REVIEW_HEAD} {when[:10]} of {of}: {note.strip()}"
     parts = re.split(r"(\n\s*\n)(?=Done when\b)", step_text or "", maxsplit=1)
     if len(parts) == 3:
         return parts[0].rstrip() + "\n\n" + review + parts[1] + parts[2]
     return (step_text or "").rstrip() + "\n\n" + review
 
 
-async def add_review(db: AsyncSession, job_id: str, node_key: str, note: str, when: str) -> None:
+async def add_review(db: AsyncSession, job_id: str, node_key: str, note: str, when: str,
+                     of: str = "the drafted block") -> None:
     from app.modules.plan_reconcile import STEP_TEXT_SET, STEP_TEXT_SQL
     row = (await db.execute(text(f"SELECT {STEP_TEXT_SQL} FROM dag_nodes WHERE job_id = :jid AND node_key = :nk"),  # noqa: S608 — STEP_TEXT_SQL constant
                             {"jid": job_id, "nk": node_key})).mappings().first()
@@ -723,7 +794,7 @@ async def add_review(db: AsyncSession, job_id: str, node_key: str, note: str, wh
         return
     await db.execute(text(f"UPDATE dag_nodes SET {STEP_TEXT_SET}, updated_at = NOW() "  # noqa: S608 — STEP_TEXT_SET constant
                           "WHERE job_id = :jid AND node_key = :nk AND status = 'pending'"),
-                     {"jid": job_id, "nk": node_key, "pt": with_review(str(row["prompt_template"] or ""), note, when)})
+                     {"jid": job_id, "nk": node_key, "pt": with_review(str(row["prompt_template"] or ""), note, when, of)})
 
 
 def _as_dict(v: Any) -> dict:
