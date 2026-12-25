@@ -2845,6 +2845,17 @@ async def execute_next_node(
                 _grounding_blocks.append(_lp)
         except Exception as exc:
             logger.warning("lab_pages_block_failed job=%s node=%s err=%r", job_id, node_key, exc)
+        # §17.3600 — work sent back from an approval revises the draft the operator reviewed, not a blank page
+        from app.modules import decision_pause as _dp
+        if _dp.was_sent_back(_task_prompt):
+            try:
+                async with async_session() as _rd_db:
+                    _draft = await _dp.reviewed_draft(_rd_db, job_id, node_key)
+                if _draft:
+                    _grounding_blocks.append(_dp.reviewed_draft_block(_draft))
+                    logger.info("reviewed_draft_attached job=%s node=%s chars=%d", job_id, node_key, len(_draft))
+            except Exception as exc:
+                logger.warning("reviewed_draft_unreadable job=%s node=%s err=%r", job_id, node_key, exc)
         raw_prompt = _task_prompt + "".join(_grounding_blocks)
 
         # Inject upstream outputs (size-managed + confidence-weighted, §17.477).
