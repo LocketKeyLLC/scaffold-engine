@@ -739,7 +739,7 @@ async def resolve_decision(
 
 #: §17.3580 — an answer that asks for the work to be sent back, however the frame worded the option ("send back",
 #: "send it back", "send Part 1 back", "sent back"); not when it says not to
-_SEND_BACK_RE = re.compile(r"\bsen[dt]\b(?:\W+[\w-]+){0,4}?\W+back\b", re.I)
+_SEND_BACK_RE = re.compile(r"\bsen[dt]\b(?:\W+\w+){0,4}?\W+back\b", re.I)   # \W+ and \w+ never overlap
 _NOT_SEND_BACK_RE = re.compile(r"\b(?:don'?t|do not|never|no need to|not)\W+sen[dt]\b", re.I)
 
 
@@ -763,7 +763,7 @@ def sends_back_option(choice: str | None, waiting: dict) -> Optional[dict]:
         return next((o for o in back if str(o.get("label")) == named), None)
     if len(back) != 1:
         return None
-    if _SEND_BACK_RE.search(picked) and not _NOT_SEND_BACK_RE.search(picked):
+    if _SEND_BACK_RE.search(picked[:200]) and not _NOT_SEND_BACK_RE.search(picked[:200]):
         return back[0]
     return None
 
