@@ -1,0 +1,138 @@
+[
+ {
+  "node_key": "T1",
+  "node_type": "decision",
+  "depends_on": [],
+  "execution_order": 1
+ },
+ {
+  "node_key": "T2",
+  "node_type": "task",
+  "depends_on": [
+   "T1"
+  ],
+  "execution_order": 2
+ },
+ {
+  "node_key": "T3",
+  "node_type": "task",
+  "depends_on": [
+   "T2"
+  ],
+  "execution_order": 3
+ },
+ {
+  "node_key": "T4",
+  "node_type": "task",
+  "depends_on": [
+   "T2"
+  ],
+  "execution_order": 4
+ },
+ {
+  "node_key": "T5",
+  "node_type": "task",
+  "depends_on": [
+   "T4"
+  ],
+  "execution_order": 5
+ },
+ {
+  "node_key": "T6",
+  "node_type": "decision",
+  "depends_on": [
+   "T2",
+   "T3",
+   "T4",
+   "T5"
+  ],
+  "execution_order": 6
+ },
+ {
+  "node_key": "T7",
+  "node_type": "task",
+  "depends_on": [
+   "T6"
+  ],
+  "execution_order": 7
+ },
+ {
+  "node_key": "T8",
+  "node_type": "task",
+  "depends_on": [
+   "T6"
+  ],
+  "execution_order": 8
+ },
+ {
+  "node_key": "T9",
+  "node_type": "task",
+  "depends_on": [
+   "T7",
+   "T8",
+   "T5"
+  ],
+  "execution_order": 9
+ },
+ {
+  "node_key": "T10",
+  "node_type": "task",
+  "depends_on": [
+   "T9"
+  ],
+  "execution_order": 10
+ },
+ {
+  "node_key": "T11",
+  "node_type": "task",
+  "depends_on": [
+   "T7",
+   "T8",
+   "T9",
+   "T10"
+  ],
+  "execution_order": 11
+ },
+ {
+  "node_key": "T12",
+  "node_type": "checkpoint",
+  "depends_on": [
+   "T11"
+  ],
+  "execution_order": 12
+ },
+ {
+  "node_key": "T13",
+  "node_type": "task",
+  "depends_on": [
+   "T12"
+  ],
+  "execution_order": 13
+ },
+ {
+  "node_key": "T14",
+  "node_type": "task",
+  "depends_on": [
+   "T11",
+   "T13"
+  ],
+  "execution_order": 14
+ },
+ {
+  "node_key": "T15",
+  "node_type": "checkpoint",
+  "depends_on": [
+   "T13",
+   "T14"
+  ],
+  "execution_order": 15
+ },
+ {
+  "node_key": "T16",
+  "node_type": "task",
+  "depends_on": [
+   "T15"
+  ],
+  "execution_order": 16
+ }
+]

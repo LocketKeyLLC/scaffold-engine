@@ -2878,8 +2878,13 @@ async def execute_next_node(
         # tokens spent on reasoning) -- two model calls a run for a prompt the engine then threw away
         from app.modules import engine_source as _es0
         _engine_code = (tool or "").lower() == "codegen" and _es0.targets_the_engine(brief)
+        # §17.3570 — nor for a step carrying the operator's review (a redraft, or work sent back from an approval):
+        # their words are the instruction this attempt exists for, and §17.1845 showed the rewrite drops such text
+        from app.modules.decision_pause import REVIEW_HEAD as _REVIEW_HEAD
+        _reviewed = _REVIEW_HEAD in _task_prompt
         if (not skip_optimize and settings.execution_optimize_enabled and not _inventory_text and not _engine_code
-                and not formats_what_came_before(dict(node) if hasattr(node, "keys") else {})):
+                and not formats_what_came_before(dict(node) if hasattr(node, "keys") else {})
+                and not _reviewed):
             try:
                 _rw = await _rewritten_task(_task_prompt, _kept, skip_verify=skip_verify,
                                             model_overrides=model_overrides, node_key=node_key, job_id=job_id)
