@@ -798,7 +798,7 @@ async def send_back(db: AsyncSession, job_id: str, node_key: str, depends_on: li
                     key=lambda k: by_key[k].get("execution_order") or 0)
     await node_editor._reset_keys(db, job_id, reopen, "operator:send_back")
     for k in reviewed:
-        await add_review(db, job_id, k, note, when, of=f"the work {node_key} asked them to approve")
+        await add_review(db, job_id, k, note, when, of=SENT_BACK_OF.format(node_key))
     logger.warning("decision_sent_back job=%s node=%s reopened=%s", job_id, node_key, reopen)
     return reopen
 
@@ -809,6 +809,61 @@ def _fixed_choice(choice: str | None, waiting: dict) -> str | None:
 
 
 REVIEW_HEAD = "Operator review"
+#: §17.3570 — what a send-back's review is "of"; §17.3600 reads it to give the step back the draft that was reviewed
+SENT_BACK_OF = "the work {} asked them to approve"
+#: the review heads a send-back writes into a step (`with_review` with `of=SENT_BACK_OF`)
+_SENT_BACK_REVIEW_RE = re.compile(rf"{REVIEW_HEAD} \d{{4}}-\d{{2}}-\d{{2}} of the work [\w-]+ asked them to approve: ")
+#: §17.3600 — how much of the reviewed draft is given back (a design part ran to ~31,000 characters)
+REVIEWED_DRAFT_CHARS = 60000
+
+
+def was_sent_back(step_text: str) -> bool:
+    """§17.3600 — the step carries a review written by a send-back (not a redraft of a drafted block)."""
+    return bool(_SENT_BACK_REVIEW_RE.search(step_text or ""))
+
+
+async def reviewed_draft(db: AsyncSession, job_id: str, node_key: str) -> str:
+    """§17.3600 — the step's output the operator last reviewed: the newest reset pre-image that had one.
+
+    Live (job 62bcf026, rounds 1–8 of T6): a send-back reset T2–T5 to an empty output, so each rerun saw only its
+    brief plus the accumulated notes and wrote the design from scratch. "Keep everything else exactly as it is" could
+    not be followed — the step never saw everything else — and round 8 replaced all 20 questions the operator had
+    asked to keep, bringing old errors back. The reset keeps the draft (`dag_node_edits` op `reset`, §17.1047)."""
+    row = (await db.execute(text(
+        "SELECT before->>'output_text' FROM dag_node_edits WHERE job_id = :jid AND node_key = :nk AND op = 'reset' "
+        "AND COALESCE(before->>'output_text', '') <> '' ORDER BY id DESC LIMIT 1"),
+        {"jid": job_id, "nk": node_key})).scalar()
+    return str(row or "")
+
+
+async def reviewed_draft_grounding(job_id: str, node_key: str, step_text: str) -> str:
+    """§17.3600 — the reviewed-draft block for a step carrying a send-back review ('' otherwise, or when unreadable)."""
+    if not was_sent_back(step_text):
+        return ""
+    try:
+        from app.database import async_session
+        async with async_session() as db:
+            draft = await reviewed_draft(db, job_id, node_key)
+    except Exception as exc:                       # noqa: BLE001 — the step still runs, on its brief and notes
+        logger.warning("reviewed_draft_unreadable job=%s node=%s err=%r", job_id, node_key, exc)
+        return ""
+    if not draft:
+        return ""
+    logger.info("reviewed_draft_attached job=%s node=%s chars=%d", job_id, node_key, len(draft))
+    return reviewed_draft_block(draft)
+
+
+def reviewed_draft_block(draft: str) -> str:
+    """§17.3600 — the reviewed draft, put in front of the step so it revises it instead of starting again."""
+    body = draft[:REVIEWED_DRAFT_CHARS]
+    cut = "" if len(draft) <= REVIEWED_DRAFT_CHARS else (
+        f"\n[... the draft continues for {len(draft) - REVIEWED_DRAFT_CHARS} more characters; keep that part as it was]")
+    return ("\n\n## The draft the operator reviewed\n"
+            "This step was sent back from an approval. Below is the draft the operator read. Revise THIS draft: make "
+            "the changes the Operator review above asks for, and keep everything else as it is -- the same sections, "
+            "wording, questions, values and numbers -- unless a requested change needs it to differ. Write out the "
+            "whole revised text, not a list of changes, and leave out your own working.\n\n"
+            "<reviewed_draft>\n" + body + cut + "\n</reviewed_draft>")
 
 
 def with_review(step_text: str, note: str, when: str, of: str = "the drafted block") -> str:
