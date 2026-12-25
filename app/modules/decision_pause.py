@@ -697,9 +697,18 @@ async def resolve_decision(
                  "result": "sent_back", "reopened": reopened, "node_status": "pending"}
         outcome = "sent_back"
         run_detail = {"reopened": reopened}
+    elif any(o.get("sends_back") is True for o in _options(waiting)) and _named_option(choice, waiting) is None:
+        # §17.3580 — a question that can send the work back takes one of its options: an answer that names none is
+        # not guessed at (recorded as the answer, it goes `done` and the work it gates starts)
+        await db.rollback()
+        labels = [o.get("label") for o in _options(waiting)]
+        return {"outcome": "bad_choice", "choices": labels, "current_status": job["status"], "waiting_on": node_key,
+                "detail": "choose one of " + ", ".join(str(lb) for lb in labels) + " (anything else goes in the note)"}
     else:
         if waiting.get("fixed"):
             choice = _fixed_choice(choice, waiting)
+        elif any(o.get("sends_back") is True for o in _options(waiting)):
+            choice = _named_option(choice, waiting)
         rec = decision_record(choice or "", note, waiting)
         upd = await db.execute(
             text("UPDATE dag_nodes SET status = 'done', output_text = :out, completed_at = NOW(), "
@@ -728,15 +737,41 @@ async def resolve_decision(
     return {"outcome": outcome, "node_key": node_key, "record": entry, **run_detail}
 
 
+#: §17.3580 — an answer that asks for the work to be sent back, however the frame worded the option ("send back",
+#: "send it back", "send Part 1 back", "sent back"); not when it says not to
+_SEND_BACK_RE = re.compile(r"\bsen[dt]\b(?:\W+\w+){0,4}?\W+back\b", re.I)   # \W+ and \w+ never overlap
+_NOT_SEND_BACK_RE = re.compile(r"\b(?:don'?t|do not|never|no need to|not)\W+sen[dt]\b", re.I)
+
+
+def _options(waiting: dict) -> list[dict]:
+    return [o for o in waiting.get("options") or [] if isinstance(o, dict)]
+
+
 def sends_back_option(choice: str | None, waiting: dict) -> Optional[dict]:
-    """§17.3570 — the framed option ``choice`` names, when that option sends the work back (``sends_back: true``)."""
+    """§17.3570 — the framed option ``choice`` names, when that option sends the work back (``sends_back: true``).
+
+    §17.3580 — the frame rewords its options on every ask: live (job 62bcf026 T6, sixth review) the option was "Send
+    it back for changes" and the answer "Send back for changes" matched nothing, so it was recorded as a free-form
+    answer, T6 went `done` and the code steps started. An answer that names no other option and asks for a send-back
+    is taken as the question's one send-back option."""
     picked = (choice or "").strip().lower()
     if not picked:
         return None
-    for o in waiting.get("options") or []:
-        if isinstance(o, dict) and o.get("sends_back") is True and str(o.get("label") or "").strip().lower() == picked:
-            return o
+    back = [o for o in _options(waiting) if o.get("sends_back") is True]
+    named = _named_option(choice, waiting)
+    if named is not None:
+        return next((o for o in back if str(o.get("label")) == named), None)
+    if len(back) != 1:
+        return None
+    if _SEND_BACK_RE.search(picked[:200]) and not _NOT_SEND_BACK_RE.search(picked[:200]):
+        return back[0]
     return None
+
+
+def _named_option(choice: str | None, waiting: dict) -> Optional[str]:
+    """The label of the framed option ``choice`` names (case and surrounding words ignored), or None."""
+    from app.modules import operator_ask
+    return operator_ask.match_choice(choice or "", [str(o.get("label")) for o in _options(waiting) if o.get("label")])
 
 
 async def send_back(db: AsyncSession, job_id: str, node_key: str, depends_on: list[str], note: str,
