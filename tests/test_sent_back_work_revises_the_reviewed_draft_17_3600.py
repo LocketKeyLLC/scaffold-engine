@@ -10,7 +10,7 @@ from __future__ import annotations
 import inspect
 import json
 import pathlib
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -72,7 +72,36 @@ def test_an_over_long_draft_says_what_was_left_out():
 
 def test_the_executor_attaches_the_draft_to_a_sent_back_step_as_grounding():
     src = inspect.getsource(ea)
-    i = src.index("if _dp.was_sent_back(_task_prompt):")
-    assert "_grounding_blocks.append(_dp.reviewed_draft_block(_draft))" in src[i:i + 600]
+    i = src.index("_grounding_blocks.extend(filter(None, [await _dp.reviewed_draft_grounding(job_id, node_key, "
+                  "_task_prompt)]))")
     # attached before the prompt is assembled, so it survives the optimizer like every grounding block
     assert i < src.index("raw_prompt = _task_prompt + \"\".join(_grounding_blocks)")
+
+
+def _session_with(scalar):
+    res = MagicMock()
+    res.scalar.return_value = scalar
+    db = MagicMock()
+    db.execute = AsyncMock(return_value=res)
+    cm = MagicMock()
+    cm.__aenter__ = AsyncMock(return_value=db)
+    cm.__aexit__ = AsyncMock(return_value=False)
+    return MagicMock(return_value=cm), db
+
+
+@pytest.mark.asyncio
+async def test_the_grounding_is_the_block_for_a_sent_back_step_and_nothing_otherwise():
+    factory, db = _session_with("# Part 1 — round 7")
+    with patch("app.database.async_session", factory):
+        block = await dp.reviewed_draft_grounding("62bcf026-0bc2-4ade-817f-f0765c48930a", "T2", T2["prompt_template"])
+        plain = await dp.reviewed_draft_grounding("62bcf026-0bc2-4ade-817f-f0765c48930a", "T2", "Write Part 1.")
+    assert "# Part 1 — round 7" in block and "Revise THIS draft" in block
+    assert plain == "" and db.execute.await_count == 1             # a step never sent back costs no query
+
+
+@pytest.mark.asyncio
+async def test_an_unreadable_draft_lets_the_step_run_on_its_brief():
+    factory = MagicMock(side_effect=RuntimeError("pool exhausted"))
+    with patch("app.database.async_session", factory):
+        assert await dp.reviewed_draft_grounding("62bcf026-0bc2-4ade-817f-f0765c48930a", "T2",
+                                                 T2["prompt_template"]) == ""

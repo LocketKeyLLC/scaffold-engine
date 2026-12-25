@@ -836,6 +836,23 @@ async def reviewed_draft(db: AsyncSession, job_id: str, node_key: str) -> str:
     return str(row or "")
 
 
+async def reviewed_draft_grounding(job_id: str, node_key: str, step_text: str) -> str:
+    """§17.3600 — the reviewed-draft block for a step carrying a send-back review ('' otherwise, or when unreadable)."""
+    if not was_sent_back(step_text):
+        return ""
+    try:
+        from app.database import async_session
+        async with async_session() as db:
+            draft = await reviewed_draft(db, job_id, node_key)
+    except Exception as exc:                       # noqa: BLE001 — the step still runs, on its brief and notes
+        logger.warning("reviewed_draft_unreadable job=%s node=%s err=%r", job_id, node_key, exc)
+        return ""
+    if not draft:
+        return ""
+    logger.info("reviewed_draft_attached job=%s node=%s chars=%d", job_id, node_key, len(draft))
+    return reviewed_draft_block(draft)
+
+
 def reviewed_draft_block(draft: str) -> str:
     """§17.3600 — the reviewed draft, put in front of the step so it revises it instead of starting again."""
     body = draft[:REVIEWED_DRAFT_CHARS]
