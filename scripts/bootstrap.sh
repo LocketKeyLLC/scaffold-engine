@@ -232,9 +232,12 @@ else
     info "seeding searxng config at $SEARXNG_DIR/settings.yml"
     mkdir -p "$SEARXNG_DIR"
     cat > "$SEARXNG_DIR/settings.yml" <<SEARXNG
-# Seeded by scripts/bootstrap.sh — SearXNG reads this at /etc/searxng (:ro).
+# Seeded by the scaffold-engine installer — SearXNG reads this at /etc/searxng (:ro).
 # json format is REQUIRED (the research agent consumes the JSON API).
 use_default_settings: true
+general:
+ # §17.3550 — searxng 2026.12+: wikipedia/wikidata refuse to load without a contact URL (Wikimedia's API policy)
+ contact_url: https://github.com/LocketKeyLLC/scaffold-engine
 search:
  formats:
   - html
@@ -243,6 +246,11 @@ server:
  secret_key: "$(openssl rand -hex 16)"
  limiter: false
  image_proxy: true
+engines:
+ # §17.3550 — searxng 2026.12 made mojeek inactive (never loaded); research asks for it by name.
+ # startpage stays inactive: upstream now meets it with a proof-of-work captcha it cannot answer.
+ - name: mojeek
+   inactive: false
 SEARXNG
     chmod 644 "$SEARXNG_DIR/settings.yml"
     # The image runs as uid 977 and the dir needs o+rx for it to traverse;

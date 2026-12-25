@@ -87,7 +87,7 @@ def test_the_fallback_net_is_never_narrowed():
     for _ in range(rx._COOLDOWN_AFTER_STREAK):
         rx.note_engine_health(rx._GENERAL_BACKBONE, everyone)
     assert "brave" in rx.SEARXNG_FALLBACK_ENGINES
-    assert "startpage" in rx.SEARXNG_FALLBACK_ENGINES
+    assert "mojeek" in rx.SEARXNG_FALLBACK_ENGINES
 
 
 def test_unknown_shapes_do_not_raise():

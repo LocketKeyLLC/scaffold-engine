@@ -40,10 +40,10 @@ def _all_asked() -> list[str]:
 
 
 def test_the_snapshot_names_engines_searxng_did_not_load():
-    loaded = set(_all_asked()) - {"startpage", "mojeek", "wikipedia"}
+    loaded = set(_all_asked()) - {"brave", "mojeek", "wikipedia"}
     snap = rx.engine_health_snapshot("general", loaded=loaded)
-    assert snap["missing"] == ["startpage", "mojeek", "wikipedia"]
-    assert "startpage" not in snap["answering"] and "mojeek" not in snap["answering"]
+    assert snap["missing"] == ["brave", "mojeek", "wikipedia"]
+    assert "brave" not in snap["answering"] and "mojeek" not in snap["answering"]
     assert "bing" in snap["answering"]
 
 
@@ -60,12 +60,12 @@ def test_a_backbone_searxng_never_loaded_is_degraded():
 
 @pytest.mark.asyncio
 async def test_health_reports_the_missing_engines_and_warns():
-    loaded = [e for e in _all_asked() if e not in ("startpage", "mojeek")]
+    loaded = [e for e in _all_asked() if e not in ("brave", "mojeek")]
     with patch("app.utils.http_clients.get_searxng_client", return_value=_searx(loaded)):
         out = await health._check_searxng()
     assert out["status"] == "up"
-    assert out["missing_engines"] == ["startpage", "mojeek"]
-    assert "startpage, mojeek" in out["missing_hint"] and "docker logs searxng" in out["missing_hint"]
+    assert out["missing_engines"] == ["brave", "mojeek"]
+    assert "brave, mojeek" in out["missing_hint"] and "docker logs searxng" in out["missing_hint"]
 
 
 @pytest.mark.asyncio
