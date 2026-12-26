@@ -38,6 +38,8 @@ def _fn(fn: ast.FunctionDef | ast.AsyncFunctionDef, indent: str, code: str = "",
     query = query_return(code, fn.name) if code and not indent and not keys else ""          # §17.1837
     reads = _reads(fn, funcs) if not indent else ""                                           # §17.3690
     writes = _writes(fn, funcs) if not indent else ""                                         # §17.3730
+    nested = _returned_shape(fn, funcs or {}) if keys else ""                                   # §17.3770
+    keys = [nested[1:-1]] if "{" in nested[1:] or "[" in nested else keys
     notes = ([f"reads: {reads}"] if reads else []) + ([f"returns keys: {', '.join(keys)}"] if keys else []) + (
         [f"returns {query}"] if query else []) + ([f"writes {writes}"] if writes else []) + ([doc] if doc else [])
     out.append(head + (f"  # {' -- '.join(notes)}" if notes else ""))
@@ -165,8 +167,8 @@ def _reads(fn: ast.FunctionDef | ast.AsyncFunctionDef, funcs: dict | None = None
     return out if len(out) <= _READS_KEEP else out[:_READS_KEEP] + " …"
 
 
-_WRITES_KEEP = 1200
-_WRITES_DEPTH = 3
+_WRITES_KEEP = 1600
+_WRITES_DEPTH = 4
 
 
 def _dicts_assigned(name: str, fn) -> list[tuple[str, ast.Dict]]:
@@ -194,28 +196,87 @@ def _arg_for(call: ast.Call, fn, name: str) -> ast.AST | None:
     return call.args[i] if 0 <= i < len(call.args) else None
 
 
-def _shape(expr: ast.AST | None, fn, funcs: dict, depth: int) -> str:
+def _own_returns(fn) -> list[ast.AST]:
+    """The values ``fn`` itself returns (not those of functions nested in it)."""
+    out: list[ast.AST] = []
+    todo = list(fn.body)
+    while todo:
+        n = todo.pop()
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)):
+            continue
+        if isinstance(n, ast.Return) and n.value is not None:
+            out.append(n.value)
+        todo.extend(ast.iter_child_nodes(n))
+    return out
+
+
+def _returned_shape(fn, funcs: dict, depth: int = _WRITES_DEPTH, seen: frozenset = frozenset()) -> str:
+    """§17.3770 — the nested keys of what ``fn`` returns, the widest of its returns."""
+    got = [_shape(v, fn, funcs, depth, seen | {fn.name}) for v in _own_returns(fn)]
+    return max(got, key=len, default="")
+
+
+def _shape(expr: ast.AST | None, fn, funcs: dict, depth: int, seen: frozenset = frozenset()) -> str:
     """The keys of the dict ``expr`` holds, nested: ``{a, b{c, d}, e[…]{f}}`` -- followed through the names ``fn``
-    assigns and, for a parameter, through what the module's own callers pass for it."""
+    assigns and, for a parameter, through what the module's own callers pass for it.
+
+    §17.3770 — and through what a list is built from and what a call returns: ``mismatches[…]{letter, rule}`` for
+    ``mismatches.append({"letter": …, "rule": …})``, the returned dict's keys for ``r = run_engine_at_tau(…)``.
+    Live (job 62bcf026 T10, 2026-12-26): the reporter was told the harness writes ``engine_by_tau[…]{…, mismatches,
+    results}`` and nothing of what a mismatch is -- it joined them as strings, ``', '.join(r["mismatches"])``, and
+    crashed on the harness's real output: each mismatch is a dict ``{letter, rule, expected}``."""
     if expr is None or depth < 0:
         return ""
     if isinstance(expr, ast.Dict):
-        keys = [f"{k.value}{_shape(v, fn, funcs, depth - 1)}" for k, v in zip(expr.keys, expr.values, strict=True)
+        keys = [f"{k.value}{_shape(v, fn, funcs, depth - 1, seen)}" for k, v in zip(expr.keys, expr.values, strict=True)
                 if isinstance(k, ast.Constant) and isinstance(k.value, str)]
         return "{" + ", ".join(keys) + "}" if keys else ""
+    if isinstance(expr, (ast.ListComp, ast.GeneratorExp)):
+        item = _shape(expr.elt, fn, funcs, depth, seen)
+        return "[…]" + item if item else ""
+    if isinstance(expr, ast.Call) and isinstance(expr.func, ast.Name):
+        callee = funcs.get(expr.func.id)
+        if isinstance(callee, (ast.FunctionDef, ast.AsyncFunctionDef)) and callee.name not in seen:
+            return _returned_shape(callee, funcs, depth, seen)
+        return ""
     if not isinstance(expr, ast.Name):
         return ""
     found = _dicts_assigned(expr.id, fn)
     if found:
         where, d = found[-1]
-        return where + _shape(d, fn, funcs, depth)
+        return where + _shape(d, fn, funcs, depth, seen)
+    item = _item_of(expr.id, fn, funcs, depth, seen | {f"{fn.name}.{expr.id}"}) if f"{fn.name}.{expr.id}" not in seen else ""
+    if item:
+        return item
     if expr.id in _params(fn) + [a.arg for a in fn.args.kwonlyargs]:
         for caller in (f for f in funcs.values() if isinstance(f, (ast.FunctionDef, ast.AsyncFunctionDef))):
             for c in ast.walk(caller):
                 if isinstance(c, ast.Call) and isinstance(c.func, ast.Name) and c.func.id == fn.name:
-                    got = _shape(_arg_for(c, fn, expr.id), caller, funcs, depth - 1)
+                    got = _shape(_arg_for(c, fn, expr.id), caller, funcs, depth - 1, seen)
                     if got:
                         return got
+    return ""
+
+
+def _item_of(name: str, fn, funcs: dict, depth: int, seen: frozenset, before: int | None = None) -> str:
+    """``[…]{…}`` for a list ``fn`` builds by ``name.append(x)``, or ``{…}`` for ``name = call(…)`` -- the last such
+    assignment before line ``before`` when given: a harness's baseline loop and engine loop both bind ``r``."""
+    for n in ast.walk(fn):
+        if (isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "append"
+                and isinstance(n.func.value, ast.Name) and n.func.value.id == name and n.args):
+            arg = n.args[0]
+            got = (_item_of(arg.id, fn, funcs, depth, seen | {f"{fn.name}.{arg.id}"}, n.lineno)
+                   if isinstance(arg, ast.Name) and not _dicts_assigned(arg.id, fn)
+                   and f"{fn.name}.{arg.id}" not in seen else _shape(arg, fn, funcs, depth, seen))
+            if got:
+                return "[…]" + got
+    binds = sorted((n for n in ast.walk(fn) if isinstance(n, ast.Assign) and isinstance(n.value, (ast.Call, ast.ListComp))
+                    and any(isinstance(t, ast.Name) and t.id == name for t in n.targets)
+                    and (before is None or n.lineno <= before)), key=lambda n: n.lineno, reverse=True)
+    for n in binds:
+        got = _shape(n.value, fn, funcs, depth, seen)
+        if got:
+            return got
     return ""
 
 

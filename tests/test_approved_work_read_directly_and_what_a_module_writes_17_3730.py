@@ -75,7 +75,7 @@ def test_the_interface_says_what_emit_report_writes():
     iface = python_interface(T9)
     line = _line(iface, "emit_report")
     assert "writes output_path (JSON): {smoke_run, seed," in line
-    assert "baseline{accuracy, correct, total, wall_clock_s, peak_memory_kb, results}" in line
+    assert "baseline{accuracy, correct, total, wall_clock_s, peak_memory_kb, results[…]{" in line   # §17.3770 items too
     assert "engine_by_tau[…]{accuracy, correct, total, refusal_rate, refusals," in line   # followed into main()
     assert "methods" not in line
     assert "writes Path(SCORES_PATH) (JSON)" in _line(iface, "load_or_score")

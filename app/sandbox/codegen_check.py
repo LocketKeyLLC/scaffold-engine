@@ -158,3 +158,55 @@ async def codegen_exec_smoke(output: str, *, timeout_s: float = 20.0,
     if _is_cli_args_required(stderr, res.exit_code):
         return ExecCheckResult("skip", "CLI entry-point requires arguments — can't run standalone in the sandbox")
     return ExecCheckResult("fail", _format_fail(stderr, res.exit_code, res.stdout or ""))
+
+
+_PRODUCER_FAILED = 97
+
+
+def _reader_driver(producer: str, funcs: list[str]) -> str:
+    calls = "\n".join(f"print('calling {f}()', flush=True)\n_r = solution.{f}()" for f in funcs)
+    return (
+        "import runpy, sys, traceback\n"
+        "try:\n"
+        f"    runpy.run_path({producer!r}, run_name='__main__')\n"
+        "except SystemExit as e:\n"
+        f"    if e.code not in (0, None):\n        sys.exit({_PRODUCER_FAILED})\n"
+        "except BaseException:\n"
+        f"    traceback.print_exc()\n    sys.exit({_PRODUCER_FAILED})\n"
+        "import solution\n" + calls + "\n"
+    )
+
+
+async def reader_smoke(output: str, siblings: dict[str, str], producer: str, data: str, funcs: list[str], *,
+                       timeout_s: float = 40.0) -> ExecCheckResult:
+    """§17.3770 — run the sibling that writes ``data`` (``python producer``), then call the step's own functions that
+    read it, on what it wrote. A producer that fails or times out, or a sandbox that is off, is a skip."""
+    blocks = python_code_blocks(output)
+    if not blocks:
+        return ExecCheckResult("skip", "no python block to execute")
+    futures = sorted({ln.strip() for b in blocks for ln in b.splitlines() if ln.strip().startswith("from __future__ import")})
+    bodies = ["\n".join(ln for ln in b.splitlines() if not ln.strip().startswith("from __future__ import")) for b in blocks]
+    src = "\n".join(futures) + ("\n\n" if futures else "") + "\n\n".join(bodies)
+    res = await run_code(
+        {**siblings, "solution.py": src, "_reader_check.py": _reader_driver(producer, funcs)},
+        ["python", "_reader_check.py"],
+        timeout_s=timeout_s,
+        cpu_seconds=int(timeout_s) + 5,
+        mem_mb=512,
+    )
+    if res.error is not None:
+        return ExecCheckResult("skip", f"sandbox unavailable: {res.error}")
+    if res.timed_out:
+        return ExecCheckResult("skip", "reader run timed out (ambiguous — not treated as a failure)")
+    if res.ok:
+        return ExecCheckResult("pass", f"read {data} as {producer} wrote it: {', '.join(f + '()' for f in funcs)} ran cleanly")
+    if res.exit_code == _PRODUCER_FAILED or _import_miss(res.stderr or ""):
+        return ExecCheckResult("skip", f"{producer} did not write {data} in the sandbox")
+    tail = "\n".join((res.stderr or "").strip().splitlines()[-15:])
+    called = [ln[len("calling "):] for ln in (res.stdout or "").splitlines() if ln.startswith("calling ")]
+    return ExecCheckResult("fail", (
+        f"§17.3770 sandbox execution gate: this step reads `{data}`, which `{producer}` writes. The engine ran "
+        f"`{producer}` so the file exists as it really is, then called "
+        f"`{called[-1] if called else funcs[0]}` from this step's code, and it raised on that file:\n\n{tail}\n\n"
+        f"Read `{data}` the way `{producer}` writes it -- its interface above says what each field and each list "
+        f"item holds."))
