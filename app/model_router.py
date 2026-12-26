@@ -1012,9 +1012,9 @@ async def generate(
     """
     if whole:
         return await _whole_reply(
-            lambda budget: generate(
+            lambda budget, think_=think: generate(
                 prompt, model=model, role=role, overrides=overrides, system=system,
-                temperature=temperature, max_tokens=budget, fallback=fallback, think=think,
+                temperature=temperature, max_tokens=budget, fallback=fallback, think=think_,
                 response_schema=response_schema,
             ),
             max_tokens, where="generate", who=role or model or settings.model_general,
@@ -1066,16 +1066,34 @@ async def generate(
     return await _record_call(resp)
 
 
+def _reasoning_ate_the_budget(resp: ModelResponse, budget: int) -> bool:
+    """§17.3680 — a draw that stopped at its limit having written NOTHING: a reasoning model spent the whole budget
+    thinking. Live (job 62bcf026, 2026-12-26, llm_traces 19739/19740): T9's first draw used 8192 of 8192 tokens and
+    returned 0 characters; §17.1986 read it as a cut answer and redrew it at 16384 -- 16384 used, 0 characters -- then
+    refused it as "stopped mid-way: write it more compactly". The step's next draws, given the refusal, wrote 20,000
+    characters in ~6,500 tokens. 4 of the 7 first attempts this job lost to the limit had written nothing."""
+    return bool(resp.success) and not (resp.text or "").strip() and _cut_reply.reply_was_cut(resp, budget)
+
+
 async def _whole_reply(draw, budget: int, *, where: str, who: str, policy_model: str = "") -> ModelResponse:
     """§17.1986 — one draw of a reply that is only usable whole. Cut at its limit (``cut_reply.reply_was_cut``),
     it is redrawn once at ``cut_reply.redraw_budget``; still cut, it is refused: ``success=False``, an error that
     says so, and ``raw["cut_at"]`` the budget it stopped at (``cut_reply.cut_at``). The text stays for a caller
     that reports what was cut; it is never handed on as a success.
 
-    §17.2237 — a call site whose whole replies keep being cut starts at the redraw budget (``think_policy``)."""
+    §17.2237 — a call site whose whole replies keep being cut starts at the redraw budget (``think_policy``).
+
+    §17.3680 — a draw cut having written nothing (``_reasoning_ate_the_budget``) is redrawn at the same budget with
+    reasoning off (``draw(budget, False)``, §17.876's remedy), not larger with it on; a redraw after that stays off."""
     await _think_policy.hydrate()
     budget = _think_policy.budget_for(policy_model, budget)
     resp = await draw(budget)
+    think_off = False
+    if _reasoning_ate_the_budget(resp, budget):
+        # §17.3680 — nothing was written: the reasoning spent the budget, and a larger one is spent the same way
+        logger.warning("whole_reply_reasoning_ate_budget: where=%s model/role=%s budget=%d chars=0 — redrawn with "
+                       "reasoning off (§17.3680)", where, who, budget)
+        resp, think_off = await draw(budget, False), True
     if not resp.success or not _cut_reply.reply_was_cut(resp, budget):
         return resp
     _think_policy.note_cut_draw(policy_model, where=where, budget=budget)
@@ -1084,7 +1102,7 @@ async def _whole_reply(draw, budget: int, *, where: str, who: str, policy_model:
     if bigger > budget:
         logger.warning("whole_reply_cut_redraw: where=%s model/role=%s budget=%d->%d chars=%d (§17.1986)",
                        where, who, budget, bigger, len(resp.text or ""))
-        resp, budget = await draw(bigger), bigger
+        resp, budget = await (draw(bigger, False) if think_off else draw(bigger)), bigger
         if not resp.success or not _cut_reply.reply_was_cut(resp, budget):
             return resp
     logger.error("whole_reply_cut_refused: where=%s model/role=%s stopped at its %d-token limit, chars=%d — "
@@ -1200,9 +1218,9 @@ async def chat(
     """
     if whole:
         return await _whole_reply(
-            lambda budget: chat(
+            lambda budget, think_=think: chat(
                 messages, model=model, role=role, overrides=overrides, temperature=temperature,
-                max_tokens=budget, fallback=fallback, think=think, response_schema=response_schema,
+                max_tokens=budget, fallback=fallback, think=think_, response_schema=response_schema,
             ),
             max_tokens, where="chat", who=role or model or settings.model_general,
             policy_model=_model_for_policy(model, role, overrides),

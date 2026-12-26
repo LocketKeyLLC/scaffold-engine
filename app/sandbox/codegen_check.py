@@ -73,13 +73,37 @@ class ExecCheckResult:
     reason: str
 
 
+_TEST_BLOCK_RE = re.compile(r"^(?:FAIL|ERROR): ", re.M)
+_TEST_FAILURES_KEEP = 8000
+
+
+def _test_failures(stderr: str) -> str:
+    """§17.3680 — every failing test of a unittest run, not the last 15 lines (which hold the last one). Live (job
+    62bcf026 T7, 2026-12-26): "FAILED (failures=5)", and the refusal showed one; each attempt fixed what it was shown.
+    Each block is kept from its `FAIL:`/`ERROR:` head to its assertion (at most 12 lines), then the summary line."""
+    text = stderr or ""
+    if not _TEST_BLOCK_RE.search(text):
+        return ""
+    out: list[str] = []
+    for block in re.split(r"^={20,}\s*$", text, flags=re.M):
+        body = block.strip()
+        if not _TEST_BLOCK_RE.match(body):
+            continue
+        lines = [ln for ln in body.splitlines() if not re.fullmatch(r"-{20,}\s*", ln)]
+        lines = lines[:1] + lines[1:][-11:]
+        out.append("\n".join(lines).split("\n\nRan ", 1)[0].strip())
+    summary = [ln for ln in text.splitlines() if re.match(r"^(?:Ran \d+ tests?|FAILED \()", ln)]
+    joined = "\n\n".join(out + ["\n".join(summary)]).strip()
+    return joined if len(joined) <= _TEST_FAILURES_KEEP else joined[:_TEST_FAILURES_KEEP] + "\n… (cut)"
+
+
 def _format_fail(stderr: str, exit_code: int, stdout: str = "") -> str:
     """§17.3660 — a run that ended itself (`sys.exit(1)` after printing why, no traceback) is reported by what it
     printed. Live (job 62bcf026 T9, 2026-12-26): the harness's consistency check printed "CONSISTENCY CHECK FAILED --
     refusing to run. Q3: key eliminated, Q17: key eliminated" on stdout and exited 1; the refusal kept stderr alone,
     which was empty, so the step was told "exit 1" and nothing else, and its next two attempts returned the draft
     unchanged."""
-    tail = "\n".join((stderr or "").strip().splitlines()[-15:])
+    tail = _test_failures(stderr) or "\n".join((stderr or "").strip().splitlines()[-15:])
     if "Traceback (most recent call last)" in (stderr or ""):
         return (
             "§17.434 sandbox execution gate: the generated code does not run — "
