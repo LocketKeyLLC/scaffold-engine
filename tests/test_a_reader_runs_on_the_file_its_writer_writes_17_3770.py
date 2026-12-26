@@ -119,3 +119,45 @@ async def test_the_job_smoke_runs_the_reader_check_after_a_clean_import():
     with patch("app.database.async_session", lambda: _Sess()), patch.object(cc, "run_code", _run_here):
         res = await jf.job_exec_smoke("62bcf026", "T10", T10)
     assert res.verdict == "fail" and "§17.3770" in res.reason
+
+
+@pytest.mark.asyncio
+async def test_a_module_being_redone_is_lent_to_the_writer_and_the_reader_still_fails():
+    """Live (21:31 UTC): T7 was rerun beside T10; with engine.py missing the harness could not run and the check
+    skipped. T7's latest draft is lent to the writer for this check alone."""
+    rows = [{"node_key": "T7", "title": "engine", "output_text": T7, "status": "running"},
+            {"node_key": "T8", "title": "baseline", "output_text": T8, "status": "done"},
+            {"node_key": "T9", "title": "harness", "output_text": T9, "status": "done"}]
+
+    class _Res:
+        def __init__(self, r):
+            self.r = r
+
+        def mappings(self):
+            return self
+
+        def all(self):
+            return self.r
+
+    class _Sess:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+        async def execute(self, *a, **k):
+            return _Res(rows)
+
+    seen = []
+
+    async def _spy(files, command, **kw):
+        seen.append((sorted(files), command))
+        return await _run_here(files, command, **kw)
+
+    with patch("app.database.async_session", lambda: _Sess()), patch.object(cc, "run_code", _spy):
+        res = await jf.job_exec_smoke("62bcf026", "T10", T10)
+    assert res.verdict == "fail" and "§17.3770" in res.reason
+    first, second = seen
+    assert "engine.py" not in first[0]                       # the step's own run: finished steps only
+    assert "engine.py" in second[0] and second[1] == ["python", "_reader_check.py"]
