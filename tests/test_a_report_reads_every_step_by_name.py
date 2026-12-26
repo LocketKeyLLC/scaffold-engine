@@ -44,11 +44,11 @@ def test_wired_for_report_steps_only():
     src = inspect.getsource(ea)
     assert "_context_keys = list(dict.fromkeys(list(depends_on) + await _settled_keys(db, job_id, node_key)))" in src
     # §17.3620 — the budget is chosen with the decisions opened up: a report (or a step reading approved work) gets
-    # the report budget, anything else the default
+    # the report budget, anything else the default; §17.3730 -- so does a step reading approved work directly
     assert "_context_keys, _up_budget = await _through(db, job_id, _context_keys, report=_reports)" in src
     assert "budget=_up_budget," in src
     from app.modules import decision_pause as dp
-    assert "settings.max_report_upstream_chars if (report or opened) else None" in inspect.getsource(
+    assert "settings.max_report_upstream_chars if (report or opened or direct) else None" in inspect.getsource(
         dp.context_through_decisions)
 
 

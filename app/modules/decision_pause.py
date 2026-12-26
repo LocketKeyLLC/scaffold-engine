@@ -87,11 +87,11 @@ async def context_through_decisions(db: AsyncSession, job_id: str, keys: list[st
     4096 MB, 40 questions — none of it the design's.
 
     Returns (keys, budget): ``keys`` with each decision's own dependencies (through decisions that stand on decisions)
-    placed before it, and the upstream budget — the report budget when the step is a report or reads approved work
-    (a design runs to ~58,000 characters; the default 24,000 would cut every part), else None (the default)."""
+    placed before it, and the upstream budget — the report budget when the step is a report or reads approved work,
+    through its decision or directly (a design runs to ~58,000 characters; the default 24,000 would cut every part), else None (the default)."""
     nodes: dict = {}
     if keys:
-        rows = (await db.execute(text("SELECT node_key, node_type, depends_on FROM dag_nodes WHERE job_id = :jid"),
+        rows = (await db.execute(text("SELECT node_key, node_type, depends_on, status FROM dag_nodes WHERE job_id = :jid"),
                                  {"jid": job_id})).mappings().all()
         nodes = {r.get("node_key"): r for r in rows}
     out: list[str] = []
@@ -111,7 +111,16 @@ async def context_through_decisions(db: AsyncSession, job_id: str, keys: list[st
     opened = [k for k in out if k not in keys]
     if opened:
         logger.info("approved_work_opened job=%s keys=%s opened=%s", job_id, keys, opened)
-    return out, (settings.max_report_upstream_chars if (report or opened) else None)
+    # §17.3730 — a step that reads approved work DIRECTLY reads it at the same budget. Live (job 62bcf026 T9,
+    # 2026-12-26): the harness depended on T5 (the task set, part of the design T6 approved) as well as on T7 and T8;
+    # with no decision to open it got the default 24,000, T5 was cut in its middle ("[...truncated 6037 chars...]",
+    # Q5–Q17 gone), and the harness embedded twelve questions the design never wrote.
+    approved = {d for r in nodes.values() if str(r.get("node_type") or "") == "decision"
+                and str(r.get("status") or "") == "done" for d in (r.get("depends_on") or [])}
+    direct = [k for k in keys if k in approved]
+    if direct and not opened:
+        logger.info("approved_work_read job=%s keys=%s approved=%s", job_id, keys, direct)
+    return out, (settings.max_report_upstream_chars if (report or opened or direct) else None)
 
 
 async def pending_decision(db: AsyncSession, job_id: str) -> dict | None:

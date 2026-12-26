@@ -37,8 +37,9 @@ def _fn(fn: ast.FunctionDef | ast.AsyncFunctionDef, indent: str, code: str = "",
     keys = returned_keys(code, fn.name) if code and not indent else []
     query = query_return(code, fn.name) if code and not indent and not keys else ""          # §17.1837
     reads = _reads(fn, funcs) if not indent else ""                                           # §17.3690
+    writes = _writes(fn, funcs) if not indent else ""                                         # §17.3730
     notes = ([f"reads: {reads}"] if reads else []) + ([f"returns keys: {', '.join(keys)}"] if keys else []) + (
-        [f"returns {query}"] if query else []) + ([doc] if doc else [])
+        [f"returns {query}"] if query else []) + ([f"writes {writes}"] if writes else []) + ([doc] if doc else [])
     out.append(head + (f"  # {' -- '.join(notes)}" if notes else ""))
     return out
 
@@ -162,6 +163,89 @@ def _reads(fn: ast.FunctionDef | ast.AsyncFunctionDef, funcs: dict | None = None
              for base, keys in found.items()]
     out = "; ".join(parts)
     return out if len(out) <= _READS_KEEP else out[:_READS_KEEP] + " …"
+
+
+_WRITES_KEEP = 1200
+_WRITES_DEPTH = 3
+
+
+def _dicts_assigned(name: str, fn) -> list[tuple[str, ast.Dict]]:
+    """The dict literals ``fn`` assigns to ``name`` (``""``) or to an item of it (``"[…]"``)."""
+    out: list[tuple[str, ast.Dict]] = []
+    for n in ast.walk(fn):
+        targets = n.targets if isinstance(n, ast.Assign) else [n.target] if isinstance(n, ast.AnnAssign) else []
+        if not isinstance(getattr(n, "value", None), ast.Dict):
+            continue
+        for t in targets:
+            if isinstance(t, ast.Name) and t.id == name:
+                out.append(("", n.value))
+            elif isinstance(t, ast.Subscript) and isinstance(t.value, ast.Name) and t.value.id == name:
+                out.append(("[…]", n.value))
+    return out
+
+
+def _arg_for(call: ast.Call, fn, name: str) -> ast.AST | None:
+    """The expression ``call`` passes for ``fn``'s parameter ``name``."""
+    for kw in call.keywords:
+        if kw.arg == name:
+            return kw.value
+    params = _params(fn)
+    i = params.index(name) if name in params else -1
+    return call.args[i] if 0 <= i < len(call.args) else None
+
+
+def _shape(expr: ast.AST | None, fn, funcs: dict, depth: int) -> str:
+    """The keys of the dict ``expr`` holds, nested: ``{a, b{c, d}, e[…]{f}}`` -- followed through the names ``fn``
+    assigns and, for a parameter, through what the module's own callers pass for it."""
+    if expr is None or depth < 0:
+        return ""
+    if isinstance(expr, ast.Dict):
+        keys = [f"{k.value}{_shape(v, fn, funcs, depth - 1)}" for k, v in zip(expr.keys, expr.values, strict=True)
+                if isinstance(k, ast.Constant) and isinstance(k.value, str)]
+        return "{" + ", ".join(keys) + "}" if keys else ""
+    if not isinstance(expr, ast.Name):
+        return ""
+    found = _dicts_assigned(expr.id, fn)
+    if found:
+        where, d = found[-1]
+        return where + _shape(d, fn, funcs, depth)
+    if expr.id in _params(fn) + [a.arg for a in fn.args.kwonlyargs]:
+        for caller in (f for f in funcs.values() if isinstance(f, (ast.FunctionDef, ast.AsyncFunctionDef))):
+            for c in ast.walk(caller):
+                if isinstance(c, ast.Call) and isinstance(c.func, ast.Name) and c.func.id == fn.name:
+                    got = _shape(_arg_for(c, fn, expr.id), caller, funcs, depth - 1)
+                    if got:
+                        return got
+    return ""
+
+
+def _writes(fn, funcs: dict | None = None) -> str:
+    """§17.3730 — what a function writes to a file as JSON, and the keys of what it writes:
+    `output_path (JSON): {smoke_run, baseline{accuracy, correct, total}, engine_by_tau[…]{accuracy, refusal_rate}}`.
+    Live (job 62bcf026 T10, 2026-12-26): the reporter was given the harness as its interface; `emit_report(...)
+    -> None` says nothing of the file it writes, so T10 read `comparison["methods"]` -- a layout from an older harness
+    -- and crashed with `KeyError: 'methods'` on the harness's real output, while its own sandbox run found no file and
+    exited cleanly."""
+    files = {}
+    for n in ast.walk(fn):
+        if isinstance(n, (ast.With, ast.AsyncWith)):
+            for it in n.items:
+                if (isinstance(it.context_expr, ast.Call) and isinstance(it.context_expr.func, ast.Name)
+                        and it.context_expr.func.id == "open" and it.context_expr.args
+                        and isinstance(it.optional_vars, ast.Name)):
+                    files[it.optional_vars.id] = ast.unparse(it.context_expr.args[0])
+    named = {t.id: ast.unparse(n.value) for n in ast.walk(fn) if isinstance(n, ast.Assign)
+             for t in n.targets if isinstance(t, ast.Name)}                   # `p = Path(SCORES_PATH)`
+    files = {k: named.get(v, v) for k, v in files.items()}
+    parts = []
+    for n in ast.walk(fn):
+        if (isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "dump"
+                and isinstance(n.func.value, ast.Name) and n.func.value.id == "json" and len(n.args) >= 2):
+            target = files.get(ast.unparse(n.args[1]), ast.unparse(n.args[1]))
+            shape = _shape(n.args[0], fn, funcs or {}, _WRITES_DEPTH)
+            parts.append(f"{target} (JSON)" + (f": {shape}" if shape else ""))
+    out = "; ".join(parts)
+    return out if len(out) <= _WRITES_KEEP else out[:_WRITES_KEEP] + " …"
 
 
 def _value(node: ast.AST | None, limit: int = 100) -> str:
