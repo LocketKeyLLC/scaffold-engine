@@ -148,6 +148,35 @@ def _function_at(src: str, line: int) -> str:
     return out if len(out) <= _SIBLING_CODE_KEEP else out[:_SIBLING_CODE_KEEP] + "\n# … (cut)"
 
 
+_EXC_RE = re.compile(r"^(\w+(?:\.\w+)*)(?::\s?(.*))?$")
+
+
+def _what_failed(reason: str) -> str:
+    """§17.3700 — what the raising line found wrong with the data, by the exception it raised. Live (job 62bcf026 T9,
+    2026-12-26, 13:36): `StopIteration` from `next(c for c in q["candidates"] if c["value"] == key …)` -- T9's keys
+    were strings ('50.0') and the values numbers (50.0) -- was told "the data this step hands it does not have that";
+    T9 had both fields, kept the data, and failed three times on the same line."""
+    last = next((ln.strip() for ln in reversed((reason or "").splitlines())
+                 if ln.strip() and not ln.startswith((" ", "\t")) and _EXC_RE.match(ln.strip())), "")
+    m = _EXC_RE.match(last)
+    exc, msg = (m.group(1).rsplit(".", 1)[-1], (m.group(2) or "").strip()) if m else ("", "")
+    if exc == "KeyError":
+        return f"what this step passes has no key {msg}" if msg else "what this step passes lacks a key that line reads"
+    if exc == "StopIteration":
+        return ("it looks for a match in what this step passes and finds none: no item passes the test on that line. "
+                "Every field is there -- compare the values: they must be equal in type as well as value (a number "
+                "such as 50.0 never equals a string such as '50.0')")
+    if exc == "TypeError":
+        return f"a value this step passes has the wrong type ({msg})" if msg else "a value this step passes has the wrong type"
+    if exc == "IndexError":
+        return "it reads past the end of a sequence this step passes (too few items)"
+    if exc == "AttributeError":
+        return f"a value this step passes is not the kind of object that line expects ({msg})"
+    if exc == "ValueError":
+        return f"a value this step passes is the right type but not a value that line accepts ({msg})"
+    return f"it fails on what this step passes it ({exc}: {msg})" if exc else "it fails on what this step passes it"
+
+
 def name_the_sibling(reason: str, files: dict[str, str], owners: dict[str, tuple[str, str]],
                      own: Optional[str], own_src: str = "") -> str:
     """§17.3650 — a refusal whose traceback ends in another step's file, told so: which step wrote that file, the line
@@ -173,8 +202,8 @@ def name_the_sibling(reason: str, files: dict[str, str], owners: dict[str, tuple
         caller = f" Your code calls into it at its line {mine[-1]}" + (f", `{text}`." if text else ".")
     return (
         f"{reason}\n\n§17.3650 the error is raised in `{fname}`, the code of step {key} (\"{title}\") -- not this "
-        f"step's code, and not yours to change: `{func}` at its line {line} reads `{at}`, and the data this step "
-        f"hands it does not have that.{caller} Change THIS step's code so what it passes is what `{func}` reads. "
+        f"step's code, and not yours to change: `{func}` at its line {line} runs `{at}`, and "
+        f"{_what_failed(reason)}.{caller} Change THIS step's code so what it passes is what `{func}` reads. "
         f"`{func}` as step {key} wrote it:\n```python\n{_function_at(src, int(line))}\n```"
     )
 
