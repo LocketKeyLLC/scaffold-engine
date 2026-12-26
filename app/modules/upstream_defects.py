@@ -143,13 +143,17 @@ async def pause_if_any(job_id: str) -> Optional[dict]:
     from app.modules import decision_pause
     if not decision_pause.enabled():
         return None
-    async with async_session() as db:
-        q = await open_question(db, job_id)
-        if q is None:
-            return None
-        node = {"node_key": q["node_key"], "title": f"Send {', '.join(sorted(q['defects']))} back?",
-                "description": "", "prompt_template": "", "depends_on": sorted(q["defects"]), "tool": ""}
-        parked = await decision_pause.park_awaiting_decision(db, job_id, node, frame(q))
+    try:
+        async with async_session() as db:
+            q = await open_question(db, job_id)
+            if q is None:
+                return None
+            node = {"node_key": q["node_key"], "title": f"Send {', '.join(sorted(q['defects']))} back?",
+                    "description": "", "prompt_template": "", "depends_on": sorted(q["defects"]), "tool": ""}
+            parked = await decision_pause.park_awaiting_decision(db, job_id, node, frame(q))
+    except Exception as exc:          # the look-up failing must not sink the run -- loud, as _pause_for_decision's own
+        logger.error("upstream_defects_check_failed job=%s err=%r", job_id, exc)
+        return None
     if parked:
         logger.warning("upstream_defects_asked job=%s node=%s upstream=%s sig=%s", job_id, q["node_key"],
                        sorted(q["defects"]), q["sig"])

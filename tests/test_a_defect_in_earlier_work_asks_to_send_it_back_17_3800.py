@@ -140,3 +140,10 @@ def test_the_run_asks_before_any_other_pause_and_only_at_the_top_level():
     src = inspect.getsource(ea._pause_for_decision)
     i = src.index("await upstream_defects.pause_if_any(job_id) if _depth == 0 else None")
     assert i < src.index("decision_pause.pending_decision(db, job_id)")
+
+
+async def test_a_failed_look_up_is_logged_and_never_sinks_the_run(caplog):
+    with patch.object(settings, "decision_pause_enabled", True), \
+         patch.object(ud, "open_question", AsyncMock(side_effect=RuntimeError("db down"))):
+        assert await ud.pause_if_any(str(uuid.uuid4())) is None
+    assert "upstream_defects_check_failed" in caplog.text
