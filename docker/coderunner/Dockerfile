@@ -36,4 +36,7 @@ COPY --chown=root:root server.py isolation.py /code/
 
 USER coderunner:coderunner
 EXPOSE 8010
-CMD ["uvicorn", "server:app", "--host", "0.0.0.0", "--port", "8010", "--log-level", "info"]
+# §17.3610 — the stdlib asyncio loop, never uvloop: uvicorn[standard] pulls uvloop in, and uvloop 0.24.0 starts a child
+# in a way that refuses `setuid` in preexec_fn (EPERM), so every run failed with "command not found: [Errno 1]
+# Operation not permitted" from the 2026-12-23 image on. asyncio forks, and the per-run uid drop works.
+CMD ["uvicorn", "server:app", "--host", "0.0.0.0", "--port", "8010", "--log-level", "info", "--loop", "asyncio"]
