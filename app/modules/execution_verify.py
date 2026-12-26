@@ -267,6 +267,7 @@ FAIL when:
 - The requested functionality is missing, stubbed where real code was required, or fundamentally incorrect.
 - It calls an upstream symbol with a signature that does not match the upstream definition (signature drift → it would raise at runtime).
 - It silently drops enumerated requirements from the brief.
+- It embeds or copies something the UPSTREAM WORK states -- a record, a question, an answer key, a constant, a rule, a number -- and its copy differs from what that upstream says, or it adds or invents items the upstream does not have (§17.3760).
 - You found a defect in the code, however small. List every one in `defects` -- a key or value it reads that nothing provides, a value never set, a wrong result, a call that would raise -- and set pass=false. Never PASS with a "residual risk", a "caveat" or a "minor flaw" that is a defect in the code. What you cannot check from what you are shown (an upstream you see truncated, a page you do not have) is not a defect: leave it out of `defects`.
 
 Be precise in `reason`: name the specific gap (the missing item, the mismatched signature, the leftover stub) so the next attempt can fix exactly that. confidence: 0.0 to 1.0.
@@ -340,6 +341,26 @@ def collect_upstream_code(
     return out
 
 
+def collect_upstream_work(upstream_outputs: dict | None, budget: int | None = None) -> list[tuple[str, str]]:
+    """§17.3760 — the upstream outputs that are NOT code: the design, the data and the decisions the step builds on,
+    fitted into ``budget`` (the step's own upstream budget) the executor's way (max-min fair shares, middle cut).
+
+    Live (job 62bcf026 T9, 2026-12-26): the harness embedded twelve questions the approved task set (T5) never wrote,
+    with a key letter pointing at a wrong answer, and the reviewer passed it -- it was shown only the upstream CODE
+    (`collect_upstream_code`), so the task set it was meant to copy never reached it."""
+    from app.modules.prompt_assembly import fair_shares, truncate_output
+    items: dict[str, str] = {}
+    for key, val in (upstream_outputs or {}).items():
+        text_value = str((val[0] if isinstance(val, tuple) else val) or "")
+        if text_value.strip() and not any(lang in PYTHON_LANGS for lang, _c in extract_code_blocks(text_value)):
+            items[str(key)] = text_value
+    cap = int(budget or settings.max_upstream_chars)
+    if sum(len(v) for v in items.values()) > cap:
+        shares = fair_shares({k: len(v) for k, v in items.items()}, cap)
+        items = {k: truncate_output(v, shares[k]) for k, v in items.items()}
+    return list(items.items())
+
+
 async def _verify_codegen_output(
     task_title: str,
     output: str,
@@ -352,6 +373,7 @@ async def _verify_codegen_output(
     other_steps: list[str] | None = None,
     job_modules: list[str] | None = None,
     ran: str = "",
+    upstream_work: list[tuple[str, str]] | None = None,
 ) -> tuple[Literal["pass", "fail"], str, float]:
     """Stricter verifier for CodeGen nodes (§17.429).
 
@@ -385,6 +407,10 @@ async def _verify_codegen_output(
         parts.append("\nRUN IN THE SANDBOX: this output was executed (`python solution.py`, the job's other code files "
                      "beside it) and ran to the end without an error. Its imports resolve and it does not crash at "
                      "import or at run time -- do not refuse it for that; judge what it does against the task.")
+    if upstream_work:                                     # §17.3760 — the design and data it must follow
+        parts.append("\nUPSTREAM WORK THIS STEP BUILDS ON (the design, data and decisions earlier steps produced -- "
+                     "what the code copies from it must match it exactly, and it adds nothing it does not have):\n"
+                     + "\n\n".join(f"### upstream {key}\n{body}" for key, body in upstream_work))
     if upstream_code:
         blocks = "\n\n".join(
             f"### upstream {key}\n```python\n{code}\n```"
