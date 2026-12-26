@@ -850,6 +850,9 @@ REVIEW_HEAD = "Operator review"
 SENT_BACK_OF = "the work {} asked them to approve"
 #: the review heads a send-back writes into a step (`with_review` with `of=SENT_BACK_OF`)
 _SENT_BACK_REVIEW_RE = re.compile(rf"{REVIEW_HEAD} \d{{4}}-\d{{2}}-\d{{2}} of the work [\w-]+ asked them to approve: ")
+#: §17.3670 — any operator review of a step's finished work in the engine's form ("Operator review <date> of <what>: "),
+#: a send-back's or one written on the step itself; not a redraft of a drafted block (`with_review`'s default)
+_REVIEWED_RE = re.compile(rf"{REVIEW_HEAD} \d{{4}}-\d{{2}}-\d{{2}} of (?!the drafted block: )[^:\n]{{1,80}}: ")
 #: §17.3600 — how much of the reviewed draft is given back (a design part ran to ~31,000 characters)
 REVIEWED_DRAFT_CHARS = 60000
 
@@ -859,23 +862,36 @@ def was_sent_back(step_text: str) -> bool:
     return bool(_SENT_BACK_REVIEW_RE.search(step_text or ""))
 
 
+def was_reviewed(step_text: str) -> bool:
+    """§17.3670 — the step carries an operator review of its finished work (a send-back's, §17.3600, or one written
+    on the step). Live (job 62bcf026 T7, 2026-12-26): a review of T7's code asked for one rule to change and "keep
+    everything else as it is"; the step was not sent back from an approval, so it was not given its code, wrote the
+    module from nothing (a new API: rules returning strings, `check_consistency` gone) and failed its own tests 3x."""
+    return bool(_REVIEWED_RE.search(step_text or ""))
+
+
 async def reviewed_draft(db: AsyncSession, job_id: str, node_key: str) -> str:
     """§17.3600 — the step's output the operator last reviewed: the newest reset pre-image that had one.
 
     Live (job 62bcf026, rounds 1–8 of T6): a send-back reset T2–T5 to an empty output, so each rerun saw only its
     brief plus the accumulated notes and wrote the design from scratch. "Keep everything else exactly as it is" could
     not be followed — the step never saw everything else — and round 8 replaced all 20 questions the operator had
-    asked to keep, bringing old errors back. The reset keeps the draft (`dag_node_edits` op `reset`, §17.1047)."""
+    asked to keep, bringing old errors back. The reset keeps the draft (`dag_node_edits` op `reset`, §17.1047).
+
+    §17.3670 — a FINISHED output only: a failed step keeps its last refused attempt as its output, and a reset of it
+    (an edit resets too) stored that. Live (T7, 2026-12-26): after a review and three failures, the newest pre-image
+    with an output was the third refused draft, not the approved module the operator reviewed (edit 2521)."""
     row = (await db.execute(text(
         "SELECT before->>'output_text' FROM dag_node_edits WHERE job_id = :jid AND node_key = :nk AND op = 'reset' "
-        "AND COALESCE(before->>'output_text', '') <> '' ORDER BY id DESC LIMIT 1"),
+        "AND before->>'status' = 'done' AND COALESCE(before->>'output_text', '') <> '' ORDER BY id DESC LIMIT 1"),
         {"jid": job_id, "nk": node_key})).scalar()
     return str(row or "")
 
 
 async def reviewed_draft_grounding(job_id: str, node_key: str, step_text: str) -> str:
-    """§17.3600 — the reviewed-draft block for a step carrying a send-back review ('' otherwise, or when unreadable)."""
-    if not was_sent_back(step_text):
+    """§17.3600 — the reviewed-draft block for a step carrying a send-back review ('' otherwise, or when unreadable).
+    §17.3670 — any operator review of its finished work (`was_reviewed`)."""
+    if not was_reviewed(step_text):
         return ""
     try:
         from app.database import async_session
@@ -896,9 +912,10 @@ def reviewed_draft_block(draft: str) -> str:
     cut = "" if len(draft) <= REVIEWED_DRAFT_CHARS else (
         f"\n[... the draft continues for {len(draft) - REVIEWED_DRAFT_CHARS} more characters; keep that part as it was]")
     return ("\n\n## The draft the operator reviewed\n"
-            "This step was sent back from an approval. Below is the draft the operator read. Revise THIS draft: make "
+            "The operator reviewed this step's finished work. Below is the draft they read. Revise THIS draft: make "
             "the changes the Operator review above asks for, and keep everything else as it is -- the same sections, "
-            "wording, questions, values and numbers -- unless a requested change needs it to differ. Write out the "
+            "wording, questions, values and numbers, and in code the same names, signatures, return values and "
+            "tests -- unless a requested change needs it to differ. Write out the "
             "whole revised text, not a list of changes, and leave out your own working.\n\n"
             "<reviewed_draft>\n" + body + cut + "\n</reviewed_draft>")
 
