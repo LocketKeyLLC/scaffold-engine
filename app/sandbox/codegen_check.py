@@ -82,8 +82,12 @@ def _format_fail(stderr: str, exit_code: int) -> str:
     )
 
 
-async def codegen_exec_smoke(output: str, *, timeout_s: float = 20.0) -> ExecCheckResult:
-    """Run the node's Python module top-level in the sandbox; classify the result."""
+async def codegen_exec_smoke(output: str, *, timeout_s: float = 20.0,
+                             siblings: dict[str, str] | None = None) -> ExecCheckResult:
+    """Run the node's Python module top-level in the sandbox; classify the result.
+
+    §17.3640 — ``siblings``: the job's other code files (``job_files.sibling_files``), put beside ``solution.py`` so a
+    module that imports them runs for real instead of skipping as "sibling module not present"."""
     blocks = [code for lang, code in extract_code_blocks(output) if lang in PYTHON_LANGS]
     if not blocks:
         return ExecCheckResult("skip", "no python block to execute")
@@ -95,7 +99,7 @@ async def codegen_exec_smoke(output: str, *, timeout_s: float = 20.0) -> ExecChe
     bodies = ["\n".join(ln for ln in b.splitlines() if not ln.strip().startswith("from __future__ import")) for b in blocks]
     src = "\n".join(futures) + ("\n\n" if futures else "") + "\n\n".join(bodies)
     res = await run_code(
-        {"solution.py": src},
+        {**(siblings or {}), "solution.py": src},
         ["python", "solution.py"],
         timeout_s=timeout_s,
         cpu_seconds=int(timeout_s) + 5,
