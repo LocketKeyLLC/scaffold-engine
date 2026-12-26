@@ -48,7 +48,7 @@ async def test_harmless_and_upstream_defects_do_not_fail_a_pass_and_are_kept_in_
                                           "defects": [_d(R2, False), _d(CAP, False), _d(Q8, True, "T5")]})
     assert status == "pass" and conf == 0.8
     assert "Noted, changes nothing on this job's data: " + R2 + "; " + CAP in reason
-    assert "In an earlier step's work, not this step's to fix: T5: " + Q8 in reason
+    assert "In an earlier step's work, not this step's to fix:\n- T5: " + Q8 in reason      # §17.3800's line form
 
 
 async def test_this_step_s_output_changing_defect_still_fails_and_the_rest_ride_along_as_notes():

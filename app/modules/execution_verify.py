@@ -268,8 +268,9 @@ async def _verify_once(
                                       + "; ".join(named) + f" (its verdict: {reason})")
         if harmless:
             reason += " | Noted, changes nothing on this job's data: " + "; ".join(harmless)
-        if upstream:
-            reason += " | In an earlier step's work, not this step's to fix: " + "; ".join(f"{k}: {w}" for k, w in upstream)
+        if upstream:                                  # §17.3800 — one line each, read back by upstream_defects
+            from app.modules import upstream_defects
+            reason += upstream_defects.render(upstream)
         await cache.put(*cache_args, status, reason, confidence)
         return status, reason, confidence
 
