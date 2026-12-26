@@ -888,10 +888,15 @@ async def reviewed_draft(db: AsyncSession, job_id: str, node_key: str) -> str:
     return str(row or "")
 
 
-async def reviewed_draft_grounding(job_id: str, node_key: str, step_text: str) -> str:
+async def reviewed_draft_grounding(job_id: str, node_key: str, step_text: str, *, superseded: bool = False) -> str:
     """§17.3600 — the reviewed-draft block for a step carrying a send-back review ('' otherwise, or when unreadable).
-    §17.3670 — any operator review of its finished work (`was_reviewed`)."""
-    if not was_reviewed(step_text):
+    §17.3670 — any operator review of its finished work (`was_reviewed`).
+
+    §17.3720 — not on a retry that carries its own refused draft (`superseded`): that draft is the newer one, written
+    against the review, and the refusal cites its lines. Live (job 62bcf026 T11, 2026-12-26 15:06): each retry was
+    handed the refused draft ("correct it, do not start over") and then, last in the prompt, the pre-review draft
+    ("Revise THIS draft … keep everything else as it is"); three draws in a row came back as the same draft."""
+    if superseded or not was_reviewed(step_text):
         return ""
     try:
         from app.database import async_session
