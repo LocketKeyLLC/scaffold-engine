@@ -73,12 +73,26 @@ class ExecCheckResult:
     reason: str
 
 
-def _format_fail(stderr: str, exit_code: int) -> str:
+def _format_fail(stderr: str, exit_code: int, stdout: str = "") -> str:
+    """§17.3660 — a run that ended itself (`sys.exit(1)` after printing why, no traceback) is reported by what it
+    printed. Live (job 62bcf026 T9, 2026-12-26): the harness's consistency check printed "CONSISTENCY CHECK FAILED --
+    refusing to run. Q3: key eliminated, Q17: key eliminated" on stdout and exited 1; the refusal kept stderr alone,
+    which was empty, so the step was told "exit 1" and nothing else, and its next two attempts returned the draft
+    unchanged."""
     tail = "\n".join((stderr or "").strip().splitlines()[-15:])
+    if "Traceback (most recent call last)" in (stderr or ""):
+        return (
+            "§17.434 sandbox execution gate: the generated code does not run — "
+            f"executing the module raised a runtime error (exit {exit_code}). Fix it "
+            "so the module imports/executes cleanly:\n\n" + tail
+        )
+    out = "\n".join((stdout or "").strip().splitlines()[-25:])
+    said = (f"Its last lines of output:\n\n{out}" if out else "It printed nothing on standard output.") + (
+        f"\n\nIts error output:\n\n{tail}" if tail else "")
     return (
         "§17.434 sandbox execution gate: the generated code does not run — "
-        f"executing the module raised a runtime error (exit {exit_code}). Fix it "
-        "so the module imports/executes cleanly:\n\n" + tail
+        f"running the module (`python solution.py`, no arguments) ended with exit {exit_code} and no traceback: "
+        "the program stopped itself. Read why from what it printed, and fix that. " + said
     )
 
 
@@ -119,4 +133,4 @@ async def codegen_exec_smoke(output: str, *, timeout_s: float = 20.0,
         return ExecCheckResult("skip", "unresolved import — sibling module not present in the sandbox")
     if _is_cli_args_required(stderr, res.exit_code):
         return ExecCheckResult("skip", "CLI entry-point requires arguments — can't run standalone in the sandbox")
-    return ExecCheckResult("fail", _format_fail(stderr, res.exit_code))
+    return ExecCheckResult("fail", _format_fail(stderr, res.exit_code, res.stdout or ""))
