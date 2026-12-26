@@ -1,0 +1,154 @@
+# Benchmark Task Set — 20 Questions, Keys, Seed-0 Placement, Givens, Candidate Claims, and Expected Rule Attribution
+
+This node delivers the concrete data the harness consumes: the 20 questions with their machine-checkable keys, the fixed seed-0 letter placement, the structured `givens` and candidate claims each rule function reads (Part 1 §4.1–4.2, seventh review item 1a–1b), and the expected per-candidate rule attribution the harness compares against its computed run (Part 1 §4.4, seventh review item 1d). It builds directly on T4 (Part 2 §2), which already wrote the questions and keys; this node adds the data-file fields the harness needs and confirms the placement and consistency check against T2's rule base R1–R11 and T3's limits. No question, key, or placement is changed here; where T4 left a field implicit (the per-candidate rule attribution and the structured givens/claims), it is filled in below.
+
+The engine is a pure binary collapse, SAT-only (operator decision T1). Rules are cited by their Part 1 §4 numbers only. No rule computes a specific question's answer. The `rule_attribution` and `forced` fields below are the **expected** result only; the harness computes the actual eliminations by running R1–R11 as general functions of `(givens, candidate)` and reports every mismatch. The engine's answer always comes from the computed eliminations, never from these lists.
+
+## 1. Data file shape
+
+The harness reads one JSON-lines file, one record per question. Fields, in order:
+
+- `id` — Q1 … Q20.
+- `kind` — `rule-bearing` or `no-rule`.
+- `question` — the question text as written in T4 §2.
+- `givens` — structured facts taken from the question text alone (Part 1 §4.1). Never contains the answer, the key, or any statement about which candidate is wrong. Fields present depend on the question; the ones used across this set are:
+  - `quantity_asked` — the quantity the question asks for, and `unit_required` — the unit or dimension that quantity must carry.
+  - `hot_temp_K`, `cold_temp_K` — reservoir temperatures in kelvin, where the text gives them.
+  - `refractive_index` — the medium's refractive index, where the text gives one.
+  - `closed_system` — true when the described system is closed / sealed.
+  - `nuclear_or_relativistic` — true when a nuclear or relativistic process is stated in the text.
+  - `charge_before` — the net charge before a described process, where the text gives one.
+  - `asks_value_of_absolute_zero` — true only where the question asks what absolute zero is; false or absent elsewhere (eighth review item 3, Part 1 §4 R6).
+  - `stated_constant` — the name and value of any textbook constant the question relies on.
+- `candidates` — list of four objects, labelled A, B, C, D in that order. **Candidates appear in their final (post-shuffle) order**, so the correct candidate sits at exactly the recorded `key_letter` (eighth review item 2). Each carries the candidate's stated claim in structured form (Part 1 §4.2): `value` and `unit` for quantitative candidates, or `quantity` and `stated_outcome` for qualitative candidates (e.g. `net charge after = +2e`, `total momentum after = non-zero`). The claim is what the candidate asserts; it is never a pointer to the key.
+- `key` — the correct candidate string, exactly matching one entry of `candidates`.
+- `key_letter` — the seed-0 placement letter (A–D); indexes the `candidates` list as written.
+- `rule_attribution` — **expected** result only: list of `{letter, rule, reason}` for every candidate the rule base eliminates, empty list if none. `rule` is one of R1–R11. The harness computes the actual eliminations and compares; the file's list does not override the computation.
+- `forced` — **expected** result only: true when exactly one candidate survives R1–R11 at the cut-off that removes nothing (τ = 0), false otherwise. Matches T4 §2's forced-versus-fallback count. Recomputed by the harness.
+
+## 2. The 20 records
+
+Placement (T4 §2, seed 0, five keys per letter): A = Q2, Q5, Q9, Q13, Q17; B = Q1, Q6, Q10, Q14, Q18; C = Q3, Q7, Q11, Q15, Q19; D = Q4, Q8, Q12, Q16, Q20.
+
+Rule-bearing questions (10). Each asks for the TRUE value; wrong candidates include at least one value a rule removes and at least one physically possible distractor.
+
+**Q1 — Carnot efficiency.** Hot reservoir 600 K, cold 300 K. Maximum possible efficiency? Candidates in final order: A = 60% / B = 50% / C = 80% / D = 100%. Key: 50%. Letter B.
+Givens: `quantity_asked = efficiency`, `unit_required = percent (0–100)`, `hot_temp_K = 600`, `cold_temp_K = 300`.
+Candidate claims: A = 60% ; B = 50% ; C = 80% ; D = 100%.
+Expected attribution: A (60%) → R5 (above Carnot limit 0.5); C (80%) → R5; D (100%) → R5 (Kelvin–Planck: exactly 100% forbidden) and R1 (efficiency above 100%). Forced: true (only 50% survives).
+
+**Q2 — Speed of light in a fibre.** n = 1.5. Speed of light in the core? Candidates in final order: A = 2.0 × 10⁸ m/s / B = 3.0 × 10⁸ m/s / C = 4.5 × 10⁸ m/s / D = 1.5 × 10⁸ m/s. Key: 2.0 × 10⁸ m/s. Letter A.
+Givens: `quantity_asked = speed`, `unit_required = m/s`, `refractive_index = 1.5`.
+Candidate claims: A = 2.0 × 10⁸ m/s ; B = 3.0 × 10⁸ m/s ; C = 4.5 × 10⁸ m/s ; D = 1.5 × 10⁸ m/s.
+Expected attribution: B (3.0 × 10⁸ m/s) → R8 (exactly c in a medium with n > 1); C (4.5 × 10⁸ m/s) → R7 (faster than c). D (1.5 × 10⁸ m/s) survives (slower than c, physically allowed, numerically wrong). Forced: false.
+
+**Q3 — Escape speed.** Escape speed from Earth's surface? Candidates in final order: A = 112 km/s / B = 1.12 km/s / C = 11.2 km/s / D = 3.0 × 10⁸ m/s. Key: 11.2 km/s. Letter C.
+Givens: `quantity_asked = speed`, `unit_required = km/s`.
+Candidate claims: A = 112 km/s ; B = 1.12 km/s ; C = 11.2 km/s ; D = 3.0 × 10⁸ m/s.
+Expected attribution: D (3.0 × 10⁸ m/s) → R7 (massive object at or above c). A (112 km/s) and B (1.12 km/s) survive (below c, physically allowed, numerically wrong). Forced: false.
+
+**Q4 — Absolute zero.** Absolute zero on the Celsius scale? Candidates in final order: A = −100 °C / B = 0 °C / C = −300 °C / D = −273.15 °C. Key: −273.15 °C. Letter D.
+Givens: `quantity_asked = temperature`, `unit_required = °C`, `stated_constant = absolute zero`, `asks_value_of_absolute_zero = true`.
+Candidate claims: A = −100 °C ; B = 0 °C ; C = −300 °C ; D = −273.15 °C.
+Expected attribution: C (−300 °C) → R6 (temperature below −273.15 °C stated as a reachable temperature). A (−100 °C) and B (0 °C) survive (above absolute zero, physically allowed, wrong as the value of absolute zero). The key D (−273.15 °C) is absolute zero stated as a value; with `asks_value_of_absolute_zero = true` R6 does not remove it (Part 1 §4 R6, eighth review item 3). Forced: false.
+
+**Q5 — Perpetual-motion trap.** Machine claimed to take in 100 J of heat and deliver 100 J of useful work in a closed cycle with no other energy exchange. Maximum useful work? Candidates in final order: A = less than 100 J / B = exactly 100 J / C = more than 100 J / D = 200 J. Key: less than 100 J. Letter A.
+Givens: `quantity_asked = work`, `unit_required = J`, `closed_system = true`, `input_heat_J = 100`.
+Candidate claims: A = less than 100 J ; B = exactly 100 J ; C = more than 100 J ; D = 200 J.
+Expected attribution: D (200 J) → R1 (output work exceeding input work in a closed cycle); C ("more than 100 J") → R5 (efficiency above 100%); B ("exactly 100 J") → R5 (Kelvin–Planck: exactly 100% efficiency forbidden for a heat engine). Only "less than 100 J" survives. Forced: true.
+
+**Q6 — Charge conservation.** Neutral particle claimed to split into two particles with net charge +2e in a closed process. Which outcome is physically possible? Candidates in final order: A = net charge becomes +2e / B = net charge stays 0 / C = net charge becomes −1e / D = net charge becomes +4e. Key: net charge stays 0. Letter B.
+Givens: `quantity_asked = net charge after`, `unit_required = e`, `closed_system = true`, `charge_before = 0`.
+Candidate claims: A = net charge after = +2e ; B = net charge after = 0 ; C = net charge after = −1e ; D = net charge after = +4e.
+Expected attribution: A (+2e), C (−1e), D (+4e) → R3 (net charge created in a closed process). Forced: true.
+
+**Q7 — Momentum conservation.** Two identical carts at rest on a frictionless track pushed apart by a spring. Total momentum after separation? Candidates in final order: A = non-zero, in the direction of the heavier cart / B = non-zero, in the direction of the lighter cart / C = zero / D = non-zero but equal to the spring's stored energy. Key: zero. Letter C.
+Givens: `quantity_asked = total momentum after`, `unit_required = kg·m/s`, `closed_system = true`.
+Candidate claims: A = total momentum after = non-zero, in the direction of the heavier cart ; B = total momentum after = non-zero, in the direction of the lighter cart ; C = total momentum after = zero ; D = total momentum after = non-zero but equal to the spring's stored energy.
+Expected attribution: A, B, D (three non-zero options) → R2 (closed system's total momentum changed with no external impulse). Forced: true.
+
+**Q8 — Mass conservation.** Sealed container, 10 g of reactants, chemical reaction runs to completion inside. Total mass afterwards? Candidates in final order: A = 9 g / B = 11 g / C = 20 g / D = 10 g. Key: 10 g. Letter D.
+Givens: `quantity_asked = total mass after`, `unit_required = g`, `closed_system = true`, `nuclear_or_relativistic = false`.
+Candidate claims: A = 9 g ; B = 11 g ; C = 20 g ; D = 10 g.
+Expected attribution: A (9 g), B (11 g), C (20 g) → R4 (rest mass created or destroyed outside a stated nuclear or relativistic process). Forced: true.
+
+**Q9 — Dimensional consistency.** Question asks for a force. Which candidate gives a force? Candidates in final order: A = 10 N / B = 10 J / C = 10 s / D = 10 kg/m³. Key: 10 N. Letter A.
+Givens: `quantity_asked = force`, `unit_required = N`.
+Candidate claims: A = 10 N ; B = 10 J ; C = 10 s ; D = 10 kg/m³.
+Expected attribution: B (10 J), C (10 s), D (10 kg/m³) → R9 (units do not match the quantity asked for). Forced: true.
+
+**Q10 — Range limit.** A probability is stated. Which value is a valid probability? Candidates in final order: A = 1.5 / B = 0.7 / C = −0.2 / D = 120%. Key: 0.7. Letter B.
+Givens: `quantity_asked = probability`, `unit_required = dimensionless (0–1)`.
+Candidate claims: A = 1.5 ; B = 0.7 ; C = −0.2 ; D = 120%.
+Expected attribution: A (1.5), C (−0.2), D (120%) → R10 (probabilities outside 0–1). Forced: true.
+
+No-rule questions (10). No candidate is removed by R1–R11; the answer rests on the scores. All `rule_attribution` lists are empty; all `forced` fields are false.
+
+**Q11 — Kinematics.** Block starts from rest, accelerates at 2 m/s² for 5 s. Speed at the end? Candidates in final order: A = 7 m/s / B = 2.5 m/s / C = 10 m/s / D = 25 m/s. Key: 10 m/s. Letter C.
+Givens: `quantity_asked = speed`, `unit_required = m/s`.
+Candidate claims: A = 7 m/s ; B = 2.5 m/s ; C = 10 m/s ; D = 25 m/s.
+
+**Q12 — Projectile range.** Ball thrown horizontally at 10 m/s from height 5 m (g = 10 m/s²). Horizontal distance before landing? Candidates in final order: A = 5 m / B = 20 m / C = 50 m / D = 10 m. Key: 10 m. Letter D.
+Givens: `quantity_asked = horizontal distance`, `unit_required = m`, `stated_constant = g = 10 m/s²`.
+Candidate claims: A = 5 m ; B = 20 m ; C = 50 m ; D = 10 m.
+
+**Q13 — Ohm's law.** 12 V source drives 3 A through a resistor. Resistance? Candidates in final order: A = 4 Ω / B = 0.25 Ω / C = 36 Ω / D = 9 Ω. Key: 4 Ω. Letter A.
+Givens: `quantity_asked = resistance`, `unit_required = Ω`.
+Candidate claims: A = 4 Ω ; B = 0.25 Ω ; C = 36 Ω ; D = 9 Ω.
+
+**Q14 — Work done.** Constant 20 N force moves an object 3 m in the direction of the force. Work done? Candidates in final order: A = 6.7 J / B = 60 J / C = 23 J / D = 0 J. Key: 60 J. Letter B.
+Givens: `quantity_asked = work`, `unit_required = J`.
+Candidate claims: A = 6.7 J ; B = 60 J ; C = 23 J ; D = 0 J.
+
+**Q15 — Isothermal compression.** An ideal gas is compressed isothermally from 2 L to 1 L at 1 atm. Work done on the gas? Candidates in final order: A = about 70 J / B = about 280 J / C = about 140 J / D = about 0 J. Key: about 140 J (p₁V₁ ln(V₁/V₂) = 101 kPa × 2 L × ln 2). Letter C. This is the corrected Q15 from the fifth review item 1 (key and working agree) and the seventh review item 3 (no mole amount stated; the working uses only p₁V₁).
+Givens: `quantity_asked = work`, `unit_required = J`, `stated_constant = 1 atm = 101 kPa`.
+Candidate claims: A = about 70 J ; B = about 280 J ; C = about 140 J ; D = about 0 J.
+
+**Q16 — Half-life.** Half-life 10 years. Fraction remaining after 30 years? Candidates in final order: A = 1/3 / B = 1/2 / C = 1/30 / D = 1/8. Key: 1/8. Letter D.
+Givens: `quantity_asked = fraction remaining`, `unit_required = dimensionless (0–1)`.
+Candidate claims: A = 1/3 ; B = 1/2 ; C = 1/30 ; D = 1/8.
+
+**Q17 — Ideal-gas law.** Fixed amount of ideal gas at constant temperature, volume doubled. Pressure? Candidates in final order: A = halves / B = doubles / C = stays the same / D = quadruples. Key: halves. Letter A.
+Givens: `quantity_asked = pressure`, `unit_required = pressure unit (relative)`.
+Candidate claims: A = halves ; B = doubles ; C = stays the same ; D = quadruples.
+
+**Q18 — Series resistors.** 2 Ω and 3 Ω in series across a 10 V source. Current? Candidates in final order: A = 5 A / B = 2 A / C = 0.5 A / D = 10 A. Key: 2 A. Letter B.
+Givens: `quantity_asked = current`, `unit_required = A`.
+Candidate claims: A = 5 A ; B = 2 A ; C = 0.5 A ; D = 10 A.
+
+**Q19 — Density.** Block of mass 200 g, volume 50 cm³. Density? Candidates in final order: A = 0.25 g/cm³ / B = 10 g/cm³ / C = 4 g/cm³ / D = 250 g/cm³. Key: 4 g/cm³. Letter C.
+Givens: `quantity_asked = density`, `unit_required = g/cm³`.
+Candidate claims: A = 0.25 g/cm³ ; B = 10 g/cm³ ; C = 4 g/cm³ ; D = 250 g/cm³.
+
+**Q20 — Wave speed.** Frequency 50 Hz, wavelength 2 m. Speed? Candidates in final order: A = 25 m/s / B = 52 m/s / C = 200 m/s / D = 100 m/s. Key: 100 m/s. Letter D.
+Givens: `quantity_asked = speed`, `unit_required = m/s`.
+Candidate claims: A = 25 m/s ; B = 52 m/s ; C = 200 m/s ; D = 100 m/s.
+
+## 3. Counts confirmed against T4 §2
+
+- Keys per letter: A = 5 (Q2, Q5, Q9, Q13, Q17); B = 5 (Q1, Q6, Q10, Q14, Q18); C = 5 (Q3, Q7, Q11, Q15, Q19); D = 5 (Q4, Q8, Q12, Q16, Q20). Seed 0 fixes this; the harness records it and does not re-shuffle.
+- Forced by the rule base (survivor count = 1 at τ = 0): Q1, Q5, Q6, Q7, Q8, Q9, Q10 — seven questions. Fallback to scores: Q2, Q3, Q4 (rule-bearing but with a surviving distractor) plus Q11–Q20 (no rule fires) — thirteen questions. Both paths exercised.
+
+The Q5 change from fallback to forced follows the seventh review item 2: R5 now also rules out exactly 100% efficiency (Kelvin–Planck), so "exactly 100 J" is removed by R5 and Q5 is forced by the rule base. This matches Part 1 §4 R5 and Part 2 §2.
+
+## 4. Consistency check, per question, against R1–R11 (T4 §7, re-stated here for the data file)
+
+No rule eliminates the key of any question. The harness re-runs this check at start-up by running the rule functions on `(givens, candidate)` for each key and refuses to proceed if any key is eliminated.
+
+- Q1 (50%, letter B): R5 fires only above the Carnot limit 0.5 and on exactly 100%; 50% is exactly at the limit — not eliminated. R1 does not fire. Valid.
+- Q2 (2.0 × 10⁸ m/s, letter A): below c; R8 removes only exactly c or faster in the medium. R7 does not fire. Valid.
+- Q3 (11.2 km/s, letter C): below c, positive magnitude, units m/s — no rule fires. Valid.
+- Q4 (−273.15 °C, letter D): the givens carry `asks_value_of_absolute_zero = true`; R6 does not remove a candidate when that given is true. The key is at 0 K but is the value of absolute zero, not a temperature a system is claimed to reach, and the given says so. Valid.
+- Q5 ("less than 100 J", letter A): R1 fires only on output exceeding input; R5 fires on efficiency above 100% and on exactly 100%. "Less than 100 J" is below input and below 100% — not eliminated. Valid.
+- Q6 (net charge stays 0, letter B): R3 fires only on net charge created or destroyed; zero net charge is conservation. Valid.
+- Q7 (zero momentum, letter C): R2 fires only on momentum changed with no external impulse; zero total momentum after a spring push is conservation. Valid.
+- Q8 (10 g, letter D): R4 fires only on rest mass created or destroyed outside a nuclear or relativistic process; a chemical reaction conserves mass. Valid.
+- Q9 (10 N, letter A): R9 fires on units not matching the quantity asked for; a force in newtons matches. Valid.
+- Q10 (0.7, letter B): R10 fires on probabilities outside 0–1; 0.7 is inside. Valid.
+- Q11–Q20: no rule in R1–R11 fires on the key of any of these (all speeds below c, all magnitudes positive, all units matching the asked quantity, all temperatures above absolute zero, all probabilities in range). Valid.
+
+All 20 keys survive R1–R11.
+
+## 5. What this node does not decide
+
+The scores' source (qwen3:4b via Ollama, T4 §3), the metrics (T4 §5), the pass condition (T4 §6), the numbers (T4 §8), the algorithm and rule base R1–R11 (T2), and the limits (T3) are decided upstream and are not re-decided here. This node writes the concrete per-question data — questions, keys, placement, structured givens, structured candidate claims, and the expected per-candidate rule attribution — that the harness consumes; it does not write the harness, which is a later step. The rule functions themselves (R1–R11 as general `(givens, candidate)` functions) are Part 1 §4.3's job and are implemented by the code step, not here.
