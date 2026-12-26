@@ -51,6 +51,7 @@ from app.modules.execution_verify import (
     _verify_codegen_output,  # §17.429 — stricter CodeGen verifier
     extract_brief_goal,
     collect_upstream_code,
+    collect_upstream_work,  # §17.3760
     _is_validation_llm_node,
     check_validation_citation_coverage,
     upstream_codegen_keys,
@@ -3623,6 +3624,7 @@ async def execute_next_node(
                 other_steps=_others,
                 job_modules=_job_mods,
                 ran=_exec_ran,                                  # §17.3710 — what the sandbox just saw
+                upstream_work=collect_upstream_work(upstream_outputs, _up_budget),        # §17.3760
             )
             verify_status = vstatus
             if verify_status == "fail":
