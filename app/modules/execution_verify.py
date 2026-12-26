@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from typing import Literal
 
 from app import model_router
@@ -90,10 +91,29 @@ CODEGEN_VERIFY_TOOL = Tool(
             **VERIFY_TOOL.input_schema["properties"],
             "defects": {
                 "type": "array",
-                "items": {"type": "string"},
-                "description": "Every defect you found in the code itself, however small: a key or value it reads that "
-                               "nothing provides, a value never set, a wrong result, a call that would raise. [] when "
-                               "there is none. Not a defect: an assumption you cannot check from what you were shown.",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "what": {"type": "string", "description": "The defect, specifically: the line or rule, and what goes wrong."},
+                        "changes_output": {
+                            "type": "boolean",
+                            "description": "true when, on the inputs and data this job actually gives the code (the "
+                                           "upstream work above), it produces a wrong result, a wrong count or label, "
+                                           "wrong printed text, or raises. false ONLY when it cannot change any result "
+                                           "or output on that data (an unused constant, a check broader or narrower "
+                                           "than the design that never misfires on this data, an input this job never "
+                                           "gives it)."},
+                        "belongs_to": {
+                            "type": "string",
+                            "description": "\"this step\" when the fix is in this step's code; the upstream step's key "
+                                           "(e.g. \"T5\") when the cause is in that step's work -- a field its data never "
+                                           "provides, a value it states wrongly -- and no code in this step can fix it."},
+                    },
+                    "required": ["what", "changes_output", "belongs_to"],
+                },
+                "description": "Every defect you found, however small, each with whether it changes the output on this "
+                               "job's data and whose it is. [] when there is none. Not a defect: an assumption you "
+                               "cannot check from what you were shown.",
             },
         },
         "required": ["pass", "reason", "confidence", "defects"],
@@ -101,15 +121,45 @@ CODEGEN_VERIFY_TOOL = Tool(
 )
 
 
-def named_defects(args: dict) -> list[str]:
-    """§17.2025 — the defects a verdict lists (`defects`), each once; [] when it lists none or no list."""
+def sorted_defects(args: dict) -> tuple[list[str], list[str], list[tuple[str, str]]]:
+    """§17.3790 — the defects a verdict lists, sorted: (this step's that change the output, this step's that change
+    nothing on the job's data, [(upstream key, defect)] whose cause is an earlier step's work). A plain-string item
+    (the §17.2025 shape) is this step's and changes the output.
+
+    Live (job 62bcf026 T7, 2026-12-26 21:31–21:35): four attempts, each passed by the reviewer and failed by §17.2025
+    on what it listed beside the pass -- "acceptable on this task set, slightly narrower than the design's R2
+    sentence", `MAX_DECISIONS` declared but unused, and "T5's Q8 givens list shows only closed_system" (a field T5's
+    data never gives, which no engine code can supply). Each retry fixed what it was shown and was refused for the
+    next thing; the two real defects (R7 firing before R8, R9 without seconds) rode along with them."""
     raw = args.get("defects")
-    if isinstance(raw, str):
+    if isinstance(raw, (str, dict)):
         raw = [raw]
     if not isinstance(raw, list):
-        return []
-    out = [str(x).strip()[:300] for x in raw if str(x).strip() and str(x).strip().lower() not in ("none", "n/a", "[]")]
-    return list(dict.fromkeys(out))[:10]
+        return [], [], []
+    breaking: list[str] = []
+    harmless: list[str] = []
+    upstream: list[tuple[str, str]] = []
+    for x in raw:
+        what = str((x.get("what") if isinstance(x, dict) else x) or "").strip()[:300]
+        if not what or what.lower() in ("none", "n/a", "[]"):
+            continue
+        owner = str(x.get("belongs_to") or "this step").strip() if isinstance(x, dict) else "this step"
+        if isinstance(x, dict) and _UPSTREAM_KEY_RE.fullmatch(owner):
+            upstream.append((owner.upper(), what))
+        elif isinstance(x, dict) and x.get("changes_output") is False:
+            harmless.append(what)
+        else:
+            breaking.append(what)
+    return (list(dict.fromkeys(breaking))[:10], list(dict.fromkeys(harmless))[:10],
+            list(dict.fromkeys(upstream))[:10])
+
+
+_UPSTREAM_KEY_RE = re.compile(r"[Tt]\d+[A-Za-z0-9]*")
+
+
+def named_defects(args: dict) -> list[str]:
+    """§17.2025 — the defects a verdict lists (`defects`) that fail it, each once: this step's, changing the output."""
+    return sorted_defects(args)[0]
 
 
 async def _run_verification(
@@ -208,11 +258,18 @@ async def _verify_once(
         )
         reason = str(args.get("reason", ""))
         # §17.2025 — a defect the reviewer names is a FAIL, however its verdict reads
-        named = named_defects(args) if "defects" in tool.input_schema["properties"] else []
+        named, harmless, upstream = (sorted_defects(args) if "defects" in tool.input_schema["properties"]
+                                     else ([], [], []))
+        for key, what in upstream:                    # §17.3790 — the operator's to send back, not this step's to fix
+            logger.warning("verifier_upstream_defect upstream=%s what=%r", key, what[:300])
         if status == "pass" and named:
             logger.warning("verifier_named_defects_on_pass n=%d first=%r", len(named), named[0][:200])
             status, reason = "fail", ("The reviewer passed it but named defect(s) in the code: "
                                       + "; ".join(named) + f" (its verdict: {reason})")
+        if harmless:
+            reason += " | Noted, changes nothing on this job's data: " + "; ".join(harmless)
+        if upstream:
+            reason += " | In an earlier step's work, not this step's to fix: " + "; ".join(f"{k}: {w}" for k, w in upstream)
         await cache.put(*cache_args, status, reason, confidence)
         return status, reason, confidence
 
@@ -268,17 +325,26 @@ FAIL when:
 - It calls an upstream symbol with a signature that does not match the upstream definition (signature drift → it would raise at runtime).
 - It silently drops enumerated requirements from the brief.
 - It embeds or copies something the UPSTREAM WORK states -- a record, a question, an answer key, a constant, a rule, a number -- and its copy differs from what that upstream says, or it adds or invents items the upstream does not have (§17.3760).
-- You found a defect in the code, however small. List every one in `defects` -- a key or value it reads that nothing provides, a value never set, a wrong result, a call that would raise -- and set pass=false. Never PASS with a "residual risk", a "caveat" or a "minor flaw" that is a defect in the code. What you cannot check from what you are shown (an upstream you see truncated, a page you do not have) is not a defect: leave it out of `defects`.
+- You found a defect in the code that changes its output on this job's data -- a key or value it reads that nothing provides, a value never set, a wrong result, a wrong label or count, wrong printed text, a call that would raise. List it in `defects` with changes_output=true, belongs_to="this step", and set pass=false. Never PASS with a "residual risk", a "caveat" or a "minor flaw" that changes the output.
+
+List every other defect too, however small, and say what it is (§17.3790):
+- One that cannot change any result or output on the data this job gives the code (an unused constant, a check broader or narrower than the design that never misfires on this data): changes_output=false. It does not fail the step by itself.
+- One whose cause is an earlier step's work -- its data never provides a field the design needs, it states a value wrongly -- so no code in this step can fix it: belongs_to=that step's key (e.g. "T5"). It goes to the operator; it does not fail this step.
+What you cannot check from what you are shown (an upstream you see truncated, a page you do not have) is not a defect: leave it out of `defects`.
 
 Be precise in `reason`: name the specific gap (the missing item, the mismatched signature, the leftover stub) so the next attempt can fix exactly that. confidence: 0.0 to 1.0.
 
 Example — FAIL (signature drift):
 UPSTREAM defines `def render_table(rows): ...`; OUTPUT calls `render_table(rows, headers=hdr)`.
-record_verification(pass=false, reason="Calls upstream render_table(rows, headers=...) but the upstream signature is render_table(rows) — the extra 'headers' arg raises TypeError at runtime", confidence=0.9, defects=["render_table(rows, headers=hdr): upstream takes no 'headers' (TypeError)"])
+record_verification(pass=false, reason="Calls upstream render_table(rows, headers=...) but the upstream signature is render_table(rows) — the extra 'headers' arg raises TypeError at runtime", confidence=0.9, defects=[{"what": "render_table(rows, headers=hdr): upstream takes no 'headers' (TypeError)", "changes_output": true, "belongs_to": "this step"}])
 
 Example — FAIL (a defect named, the rest complete):
 UPSTREAM `load_context()` returns {"signals", "positions"}; OUTPUT sizes every order from `context["equity"]`.
-record_verification(pass=false, reason="Everything else is implemented, but it reads context['equity'], which load_context never returns, so every quantity is 0", confidence=0.85, defects=["reads context['equity']; load_context returns no 'equity' key"])
+record_verification(pass=false, reason="Everything else is implemented, but it reads context['equity'], which load_context never returns, so every quantity is 0", confidence=0.85, defects=[{"what": "reads context['equity']; load_context returns no 'equity' key", "changes_output": true, "belongs_to": "this step"}])
+
+Example — PASS (two defects listed, neither this step's to fix on this data):
+UPSTREAM step T3's customer records have no "timezone" field; OUTPUT schedules by a stated timezone, falls back to UTC, and declares RETRY_LIMIT without using it; every result on T3's records is what the task asks.
+record_verification(pass=true, reason="Schedules every record as the task says", confidence=0.85, defects=[{"what": "RETRY_LIMIT is declared and never used", "changes_output": false, "belongs_to": "this step"}, {"what": "the records carry no timezone, so every send is scheduled in UTC", "changes_output": true, "belongs_to": "T3"}])
 
 Example — PASS:
 TASK "implement parse_line splitting 'key=value'"; OUTPUT defines parse_line that partitions on '=' and strips whitespace.
