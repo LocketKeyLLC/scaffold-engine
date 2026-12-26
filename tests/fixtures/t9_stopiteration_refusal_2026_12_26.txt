@@ -1,0 +1,12 @@
+§17.434 sandbox execution gate: the generated code does not run — executing the module raised a runtime error (exit 1). Fix it so the module imports/executes cleanly:
+
+Traceback (most recent call last):
+  File "/tmp/coderun-yssj8hwu/solution.py", line 437, in <module>
+    main()
+    ~~~~^^
+  File "/tmp/coderun-yssj8hwu/solution.py", line 424, in main
+    issues = check_consistency(questions)
+  File "/tmp/coderun-yssj8hwu/engine.py", line 318, in check_consistency
+    key_cand = next(c for c in q["candidates"] if c["value"] == key or c.get("stated_outcome") == key)
+StopIteration
+

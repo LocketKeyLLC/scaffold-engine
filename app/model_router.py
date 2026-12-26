@@ -1103,6 +1103,12 @@ async def _whole_reply(draw, budget: int, *, where: str, who: str, policy_model:
         logger.warning("whole_reply_cut_redraw: where=%s model/role=%s budget=%d->%d chars=%d (§17.1986)",
                        where, who, budget, bigger, len(resp.text or ""))
         resp, budget = await (draw(bigger, False) if think_off else draw(bigger)), bigger
+        if not think_off and _reasoning_ate_the_budget(resp, budget):
+            # §17.3700 — the larger redraw of a partly written answer can be spent thinking too (live, llm_traces
+            # 19756/19757: 7,420 chars cut at 8192, then 16384 used and 0 chars): once more at that size, reasoning off
+            logger.warning("whole_reply_reasoning_ate_budget: where=%s model/role=%s budget=%d chars=0 on the larger "
+                           "redraw — redrawn with reasoning off (§17.3700)", where, who, budget)
+            resp = await draw(budget, False)
         if not resp.success or not _cut_reply.reply_was_cut(resp, budget):
             return resp
     logger.error("whole_reply_cut_refused: where=%s model/role=%s stopped at its %d-token limit, chars=%d — "

@@ -36,7 +36,8 @@ def test_the_live_refusal_names_t7_its_line_the_callers_line_and_the_function():
     assert out.startswith(REASON)
     added = out[len(REASON):]
     assert '`engine.py`, the code of step T7 ("Implement core inference engine")' in added
-    assert '`check_consistency` at its line 283 reads `key = q["key"]`' in added
+    assert '`check_consistency` at its line 283 runs `key = q["key"]`' in added
+    assert "what this step passes has no key 'key'" in added                   # §17.3700
     assert "its line 635, `bad_ids = engine.check_consistency(questions)`." in added
     code = added.split("```python\n", 1)[1]
     assert code.lstrip().startswith("def check_consistency(") and 'q["key"]' in code
