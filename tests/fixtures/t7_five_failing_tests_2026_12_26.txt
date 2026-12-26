@@ -1,0 +1,62 @@
+FF....F.FF
+======================================================================
+FAIL: test_forced (__main__.TestInfer.test_forced)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/r/solution.py", line 388, in test_forced
+    self.assertFalse(warn)
+    ~~~~~~~~~~~~~~~~^^^^^^
+AssertionError: True is not false
+
+======================================================================
+FAIL: test_over_determined (__main__.TestInfer.test_over_determined)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/r/solution.py", line 411, in test_over_determined
+    self.assertEqual(ans, 'A')
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^
+AssertionError: 'B' != 'A'
+- B
++ A
+
+
+======================================================================
+FAIL: test_R5_kelvin_planck (__main__.TestRules.test_R5_kelvin_planck)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/r/solution.py", line 340, in test_R5_kelvin_planck
+    self.assertEqual(R5_second_law(g, {'value': 'exactly 100 J'}), 'impossible')
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: 'survives' != 'impossible'
+- survives
++ impossible
+
+
+======================================================================
+FAIL: test_R8_medium (__main__.TestRules.test_R8_medium)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/r/solution.py", line 353, in test_R8_medium
+    self.assertEqual(R8_light_medium(g, {'value': '3.0 × 10⁸ m/s'}), 'impossible')
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: 'survives' != 'impossible'
+- survives
++ impossible
+
+
+======================================================================
+FAIL: test_R9_dimensions (__main__.TestRules.test_R9_dimensions)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/r/solution.py", line 358, in test_R9_dimensions
+    self.assertEqual(R9_dimensions(g, {'value': '10 J'}), 'impossible')
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: 'survives' != 'impossible'
+- survives
++ impossible
+
+
+----------------------------------------------------------------------
+Ran 10 tests in 0.003s
+
+FAILED (failures=5)

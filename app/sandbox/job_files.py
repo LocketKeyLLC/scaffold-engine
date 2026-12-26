@@ -119,6 +119,18 @@ def sibling_files(steps: list[dict], node_key: str, own_output: str) -> tuple[di
     return files, own
 
 
+def _function_name_at(src: str, line: int) -> str:
+    """§17.3680 — the name of the innermost function holding `line` ('' if none): a traceback frame of a generator
+    expression, comprehension or lambda is named `<genexpr>`; the refusal names the function it is written in."""
+    tree = _tree(src)
+    best = None
+    for n in ast.walk(tree) if tree else ():
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.lineno <= line <= (n.end_lineno or n.lineno):
+            if best is None or n.lineno >= best.lineno:
+                best = n
+    return best.name if best is not None else ""
+
+
 def _function_at(src: str, line: int) -> str:
     """The source of the innermost top-level function or method holding `line`, else the lines around it."""
     tree = _tree(src)
@@ -149,6 +161,8 @@ def name_the_sibling(reason: str, files: dict[str, str], owners: dict[str, tuple
         return reason
     key, title = owners[fname]
     src = files[fname]
+    if func.startswith("<"):                                  # `<genexpr>`, `<listcomp>`, `<lambda>`
+        func = _function_name_at(src, int(line)) or func
     lines = src.splitlines()
     at = lines[int(line) - 1].strip() if 0 < int(line) <= len(lines) else ""
     mine = [int(ln) for f, ln, _fn in frames if f == "solution.py" or f == f"{own}.py"]
