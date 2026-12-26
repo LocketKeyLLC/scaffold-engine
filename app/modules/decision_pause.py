@@ -77,6 +77,43 @@ def asks_the_operator(node: dict) -> bool:
     return bool(_ASKS_RE.search(text_value))
 
 
+async def context_through_decisions(db: AsyncSession, job_id: str, keys: list[str], *,
+                                    report: bool = False) -> tuple[list[str], Optional[int]]:
+    """§17.3620 — the steps a step reads, with every decision it stands on opened up to the work that decision was about.
+
+    Live (job 62bcf026, 2026-12-25): T7 "Implement core inference engine" and T8 "Implement baseline method" depended
+    only on T6, the design approval, whose output is its one-line record ("Decision (operator): Approve as written").
+    The approved design (T2–T5) never reached them: T7 wrote a 0.5 threshold, no rule base, MAX_DECISIONS 64, 120 s,
+    4096 MB, 40 questions — none of it the design's.
+
+    Returns (keys, budget): ``keys`` with each decision's own dependencies (through decisions that stand on decisions)
+    placed before it, and the upstream budget — the report budget when the step is a report or reads approved work
+    (a design runs to ~58,000 characters; the default 24,000 would cut every part), else None (the default)."""
+    nodes: dict = {}
+    if keys:
+        rows = (await db.execute(text("SELECT node_key, node_type, depends_on FROM dag_nodes WHERE job_id = :jid"),
+                                 {"jid": job_id})).mappings().all()
+        nodes = {r.get("node_key"): r for r in rows}
+    out: list[str] = []
+
+    def _add(k: str) -> None:
+        if k in out:
+            return
+        row = nodes.get(k)
+        if row is not None and str(row.get("node_type") or "") == "decision":
+            for d in row.get("depends_on") or []:
+                _add(d)
+        if k not in out:
+            out.append(k)
+
+    for k in keys:
+        _add(k)
+    opened = [k for k in out if k not in keys]
+    if opened:
+        logger.info("approved_work_opened job=%s keys=%s opened=%s", job_id, keys, opened)
+    return out, (settings.max_report_upstream_chars if (report or opened) else None)
+
+
 async def pending_decision(db: AsyncSession, job_id: str) -> dict | None:
     """The first dep-satisfied pending decision node the operator has not
     delegated — the same NOT EXISTS shape as ``_claim_ready_nodes`` so the
