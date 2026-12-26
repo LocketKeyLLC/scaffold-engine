@@ -82,5 +82,5 @@ async def test_the_code_verifier_asks_for_the_list_and_says_a_named_defect_fails
     schema = ev.CODEGEN_VERIFY_TOOL.input_schema
     assert "defects" in schema["required"] and schema["properties"]["defects"]["type"] == "array"
     system = run.await_args.args[0][0]["content"]
-    assert 'Never PASS with a "residual risk", a "caveat" or a "minor flaw" that is a defect' in system
+    assert 'Never PASS with a "residual risk", a "caveat" or a "minor flaw" that changes the output' in system   # §17.3790
     assert "is not a defect: leave it out of `defects`" in system
