@@ -155,7 +155,7 @@ async def test_the_latest_verdict_of_each_name_wins_and_survives_a_reset():
                (None, json.dumps({"tests/t.py": ["test_b"]}), "§17.1749 refused before the sandbox")])
     assert await ea.prior_passing_tests(db2, "job", "node") == {"tests/t.py": {"test_b": "B1", "test_c": "C"}}
     # §17.1896 -- what passed survives a reset of either kind: the window is the step's own (replan, restore, a new text)
-    assert "passed_tests" in db.sql and "e.op IN ('replan', 'restore')" in db.sql and "'reset'" not in db.sql
+    assert "passed_tests" in db.sql and "e.op IN ('replan', 'restore', 'inputs_changed')" in db.sql and "'reset'" not in db.sql
 
 
 def test_the_failed_attempt_records_what_passed_and_the_next_draw_splices_before_any_gate():
