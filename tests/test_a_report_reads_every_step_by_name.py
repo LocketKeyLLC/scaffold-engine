@@ -43,7 +43,13 @@ async def test_skipped_steps_and_inserted_fixes_reach_the_report():
 def test_wired_for_report_steps_only():
     src = inspect.getsource(ea)
     assert "_context_keys = list(dict.fromkeys(list(depends_on) + await _settled_keys(db, job_id, node_key)))" in src
-    assert "budget=settings.max_report_upstream_chars if _reports else None" in src
+    # §17.3620 — the budget is chosen with the decisions opened up: a report (or a step reading approved work) gets
+    # the report budget, anything else the default
+    assert "_context_keys, _up_budget = await _through(db, job_id, _context_keys, report=_reports)" in src
+    assert "budget=_up_budget," in src
+    from app.modules import decision_pause as dp
+    assert "settings.max_report_upstream_chars if (report or opened) else None" in inspect.getsource(
+        dp.context_through_decisions)
 
 
 def test_the_report_budget_holds_the_live_plan_inputs():
