@@ -217,12 +217,16 @@ async def job_exec_smoke(job_id: str, node_key: str, output: str):
     files: dict[str, str] = {}
     owners: dict[str, tuple[str, str]] = {}
     own: Optional[str] = None
+    drafts: dict[str, str] = {}
     try:
         async with async_session() as db:
             rows = (await db.execute(text(
-                "SELECT node_key, title, output_text FROM dag_nodes WHERE job_id = :j AND lower(coalesce(tool, '')) = 'codegen' "
-                "AND status = 'done' AND output_text IS NOT NULL ORDER BY execution_order"), {"j": job_id})).mappings().all()
-        steps = [dict(r) for r in rows]
+                "SELECT node_key, title, output_text, status FROM dag_nodes WHERE job_id = :j "
+                "AND lower(coalesce(tool, '')) = 'codegen' AND output_text IS NOT NULL ORDER BY execution_order"),
+                {"j": job_id})).mappings().all()
+        every = [dict(r) for r in rows]
+        steps = [s for s in every if s.get("status", "done") == "done"]
+        drafts = {f: src for f, src in sibling_files(every, node_key, output)[0].items()}   # §17.3770 for the writer
         files, own = sibling_files(steps, node_key, output)
         titles = {str(s["node_key"]): str(s.get("title") or "") for s in steps}
         names = module_names([s for s in steps if str(s["node_key"]) != node_key]
@@ -238,9 +242,13 @@ async def job_exec_smoke(job_id: str, node_key: str, output: str):
     plan = reader_run({f: s for f, s in files.items() if f != f"{own}.py"}, _source(output)) if res.verdict == "pass" else None
     if plan:                                                # §17.3770 — and on the file a sibling writes for it
         from app.sandbox.codegen_check import reader_smoke
-        read = await reader_smoke(output, files, *plan)
-        logger.info("job_reader_smoke job=%s node=%s producer=%s data=%s funcs=%s verdict=%s", job_id, node_key,
-                    plan[0], plan[1], plan[2], read.verdict)
+        # a module the writer imports whose step is being redone (reset, retrying) is lent its latest draft, so the
+        # writer can run and write the file; the step's own check never sees it. Live (62bcf026, 21:31): T7 was
+        # rerun beside T10, engine.py was missing, harness.py could not run, and the check skipped twice.
+        lent = sorted(f for f in drafts if f not in files)
+        read = await reader_smoke(output, {**drafts, **files}, *plan)
+        logger.info("job_reader_smoke job=%s node=%s producer=%s data=%s funcs=%s lent=%s verdict=%s", job_id,
+                    node_key, plan[0], plan[1], plan[2], lent or "-", read.verdict)
         res = read if read.verdict != "skip" else res
     if res.verdict == "fail":
         res.reason = name_the_sibling(res.reason, files, owners, own, _source(output))

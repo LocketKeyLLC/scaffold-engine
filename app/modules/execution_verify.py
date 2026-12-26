@@ -336,9 +336,32 @@ def collect_upstream_code(
         if not py.strip():
             continue
         if len(py) > per_block_cap:
-            py = py[:per_block_cap] + "\n# … (truncated)"
+            py = _interface_of(py) or py[:per_block_cap] + "\n# … (truncated)"
         out.append((str(key), py))
     return out
+
+
+#: §17.3780 — an upstream module too long to show whole is shown as its interface, up to this many chars
+_UPSTREAM_INTERFACE_CAP = 8000
+
+
+def _interface_of(py: str) -> str:
+    """§17.3780 — the module's interface (every name, signature, what each function reads, returns and writes), as
+    the step that wrote the code was given it (§17.1758); "" when it has none.
+
+    Live (job 62bcf026 T10, 2026-12-26 21:32): the reviewer of the reporter was shown harness.py's first 2,000 chars
+    -- the embedded task set -- and "# … (truncated)"; `emit_report` and the shape of the file it writes never reached
+    it, so it passed a reporter that joins the harness's mismatch dicts as strings and crashes on the real file. The
+    step itself had been given the interface, `mismatches[…]{letter, rule, expected}` included."""
+    from app.modules.code_interface import python_interface
+    iface = python_interface(f"```python\n{py}\n```")
+    if not iface:
+        return ""
+    body = "\n".join(ln for ln in iface.splitlines() if not ln.startswith("```"))
+    body = f"# [interface only: names and signatures exact; {len(py)} chars of code, bodies omitted (§17.3780)]\n" + body
+    if len(body) >= len(py):                       # nothing to omit (a module of constants): cut as before
+        return ""
+    return body if len(body) <= _UPSTREAM_INTERFACE_CAP else body[:_UPSTREAM_INTERFACE_CAP] + "\n# … (truncated)"
 
 
 def collect_upstream_work(upstream_outputs: dict | None, budget: int | None = None) -> list[tuple[str, str]]:
