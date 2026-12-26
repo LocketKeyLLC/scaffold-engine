@@ -238,3 +238,18 @@ async def job_exec_smoke(job_id: str, node_key: str, output: str):
     if res.verdict == "fail":
         res.reason = name_the_sibling(res.reason, files, owners, own, _source(output))
     return res
+
+
+def reviewer_modules(steps: list[dict], node_key: str, output: str) -> list[str]:
+    """§17.3710 — the job's other code files as the sandbox runs them (`engine.py`, imported as `engine`), each with
+    its step and public names, for the code reviewer. Live (job 62bcf026 T9, 2026-12-26 14:12): the harness ran clean
+    in the sandbox with `from engine import infer, check_consistency`, and the reviewer refused it because "the real
+    modules are 'app.modules.engine' and 'app.modules.baseline' … these would raise at import time" -- the engine had
+    listed this job's modules under the `app.modules.` names of a job that writes code for the engine itself."""
+    from app.modules.engine_source import _public_api
+    rows = [s for s in steps if str(s.get("node_key")) != node_key] + [{"node_key": node_key, "output_text": output}]
+    names = module_names(rows)
+    src = {str(s["node_key"]): _source(str(s.get("output_text") or "")) for s in rows}
+    return [f"`{m}` -- the file `{m}.py`, imported as `import {m}` / `from {m} import …` (step {k}): "
+            f"{_public_api(src[k], 1200) or '-'}" for k, m in names.items() if k != node_key]
+

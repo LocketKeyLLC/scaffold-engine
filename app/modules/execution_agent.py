@@ -1702,6 +1702,17 @@ async def _carry_prior_draft(db, job_id: str, node_id: str, node_snapshot: dict,
         logger.warning("prior_draft_read_failed job=%s node=%s err=%r", job_id, node_snapshot.get("node_key"), exc)
 
 
+def _reviewer_job_modules(es, rows: list[dict], brief: object, node_key: str, output: str) -> list[str]:
+    """§17.1914 the job's modules for the code reviewer; §17.3710 under the names they really have: `app.modules.<m>`
+    only for a job writing code for the engine itself, else the file names the sandbox runs them as (`job_files`)."""
+    if es.targets_the_engine(brief if isinstance(brief, dict) else None):
+        return [f"`app.modules.{m}` (step {k}): {es._public_api(c, 300) or '-'}"
+                for m, (_p, c, k) in es.current_sources(rows).items()]
+    from app.sandbox.job_files import reviewer_modules
+    done = [r for r in rows if r.get("status") == "done" and str(r.get("tool") or "").lower() == "codegen"]
+    return reviewer_modules(done, node_key, output)                     # the files the sandbox ran it beside
+
+
 def _ec_module_imports(output: str) -> list[str]:
     from app.modules.engine_contracts import module_imports
     try:
@@ -3522,6 +3533,7 @@ async def execute_next_node(
         # being configured + opted in, so this is inert by default. Computed
         # only when syntax is clean (no point running code that doesn't parse).
         exec_reason: str | None = None
+        _exec_ran = ""                                          # §17.3710 — the sandbox's verdict, for the reviewer
         # §17.1777 — code written for the engine is run by the engine-test sandbox (§17.1765), with the engine and its
         # siblings present; the coderunner (no engine) has nothing to add there but false failures.
         _engine_step = False
@@ -3540,6 +3552,7 @@ async def execute_next_node(
         ):
             try:
                 _chk = await job_exec_smoke(job_id, node_key, output)       # §17.3640 — with the job's files beside it
+                _exec_ran = _chk.verdict
                 logger.info(
                     "codegen_exec_smoke: node='%s' verdict=%s reason=%s",
                     title, _chk.verdict, _chk.reason,
@@ -3590,8 +3603,7 @@ async def execute_next_node(
                     # §17.1914 — and the modules that already exist, with their public names
                     from app.modules import engine_source as _es_v
                     _vcode = [r for r in await _es_v.code_rows(_vdb, job_id) if r.get("node_key") != node_key]
-                    _job_mods = [f"`app.modules.{m}` (step {k}): {_es_v._public_api(c, 300) or '-'}"
-                                 for m, (_p, c, k) in _es_v.current_sources(_vcode).items()]
+                    _job_mods = _reviewer_job_modules(_es_v, _vcode, brief, node_key, output)       # §17.3710
             except Exception as exc:
                 logger.warning("verify_other_steps_failed node='%s' err=%r", title, exc)
             vstatus, reason, confidence = await _verify_codegen_output(
@@ -3602,6 +3614,7 @@ async def execute_next_node(
                 step_text=str(node_snapshot.get("prompt_template") or node_snapshot.get("description") or ""),
                 other_steps=_others,
                 job_modules=_job_mods,
+                ran=_exec_ran,                                  # §17.3710 — what the sandbox just saw
             )
             verify_status = vstatus
             if verify_status == "fail":

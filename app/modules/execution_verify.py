@@ -351,6 +351,7 @@ async def _verify_codegen_output(
     step_text: str = "",
     other_steps: list[str] | None = None,
     job_modules: list[str] | None = None,
+    ran: str = "",
 ) -> tuple[Literal["pass", "fail"], str, float]:
     """Stricter verifier for CodeGen nodes (§17.429).
 
@@ -377,6 +378,13 @@ async def _verify_codegen_output(
     if job_modules:
         parts.append("\nMODULES THAT ALREADY EXIST (this job's finished steps and the job it builds on -- an import of "
                      "one of these, by these names, is real):\n" + "\n".join(f"- {m}" for m in job_modules[:80]))
+    # §17.3710 — what running it showed. Live (job 62bcf026 T9, 2026-12-26 14:12): the sandbox ran the harness with
+    # the job's files beside it ("module executed cleanly") and the reviewer refused it because its imports "would
+    # raise at import time".
+    if ran == "pass":
+        parts.append("\nRUN IN THE SANDBOX: this output was executed (`python solution.py`, the job's other code files "
+                     "beside it) and ran to the end without an error. Its imports resolve and it does not crash at "
+                     "import or at run time -- do not refuse it for that; judge what it does against the task.")
     if upstream_code:
         blocks = "\n\n".join(
             f"### upstream {key}\n```python\n{code}\n```"
