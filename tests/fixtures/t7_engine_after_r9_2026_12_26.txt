@@ -1,0 +1,325 @@
+```python
+# engine.py
+"""Inference by Binary Collapse — SAT-only engine (design doc T2/T3/T4/T5)."""
+
+from typing import Dict, List, Optional, Tuple, Any
+
+C = 3.0e8
+ABS_ZERO_C = -273.15
+MAX_DECISIONS = 4
+LABELS = ["A", "B", "C", "D"]
+
+# ---------- rule base R1–R11: one general function each, (givens, candidate) -> bool ----------
+
+def _val(cand: Dict) -> Optional[float]:
+    v = cand.get("value")
+    if isinstance(v, (int, float)):
+        return float(v)
+    return None
+
+def _has_unit(cand: Dict, unit: str) -> bool:
+    return cand.get("unit") == unit
+
+def _pct_to_frac(v: float, unit: str) -> float:
+    return v / 100.0 if unit and "%" in unit else v
+
+def _temp_to_k(v: float, unit: str) -> float:
+    if unit == "K":
+        return v
+    if unit == "°C" or unit == "C":
+        return v - ABS_ZERO_C
+    return v
+
+def _is_qualitative(cand: Dict) -> bool:
+    return "stated_outcome" in cand or ("value" not in cand and "quantity" in cand)
+
+def _qual_text(cand: Dict) -> str:
+    if "stated_outcome" in cand:
+        return str(cand["stated_outcome"])
+    return str(cand.get("value", ""))
+
+# R1 — conservation of energy: output work > input work in a closed cycle
+def R1(g: Dict, c: Dict) -> bool:
+    if not g.get("closed_system"):
+        return False
+    inp = g.get("input_heat_J") or g.get("input_work_J")
+    if inp is None:
+        return False
+    v = _val(c)
+    if v is not None and c.get("unit") in ("J", "joules"):
+        return v > float(inp)
+    t = _qual_text(c).lower()
+    if "more than" in t and "j" in t:
+        try:
+            return float(t.split("more than")[1].strip().split()[0]) > float(inp)
+        except (ValueError, IndexError):
+            return False
+    return False
+
+# R2 — conservation of momentum: closed system, total momentum changed with no external impulse
+def R2(g: Dict, c: Dict) -> bool:
+    if not g.get("closed_system"):
+        return False
+    t = _qual_text(c).lower()
+    if "zero" in t or t.strip() == "0":
+        return False
+    return "non-zero" in t or "nonzero" in t
+
+# R3 — conservation of electric charge: net charge created/destroyed in a closed process
+def R3(g: Dict, c: Dict) -> bool:
+    if not g.get("closed_system"):
+        return False
+    before = g.get("charge_before")
+    if before is None:
+        return False
+    t = _qual_text(c)
+    if "stays" in t.lower() or "= 0" in t or t.strip().endswith("0"):
+        return False
+    return True
+
+# R4 — conservation of mass (rest mass) outside nuclear/relativistic process
+def R4(g: Dict, c: Dict) -> bool:
+    if not g.get("closed_system"):
+        return False
+    if g.get("nuclear_or_relativistic"):
+        return False
+    initial = g.get("initial_mass_g") or g.get("stated_mass_g") or g.get("mass_before_g")
+    if initial is None:
+        return False
+    v = _val(c)
+    if v is not None and c.get("unit") in ("g", "kg", "grams"):
+        return abs(v - float(initial)) > 1e-9
+    return False
+
+# R5 — second law / Carnot / Kelvin–Planck: efficiency above Carnot limit, or >= 100% for a heat engine
+def R5(g: Dict, c: Dict) -> bool:
+    th = g.get("hot_temp_K")
+    tc = g.get("cold_temp_K")
+    if th is not None and tc is not None:
+        limit = 1.0 - float(tc) / float(th)
+        v = _val(c)
+        if v is not None:
+            frac = _pct_to_frac(v, c.get("unit", ""))
+            return frac > limit or frac >= 1.0
+        t = _qual_text(c).lower()
+        if "100" in t or "exactly" in t or "more than" in t:
+            return True
+        return False
+    # no temperatures: Kelvin–Planck only — work out >= heat in is impossible
+    inp = g.get("input_heat_J") or g.get("input_work_J")
+    if inp is not None:
+        v = _val(c)
+        if v is not None and c.get("unit") in ("J", "joules"):
+            return v >= float(inp)
+        t = _qual_text(c).lower()
+        if "exactly" in t or "more than" in t:
+            return True
+        if "less than" in t:
+            return False
+    return False
+
+# R6 — third law / absolute zero: temperature at or below 0 K (below -273.15 °C) is impossible
+def R6(g: Dict, c: Dict) -> bool:
+    if g.get("asks_value_of_absolute_zero"):
+        return False
+    v = _val(c)
+    if v is None:
+        return False
+    unit = c.get("unit", "")
+    if unit not in ("K", "°C", "C"):
+        return False
+    if unit == "K":
+        return v <= 0.0
+    return v <= ABS_ZERO_C
+
+# R7 — speed limit c: massive object at or above c
+def R7(g: Dict, c: Dict) -> bool:
+    v = _val(c)
+    if v is None:
+        return False
+    unit = c.get("unit", "")
+    if unit == "m/s":
+        return v >= C
+    if unit == "km/s":
+        return v >= C / 1000.0
+    return False
+
+# R8 — light in a medium: exactly c or faster when n > 1
+def R8(g: Dict, c: Dict) -> bool:
+    n = g.get("refractive_index")
+    if n is None or float(n) <= 1.0:
+        return False
+    v = _val(c)
+    if v is None:
+        return False
+    unit = c.get("unit", "")
+    if unit == "m/s":
+        return v >= C
+    if unit == "km/s":
+        return v >= C / 1000.0
+    return False
+
+# R9 — dimensional consistency: compare dimension kinds, not unit strings.
+# A candidate whose unit is of a different KIND than the quantity asked for
+# (a speed given in joules, a force in seconds) is impossible. km/s, m/s and
+# km/h are all speeds; K and °C are both temperatures; Pa, kPa and atm are all
+# pressures; kg/m³ and g/cm³ are both densities. A candidate with no unit
+# (a qualitative answer such as "halves") is not tested by R9.
+_UNIT_DIMENSIONS = {
+    "m/s": "speed", "km/s": "speed", "km/h": "speed",
+    "N": "force",
+    "J": "work", "joules": "work",
+    "%": "dimensionless",
+    "K": "temperature", "°C": "temperature", "C": "temperature",
+    "Ω": "resistance", "ohm": "resistance",
+    "A": "current",
+    "g/cm³": "density", "kg/m³": "density",
+    "m": "distance",
+    "e": "charge",
+    "kg·m/s": "momentum",
+    "g": "mass", "kg": "mass",
+    "Pa": "pressure", "kPa": "pressure", "atm": "pressure",
+}
+
+_QUANTITY_DIMENSIONS = {
+    "efficiency": "dimensionless",
+    "speed": "speed",
+    "temperature": "temperature",
+    "work": "work", "energy": "work",
+    "net charge after": "charge",
+    "total momentum after": "momentum",
+    "total mass after": "mass",
+    "force": "force",
+    "probability": "dimensionless",
+    "resistance": "resistance",
+    "current": "current",
+    "horizontal distance": "distance",
+    "fraction remaining": "dimensionless",
+    "pressure": "pressure",
+    "density": "density",
+}
+
+def R9(g: Dict, c: Dict) -> bool:
+    q = g.get("quantity_asked")
+    if not q:
+        return False
+    expected_dim = _QUANTITY_DIMENSIONS.get(q)
+    if expected_dim is None or expected_dim == "dimensionless":
+        return False
+    unit = c.get("unit")
+    if not unit:
+        return False  # qualitative answer, no unit — not tested by R9
+    cand_dim = _UNIT_DIMENSIONS.get(unit)
+    if cand_dim is None:
+        return False  # unknown unit — leave to the scores
+    return cand_dim != expected_dim
+
+# R10 — sign and range limits
+def R10(g: Dict, c: Dict) -> bool:
+    q = g.get("quantity_asked", "")
+    v = _val(c)
+    if v is None:
+        return False
+    unit = c.get("unit", "")
+    if q == "probability" or "probability" in q:
+        frac = _pct_to_frac(v, unit)
+        return frac < 0.0 or frac > 1.0
+    if q == "efficiency" or "efficiency" in q:
+        frac = _pct_to_frac(v, unit)
+        return frac < 0.0 or frac > 1.0
+    if q == "temperature" or "temperature" in q:
+        # only absolute temperatures (K) must be non-negative;
+        # Celsius is impossible only below -273.15 °C (R6/R11's job)
+        if unit == "K":
+            return v < 0.0
+        return False
+    if q in ("density", "mass", "total mass after", "magnitude", "distance",
+             "horizontal distance", "speed", "resistance", "current", "work"):
+        return v < 0.0
+    if "fraction" in q:
+        return v < 0.0 or v > 1.0
+    return False
+
+# R11 — stated textbook constants: general check, no question-specific strings
+_CONSTANTS = {
+    "speed of light in vacuum": C,
+    "elementary charge": 1.602176634e-19,
+    "avogadro's number": 6.02214076e23,
+    "gas constant": 8.314462618,
+    "absolute zero": ABS_ZERO_C,
+    "standard gravity": 9.80665,
+}
+
+def R11(g: Dict, c: Dict) -> bool:
+    const = g.get("stated_constant")
+    if not const:
+        return False
+    name = str(const).lower()
+    if name not in _CONSTANTS:
+        return False
+    expected = _CONSTANTS[name]
+    v = _val(c)
+    if v is None:
+        return False
+    if name == "absolute zero":
+        return v < expected  # stating a temperature below absolute zero as reachable
+    return abs(v - expected) > abs(expected) * 1e-6
+
+RULES = [R1, R2, R3, R4, R5, R6, R7, R8, R9, R10, R11]
+RULE_NAMES = {f"R{i+1}": RULES[i] for i in range(11)}
+
+# ---------- core inference ----------
+
+def collapse_candidates(givens: Dict, candidates: List[Dict], tau: float) -> Tuple[List[Dict], Dict[str, str]]:
+    """Return (survivors, eliminations) where eliminations maps label -> rule name."""
+    survivors = []
+    eliminations = {}
+    for cand in candidates:
+        label = cand["label"]
+        removed = False
+        for i, rule in enumerate(RULES):
+            if rule(givens, cand):
+                eliminations[label] = f"R{i+1}"
+                removed = True
+                break
+        if not removed:
+            score = cand.get("score", 0.0)
+            if score <= tau:
+                eliminations[label] = "cutoff"
+                removed = True
+        if not removed:
+            survivors.append(cand)
+    return survivors, eliminations
+
+def choose_answer(survivors: List[Dict], all_candidates: List[Dict]) -> Tuple[Dict, bool]:
+    """Pick highest-scoring survivor (or overall best if none); return (answer, warning_flag)."""
+    pool = survivors if survivors else all_candidates
+    warning = len(survivors) != 1
+    best = max(pool, key=lambda c: (c.get("score", 0.0), -LABELS.index(c["label"])))
+    return best, warning
+
+def infer(givens: Dict, candidates: List[Dict], tau: float = 0.0) -> Dict:
+    """Full inference: collapse, choose, warn. Returns dict with answer, warning, eliminations, survivors."""
+    survivors, eliminations = collapse_candidates(givens, candidates, tau)
+    answer, warning = choose_answer(survivors, candidates)
+    return {
+        "answer": answer,
+        "warning": warning,
+        "eliminations": eliminations,
+        "survivors": [c["label"] for c in survivors],
+        "forced": len(survivors) == 1,
+    }
+
+def check_consistency(questions: List[Dict]) -> List[str]:
+    """Return list of question ids whose key is eliminated by R1–R11 (must be empty to run)."""
+    bad = []
+    for q in questions:
+        givens = q["givens"]
+        key = q["key"]
+        key_cand = next(c for c in q["candidates"] if c["value"] == key or c.get("stated_outcome") == key)
+        for i, rule in enumerate(RULES):
+            if rule(givens, key_cand):
+                bad.append(q["id"])
+                break
+    return bad
+```

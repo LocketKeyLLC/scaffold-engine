@@ -12,9 +12,10 @@ method signatures. Bodies are dropped. A text with no parseable Python block yie
 from __future__ import annotations
 
 import ast
+import re
 
 from app.modules.engine_contracts import query_return, returned_keys
-from app.modules.execution_codegen_gate import PYTHON_LANGS, extract_code_blocks
+from app.modules.execution_codegen_gate import python_code_blocks
 
 
 def _doc(node: ast.AST) -> str:
@@ -26,7 +27,7 @@ def _doc(node: ast.AST) -> str:
     return first[0][:120] if first else ""
 
 
-def _fn(fn: ast.FunctionDef | ast.AsyncFunctionDef, indent: str, code: str = "") -> list[str]:
+def _fn(fn: ast.FunctionDef | ast.AsyncFunctionDef, indent: str, code: str = "", funcs: dict | None = None) -> list[str]:
     out = [f"{indent}@{ast.unparse(d)}" for d in fn.decorator_list]
     ret = f" -> {ast.unparse(fn.returns)}" if fn.returns else ""
     head = f"{indent}{'async ' if isinstance(fn, ast.AsyncFunctionDef) else ''}def {fn.name}({ast.unparse(fn.args)}){ret}: ..."
@@ -35,10 +36,132 @@ def _fn(fn: ast.FunctionDef | ast.AsyncFunctionDef, indent: str, code: str = "")
     # can say "the equity" of a dict that has no `equity`
     keys = returned_keys(code, fn.name) if code and not indent else []
     query = query_return(code, fn.name) if code and not indent and not keys else ""          # §17.1837
-    notes = ([f"returns keys: {', '.join(keys)}"] if keys else []) + ([f"returns {query}"] if query else []) + (
-        [doc] if doc else [])
+    reads = _reads(fn, funcs) if not indent else ""                                           # §17.3690
+    notes = ([f"reads: {reads}"] if reads else []) + ([f"returns keys: {', '.join(keys)}"] if keys else []) + (
+        [f"returns {query}"] if query else []) + ([doc] if doc else [])
     out.append(head + (f"  # {' -- '.join(notes)}" if notes else ""))
     return out
+
+
+_READS_KEEP = 800
+_READS_DEPTH = 4
+
+
+def _root(path: str) -> str:
+    """The parameter a path starts at: "questions[].candidates[]" -> "questions"."""
+    return re.split(r"[.\[]", path, maxsplit=1)[0]
+
+
+def _loop_over(n: ast.For | ast.comprehension) -> tuple[str, str]:
+    """(loop variable, the name it runs over) for `for x in XS` and `for i, x in enumerate(XS)`; ('', '') otherwise."""
+    target, it = n.target, n.iter
+    if (isinstance(it, ast.Call) and isinstance(it.func, ast.Name) and it.func.id == "enumerate" and it.args
+            and isinstance(target, ast.Tuple) and len(target.elts) == 2):
+        target, it = target.elts[1], it.args[0]
+    if isinstance(target, ast.Name) and isinstance(it, ast.Name):
+        return target.id, it.id
+    return "", ""
+
+
+def _callees(name: str, funcs: dict, each: dict[str, str]) -> list:
+    """The module's functions a call by `name` reaches: the function itself, or every function of the module-level
+    list a loop variable runs over (`for rule in RULES: rule(g, c)`)."""
+    got = funcs.get(each.get(name, name))
+    if isinstance(got, list):
+        return got
+    return [got] if isinstance(got, (ast.FunctionDef, ast.AsyncFunctionDef)) else []
+
+
+def _collect(fn, funcs: dict, rename: dict[str, str], add, seen: set) -> None:
+    """The reads of `fn`, its parameters named as the caller's paths (`rename`), and of the module's own functions it
+    hands them to (`infer(givens, candidates)` -> `collapse_candidates(givens, candidates, tau)`, up to 4 deep)."""
+    if fn.name in seen or len(seen) >= _READS_DEPTH:
+        return
+    seen = seen | {fn.name}
+    paths = {name: rename[_root(path)] + path[len(_root(path)):]
+             for name, path in _paths(fn).items() if _root(path) in rename}
+    each = {t: it for n in ast.walk(fn) if isinstance(n, (ast.For, ast.comprehension))   # `for rule in RULES:`
+            for t, it in [_loop_over(n)] if t and isinstance(funcs.get(it), list)}
+    for n in ast.walk(fn):
+        if isinstance(n, ast.Subscript) and isinstance(n.ctx, ast.Load) and isinstance(n.value, ast.Name) \
+                and n.value.id in paths:
+            k = _str_key(n.slice)
+            if k:
+                add(paths[n.value.id], k, True)
+            elif not isinstance(n.slice, ast.Slice):
+                add(paths[n.value.id], "[position]", True)
+        elif (isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "get" and n.args
+              and isinstance(n.func.value, ast.Name) and n.func.value.id in paths and (k := _str_key(n.args[0]))):
+            add(paths[n.func.value.id], k, False)
+        elif isinstance(n, ast.Call) and isinstance(n.func, ast.Name):
+            for callee in _callees(n.func.id, funcs, each):
+                names = _params(callee)
+                handed = {names[i]: paths[a.id] for i, a in enumerate(n.args)
+                          if i < len(names) and isinstance(a, ast.Name) and a.id in paths}
+                handed.update({kw.arg: paths[kw.value.id] for kw in n.keywords
+                               if kw.arg and isinstance(kw.value, ast.Name) and kw.value.id in paths})
+                if handed:
+                    _collect(callee, funcs, handed, add, seen)
+
+
+def _str_key(sl: ast.AST) -> str | None:
+    return sl.value if isinstance(sl, ast.Constant) and isinstance(sl.value, str) else None
+
+
+def _paths(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> dict[str, str]:
+    """{local name: the path into a parameter it stands for}: `for q in questions` -> q = "questions[]", `for c in
+    q["candidates"]` -> c = "questions[].candidates[]", `g = q["givens"]` -> g = "questions[].givens"."""
+    paths = {a.arg: a.arg for a in fn.args.posonlyargs + fn.args.args + fn.args.kwonlyargs if a.arg not in ("self", "cls")}
+
+    def of(e: ast.AST) -> str | None:
+        if isinstance(e, ast.Name):
+            return paths.get(e.id)
+        if isinstance(e, ast.Subscript) and (base := of(e.value)) and (k := _str_key(e.slice)):
+            return f"{base}.{k}"
+        if (isinstance(e, ast.Call) and isinstance(e.func, ast.Attribute) and e.func.attr == "get" and e.args
+                and (base := of(e.func.value)) and (k := _str_key(e.args[0]))):
+            return f"{base}.{k}"
+        return None
+
+    for _ in range(4):                                   # nested loops resolve outer first
+        before = dict(paths)
+        for n in ast.walk(fn):
+            if isinstance(n, (ast.For, ast.AsyncFor, ast.comprehension)):
+                target, it = n.target, n.iter
+                if (isinstance(it, ast.Call) and isinstance(it.func, ast.Name) and it.func.id == "enumerate"
+                        and it.args and isinstance(target, ast.Tuple) and len(target.elts) == 2):
+                    target, it = target.elts[1], it.args[0]               # `for i, c in enumerate(candidates)`
+                if isinstance(target, ast.Name) and (base := of(it)) and target.id not in paths:
+                    paths[target.id] = base + "[]"
+            elif isinstance(n, ast.Assign) and len(n.targets) == 1 and isinstance(n.targets[0], ast.Name):
+                if (base := of(n.value)) and n.targets[0].id not in paths:
+                    paths[n.targets[0].id] = base
+        if paths == before:
+            break
+    return paths
+
+
+def _params(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> list[str]:
+    return [a.arg for a in fn.args.posonlyargs + fn.args.args if a.arg not in ("self", "cls")]
+
+
+def _reads(fn: ast.FunctionDef | ast.AsyncFunctionDef, funcs: dict | None = None) -> str:
+    """§17.3690 — the keys a function reads from the dicts it is handed, grouped by where they sit:
+    `questions[]: givens, key, candidates; questions[].candidates[]: value, stated_outcome?` (`?` read with `.get`).
+    Live (job 62bcf026 T9, 2026-12-26): T9 was given T7's engine as its interface -- `collapse_candidates(givens:
+    Dict, candidates: List[Dict], tau: float)` -- and learnt `key`, `value` and `label` one sandbox crash at a time,
+    three rounds of three attempts, each refusal naming the next."""
+    found: dict[str, dict[str, bool]] = {}
+
+    def add(base: str, key: str, required: bool) -> None:
+        keys = found.setdefault(base, {})
+        keys[key] = keys.get(key, False) or required
+
+    _collect(fn, funcs or {}, {a: a for a in _params(fn) + [a.arg for a in fn.args.kwonlyargs]}, add, set())
+    parts = [f"{base}: " + ", ".join(k + ("" if req else "?") for k, req in keys.items())
+             for base, keys in found.items()]
+    out = "; ".join(parts)
+    return out if len(out) <= _READS_KEEP else out[:_READS_KEEP] + " …"
 
 
 def _value(node: ast.AST | None, limit: int = 100) -> str:
@@ -72,9 +195,7 @@ def _class(cls: ast.ClassDef) -> list[str]:
 def python_interface(text: str) -> str | None:
     """The interface of every Python block in ``text``; None when there is no parseable Python."""
     rendered: list[str] = []
-    for lang, code in extract_code_blocks(text or ""):
-        if lang not in PYTHON_LANGS:
-            continue
+    for code in python_code_blocks(text or ""):            # §17.3690 — a bare module too
         try:
             tree = ast.parse(code)
         except SyntaxError:
@@ -83,11 +204,17 @@ def python_interface(text: str) -> str | None:
         doc = _doc(tree)
         if doc:
             lines.append(f'"""{doc}"""')
+        funcs: dict = {n.name: n for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
+        for n in tree.body:                                # `RULES = [R1, R2, …]`: a list of the module's functions
+            if (isinstance(n, ast.Assign) and len(n.targets) == 1 and isinstance(n.targets[0], ast.Name)
+                    and isinstance(n.value, (ast.List, ast.Tuple)) and n.value.elts
+                    and all(isinstance(e, ast.Name) and e.id in funcs for e in n.value.elts)):
+                funcs[n.targets[0].id] = [funcs[e.id] for e in n.value.elts]
         for n in tree.body:
             if isinstance(n, (ast.Import, ast.ImportFrom)):
                 lines.append(ast.unparse(n))
             elif isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                lines.extend(_fn(n, "", code))
+                lines.extend(_fn(n, "", code, funcs))
             elif isinstance(n, ast.ClassDef):
                 lines.extend(_class(n))
             elif isinstance(n, ast.Assign):

@@ -24,7 +24,7 @@ import re
 import sys
 from dataclasses import dataclass
 
-from app.modules.execution_codegen_gate import PYTHON_LANGS, extract_code_blocks
+from app.modules.execution_codegen_gate import python_code_blocks
 from app.sandbox.client import run_code
 
 logger = logging.getLogger("scaffold")
@@ -126,7 +126,7 @@ async def codegen_exec_smoke(output: str, *, timeout_s: float = 20.0,
 
     §17.3640 — ``siblings``: the job's other code files (``job_files.sibling_files``), put beside ``solution.py`` so a
     module that imports them runs for real instead of skipping as "sibling module not present"."""
-    blocks = [code for lang, code in extract_code_blocks(output) if lang in PYTHON_LANGS]
+    blocks = python_code_blocks(output)                    # §17.3690 — a bare module too
     if not blocks:
         return ExecCheckResult("skip", "no python block to execute")
 
