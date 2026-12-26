@@ -58,7 +58,8 @@ from app.modules.execution_codegen_gate import (
     check_python_syntax,
     format_syntax_reason,
 )
-from app.sandbox.codegen_check import codegen_exec_smoke  # §17.434
+from app.sandbox.codegen_check import codegen_exec_smoke  # §17.434 — job_files calls it through this name
+from app.sandbox.job_files import job_exec_smoke  # §17.3640
 from app.modules.prompt_optimizer import optimize_prompt
 # §17.389 — re-export the canonical prompt strings from prompt_assembly.
 # Pre-§17.389 these three constants were duplicated literally here AND
@@ -3495,7 +3496,7 @@ async def execute_next_node(
             and (tool or "").lower() == "codegen"
         ):
             try:
-                _chk = await codegen_exec_smoke(output)
+                _chk = await job_exec_smoke(job_id, node_key, output)       # §17.3640 — with the job's files beside it
                 logger.info(
                     "codegen_exec_smoke: node='%s' verdict=%s reason=%s",
                     title, _chk.verdict, _chk.reason,
