@@ -1,0 +1,33 @@
+```python
+# baseline.py
+"""Conventional probability-scored baseline.
+
+The baseline is the method the binary collapse is meant to improve on:
+the plain "pick the most probable answer" behaviour a probability-scored
+selector already exhibits. It takes the same qwen3:4b scores the binary
+engine receives and returns the highest-scoring candidate's letter,
+breaking ties in the fixed order A, B, C, D. No rules, no collapse,
+no warning path.
+
+Scored against `key_letter`, exactly as the engine's `infer` is.
+"""
+
+
+def infer(question, scores):
+    """Return the letter (A-D) of the highest-scoring candidate.
+
+    Args:
+        question: The question record the harness passes to both
+            methods. Ignored here: the baseline reads only the scores.
+        scores: Sequence of floats in [0, 1], one per candidate, in
+            label order A, B, C, D.
+
+    Returns:
+        A one-letter string: the label of the highest-scoring
+        candidate. Ties break by label order A, B, C, D.
+    """
+    letters = "ABCD"
+    return letters[max(range(len(scores)), key=lambda i: scores[i])]
+```
+
+The baseline is an argmax over the score vector; `max` with `key` returns the first occurrence of the maximum, giving the A, B, C, D tie-break required by T4 §4. It accepts `(question, scores)` so the harness can call it identically to the engine's `infer`, and returns the letter string for scoring against `key_letter`.

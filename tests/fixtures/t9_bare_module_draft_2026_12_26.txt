@@ -1,0 +1,335 @@
+# harness.py
+"""Benchmark harness — binary collapse vs. conventional probability baseline.
+
+Runs both methods over the identical fixed task set (T5), on the same
+machine, in the same process, with the same fixed seed. Measures answer
+accuracy, refusal rate, wall-clock time, and peak memory for each
+method, then emits a side-by-side comparison.
+
+Imports T7 (engine) and T8 (baseline); does not reimplement either.
+"""
+from typing import Dict, List, Tuple, Any, Callable
+import json
+import time
+import resource
+import subprocess
+import sys
+from pathlib import Path
+
+from engine import infer, check_consistency
+from baseline import infer as baseline_infer
+
+LABELS = ["A", "B", "C", "D"]
+TAUS = [0.0, 0.05, 0.10, 0.25]
+BUDGET_S = 5.0
+MEM_CEILING_KB = 512 * 1024
+SEED = 0
+SCORES_PATH = "scores.json"
+OUTPUT_PATH = "benchmark_comparison.json"
+SMOKE_OUTPUT_PATH = "smoke_benchmark.json"
+
+
+def _q(letter, value=None, unit=None, stated=None, quantity=None):
+    if stated is not None:
+        return {"letter": letter, "quantity": quantity, "stated_outcome": stated}
+    return {"letter": letter, "value": value, "unit": unit}
+
+
+QUESTIONS = [
+    {"id":"Q1","kind":"rule-bearing","question":"Carnot efficiency. Hot reservoir 600 K, cold 300 K. Maximum possible efficiency?",
+     "givens":{"quantity_asked":"efficiency","unit_required":"percent (0-100)","hot_temp_K":600,"cold_temp_K":300},
+     "candidates":[_q("A",60,"%"),_q("B",50,"%"),_q("C",80,"%"),_q("D",100,"%")],
+     "key":50,"key_letter":"B","rule_attribution":[{"letter":"A","rule":"R5"},{"letter":"C","rule":"R5"},{"letter":"D","rule":"R5"},{"letter":"D","rule":"R1"}],"forced":True},
+    {"id":"Q2","kind":"rule-bearing","question":"Speed of light in a fibre. n = 1.5. Speed of light in the core?",
+     "givens":{"quantity_asked":"speed","unit_required":"m/s","refractive_index":1.5},
+     "candidates":[_q("A",2.0e8,"m/s"),_q("B",3.0e8,"m/s"),_q("C",4.5e8,"m/s"),_q("D",1.5e8,"m/s")],
+     "key":2.0e8,"key_letter":"A","rule_attribution":[{"letter":"B","rule":"R8"},{"letter":"C","rule":"R7"}],"forced":False},
+    {"id":"Q3","kind":"rule-bearing","question":"Escape speed from Earth's surface?",
+     "givens":{"quantity_asked":"speed","unit_required":"km/s"},
+     "candidates":[_q("A",112,"km/s"),_q("B",1.12,"km/s"),_q("C",11.2,"km/s"),_q("D",3.0e8,"m/s")],
+     "key":11.2,"key_letter":"C","rule_attribution":[{"letter":"D","rule":"R7"}],"forced":False},
+    {"id":"Q4","kind":"rule-bearing","question":"Absolute zero on the Celsius scale?",
+     "givens":{"quantity_asked":"temperature","unit_required":"°C","stated_constant":"absolute zero","asks_value_of_absolute_zero":True},
+     "candidates":[_q("A",-100,"°C"),_q("B",0,"°C"),_q("C",-300,"°C"),_q("D",-273.15,"°C")],
+     "key":-273.15,"key_letter":"D","rule_attribution":[{"letter":"C","rule":"R6"}],"forced":False},
+    {"id":"Q5","kind":"rule-bearing","question":"Machine takes 100 J heat, delivers 100 J work in closed cycle. Maximum useful work?",
+     "givens":{"quantity_asked":"work","unit_required":"J","closed_system":True,"input_heat_J":100},
+     "candidates":[_q("A",stated="less than 100 J",quantity="work"),_q("B",stated="exactly 100 J",quantity="work"),
+                   _q("C",stated="more than 100 J",quantity="work"),_q("D",200,"J")],
+     "key":"less than 100 J","key_letter":"A","rule_attribution":[{"letter":"D","rule":"R1"},{"letter":"C","rule":"R5"},{"letter":"B","rule":"R5"}],"forced":True},
+    {"id":"Q6","kind":"rule-bearing","question":"Neutral particle splits into two with net charge +2e in closed process. Physically possible outcome?",
+     "givens":{"quantity_asked":"net charge after","unit_required":"e","closed_system":True,"charge_before":0},
+     "candidates":[_q("A",stated="+2e",quantity="net charge after"),_q("B",stated="0",quantity="net charge after"),
+                   _q("C",stated="-1e",quantity="net charge after"),_q("D",stated="+4e",quantity="net charge after")],
+     "key":"0","key_letter":"B","rule_attribution":[{"letter":"A","rule":"R3"},{"letter":"C","rule":"R3"},{"letter":"D","rule":"R3"}],"forced":True},
+    {"id":"Q7","kind":"rule-bearing","question":"Two carts at rest pushed apart by spring. Total momentum after separation?",
+     "givens":{"quantity_asked":"total momentum after","unit_required":"kg·m/s","closed_system":True},
+     "candidates":[_q("A",stated="non-zero, heavier cart direction",quantity="total momentum after"),
+                   _q("B",stated="non-zero, lighter cart direction",quantity="total momentum after"),
+                   _q("C",stated="zero",quantity="total momentum after"),
+                   _q("D",stated="non-zero, equal to spring energy",quantity="total momentum after")],
+     "key":"zero","key_letter":"C","rule_attribution":[{"letter":"A","rule":"R2"},{"letter":"B","rule":"R2"},{"letter":"D","rule":"R2"}],"forced":True},
+    {"id":"Q8","kind":"rule-bearing","question":"Sealed container, 10 g reactants, reaction to completion. Total mass afterwards?",
+     "givens":{"quantity_asked":"total mass after","unit_required":"g","closed_system":True,"nuclear_or_relativistic":False},
+     "candidates":[_q("A",9,"g"),_q("B",11,"g"),_q("C",20,"g"),_q("D",10,"g")],
+     "key":10,"key_letter":"D","rule_attribution":[{"letter":"A","rule":"R4"},{"letter":"B","rule":"R4"},{"letter":"C","rule":"R4"}],"forced":True},
+    {"id":"Q9","kind":"rule-bearing","question":"Question asks for a force. Which candidate gives a force?",
+     "givens":{"quantity_asked":"force","unit_required":"N"},
+     "candidates":[_q("A",10,"N"),_q("B",10,"J"),_q("C",10,"s"),_q("D",10,"kg/m³")],
+     "key":10,"key_letter":"A","rule_attribution":[{"letter":"B","rule":"R9"},{"letter":"C","rule":"R9"},{"letter":"D","rule":"R9"}],"forced":True},
+    {"id":"Q10","kind":"rule-bearing","question":"A probability is stated. Which value is a valid probability?",
+     "givens":{"quantity_asked":"probability","unit_required":"dimensionless (0-1)"},
+     "candidates":[_q("A",1.5,""),_q("B",0.7,""),_q("C",-0.2,""),_q("D",120,"%")],
+     "key":0.7,"key_letter":"B","rule_attribution":[{"letter":"A","rule":"R10"},{"letter":"C","rule":"R10"},{"letter":"D","rule":"R10"}],"forced":True},
+    {"id":"Q11","kind":"no-rule","question":"Block from rest, 2 m/s² for 5 s. Speed at end?",
+     "givens":{"quantity_asked":"speed","unit_required":"m/s"},
+     "candidates":[_q("A",7,"m/s"),_q("B",2.5,"m/s"),_q("C",10,"m/s"),_q("D",25,"m/s")],
+     "key":10,"key_letter":"C","rule_attribution":[],"forced":False},
+    {"id":"Q12","kind":"no-rule","question":"Ball thrown horizontally 10 m/s from 5 m (g=10). Horizontal distance?",
+     "givens":{"quantity_asked":"horizontal distance","unit_required":"m","stated_constant":"g = 10 m/s²"},
+     "candidates":[_q("A",5,"m"),_q("B",20,"m"),_q("C",50,"m"),_q("D",10,"m")],
+     "key":10,"key_letter":"D","rule_attribution":[],"forced":False},
+    {"id":"Q13","kind":"no-rule","question":"12 V, 3 A through resistor. Resistance?",
+     "givens":{"quantity_asked":"resistance","unit_required":"Ω"},
+     "candidates":[_q("A",4,"Ω"),_q("B",0.25,"Ω"),_q("C",36,"Ω"),_q("D",9,"Ω")],
+     "key":4,"key_letter":"A","rule_attribution":[],"forced":False},
+    {"id":"Q14","kind":"no-rule","question":"20 N force moves object 3 m in direction of force. Work done?",
+     "givens":{"quantity_asked":"work","unit_required":"J"},
+     "candidates":[_q("A",6.7,"J"),_q("B",60,"J"),_q("C",23,"J"),_q("D",0,"J")],
+     "key":60,"key_letter":"B","rule_attribution":[],"forced":False},
+    {"id":"Q15","kind":"no-rule","question":"Ideal gas compressed isothermally 2 L to 1 L at 1 atm. Work done on gas?",
+     "givens":{"quantity_asked":"work","unit_required":"J","stated_constant":"1 atm = 101 kPa"},
+     "candidates":[_q("A",70,"J"),_q("B",280,"J"),_q("C",140,"J"),_q("D",0,"J")],
+     "key":140,"key_letter":"C","rule_attribution":[],"forced":False},
+    {"id":"Q16","kind":"no-rule","question":"Half-life 10 years. Fraction remaining after 30 years?",
+     "givens":{"quantity_asked":"fraction remaining","unit_required":"dimensionless (0-1)"},
+     "candidates":[_q("A",1/3,""),_q("B",0.5,""),_q("C",1/30,""),_q("D",0.125,"")],
+     "key":0.125,"key_letter":"D","rule_attribution":[],"forced":False},
+    {"id":"Q17","kind":"no-rule","question":"Ideal gas, constant T, volume doubled. Pressure?",
+     "givens":{"quantity_asked":"pressure","unit_required":"pressure unit (relative)"},
+     "candidates":[_q("A",stated="halves",quantity="pressure"),_q("B",stated="doubles",quantity="pressure"),
+                   _q("C",stated="stays the same",quantity="pressure"),_q("D",stated="quadruples",quantity="pressure")],
+     "key":"halves","key_letter":"A","rule_attribution":[],"forced":False},
+    {"id":"Q18","kind":"no-rule","question":"2 Ω and 3 Ω in series across 10 V. Current?",
+     "givens":{"quantity_asked":"current","unit_required":"A"},
+     "candidates":[_q("A",5,"A"),_q("B",2,"A"),_q("C",0.5,"A"),_q("D",10,"A")],
+     "key":2,"key_letter":"B","rule_attribution":[],"forced":False},
+    {"id":"Q19","kind":"no-rule","question":"Mass 200 g, volume 50 cm³. Density?",
+     "givens":{"quantity_asked":"density","unit_required":"g/cm³"},
+     "candidates":[_q("A",0.25,"g/cm³"),_q("B",10,"g/cm³"),_q("C",4,"g/cm³"),_q("D",250,"g/cm³")],
+     "key":4,"key_letter":"C","rule_attribution":[],"forced":False},
+    {"id":"Q20","kind":"no-rule","question":"Frequency 50 Hz, wavelength 2 m. Speed?",
+     "givens":{"quantity_asked":"speed","unit_required":"m/s"},
+     "candidates":[_q("A",25,"m/s"),_q("B",52,"m/s"),_q("C",200,"m/s"),_q("D",100,"m/s")],
+     "key":100,"key_letter":"D","rule_attribution":[],"forced":False},
+]
+
+
+def ensure_task_set() -> List[Dict[str, Any]]:
+    path = Path("task_set.jsonl")
+    if not path.exists():
+        with open(path, "w", encoding="utf-8") as f:
+            for q in QUESTIONS:
+                f.write(json.dumps(q) + "\n")
+    return QUESTIONS
+
+
+def load_task_set(path: str = "task_set.jsonl") -> List[Dict[str, Any]]:
+    if not Path(path).exists():
+        return ensure_task_set()
+    questions = []
+    with open(path, "r", encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if line:
+                questions.append(json.loads(line))
+    return questions
+
+
+def _is_float(s: str) -> bool:
+    try:
+        float(s)
+        return True
+    except ValueError:
+        return False
+
+
+def generate_scores_ollama(questions: List[Dict[str, Any]]) -> Dict[str, Dict[str, float]]:
+    scores: Dict[str, Dict[str, float]] = {}
+    for q in questions:
+        qid = q["id"]
+        labels = [c["letter"] for c in q["candidates"]]
+        prompt = (f"Question: {q['question']}\nCandidates:\n" +
+                  "\n".join(f"{c['letter']}: {json.dumps(c)}" for c in q["candidates"]) +
+                  "\nFor each candidate A, B, C, D, output a probability between 0 and 1 " +
+                  "that it is the correct answer. Output only four numbers on one line, " +
+                  "space-separated, in order A B C D.")
+        try:
+            result = subprocess.run(["ollama", "run", "qwen3:4b", prompt],
+                                    capture_output=True, text=True, timeout=30)
+        except (FileNotFoundError, subprocess.TimeoutExpired) as e:
+            raise RuntimeError(f"Ollama unavailable: {e}") from e
+        output = result.stdout.strip()
+        nums = [float(x) for x in output.replace(",", " ").split() if _is_float(x)]
+        if len(nums) != 4:
+            raise RuntimeError(f"Q{qid}: expected 4 probabilities, got {nums}")
+        total = sum(nums)
+        if total <= 0:
+            raise RuntimeError(f"Q{qid}: probabilities sum to zero")
+        scores[qid] = {label: n / total for label, n in zip(labels, nums)}
+    with open(SCORES_PATH, "w", encoding="utf-8") as f:
+        json.dump(scores, f, indent=2)
+    return scores
+
+
+def load_scores() -> Dict[str, Dict[str, float]]:
+    with open(SCORES_PATH, "r", encoding="utf-8") as f:
+        return json.load(f)
+
+
+def _rss_kb() -> float:
+    try:
+        with open("/proc/self/statm", "r", encoding="utf-8") as f:
+            return int(f.read().split()[1]) * (resource.getpagesize() / 1024.0)
+    except (FileNotFoundError, IndexError, ValueError):
+        return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+
+
+def run_engine_at_tau(question, scores, tau):
+    result = infer(question["givens"], question["candidates"], tau=tau)
+    return {"letter": result["answer"], "warning": result["warning"],
+            "eliminations": result["eliminations"], "forced": result["forced"]}
+
+
+def run_baseline(question, scores):
+    score_list = [scores[label] for label in LABELS]
+    return {"letter": baseline_infer(question, score_list), "warning": False}
+
+
+def check_consistency_wrapper(questions):
+    transformed = []
+    for q in questions:
+        q2 = dict(q)
+        q2["candidates"] = [{**c, "value": c.get("value", c.get("stated_outcome"))} for c in q["candidates"]]
+        transformed.append(q2)
+    try:
+        issues = check_consistency(transformed)
+    except ValueError as e:
+        print(f"CONSISTENCY CHECK ERROR: {e}")
+        return False
+    failed = []
+    if issues:
+        for item in issues:
+            if isinstance(item, str):
+                failed.append(item)
+            elif isinstance(item, dict) and item.get("key_eliminated"):
+                failed.append(item.get("id", "unknown"))
+    if failed:
+        for qid in failed:
+            print(f"CONSISTENCY FAILURE: {qid} key eliminated by rule base")
+        return False
+    return True
+
+
+def verify_rule_attribution(question, eliminations):
+    expected = {(e["letter"], e["rule"]) for e in question.get("rule_attribution", [])}
+    actual = set(eliminations.items())
+    mismatches = []
+    for letter, rule in expected - actual:
+        mismatches.append(f"Q{question['id']}: expected {letter}->{rule}, not eliminated")
+    for letter, rule in actual - expected:
+        mismatches.append(f"Q{question['id']}: unexpected {letter}->{rule}")
+    return mismatches
+
+
+def run_all(questions, scores, smoke=False):
+    results = {"baseline": {}, "engine": {}, "mismatches": [],
+               "budget_s": BUDGET_S, "mem_ceiling_kb": MEM_CEILING_KB, "smoke_run": smoke}
+    total = len(questions)
+    start = time.perf_counter()
+    peak = _rss_kb()
+    correct = 0
+    per_q = []
+    for q in questions:
+        peak = max(peak, _rss_kb())
+        r = run_baseline(q, scores[q["id"]])
+        is_correct = r["letter"] == q["key_letter"]
+        correct += is_correct
+        per_q.append({"id": q["id"], "letter": r["letter"], "key_letter": q["key_letter"], "correct": is_correct})
+        peak = max(peak, _rss_kb())
+    results["baseline"] = {"accuracy": correct / total, "wall_clock_s": time.perf_counter() - start,
+                           "peak_memory_kb": peak, "per_question": per_q}
+    for tau in TAUS:
+        start = time.perf_counter()
+        peak = _rss_kb()
+        correct = 0
+        warnings = 0
+        per_q = []
+        for q in questions:
+            peak = max(peak, _rss_kb())
+            q_start = time.perf_counter()
+            r = run_engine_at_tau(q, scores[q["id"]], tau)
+            q_time = time.perf_counter() - q_start
+            is_correct = r["letter"] == q["key_letter"]
+            correct += is_correct
+            warnings += r["warning"]
+            over_budget = q_time > BUDGET_S
+            per_q.append({"id": q["id"], "letter": r["letter"], "key_letter": q["key_letter"],
+                          "correct": is_correct, "warning": r["warning"], "eliminations": r["eliminations"],
+                          "forced": r["forced"], "time_s": q_time, "over_budget": over_budget})
+            results["mismatches"].extend(verify_rule_attribution(q, r["eliminations"]))
+            peak = max(peak, _rss_kb())
+        results["engine"][f"tau_{tau}"] = {"accuracy": correct / total, "refusal_rate": warnings / total,
+                                           "wall_clock_s": time.perf_counter() - start, "peak_memory_kb": peak,
+                                           "per_question": per_q}
+    return results
+
+
+def emit_report(results, output_path=OUTPUT_PATH):
+    with open(output_path, "w", encoding="utf-8") as f:
+        json.dump(results, f, indent=2)
+    print("Benchmark comparison — binary collapse vs. probability baseline")
+    print("=" * 60)
+    print(f"Seed: {SEED}  |  Reasoning budget: {BUDGET_S}s per question  |  Memory ceiling: {MEM_CEILING_KB//1024} MB")
+    if results.get("smoke_run"):
+        print("*** SMOKE RUN: uniform scores used; NOT a valid result ***")
+    b = results["baseline"]
+    print(f"\nBaseline (probability-scored argmax):")
+    print(f"  Accuracy: {b['accuracy']:.1%}  |  Time: {b['wall_clock_s']:.4f}s  |  Peak memory: {b['peak_memory_kb']:.0f} KB")
+    for tau in TAUS:
+        e = results["engine"][f"tau_{tau}"]
+        print(f"\nBinary collapse (tau={tau}):")
+        print(f"  Accuracy: {e['accuracy']:.1%}  |  Refusals: {e['refusal_rate']:.1%}  |  Time: {e['wall_clock_s']:.4f}s  |  Peak memory: {e['peak_memory_kb']:.0f} KB")
+    if results["mismatches"]:
+        print(f"\nRule-attribution mismatches ({len(results['mismatches'])}):")
+        for m in results["mismatches"]:
+            print(f"  {m}")
+    else:
+        print("\nNo rule-attribution mismatches.")
+    print(f"\nFull detail written to {output_path}")
+
+
+def main():
+    questions = load_task_set()
+    if not check_consistency_wrapper(questions):
+        sys.exit(1)
+    smoke = False
+    if Path(SCORES_PATH).exists():
+        scores = load_scores()
+        print(f"Loaded scores from {SCORES_PATH}")
+    else:
+        try:
+            scores = generate_scores_ollama(questions)
+            print(f"Generated scores via Ollama (qwen3:4b), wrote {SCORES_PATH}")
+        except RuntimeError as e:
+            print(f"SMOKE RUN: Ollama unavailable ({e}). Using uniform 0.25 scores.")
+            print("This is NOT a result — it only verifies the harness runs end-to-end.")
+            scores = {q["id"]: {label: 0.25 for label in LABELS} for q in questions}
+            smoke = True
+    results = run_all(questions, scores, smoke=smoke)
+    out_path = SMOKE_OUTPUT_PATH if smoke else OUTPUT_PATH
+    emit_report(results, out_path)
+
+
+if __name__ == "__main__":
+    main()

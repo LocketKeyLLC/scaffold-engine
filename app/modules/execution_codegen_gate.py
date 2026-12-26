@@ -24,6 +24,7 @@ gate malfunction can never block a node — only a genuine SyntaxError can.
 """
 from __future__ import annotations
 
+import ast
 import re
 from dataclasses import dataclass
 
@@ -60,6 +61,25 @@ def extract_code_blocks(output: str) -> list[tuple[str, str]]:
         code = m.group(2)
         blocks.append((lang, code))
     return blocks
+
+
+def python_code_blocks(output: str) -> list[str]:
+    """§17.3690 — the Python of a code step's answer: its fenced Python blocks, or, when the answer has no fence at
+    all, the whole answer if it compiles as Python. Live (job 62bcf026 T9, 2026-12-26, attempt 4): the draft came as
+    a bare 18,305-char module (`# harness.py` first, no fence); the exec-smoke found "no python block to execute",
+    skipped, and the draft -- still crashing on `cand["label"]` in T7's engine -- was judged by the reviewer alone."""
+    blocks = [code for lang, code in extract_code_blocks(output or "") if lang in PYTHON_LANGS]
+    if blocks or "```" in (output or "") or not (output or "").strip():
+        return blocks
+    try:
+        compile(output, "<answer>", "exec", dont_inherit=True)
+    except (SyntaxError, ValueError):
+        return []
+    tree = ast.parse(output)
+    if not any(isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Import, ast.ImportFrom))
+               for n in tree.body):
+        return []                                     # prose that happens to parse ("Done.") is not a module
+    return [output]
 
 
 def check_python_syntax(output: str) -> list[SyntaxFinding]:

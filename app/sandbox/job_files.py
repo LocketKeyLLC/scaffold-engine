@@ -27,7 +27,7 @@ import re
 import sys
 from typing import Optional
 
-from app.modules.execution_codegen_gate import PYTHON_LANGS, extract_code_blocks
+from app.modules.execution_codegen_gate import python_code_blocks
 
 logger = logging.getLogger("scaffold")
 
@@ -38,7 +38,7 @@ _SIBLING_CODE_KEEP = 4000
 
 def _source(output: str) -> str:
     """A step's Python, joined as the exec-smoke joins it (each `__future__` import once, at the top)."""
-    blocks = [code for lang, code in extract_code_blocks(output or "") if lang in PYTHON_LANGS]
+    blocks = python_code_blocks(output or "")              # §17.3690 — a bare module too
     futures = sorted({ln.strip() for b in blocks for ln in b.splitlines() if ln.strip().startswith("from __future__ import")})
     bodies = ["\n".join(ln for ln in b.splitlines() if not ln.strip().startswith("from __future__ import")) for b in blocks]
     return "\n".join(futures) + ("\n\n" if futures else "") + "\n\n".join(bodies)
