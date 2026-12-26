@@ -2959,7 +2959,8 @@ async def execute_next_node(
         # (one line, no branch: this function is at pyright's complexity limit)
         from app.modules import decision_pause as _dp
         _grounding_blocks.extend(filter(None, [await _dp.reviewed_draft_grounding(
-            job_id, node_key, _task_prompt, superseded=bool(node_snapshot.get("prior_draft")))]))   # §17.3720
+            job_id, node_key, _task_prompt, superseded=bool(node_snapshot.get("prior_draft")),     # §17.3720
+            inputs=str(node_snapshot.get("inputs_sig") or ""))]))                                  # §17.3750
         raw_prompt = _task_prompt + "".join(_grounding_blocks)
 
         # Inject upstream outputs (size-managed + confidence-weighted, §17.477).

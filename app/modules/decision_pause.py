@@ -897,24 +897,47 @@ async def reviewed_draft(db: AsyncSession, job_id: str, node_key: str) -> str:
     return str(row or "")
 
 
-async def reviewed_draft_grounding(job_id: str, node_key: str, step_text: str, *, superseded: bool = False) -> str:
+async def reviewed_draft_inputs(db: AsyncSession, job_id: str, node_key: str) -> str:
+    """§17.3750 — the input fingerprint (§17.3630) of the run that wrote the reviewed draft: the newest `-> done` log
+    of the step at or before the reset that kept it ('' when unknown, e.g. a run logged before fingerprints)."""
+    row = (await db.execute(text(
+        "SELECT COALESCE(l.details->>'inputs', '') FROM execution_logs l JOIN dag_nodes n ON n.id = l.node_id "
+        "WHERE n.job_id = :jid AND n.node_key = :nk AND l.message LIKE '%-> done' AND l.created_at <= ("
+        "  SELECT e.created_at FROM dag_node_edits e WHERE e.job_id = :jid AND e.node_key = :nk AND e.op = 'reset' "
+        "  AND e.before->>'status' = 'done' AND COALESCE(e.before->>'output_text', '') <> '' ORDER BY e.id DESC LIMIT 1) "
+        "ORDER BY l.created_at DESC LIMIT 1"), {"jid": job_id, "nk": node_key})).scalar()
+    return str(row or "")
+
+
+async def reviewed_draft_grounding(job_id: str, node_key: str, step_text: str, *, superseded: bool = False,
+                                   inputs: str = "") -> str:
     """§17.3600 — the reviewed-draft block for a step carrying a send-back review ('' otherwise, or when unreadable).
     §17.3670 — any operator review of its finished work (`was_reviewed`).
 
     §17.3720 — not on a retry that carries its own refused draft (`superseded`): that draft is the newer one, written
     against the review, and the refusal cites its lines. Live (job 62bcf026 T11, 2026-12-26 15:06): each retry was
     handed the refused draft ("correct it, do not start over") and then, last in the prompt, the pre-review draft
-    ("Revise THIS draft … keep everything else as it is"); three draws in a row came back as the same draft."""
+    ("Revise THIS draft … keep everything else as it is"); three draws in a row came back as the same draft.
+
+    §17.3750 — nor when the draft was written on other inputs than the step reads now (``inputs``, its §17.3630
+    fingerprint): "keep everything else" then keeps what the new inputs replace. Live (job 62bcf026 T9, 2026-12-26
+    18:48): T9 was reset to rebuild on the whole task set (§17.3730) and on T7's fixed engine; its prompt carried all
+    20 approved questions AND the reviewed draft, written when T5 reached it cut -- and it kept the draft's twelve
+    invented questions word for word."""
     if superseded or not was_reviewed(step_text):
         return ""
     try:
         from app.database import async_session
         async with async_session() as db:
             draft = await reviewed_draft(db, job_id, node_key)
+            drawn_on = await reviewed_draft_inputs(db, job_id, node_key) if (draft and inputs) else ""
     except Exception as exc:                       # noqa: BLE001 — the step still runs, on its brief and notes
         logger.warning("reviewed_draft_unreadable job=%s node=%s err=%r", job_id, node_key, exc)
         return ""
     if not draft:
+        return ""
+    if drawn_on and drawn_on != inputs:
+        logger.info("reviewed_draft_on_other_inputs job=%s node=%s was=%s now=%s", job_id, node_key, drawn_on, inputs)
         return ""
     logger.info("reviewed_draft_attached job=%s node=%s chars=%d", job_id, node_key, len(draft))
     return reviewed_draft_block(draft)
