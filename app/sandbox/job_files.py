@@ -235,6 +235,13 @@ async def job_exec_smoke(job_id: str, node_key: str, output: str):
     if not files:
         return await _ea.codegen_exec_smoke(output)
     res = await _ea.codegen_exec_smoke(output, siblings=files)
+    plan = reader_run({f: s for f, s in files.items() if f != f"{own}.py"}, _source(output)) if res.verdict == "pass" else None
+    if plan:                                                # §17.3770 — and on the file a sibling writes for it
+        from app.sandbox.codegen_check import reader_smoke
+        read = await reader_smoke(output, files, *plan)
+        logger.info("job_reader_smoke job=%s node=%s producer=%s data=%s funcs=%s verdict=%s", job_id, node_key,
+                    plan[0], plan[1], plan[2], read.verdict)
+        res = read if read.verdict != "skip" else res
     if res.verdict == "fail":
         res.reason = name_the_sibling(res.reason, files, owners, own, _source(output))
     return res
@@ -253,3 +260,49 @@ def reviewer_modules(steps: list[dict], node_key: str, output: str) -> list[str]
     return [f"`{m}` -- the file `{m}.py`, imported as `import {m}` / `from {m} import …` (step {k}): "
             f"{_public_api(src[k], 1200) or '-'}" for k, m in names.items() if k != node_key]
 
+
+# ── §17.3770 a step that reads a file another step writes is run on that file ────────────────────────────────────
+
+_DATA_FILE_RE = re.compile(r"""['"]([\w./-]+\.(?:json|jsonl|csv))['"]""")
+_WRITES_RE = re.compile(r"json\.dump\(|\.write\(|\.write_text\(|to_csv\(")
+_READS_RE = re.compile(r"json\.load|\.read_text\(|\.read\(|read_csv\(|open\(")
+
+
+def _main_guarded(tree: ast.Module) -> bool:
+    return any(isinstance(n, ast.If) and "__main__" in ast.unparse(n.test) for n in tree.body)
+
+
+def reader_run(files: dict[str, str], own_src: str) -> Optional[tuple[str, str, list[str]]]:
+    """§17.3770 — (the sibling file that writes it, the data file, the step's functions that read it) when this step's
+    module reads a data file a sibling module writes; else None. The functions are the module's public ones that need
+    no argument and name the file: in their defaults, their body, or through a module constant that holds it.
+
+    Live (job 62bcf026 T10, 2026-12-26): reporter.py reads `benchmark_comparison.json`, which harness.py writes. Its
+    sandbox run only defined its functions -- it has no `__main__` -- so it passed, and `produce_report()` crashed on
+    the harness's real output (`', '.join(...)` over a list of dicts). The crash surfaced two steps later, in T11's
+    run, inside reporter.py, and was blamed on T11."""
+    tree = _tree(own_src)
+    if tree is None or not _READS_RE.search(own_src):
+        return None
+    mine = set(_DATA_FILE_RE.findall(own_src))
+    for fname, src in sorted(files.items()):
+        sib = _tree(src)
+        if sib is None or not _main_guarded(sib) or not _WRITES_RE.search(src):
+            continue
+        shared = sorted(mine & set(_DATA_FILE_RE.findall(src)))
+        for data in shared:
+            consts = {t.id for n in tree.body if isinstance(n, ast.Assign) and isinstance(n.value, ast.Constant)
+                      and n.value.value == data for t in n.targets if isinstance(t, ast.Name)}
+            funcs = []
+            for n in tree.body:
+                if not isinstance(n, ast.FunctionDef) or n.name.startswith("_"):
+                    continue
+                a = n.args
+                if len(a.defaults) < len(a.posonlyargs) + len(a.args) or any(d is None for d in a.kw_defaults):
+                    continue
+                body = ast.unparse(n)
+                if data in body or any(re.search(rf"\b{re.escape(c)}\b", body) for c in consts):
+                    funcs.append(n.name)
+            if funcs:
+                return fname, data, funcs
+    return None
