@@ -1596,12 +1596,53 @@ async def prior_draft(db, job_id: str, node_id: str) -> str:
         "AND l.message LIKE :failed AND l.details->>'reason' IS NOT NULL "
         + _SINCE_THE_STEP_CHANGED + " ORDER BY l.created_at DESC, l.id DESC LIMIT 1"),
         {"j": job_id, "n": node_id, "failed": "%-> failed"})).scalars().first()
-    out = str(row or "").strip()
+    return _kept_prior(str(row or ""))
+
+
+def _kept_prior(draft: str) -> str:
+    out = draft.strip()
     if len(out) <= _PRIOR_DRAFT_KEEP:
         return out
     tail = _PRIOR_DRAFT_KEEP // 4
     head = _PRIOR_DRAFT_KEEP - tail
     return f"{out[:head]}\n… [§17.1994: {len(out) - head - tail} chars of this draft cut] …\n{out[-tail:]}"
+
+
+def _plain(text_: str) -> str:
+    return "\n".join(ln.rstrip() for ln in text_.strip().splitlines())
+
+
+def same_as_refused(output: str, prior: str) -> bool:
+    """§17.3650 — is this draft the refused one (`prior_draft`) handed back unchanged? Compared as `prior_draft` keeps
+    a draft (logged per §17.1974, kept per §17.1994), trailing spaces aside."""
+    return bool(prior.strip()) and _plain(_kept_prior(failed_draft(output))) == _plain(prior)
+
+
+_UNCHANGED_NOTICE = (
+    "\n\n§17.3650 -- your answer was the refused draft above, returned unchanged, character for character. The "
+    "refusal still stands and nothing in that draft answers it. Change the code the refusal names (read which file "
+    "and which line it points at, and whose code that is), keep the rest as it is, and return the whole corrected "
+    "answer.")
+
+
+async def _redraw_if_unchanged(output: str, *, tool: object, node_snapshot: dict, regen, node_key: str) -> str:
+    """§17.3650 — a code retry that returns its refused draft unchanged is redrawn once, told so, before any check
+    spends the attempt on it. Live (job 62bcf026 T9, 2026-12-26): three attempts, each handed the draft and the
+    refusal, each returned the draft byte for byte (md5 f262f349…, 29,314 chars); the step failed on its third without
+    a line changed. A redraw that is still the same is kept: the checks refuse it as before."""
+    prior = str(node_snapshot.get("prior_draft") or "")
+    if str(tool or "").lower() != "codegen" or not same_as_refused(output, prior):
+        return output
+    logger.warning("codegen_unchanged_redraft node=%s chars=%d — redrawn (§17.3650)", node_key, len(output))
+    try:
+        again = await regen(_UNCHANGED_NOTICE)
+    except Exception as exc:
+        logger.warning("codegen_unchanged_redraw_failed node=%s err=%r", node_key, exc)
+        return output
+    if not again or same_as_refused(again, prior):
+        logger.warning("codegen_unchanged_redraft_again node=%s", node_key)
+        return again or output
+    return again
 
 
 async def newest_refusal(db, job_id: str, node_id: str) -> str:
@@ -3240,6 +3281,8 @@ async def execute_next_node(
             )
             return _resp.text.strip() if _resp.success else ""
 
+        output = await _redraw_if_unchanged(output, tool=tool, node_snapshot=node_snapshot, regen=_regen_node,
+                                            node_key=node_key)                    # §17.3650
         output, _evidence_report = await verify_node_output(
             output, need=_node_need, sources=_node_sources, brief=brief,
             input_text=job.get("input_text"), task_text=node_task_text_for(node_snapshot),

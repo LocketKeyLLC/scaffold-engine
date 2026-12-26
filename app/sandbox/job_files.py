@@ -11,6 +11,13 @@ program runs end to end; nothing checked it.
 The files carry no names of their own (no `# path.py` header), so each finished code step's module name is read off
 how the other steps import it: `from X import a, b` names the step whose top level defines `a` and `b`; `import X` and
 `X.f(…)` the step that defines `f`. A step named nowhere keeps no file name and is not carried.
+
+§17.3650 — and a failure raised inside a sibling's file is named as such. Live (job 62bcf026 T9, 2026-12-26): the
+harness's run ended in `engine.py` line 283, `key = q["key"]` (T7's `check_consistency` reads a field the harness's
+question records do not have). The refusal was the bare traceback; the three attempts, each handed its draft and told
+to correct it, returned it byte for byte (md5 f262f349…, 29,314 chars) -- nothing said the failing line was another
+step's code, nor what it reads. Now the refusal names the step that owns the file, the line, the caller's line, and
+the sibling function's code.
 """
 from __future__ import annotations
 
@@ -25,6 +32,8 @@ from app.modules.execution_codegen_gate import PYTHON_LANGS, extract_code_blocks
 logger = logging.getLogger("scaffold")
 
 _HEADER_RE = re.compile(r"^#\s*([A-Za-z_][\w]*)\.py\s*$")
+_FRAME_RE = re.compile(r'^\s*File "[^"\n]*/([A-Za-z_]\w*\.py)", line (\d+), in (\S+)\s*$', re.M)
+_SIBLING_CODE_KEEP = 4000
 
 
 def _source(output: str) -> str:
@@ -110,6 +119,52 @@ def sibling_files(steps: list[dict], node_key: str, own_output: str) -> tuple[di
     return files, own
 
 
+def _function_at(src: str, line: int) -> str:
+    """The source of the innermost top-level function or method holding `line`, else the lines around it."""
+    tree = _tree(src)
+    best = None
+    for n in ast.walk(tree) if tree else ():
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.lineno <= line <= (n.end_lineno or n.lineno):
+            if best is None or n.lineno >= best.lineno:
+                best = n
+    lines = src.splitlines()
+    if best is not None:
+        start = min([d.lineno for d in best.decorator_list] + [best.lineno])
+        out = "\n".join(lines[start - 1:best.end_lineno])
+    else:
+        out = "\n".join(lines[max(0, line - 8):line + 4])
+    return out if len(out) <= _SIBLING_CODE_KEEP else out[:_SIBLING_CODE_KEEP] + "\n# … (cut)"
+
+
+def name_the_sibling(reason: str, files: dict[str, str], owners: dict[str, tuple[str, str]],
+                     own: Optional[str], own_src: str = "") -> str:
+    """§17.3650 — a refusal whose traceback ends in another step's file, told so: which step wrote that file, the line
+    that raised, the step's own line that called into it, and the sibling function's code. `owners`: {file name:
+    (node_key, title)}. Any other refusal is returned as it is."""
+    frames = _FRAME_RE.findall(reason or "")
+    if not frames:
+        return reason
+    fname, line, func = frames[-1]
+    if fname == "solution.py" or fname == f"{own}.py" or fname not in files or fname not in owners:
+        return reason
+    key, title = owners[fname]
+    src = files[fname]
+    lines = src.splitlines()
+    at = lines[int(line) - 1].strip() if 0 < int(line) <= len(lines) else ""
+    mine = [int(ln) for f, ln, _fn in frames if f == "solution.py" or f == f"{own}.py"]
+    caller = ""
+    if mine:                                   # the step's own code ran as solution.py: its lines are the step's
+        said = (own_src or "").splitlines()
+        text = said[mine[-1] - 1].strip() if 0 < mine[-1] <= len(said) else ""
+        caller = f" Your code calls into it at its line {mine[-1]}" + (f", `{text}`." if text else ".")
+    return (
+        f"{reason}\n\n§17.3650 the error is raised in `{fname}`, the code of step {key} (\"{title}\") -- not this "
+        f"step's code, and not yours to change: `{func}` at its line {line} reads `{at}`, and the data this step "
+        f"hands it does not have that.{caller} Change THIS step's code so what it passes is what `{func}` reads. "
+        f"`{func}` as step {key} wrote it:\n```python\n{_function_at(src, int(line))}\n```"
+    )
+
+
 async def job_exec_smoke(job_id: str, node_key: str, output: str):
     """§17.3640 — the §17.434 exec-smoke of one code step, run with the job's other finished code steps beside it."""
     from sqlalchemy import text
@@ -117,14 +172,26 @@ async def job_exec_smoke(job_id: str, node_key: str, output: str):
     from app.database import async_session
     from app.modules import execution_agent as _ea      # its name, so a test's patch of the executor's check holds
     files: dict[str, str] = {}
+    owners: dict[str, tuple[str, str]] = {}
+    own: Optional[str] = None
     try:
         async with async_session() as db:
             rows = (await db.execute(text(
-                "SELECT node_key, output_text FROM dag_nodes WHERE job_id = :j AND lower(coalesce(tool, '')) = 'codegen' "
+                "SELECT node_key, title, output_text FROM dag_nodes WHERE job_id = :j AND lower(coalesce(tool, '')) = 'codegen' "
                 "AND status = 'done' AND output_text IS NOT NULL ORDER BY execution_order"), {"j": job_id})).mappings().all()
-        files, own = sibling_files([dict(r) for r in rows], node_key, output)
+        steps = [dict(r) for r in rows]
+        files, own = sibling_files(steps, node_key, output)
+        titles = {str(s["node_key"]): str(s.get("title") or "") for s in steps}
+        names = module_names([s for s in steps if str(s["node_key"]) != node_key]
+                             + [{"node_key": node_key, "output_text": output}])
+        owners = {f"{m}.py": (k, titles.get(k, "")) for k, m in names.items() if k != node_key}
         if files:
             logger.info("job_exec_smoke_files job=%s node=%s own=%s files=%s", job_id, node_key, own or "-", sorted(files))
     except Exception as exc:                          # the step's own run still happens, alone, as before
         logger.warning("job_exec_smoke_files_failed job=%s node=%s err=%r", job_id, node_key, exc)
-    return await _ea.codegen_exec_smoke(output, siblings=files) if files else await _ea.codegen_exec_smoke(output)
+    if not files:
+        return await _ea.codegen_exec_smoke(output)
+    res = await _ea.codegen_exec_smoke(output, siblings=files)
+    if res.verdict == "fail":
+        res.reason = name_the_sibling(res.reason, files, owners, own, _source(output))
+    return res
