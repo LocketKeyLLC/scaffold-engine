@@ -1625,6 +1625,11 @@ _UNCHANGED_NOTICE = (
     "answer.")
 
 
+#: §17.3720 — the redraw of an unchanged draft is drawn hotter than the step's 0.7: at 0.7 with the notice appended,
+#: the model returned the same draft again in 4 of 4 live cases (job 62bcf026 T9 ×3, T11, 2026-12-26)
+_UNCHANGED_TEMPERATURE = 1.0
+
+
 async def _redraw_if_unchanged(output: str, *, tool: object, node_snapshot: dict, regen, node_key: str) -> str:
     """§17.3650 — a code retry that returns its refused draft unchanged is redrawn once, told so, before any check
     spends the attempt on it. Live (job 62bcf026 T9, 2026-12-26): three attempts, each handed the draft and the
@@ -1635,7 +1640,7 @@ async def _redraw_if_unchanged(output: str, *, tool: object, node_snapshot: dict
         return output
     logger.warning("codegen_unchanged_redraft node=%s chars=%d — redrawn (§17.3650)", node_key, len(output))
     try:
-        again = await regen(_UNCHANGED_NOTICE)
+        again = await regen(_UNCHANGED_NOTICE, temperature=_UNCHANGED_TEMPERATURE)       # §17.3720
     except Exception as exc:
         logger.warning("codegen_unchanged_redraw_failed node=%s err=%r", node_key, exc)
         return output
@@ -2952,7 +2957,8 @@ async def execute_next_node(
         # §17.3600 — work sent back from an approval revises the draft the operator reviewed, not a blank page
         # (one line, no branch: this function is at pyright's complexity limit)
         from app.modules import decision_pause as _dp
-        _grounding_blocks.extend(filter(None, [await _dp.reviewed_draft_grounding(job_id, node_key, _task_prompt)]))
+        _grounding_blocks.extend(filter(None, [await _dp.reviewed_draft_grounding(
+            job_id, node_key, _task_prompt, superseded=bool(node_snapshot.get("prior_draft")))]))   # §17.3720
         raw_prompt = _task_prompt + "".join(_grounding_blocks)
 
         # Inject upstream outputs (size-managed + confidence-weighted, §17.477).
@@ -3274,7 +3280,7 @@ async def execute_next_node(
     # into output_text.
     _evidence_summary: dict = {"checked": False}
     try:
-        async def _regen_node(notice: str) -> str:
+        async def _regen_node(notice: str, temperature: float = 0.7) -> str:
             _messages = [
                 {"role": "system", "content": _system_for_tool(tool) + _verify_add},
                 {"role": "user", "content": exec_prompt + notice},
@@ -3283,7 +3289,7 @@ async def execute_next_node(
                 chat_until_nonempty(
                     model_router.chat, _messages,
                     {"role": exec_role, "overrides": exec_overrides, **({"whole": True} if _whole else {})},  # §17.1986
-                    temperature=0.7, max_tokens=_gen_budget,           # §17.1792
+                    temperature=temperature, max_tokens=_gen_budget,   # §17.1792; §17.3720 hotter on a repeat
                     draws=settings.node_generation_max_draws,
                     label=f"node-exec-regen {node_key}",
                     think_off_rescue=True,   # §17.1483

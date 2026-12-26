@@ -72,8 +72,8 @@ def test_an_over_long_draft_says_what_was_left_out():
 
 def test_the_executor_attaches_the_draft_to_a_sent_back_step_as_grounding():
     src = inspect.getsource(ea)
-    i = src.index("_grounding_blocks.extend(filter(None, [await _dp.reviewed_draft_grounding(job_id, node_key, "
-                  "_task_prompt)]))")
+    i = src.index("_grounding_blocks.extend(filter(None, [await _dp.reviewed_draft_grounding(\n"
+                  "            job_id, node_key, _task_prompt, superseded=bool(node_snapshot.get(\"prior_draft\")))]))")
     # attached before the prompt is assembled, so it survives the optimizer like every grounding block
     assert i < src.index("raw_prompt = _task_prompt + \"\".join(_grounding_blocks)")
 
