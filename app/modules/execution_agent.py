@@ -19,6 +19,7 @@ Error recovery cascade (per spec):
 """
 
 import asyncio
+import contextvars
 import functools
 import json
 import logging
@@ -5313,12 +5314,14 @@ async def _hand_back_for_approval(db: AsyncSession, job_id: str, node: dict, too
 
 RUNNER_UNREACHABLE = "runner_unreachable"
 
+# §17.3740 — set in a parallel worker: the job is blocked on its runner by the loop once the steps that do not need the
+# runner have run, not by the worker that found the runner down (a task's ContextVar is its own copy; nothing leaks).
+_RUNNER_BLOCK_DEFERRED: contextvars.ContextVar[bool] = contextvars.ContextVar("runner_block_deferred", default=False)
 
-async def _block_job_on_runner(db: AsyncSession, job_id: str, node: dict, tool: str, why: str) -> dict:
-    """§17.2556 — a hands-on step reached while its registered runner does not answer: block the job on the runner
-    (re-enterable, §17.1211), stamp the wait so a restart keeps it (§17.2020), commit, and start the watcher that
-    runs the job again once the runner answers (§17.2019) -- the same path the start gate takes. Returns the
-    ``runner_unreachable`` result every executor loop treats as a terminal ``warning``."""
+
+async def _block_job_now(db: AsyncSession, job_id: str) -> None:
+    """Block the job on its runner (re-enterable, §17.1211), stamp the wait so a restart keeps it (§17.2020), commit,
+    and start the watcher that runs the job again once the runner answers (§17.2019)."""
     from app.modules import job_state as _js
     from app.modules import supervised_runs as _sr
     prior = await _js.transition(db, job_id, to="blocked", expected_from=("running", "executing"),
@@ -5328,6 +5331,23 @@ async def _block_job_on_runner(db: AsyncSession, job_id: str, node: dict, tool: 
     await db.commit()
     if prior is not None:
         _sr.resume_when_runner_answers(job_id)
+
+
+async def _block_job_on_runner(db: AsyncSession, job_id: str, node: dict, tool: str, why: str) -> dict:
+    """§17.2556 — a hands-on step reached while its registered runner does not answer: block the job on the runner
+    -- the same path the start gate takes. Returns the ``runner_unreachable`` result every executor loop treats as a
+    terminal ``warning``.
+
+    §17.3740 — in a parallel worker the block waits for the loop (``_RUNNER_BLOCK_DEFERRED``). Live (job 62bcf026,
+    2026-12-26 17:44): T12, a runner step, became ready beside T7; the runner was down, the worker blocked the job,
+    and the frontier stopped claiming. T7's first attempt failed after that, its retry went back to pending, the run
+    ended -- and nothing ran T7 again: claims need a running job, and the watcher waits for a runner T7 does not use."""
+    from app.modules import supervised_runs as _sr
+    if _RUNNER_BLOCK_DEFERRED.get():
+        await db.commit()
+        logger.info("runner_block_deferred job=%s node=%s", job_id, node.get("node_key"))
+    else:
+        await _block_job_now(db, job_id)
     node_key = node.get("node_key")
     return {
         "status": RUNNER_UNREACHABLE, "reason": RUNNER_UNREACHABLE, "job_id": job_id,
@@ -5530,6 +5550,7 @@ async def _run_parallel_frontier(
     _prog_done: list[str] = []
 
     async def _worker(node: dict) -> None:
+        _RUNNER_BLOCK_DEFERRED.set(True)                                  # §17.3740 — the loop blocks the job
         async with sem:
             try:
                 res = await execute_next_node(
@@ -5552,7 +5573,7 @@ async def _run_parallel_frontier(
         while True:
             # 1. Refill the frontier up to the cap.
             free = cap - len(inflight)
-            if free > 0 and runner_wait is None:
+            if free > 0:                         # §17.3740 — a step waiting on its runner holds only itself
                 claimed = await _claim_frontier(job_id, free, held)
                 for n in claimed:
                     yield _sse("node_start", {
@@ -5573,6 +5594,8 @@ async def _run_parallel_frontier(
             #    (blocked) case the job is still 'running', so execute_next_node
             #    runs its terminal/partial-compile + blocked-cause logic.
             if not inflight and runner_wait is not None:
+                async with async_session() as _rw_db:                     # §17.3740 — every other step has run
+                    await _block_job_now(_rw_db, job_id)
                 yield _sse("warning", runner_wait)                            # §17.2556
                 return
             if not inflight:
@@ -5638,8 +5661,8 @@ async def _run_parallel_frontier(
             #    re-claimed on the next refill (no pop/continue needed).
             status = res.get("status", "unknown")
             if status == RUNNER_UNREACHABLE:
-                # §17.2556 — the job is blocked on its runner: claim nothing more, let the inflight workers finish,
-                # then end the run with the warning (the drained branch above).
+                # §17.2556 — the step waits for its runner; §17.3740 — held out of the refill, while every step that
+                # does not need it (a retry too) still runs; the drained branch above blocks the job and warns.
                 held.add(str(res.get("node_key") or ""))
                 runner_wait = res
                 continue
