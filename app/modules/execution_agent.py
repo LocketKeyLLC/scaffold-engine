@@ -1487,7 +1487,7 @@ _TC_WITHOUT_ROUNDS = ("CASE WHEN jsonb_typeof(e.{side}->'tool_config') = 'object
 _SINCE_THE_STEP_CHANGED = (
     "AND l.created_at > COALESCE((SELECT max(e.created_at) FROM dag_node_edits e JOIN dag_nodes d "  # noqa: S608 — code constants only
     "  ON d.job_id = e.job_id AND d.node_key = e.node_key WHERE d.id = CAST(:n AS uuid) "
-    "  AND (e.op IN ('replan', 'restore') OR (e.op = 'edit' "
+    "  AND (e.op IN ('replan', 'restore', 'inputs_changed') OR (e.op = 'edit' "
     "       AND (COALESCE(e.after, '{}'::jsonb) ?| array['prompt_template', 'tool'] "
     "            OR (COALESCE(e.after, '{}'::jsonb) ? 'tool_config' AND "
     + _TC_WITHOUT_ROUNDS.format(side="after") + " IS DISTINCT FROM " + _TC_WITHOUT_ROUNDS.format(side="before")
@@ -1500,8 +1500,8 @@ _SINCE_THE_STEP_CHANGED = (
 #: Live (5b4880c0 T5, 2026-11-03 22:48 UTC): T5U4 opened, T5 reset, and the next attempt drew 14 tests from nothing
 #: where 12 classes had passed. The operator's reset (`admin`) still starts over.
 _SINCE_THE_STEP_CHANGED_OR_RESET = _SINCE_THE_STEP_CHANGED.replace(
-    "e.op IN ('replan', 'restore')",
-    "e.op IN ('replan', 'restore') OR (e.op = 'reset' AND COALESCE(e.edited_by, '') NOT LIKE '%engine%')")
+    "e.op IN ('replan', 'restore', 'inputs_changed')",
+    "e.op IN ('replan', 'restore', 'inputs_changed') OR (e.op = 'reset' AND COALESCE(e.edited_by, '') NOT LIKE '%engine%')")
 
 
 # §17.2078 — every reader below orders by `l.created_at, l.id` (newest-first: `DESC, l.id DESC`), as §17.2075's
@@ -1509,6 +1509,53 @@ _SINCE_THE_STEP_CHANGED_OR_RESET = _SINCE_THE_STEP_CHANGED.replace(
 # undefined -- the refusal list, the "latest verdict wins" of passing tests and the newest draft could change between
 # two reads of the same rows. `id` is a random UUID (the table has no sequence column), so it only makes a tie
 # repeatable, not chronological.
+def inputs_signature(upstream_outputs: dict | None) -> str:
+    """§17.3630 — a fingerprint of what a step read: each upstream step's key and a hash of its output."""
+    import hashlib
+    h = hashlib.sha256()
+    for k in sorted((upstream_outputs or {}).keys(), key=str):
+        h.update(str(k).encode() + b"\0" + hashlib.sha256(str((upstream_outputs or {})[k] or "").encode()).digest())
+    return h.hexdigest()[:32]
+
+
+async def mark_inputs_changed(db, job_id: str, node_id: str, node_key: str, sig: str) -> bool:
+    """§17.3630 — start the step's carry window over when its refused attempts were made on other inputs.
+
+    Every carry from earlier attempts — the refusals (§17.1779), the newest one (§17.1997), the draft to correct
+    (§17.1994), the tests to keep (§17.1864/§17.1891), the imports (§17.1851) — reads `_SINCE_THE_STEP_CHANGED`, and
+    an `inputs_changed` edit is a change. Live (job 62bcf026 T7, 2026-12-26): its attempts were refused while the
+    sandbox was broken (§17.3610) and while it could not see the approved design (§17.3620); after both fixes the reset
+    rerun was handed that draft with "Correct it, do not start over: keep … constants", kept the 0.5 threshold, 64
+    decisions, 120 s, 4096 MB and 40 questions, and the harness built on it lost the 20 questions. An attempt logged
+    before this fingerprint existed counts as other inputs (once). Returns whether the window was started over."""
+    newest = (await db.execute(text(
+        "SELECT COALESCE(l.details->>'inputs', '') FROM execution_logs l WHERE l.job_id = :j AND l.node_id = :n "  # noqa: S608 — _SINCE_THE_STEP_CHANGED constant
+        "AND l.message LIKE :failed " + _SINCE_THE_STEP_CHANGED + " ORDER BY l.created_at DESC, l.id DESC LIMIT 1"),
+        {"j": job_id, "n": node_id, "failed": "%-> failed"})).scalars().first()
+    if newest is None or newest == sig:
+        return False
+    await db.execute(text(
+        "INSERT INTO dag_node_edits (job_id, node_key, op, before, after, edited_by) "
+        "VALUES (:j, :nk, 'inputs_changed', CAST(:b AS JSONB), CAST(:a AS JSONB), 'engine:inputs')"),
+        {"j": job_id, "nk": node_key, "b": json.dumps({"inputs": newest or None}), "a": json.dumps({"inputs": sig})})
+    logger.info("carry_window_restarted job=%s node=%s was=%s now=%s", job_id, node_key, newest or "-", sig)
+    return True
+
+
+async def _mark_inputs(job_id: str, node_id: str, node_key: str, node_snapshot: dict, upstream: dict) -> None:
+    """§17.3630 — the step's input fingerprint on its snapshot (logged with a refused attempt), and the carry window
+    started over when it differs. A helper: `execute_next_node` sits at pyright's complexity limit (#1178)."""
+    node_snapshot["inputs_sig"] = inputs_signature(upstream)
+    try:
+        # its own committed session: the Phase-1 session is closed without a commit, and the carry reads that follow
+        # (on `db`, read-committed) must see the window's new start
+        async with async_session() as _mdb:
+            if await mark_inputs_changed(_mdb, job_id, node_id, node_key, node_snapshot["inputs_sig"]):
+                await _mdb.commit()
+    except Exception as exc:
+        logger.warning("inputs_mark_failed job=%s node=%s err=%r", job_id, node_key, exc)
+
+
 async def prior_refusals(db, job_id: str, node_id: str, limit: int = 8) -> list[str]:
     """§17.1779 — the distinct reasons this step's earlier attempts were refused, oldest first (from the run log).
     §17.1815 — only since the step itself last CHANGED (its prompt, tool or tool config edited, or a replan/restore):
@@ -2636,6 +2683,7 @@ async def execute_next_node(
         # each) one attempt fixed the sample contact and re-invented `write_ingested_item`, the next fixed that and
         # brought the sample back. A retry that sees one reason trades one defect for another. §17.1997 — a new
         # round's first attempt too.
+        await _mark_inputs(job_id, str(node_id), node_key, node_snapshot, upstream_outputs)     # §17.3630
         await _carry_refusals(db, job_id, str(node_id), node_snapshot)
         # §17.1868 — on every attempt, not only a retry: the history outlives a plain reset (§17.1864), so the first
         # attempt after one is held to the names its earlier attempts wrote -- it is shown them too. Live (5b4880c0 T5,
@@ -3672,7 +3720,9 @@ async def execute_next_node(
              # §17.1891 — and the source of the ones that passed: the next attempt gets them back as they are
              **({"passed_tests": _passed_tests} if _passed_tests else {}),
              # §17.1974 — and the draft itself, as it was judged: the node row and the trace do not keep it
-             **draft_of_a_failure(final_status, output)},
+             **draft_of_a_failure(final_status, output),
+             # §17.3630 — and what the attempt read: a later attempt on other inputs does not carry it
+             "inputs": node_snapshot.get("inputs_sig")},
         )
         if _evidence_summary.get("checked") or _evidence_summary.get("engine_test"):
             # §17.1039 — the evidence report is durable here; downstream nodes
