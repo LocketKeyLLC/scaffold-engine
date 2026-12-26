@@ -4092,9 +4092,12 @@ async def _pause_for_decision(job_id: str, _depth: int = 0) -> dict | None:
     decision node is never handed to the model unasked. The job leaves
     'running' here, which makes the outer finally's cleanup a no-op (same
     mechanism as the §17.624 park)."""
-    from app.modules import decision_pause, supervised_runs
+    from app.modules import decision_pause, supervised_runs, upstream_defects
     node = run_node = None
     ch: tuple | None = None
+    _upstream_asked = await upstream_defects.pause_if_any(job_id) if _depth == 0 else None    # §17.3800
+    if _upstream_asked is not None:
+        return _upstream_asked
     try:
         async with async_session() as db:
             if decision_pause.enabled():

@@ -712,6 +712,19 @@ async def resolve_decision(
         # carried detail, successes did not. The commands and their output are
         # already masked by `resolve_run` (§17.1193), so this leaks nothing.
         run_detail = {k: v for k, v in res.items() if k not in ("outcome", "node_key", "record")}
+    elif waiting.get("kind") == "upstream":
+        # §17.3800 — defects a reviewer found in an earlier step's work: send that work back, or keep going
+        from app.modules import upstream_defects
+        if delegate:
+            await db.rollback()
+            return {"outcome": "bad_choice", "choices": [upstream_defects.SEND_BACK, upstream_defects.KEEP_GOING],
+                    "current_status": job["status"], "waiting_on": node_key,
+                    "detail": "sending work back is the operator's call, never the engine's"}
+        res = await upstream_defects.resolve(db, job_id, node_key, waiting, choice, note, now)
+        if res["outcome"] == "bad_choice":
+            await db.rollback()
+            return {**res, "current_status": job["status"], "waiting_on": node_key}
+        entry, outcome, run_detail = res["entry"], res["outcome"], res["detail"]
     elif waiting.get("fixed") and (delegate or not _fixed_choice(choice, waiting)):
         # §17.1764 — a question engine code asked takes one of its own options, and is never the engine's to answer
         await db.rollback()
