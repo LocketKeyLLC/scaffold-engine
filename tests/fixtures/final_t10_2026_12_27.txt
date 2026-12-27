@@ -1,0 +1,176 @@
+```python
+# reporter.py
+"""Benchmark reporter — side-by-side speed and accuracy table plus written verdict."""
+from typing import Dict, List, Any
+import json
+from pathlib import Path
+
+REPORT_PATH = 'benchmark_comparison.json'
+
+def load_report(path: str = REPORT_PATH) -> Dict[str, Any]:
+    """Load the benchmark comparison JSON produced by the harness.
+    Returns an empty dict if the file is missing, so callers can handle the
+    absence gracefully instead of crashing."""
+    try:
+        return json.loads(Path(path).read_text())
+    except FileNotFoundError:
+        return {}
+
+def _fmt_pct(x: float) -> str:
+    return f"{100.0 * x:.1f}%"
+
+def _fmt_s(x: float) -> str:
+    return f"{x:.2f}s"
+
+def _fmt_kb(x: float) -> str:
+    return f"{x:.0f} KB"
+
+def _question_detail(question: Dict[str, Any], engine_q: Dict[str, Any]) -> str:
+    """Plain-language per-question line: attribution, mismatches, outcome."""
+    parts = []
+    qid = engine_q.get('id') or question.get('id', '?')
+    key = engine_q.get('key_letter') or question.get('key_letter', '?')
+    forced = engine_q.get('forced', False)
+    if forced:
+        parts.append(f"{qid}: forced to {engine_q.get('answer_letter', '?')} (key {key})")
+    else:
+        parts.append(f"{qid}: answered {engine_q.get('answer_letter', '?')} (key {key})")
+    mismatches = engine_q.get('mismatches') or []
+    if mismatches:
+        rendered = ', '.join(
+            f"{m.get('letter', '?')}: {m.get('rule', '?')} (expected {m.get('expected', '?')})"
+            for m in mismatches
+        )
+        parts.append(f"mismatches: {rendered}")
+    attr = question.get('rule_attribution')
+    if attr:
+        attrs = '; '.join(f"{a.get('letter', '?')}: {a.get('rule', '?')}" for a in attr)
+        parts.append(f"rule attribution: {attrs}")
+    return ' — '.join(parts)
+
+def _verdict_for_tau(engine: Dict[str, Any], baseline: Dict[str, Any]) -> str:
+    """One verdict per cut-off: supported / no difference / not supported."""
+    e_acc = engine.get('accuracy', 0.0)
+    b_acc = baseline.get('accuracy', 0.0)
+    if e_acc > b_acc:
+        return "supported"
+    if e_acc == b_acc:
+        return "no difference"
+    return "not supported"
+
+def render_table(report: Dict[str, Any]) -> str:
+    """Build the side-by-side table. Baseline is always present next to the new method."""
+    lines = []
+    cutoffs = report.get('cutoffs', [])
+    baseline = report.get('baseline', {})
+    engine_by_tau = report.get('engine_by_tau', {})
+
+    header = (
+        f"{'method':<22} {'cut-off':>8} {'accuracy':>10} {'correct':>8} "
+        f"{'total':>6} {'refusals':>9} {'refusal rate':>13} {'time':>8} {'peak mem':>9}"
+    )
+    lines.append(header)
+    lines.append('-' * len(header))
+
+    b = baseline
+    lines.append(
+        f"{'baseline (probability)':<22} {'—':>8} "
+        f"{_fmt_pct(b.get('accuracy', 0.0)):>10} "
+        f"{b.get('correct', 0):>8} {b.get('total', 0):>6} "
+        f"{'—':>9} {'—':>13} "
+        f"{_fmt_s(b.get('wall_clock_s', 0.0)):>8} "
+        f"{_fmt_kb(b.get('peak_memory_kb', 0.0)):>9}"
+    )
+
+    for tau in cutoffs:
+        e = engine_by_tau.get(str(tau), {})
+        refusal_rate = e.get('refusal_rate', 0.0)
+        refusals = e.get('refusals', 0)
+        lines.append(
+            f"{'binary collapse (new)':<22} {tau:>8.2f} "
+            f"{_fmt_pct(e.get('accuracy', 0.0)):>10} "
+            f"{e.get('correct', 0):>8} {e.get('total', 0):>6} "
+            f"{refusals:>9} {_fmt_pct(refusal_rate):>13} "
+            f"{_fmt_s(e.get('wall_clock_s', 0.0)):>8} "
+            f"{_fmt_kb(e.get('peak_memory_kb', 0.0)):>9}"
+        )
+
+    return '\n'.join(lines)
+
+def render_definitions() -> str:
+    """Plain-language definition of every reported number."""
+    return (
+        "Definitions:\n"
+        "  cut-off — the probability threshold above which a candidate is treated as 'possible'.\n"
+        "  accuracy — fraction of questions answered correctly (correct ÷ total).\n"
+        "  correct — number of questions where the method's answer matched the known key.\n"
+        "  total — number of questions in the task set.\n"
+        "  refusals — number of questions where the new method answered 'cannot establish'.\n"
+        "  refusal rate — refusals ÷ total; a higher rate means fewer forced guesses.\n"
+        "  time — wall-clock seconds the method spent on the whole task set.\n"
+        "  peak mem — highest resident memory (RSS) the method used, in kilobytes."
+    )
+
+def render_verdict(report: Dict[str, Any], questions: List[Dict[str, Any]]) -> str:
+    """Short written verdict: one line per cut-off, an overall line, per-question detail,
+    and the untested quantum hypothesis kept separate."""
+    cutoffs = report.get('cutoffs', [])
+    baseline = report.get('baseline', {})
+    engine_by_tau = report.get('engine_by_tau', {})
+    lines = []
+
+    per_tau = []
+    for tau in cutoffs:
+        e = engine_by_tau.get(str(tau), {})
+        v = _verdict_for_tau(e, baseline)
+        per_tau.append(f"cut-off {tau:.2f}: {v} "
+                       f"(binary {_fmt_pct(e.get('accuracy', 0.0))} vs baseline {_fmt_pct(baseline.get('accuracy', 0.0))})")
+    lines.extend(per_tau)
+
+    verdicts = [_verdict_for_tau(engine_by_tau.get(str(t), {}), baseline) for t in cutoffs]
+    if any(v == 'not supported' for v in verdicts):
+        overall = "overall: not supported (at least one cut-off is worse than baseline)"
+    elif all(v == 'supported' for v in verdicts):
+        overall = "overall: supported (binary method strictly more accurate than baseline at every cut-off)"
+    elif any(v == 'supported' for v in verdicts):
+        overall = "overall: mixed (some cut-offs supported, others tie with baseline)"
+    else:
+        overall = "overall: no difference (binary method ties with baseline at every cut-off)"
+    lines.append(overall)
+
+    lines.append("")
+    lines.append("Per-question detail (new method):")
+    for tau in cutoffs:
+        e = engine_by_tau.get(str(tau), {})
+        results = e.get('results', [])
+        lines.append(f"  cut-off {tau:.2f}:")
+        for r in results:
+            q = next((q for q in questions if q.get('id') == r.get('id')), {})
+            lines.append(f"    {_question_detail(q, r)}")
+
+    lines.append("")
+    lines.append(
+        "Untested hypothesis (not measured): treating each probability as only possible or "
+        "impossible removes the need for quantum computing. This is recorded separately from "
+        "the measured results above; nothing in the benchmark supports or refutes it."
+    )
+
+    return '\n'.join(lines)
+
+def produce_report(report_path: str = REPORT_PATH, task_set_path: str = 'task_set.jsonl') -> str:
+    """Import harness output, render the table, definitions, and verdict. Does not re-run inference."""
+    report = load_report(report_path)
+    if not report:
+        return "Benchmark report not found. Run the harness first to generate benchmark_comparison.json."
+    questions = []
+    if Path(task_set_path).exists():
+        questions = [json.loads(line) for line in Path(task_set_path).read_text().splitlines() if line.strip()]
+    parts = [
+        render_table(report),
+        "",
+        render_definitions(),
+        "",
+        render_verdict(report, questions),
+    ]
+    return '\n'.join(parts)
+```

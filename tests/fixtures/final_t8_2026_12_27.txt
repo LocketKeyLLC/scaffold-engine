@@ -1,0 +1,35 @@
+```python
+# baseline.py
+
+def infer(question, candidates, scores, givens=None, **kwargs):
+    """
+    Conventional probability-scored baseline.
+
+    Selects the candidate with the highest model-assigned score,
+    breaking ties in the fixed order A, B, C, D (argmax of the score vector).
+
+    Parameters
+    ----------
+    question : str
+        The question text (unused, kept for API compatibility with the engine).
+    candidates : list
+        Candidate answers (unused, kept for API compatibility).
+    scores : list[float]
+        Scores in [0, 1] for candidates A, B, C, D in that order.
+    givens : dict, optional
+        Structured question data (unused by the baseline).
+    **kwargs
+        Additional engine arguments (ignored).
+
+    Returns
+    -------
+    str
+        The letter (A, B, C, D) of the highest-scoring candidate.
+    """
+    if not scores:
+        raise ValueError("baseline.infer: no scores provided")
+
+    # argmax with stable tie-break in label order A, B, C, D
+    best_idx = max(range(len(scores)), key=lambda i: scores[i])
+    return "ABCDEFGHIJKLMNOPQRSTUVWXYZ"[best_idx]
+```
