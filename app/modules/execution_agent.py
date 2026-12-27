@@ -1640,8 +1640,11 @@ async def _redraw_if_unchanged(output: str, *, tool: object, node_snapshot: dict
                                job_id: str = "") -> str:
     """The output as it leaves generation: redrawn when a code retry is unchanged (§17.3650), and -- for the job's
     deliverable step -- carrying the finished program files (§17.3820, `package_files`; here, not in
-    `execute_next_node`, which is at pyright's complexity limit)."""
+    `execute_next_node`, which is at pyright's complexity limit); a text step's opening self-talk dropped (§17.3890)."""
     out = await _redraw_unchanged_code(output, tool=tool, node_snapshot=node_snapshot, regen=regen, node_key=node_key)
+    if str(tool or "").lower() != "codegen":                       # §17.3890 — not the model talking to itself
+        from app.modules.self_talk import strip_self_talk
+        out = strip_self_talk(out, node_key=node_key)
     return await with_finished_files(out, job_id=job_id, node_key=node_key) if job_id else out
 
 
