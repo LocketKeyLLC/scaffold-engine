@@ -55,6 +55,7 @@ async def test_the_work_given_back_is_a_finished_output_only():
 @pytest.mark.asyncio
 async def test_the_step_with_a_code_review_gets_its_code_and_is_told_to_keep_its_interface():
     with patch("app.database.async_session") as sess, \
+         patch.object(dp, "named_version", AsyncMock(return_value="")), \
          patch.object(dp, "reviewed_draft", AsyncMock(return_value="# engine.py\ndef check_consistency(qs): ...")):
         sess.return_value.__aenter__ = AsyncMock(return_value=MagicMock())
         sess.return_value.__aexit__ = AsyncMock(return_value=False)

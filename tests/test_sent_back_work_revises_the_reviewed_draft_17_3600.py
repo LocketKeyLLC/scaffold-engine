@@ -92,7 +92,8 @@ def _session_with(scalar):
 @pytest.mark.asyncio
 async def test_the_grounding_is_the_block_for_a_sent_back_step_and_nothing_otherwise():
     factory, db = _session_with("# Part 1 — round 7")
-    with patch("app.database.async_session", factory):
+    with patch("app.database.async_session", factory), \
+         patch.object(dp, "named_version", AsyncMock(return_value="")):         # §17.3811 — no version named
         block = await dp.reviewed_draft_grounding("62bcf026-0bc2-4ade-817f-f0765c48930a", "T2", T2["prompt_template"])
         plain = await dp.reviewed_draft_grounding("62bcf026-0bc2-4ade-817f-f0765c48930a", "T2", "Write Part 1.")
     assert "# Part 1 — round 7" in block and "Revise THIS draft" in block

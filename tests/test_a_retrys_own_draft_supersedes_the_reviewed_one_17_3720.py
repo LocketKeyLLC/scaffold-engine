@@ -30,6 +30,7 @@ def _session():
 @pytest.mark.asyncio
 async def test_a_retry_with_its_own_refused_draft_gets_no_reviewed_draft():
     with patch("app.database.async_session", _session()), \
+         patch.object(dp, "named_version", AsyncMock(return_value="")), \
          patch.object(dp, "reviewed_draft", AsyncMock(return_value=OLD)) as rd:
         retry = await dp.reviewed_draft_grounding("62bcf026-0bc2-4ade-817f-f0765c48930a", "T11", STEP, superseded=True)
         first = await dp.reviewed_draft_grounding("62bcf026-0bc2-4ade-817f-f0765c48930a", "T11", STEP)

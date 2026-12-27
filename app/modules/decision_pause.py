@@ -944,8 +944,12 @@ async def reviewed_draft_grounding(job_id: str, node_key: str, step_text: str, *
     try:
         from app.database import async_session
         async with async_session() as db:
-            draft = await reviewed_draft(db, job_id, node_key)
-            drawn_on = await reviewed_draft_inputs(db, job_id, node_key) if (draft and inputs) else ""
+            # §17.3811 — a version the operator named on reset wins here too, and is theirs: no inputs check. Live
+            # (job 62bcf026 T7, 2026-12-27 00:52): T7 carries operator reviews, so this path ran, took the newest
+            # finished pre-image -- the rewrite the reset was meant to undo -- and ignored base_edit 2578.
+            named = await named_version(db, job_id, node_key)
+            draft = named or await reviewed_draft(db, job_id, node_key)
+            drawn_on = await reviewed_draft_inputs(db, job_id, node_key) if (draft and inputs and not named) else ""
     except Exception as exc:                       # noqa: BLE001 — the step still runs, on its brief and notes
         logger.warning("reviewed_draft_unreadable job=%s node=%s err=%r", job_id, node_key, exc)
         return ""
@@ -958,19 +962,24 @@ async def reviewed_draft_grounding(job_id: str, node_key: str, step_text: str, *
     return reviewed_draft_block(draft)
 
 
-async def previous_version(db: AsyncSession, job_id: str, node_key: str) -> str:
-    """§17.3810 — the finished output a reopened step revises: the one the operator named when resetting it
-    (``base_edit``, the id of the `reset` edit that saved it), else its newest finished pre-image (`reviewed_draft`)."""
+async def named_version(db: AsyncSession, job_id: str, node_key: str) -> str:
+    """§17.3810 — the finished version the operator named when they last reset the step (``base_edit``, the id of
+    the `reset` edit that saved it); '' when the last reset named none."""
     base = (await db.execute(text(
         "SELECT after->>'base_edit' FROM dag_node_edits WHERE job_id = :jid AND node_key = :nk AND op = 'reset' "
-        "ORDER BY id DESC LIMIT 1"), {"jid": job_id, "nk": node_key})).scalar()
-    if base and str(base).isdigit():
-        row = (await db.execute(text(
-            "SELECT before->>'output_text' FROM dag_node_edits WHERE id = :id AND job_id = :jid AND node_key = :nk "
-            "AND op = 'reset' AND before->>'status' = 'done'"), {"id": int(base), "jid": job_id, "nk": node_key})).scalar()
-        if row:
-            return str(row)
-    return await reviewed_draft(db, job_id, node_key)
+        "AND after ? 'cascade' ORDER BY id DESC LIMIT 1"), {"jid": job_id, "nk": node_key})).scalar()
+    if not (base and str(base).isdigit()):
+        return ""
+    row = (await db.execute(text(
+        "SELECT before->>'output_text' FROM dag_node_edits WHERE id = :id AND job_id = :jid AND node_key = :nk "
+        "AND op = 'reset' AND before->>'status' = 'done'"), {"id": int(base), "jid": job_id, "nk": node_key})).scalar()
+    return str(row or "")
+
+
+async def previous_version(db: AsyncSession, job_id: str, node_key: str) -> str:
+    """§17.3810 — the finished output a reopened step revises: the one the operator named (`named_version`), else
+    its newest finished pre-image (`reviewed_draft`)."""
+    return await named_version(db, job_id, node_key) or await reviewed_draft(db, job_id, node_key)
 
 
 async def previous_version_grounding(job_id: str, node_key: str, step_text: str, *, tool: str = "",
