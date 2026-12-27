@@ -78,7 +78,7 @@ def asks_the_operator(node: dict) -> bool:
 
 
 async def context_through_decisions(db: AsyncSession, job_id: str, keys: list[str], *,
-                                    report: bool = False) -> tuple[list[str], Optional[int]]:
+                                    report: bool = False, step: str = "") -> tuple[list[str], Optional[int]]:
     """§17.3620 — the steps a step reads, with every decision it stands on opened up to the work that decision was about.
 
     Live (job 62bcf026, 2026-12-25): T7 "Implement core inference engine" and T8 "Implement baseline method" depended
@@ -91,8 +91,8 @@ async def context_through_decisions(db: AsyncSession, job_id: str, keys: list[st
     through its decision or directly (a design runs to ~58,000 characters; the default 24,000 would cut every part), else None (the default)."""
     nodes: dict = {}
     if keys:
-        rows = (await db.execute(text("SELECT node_key, node_type, depends_on, status FROM dag_nodes WHERE job_id = :jid"),
-                                 {"jid": job_id})).mappings().all()
+        rows = (await db.execute(text("SELECT node_key, node_type, depends_on, status, is_output_node, is_deliverable "
+                                      "FROM dag_nodes WHERE job_id = :jid"), {"jid": job_id})).mappings().all()
         nodes = {r.get("node_key"): r for r in rows}
     out: list[str] = []
 
@@ -120,7 +120,16 @@ async def context_through_decisions(db: AsyncSession, job_id: str, keys: list[st
     direct = [k for k in keys if k in approved]
     if direct and not opened:
         logger.info("approved_work_read job=%s keys=%s approved=%s", job_id, keys, direct)
+    if report and whole_job_step(nodes.get(step)):          # §17.3880 — it checks or assembles every finished step
+        return out, max(settings.max_whole_job_upstream_chars, settings.max_report_upstream_chars)
     return out, (settings.max_report_upstream_chars if (report or opened or direct) else None)
+
+
+def whole_job_step(row) -> bool:
+    """§17.3880 — a report step that checks or assembles the whole job: a checkpoint, or the job's deliverable."""
+    if row is None:
+        return False
+    return bool(str(row.get("node_type") or "") == "checkpoint" or row.get("is_output_node") or row.get("is_deliverable"))
 
 
 async def pending_decision(db: AsyncSession, job_id: str) -> dict | None:

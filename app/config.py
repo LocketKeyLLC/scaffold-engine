@@ -2153,6 +2153,11 @@ class Settings(BaseSettings):
     # and the one input it most needed (M4, which episodes are missing) lost its last series. The cloud models a report
     # runs on read far more than that.
     max_report_upstream_chars: int = Field(default=100000, ge=1000, le=200000)
+    # §17.3880 — a step that CHECKS or ASSEMBLES the whole job (a checkpoint report, the deliverable) reads every finished
+    # step at this budget. Live (job 62bcf026 T15, 2026-12-27): the coherence check read 141,000 chars at 100,000, the
+    # harness lost 24,547 from its middle, and the check -- and the package quoting it -- asked the operator to confirm a
+    # consistency check that was there all along (harness.py:730).
+    max_whole_job_upstream_chars: int = Field(default=200000, ge=1000, le=400000)
     # §17.477 (Phase 3) — when over max_upstream_chars, allocate each upstream
     # node's surviving char budget by (verifier confidence × length) instead of
     # length alone, so higher-confidence upstream context is preserved. NULL

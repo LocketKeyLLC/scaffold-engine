@@ -72,7 +72,7 @@ async def test_no_keys_costs_no_query():
 
 def test_the_executor_reads_through_decisions_before_fetching_upstream():
     src = inspect.getsource(ea.execute_next_node)
-    i = src.index("_context_keys, _up_budget = await _through(db, job_id, _context_keys, report=_reports)")
+    i = src.index("_context_keys, _up_budget = await _through(db, job_id, _context_keys, report=_reports")
     assert i < src.index("_upstream_labels = await _fetch_upstream_labels(db, job_id, _context_keys)")
     assert i < src.index("await _fetch_upstream_outputs(db, job_id, _context_keys)")
     assert "budget=_up_budget," in src
