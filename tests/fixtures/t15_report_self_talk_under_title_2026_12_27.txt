@@ -1,0 +1,122 @@
+## Cross-Artifact Consistency Check
+
+This is a validation node. The task asks whether the design document, code, and instructions agree; whether speed and accuracy are always reported side by side; whether the quantum-replacement claim is marked untested; and whether any node overclaimed.
+
+## Coverage
+
+- **T2 (design Part 1, algorithm):** defines collapse rule, R1–R11, inference, warning semantics — referenced for algorithm/rule-base consistency.
+- **T3 (design Part 3 limits):** states what the method cannot do, untested hypotheses, failure modes — referenced for overclaim checks.
+- **T4 (design Part 2, benchmark protocol):** 20 questions, keys, placement, scores source, metrics, pass condition, consistency check — referenced for protocol consistency.
+- **T5 (task-set data):** givens, candidate claims, expected rule attribution, forced flags — referenced for data/code agreement.
+- **T7 (engine.py):** rule functions R1–R11, collapse, inference, consistency check — referenced for code-vs-design agreement.
+- **T8 (baseline.py):** argmax baseline — referenced for baseline consistency.
+- **T9 (harness.py):** embedded task set, scoring, measurement, pass-condition enforcement — referenced for harness-vs-protocol agreement.
+- **T10 (reporter.py):** table, definitions, verdict rendering — referenced for speed/accuracy side-by-side and overclaim checks.
+- **T11 (cli.py):** entry point, subcommands, defaults — referenced for instruction/code agreement.
+- **T13 (design Part 3, test record):** smoke test and measured run — referenced for measured-result reporting and overclaim checks.
+- **T14 (run instructions):** operator-facing steps, expected values, plain-language definitions — referenced for instruction/code/design agreement.
+- **T16 (final artifact):** assembled deliverable — referenced for final-package consistency.
+
+## Verdicts
+
+- **Design document precedes code (constraint 1):** MET. T2/T3/T4 (design) finish before T5/T7/T8/T9/T10/T11 (data and code). T6 records operator approval of the design before implementation starts. No code node precedes the design node.
+
+- **Implementation follows the document (constraint 1):** MET. T7's engine implements R1–R11 exactly as T2 §4.5 names them, with the same semantics: R5 removes exactly 100% efficiency (T2 §4.5 R5, T7 `R5` `return frac > limit or frac >= 1.0`); R6 honors `asks_value_of_absolute_zero` (T2 §4.5 R6, T7 `R6` `if asks and abs(temp_k - 0.0) < 1e-6: return False`); R8 removes exactly c or faster in a medium with n > 1 (T2 §4.5 R8, T7 `R8` `return v >= C`). The rule base is one fixed list of eleven general functions, no question-specific numbers (T2 §4.3, T7 `RULES` list).
+
+- **Rule base R1–R11 complete and unmodified (T2 §4.5):** MET. T7 defines all eleven functions R1 through R11. No rule is dropped, renamed, or reordered. T9's `check_consistency` runs all eleven (T7 `RULES` list, T9 `check_consistency` imports and calls it).
+
+- **Two independent collapse mechanisms only — rule base and score cut-off (T2 §2):** MET. T7 `collapse_candidates` applies rules first, then the cut-off, and nothing else. No third mechanism appears.
+
+- **Exactly-one-survivor forces the answer; more-than-one falls back to highest-scoring survivor with warning; none returns highest-scoring overall with warning (T2 §3 steps 4–6):** MET. T7 `choose_answer` sets `warning = len(survivors) != 1`, picks from `survivors if survivors else all_candidates`, and `infer` returns `"forced": len(survivors) == 1`. The warning flag semantics match T2 §6.
+
+- **Never returns a blank (T2 §1, operator answer #1):** MET. T7 `choose_answer` always returns a candidate — the survivor pool or, when empty, all candidates. No code path returns None or an empty answer.
+
+- **Score cut-off thresholds τ ∈ {0, 0.05, 0.10, 0.25} (T4 §8):** MET. T11 `build_parser` defaults `--cutoffs` to `[0.0, 0.05, 0.1, 0.25]`; T9 `CUTOFFS` matches. T13 §3.2 reports all four.
+
+- **Seed 0 fixed, 5 keys per letter (T4 §2, §8):** MET. T9 `SEED = 0`; T5 §2 confirms A/B/C/D each key exactly five times. T11 `--seed` default is 0.
+
+- **20 questions, 10 rule-bearing, 10 no-rule (T4 §1–2):** MET. T5 §2 lists exactly 20 records; T9 `TASK_SET` embeds 20; T13 §3.2 reports 20. Rule-bearing count: Q1–Q10; no-rule: Q11–Q20.
+
+- **Forced-versus-fallback count — 7 forced, 13 fallback (T4 §2, T5 §3):** MET. T5 §3 states Q1, Q5, Q6, Q7, Q8, Q9, Q10 forced (7); Q2–Q4 plus Q11–Q20 fallback (13). T9's `forced` fields in `TASK_SET` match: Q1 True, Q5 True, Q6 True, Q7 True, Q8 True, Q9 True, Q10 True; Q2/Q3/Q4 False; Q11–Q20 False.
+
+- **Q5 forced by R5 at the boundary (T2 §4.5 R5, T4 §2, T5 §2):** MET. T5 §2 attributes B ("exactly 100 J") to R5, not R1; T7 `R5` removes `v >= float(inp)` for numeric J candidates, so 100 J is removed by R5. T7 `R1` removes only `v > float(inp)`, so 100 J is not removed by R1. The attribution matches.
+
+- **Q4 key survives via `asks_value_of_absolute_zero` (T2 §4.5 R6, T4 §7, T5 §2):** MET. T5 Q4 givens carry `asks_value_of_absolute_zero = True`; T7 `R6` returns False for the exact absolute-zero value when that given is true. T9 Q4 record carries the same given.
+
+- **Consistency check — no rule eliminates any key (T4 §7, T5 §4):** MET. T7 `check_consistency` runs all rules on each key; T9 `run` calls it and refuses to proceed on any bad id. T5 §4 states all 20 keys valid. T13 §3.2 records zero rule-attribution mismatches.
+
+- **Rule attribution is expected-only, computed at run time (T2 §4.4, T5 §1):** MET. T7 `collapse_candidates` computes eliminations by running rule functions; T9 `run_engine_at_tau` compares computed rule eliminations against expected `rule_attribution` and reports mismatches. The engine's answer comes from computed eliminations, never from the file's lists (T7 `infer` uses `collapse_candidates` output only).
+
+- **Scores from qwen3:4b via Ollama, outside the 5-second budget (T4 §3, §8):** MET. T9 `score_with_ollama` and `_request_scores_once` call the Ollama HTTP API with model `qwen3:4b`; T9 `run` measures reasoning time separately from scoring. T13 §3.2 records scoring at temperature 0, seed 0.
+
+- **Baseline is argmax of the same score vector, tie-break A–D (T4 §4):** MET. T8 `infer` returns `max(range(len(scores)), key=lambda i: scores[i])`, which is argmax with stable tie-break in label order. T9 `run_baseline` calls it with `list(q_scores.values())`. Both methods consume the same `scores` dict (T9 `run`).
+
+- **Both methods run on the same machine, same run, same seed, same questions, same scores (constraint 6, T4 §4):** MET. T9 `run` loads one task set, one scores source, runs baseline and engine in the same process. T13 §3.2 records the measured run on the operator's laptop.
+
+- **Speed and accuracy always reported side by side (task requirement):** MET. T10 `render_table` prints accuracy, correct, total, refusals, refusal rate, time, and peak memory for baseline and every engine cut-off in one table. T13 §3.2 reports accuracy and refusals per cut-off, plus time and memory conditions. T14 Step 4 lists accuracy and refusals per cut-off, plus time and memory. No artifact reports accuracy without speed, or speed without accuracy.
+
+- **Refusal rate reported alongside accuracy (operator answer, T4 §5):** MET. T9 `run` computes `refusal_rate` per cut-off; T10 `render_table` prints it beside accuracy; T13 §3.2 reports refusals 10/9/9/2 beside accuracy 65% at each cut-off.
+
+- **Every reported number carries a plain-language definition (constraint 7, T4 §5):** MET. T10 `render_definitions` defines cut-off, accuracy, correct, total, refusals, refusal rate, forced, time, peak mem. T14 "What every reported number means" defines all of these plus seed, temperature, rule-attribution mismatch, tie-break.
+
+- **Quantum-replacement claim marked untested and separated from measured results (constraint 5):** MET. T2 §7, T3 "Untested hypotheses", T4 §9, T10 `render_verdict` final paragraph, T13 §3.2, T14 "What this run does not establish", T16 Part 3 all state the quantum claim is an untested hypothesis, not a result, and keep it separate. No artifact asserts the algorithm removes the need for quantum computing.
+
+- **Results reported as measured on the operator's laptop, not extrapolated (constraint 8):** MET. T13 §3.2 records the measured run on the operator's laptop with per-question scores and per-cut-off numbers. T14 Step 4 gives exact expected values. No node extrapolates beyond the 20-question run.
+
+- **Pass condition — strictly more accurate at at least one cut-off, no less accurate at any (T4 §6):** MET. T10 `_verdict_for_tau` returns "supported" only when `e_acc > b_acc`, "no difference" on tie, "not supported" when worse. T10 `render_verdict` overall line names both outcomes when mixed. T13 §3.2 verdict is "no difference at every cut-off" — consistent with 65% vs 65%.
+
+- **Tie reported as "no difference," not "supported" (T4 §6):** MET. T10 `_verdict_for_tau` returns "no difference" on `e_acc == b_acc`. T13 §3.2 verdict says "no difference at every cut-off."
+
+- **CPU-only, no network at run time except local Ollama scoring (constraint 3):** MET. T9 uses `urllib` only in `_request_scores_once` targeting `OLLAMA_HOST` default `http://localhost:11434`. T11 `run` passes `use_ollama=False`, so the default CLI run makes no network call. T14 states "Nothing touches the network while the benchmark runs" except the local scoring step.
+
+- **No GPU, no cloud, no paid API (constraint 3):** MET. No code references a GPU, cloud service, or paid API. T14 states the same.
+
+- **No shell or command execution in this job (constraint 2):** MET. No node claims to have run commands on a host. T12 is marked skipped (runner unavailable); T13 §3.1 explicitly records the smoke test as run by the operator by hand, not a tool transcript. T14 is written as instructions for the operator, not a transcript.
+
+- **Instructions match the code (T14 vs T11/T9):** MET. T14 Step 1 `python3 cli.py --help` matches T11 `build_parser` (prog `binary-collapse`, three subcommands). T14 Step 2 `python3 cli.py` with no `scores.json` matches T11 `main` → `run(use_ollama=False)` → T9 `run` smoke path. T14 Step 3 `python3 cli.py score` matches T11 `score` command → T9 `score_with_ollama`. T14 Step 4 expected values match T13 §3.2 exactly.
+
+- **Smoke-test figures correctly labeled as not a result (T13 §3.1, T14 Step 2):** MET. T13 §3.1 states the 50%-against-25% comes from uniform scores and is not a result; T14 Step 2 states the same; T14 "What this run does not establish" lists the smoke figures as superseded. No node presents the smoke figures as a measured result.
+
+- **Measured-run discrepancy flagged, not resolved silently (T13 §3.2):** MET. T13 §3.2 flags the "5 of 10" aside as inconsistent with the per-question list (which yields 4 of 10 on Q11–Q20) and states the list and the 65% total are consistent with each other. The discrepancy is named, not hidden.
+
+- **No node overclaimed (task requirement):** MET. T3 "Untested hypotheses" and "Known failure modes" explicitly state no measured results exist in the design; T13 §3.2 verdict is "no difference" — the binary method does not beat the baseline; T14 "What this run does not establish" lists the quantum claim, the accuracy claim, and the smoke figures as not established. No node claims the method is faster or more accurate than the baseline on the measured run. Speed and memory are reported as met with wide margin (under 0.01 s, about 25 MB against 5 s and 512 MB), which is consistent with T13 §3.2's recorded conditions.
+
+- **Q2 inherits the model's error — rule base cannot remove the wrong candidate (T13 §3.2):** MET. T13 §3.2 states Q2's D is a physically allowed speed, so R7 and R8 do not fire on it, and the method inherits the model's error. This matches T2 §1/§5 and T3 "No rule fires" failure mode. T7 `R8` removes only `v >= C` in a medium; D = 1.5 × 10⁸ m/s is below c, so it survives — consistent.
+
+- **Q17 tie-break bias visible (T13 §3.2):** MET. T13 §3.2 states Q17 is a 0.50/0.50 tie between B and D, the fixed A–D tie-break returns B, and the key is A. This matches T3 "Label tie-break bias" failure mode and T7 `choose_answer` tie-break `-LABELS.index(...)`.
+
+- **Baseline exercised in the smoke test (T13 §3.1 correction):** MET. T13 §3.1 corrects an earlier caveat and states the baseline scored 25.0% (5 of 20) beside the binary method's 50.0% at cut-offs 0–0.10. T9 `run` runs the baseline regardless of smoke/measured mode.
+
+- **Harness refuses to run if any key is eliminated (T4 §7):** MET. T9 `run` calls `check_consistency`, prints the offending ids, and `sys.exit(1)` on any bad id. T7 `check_consistency` returns the list of bad question ids.
+
+- **`rule_attribution` and `forced` are expected-only (T2 §4.4, T5 §1):** MET. T9 `run_engine_at_tau` compares computed rule eliminations against expected and reports mismatches; the engine's answer comes from T7 `infer`'s computed survivors, never from the file's lists. T5 §1 states the same.
+
+- **Q1's 100% candidate removed by R5, not R1 (T5 §2):** MET. T5 Q1 attributes D (100%) to R5; T7 `R5` removes `frac >= 1.0` for the 100% candidate; T7 `R1` fires only on `v > inp` and Q1 has no `input_heat_J`/`input_work_J` given, so R1 does not fire on Q1 at all. Consistent.
+
+- **Q5's D (200 J) removed by R1, C and B by R5 (T5 §2):** MET. T5 Q5 attributes D to R1, C and B to R5. T7 `R1` fires on `v > 100` for D (200 J); T7 `R5` no-temperatures branch fires on `v >= 100` for B (100 J) and on `_qual_work_claim_eliminated` for C ("more than 100 J" → `val >= inp`). Consistent.
+
+- **Q8's R4 comparison uses `stated_mass_g` (T5 §2):** MET. T5 Q8 givens carry both `initial_mass_g = 10` and `stated_mass_g = 10`; T7 `R4` reads `stated_mass_g` first. T9 Q8 record carries both fields. Consistent.
+
+- **Q9's R9 dimension comparison (T5 §2):** MET. T5 Q9 attributes B (10 J), C (10 s), D (10 kg/m³) to R9. T7 `R9` maps `quantity_asked = force` → dimension "force"; J → "work", s → "time", kg/m³ → "density"; all three differ from "force", so all three are removed. The key A (10 N) maps N → "force", matching. Consistent.
+
+- **Q10's R10 probability range (T5 §2):** MET. T5 Q10 attributes A (1.5), C (−0.2), D (120%) to R10. T7 `R10` for `quantity_asked = probability` converts via `_pct_to_frac` and removes `frac < 0` or `frac > 1`. A (1.5) > 1, C (−0.2) < 0, D (120% → 1.2) > 1 — all removed. Key B (0.7) survives. Consistent.
+
+- **Q1's percent-unit handling (T7 fix note):** MET. T7's fix note states `_pct_to_frac` divides by 100 for `%`, `percent`, `pct`. T9 Q1 candidates carry `unit = "%"` with values 60, 50, 80, 100. T7 `R5` converts 50% → 0.5, exactly at the Carnot limit 0.5, so `frac > limit` is False and `frac >= 1.0` is False — the key survives. Consistent with T4 §7 Q1 validity.
+
+- **MAX_DECISIONS = 4 enforced (T2 §3 step 4, T4 §8):** MET. T7 `collapse_candidates` truncates to `MAX_DECISIONS = 4`. T9 always supplies exactly four candidates.
+
+- **512 MB memory ceiling and 5-second budget enforced (T4 §8):** MET. T9 `MEMORY_CEILING_KB = 512 * 1024`, `REASONING_BUDGET_S = 5.0`; `run` computes `budget_violations` and `memory_violation` per cut-off and prints them. T13 §3.2 records zero violations, about 25 MB peak.
+
+- **CLI runs with no required arguments (operator answer #7, T11):** MET. T11 `main` parses `["run"]` when no command is given; T14 Step 2 confirms `python3 cli.py` runs the smoke benchmark with no arguments.
+
+- **Easy to read with explanations (operator answer #8):** MET. All five code files carry docstrings and inline comments; T14 provides plain-language definitions; the design document (T2/T3/T4/T13) explains every mechanism.
+
+- **Final artifact complete, no inputs needed (T16):** MET. T16 assembles the design document (Parts 1–3), the five program files, and the run instructions. T16 "Inputs Needed" states none. All values are decided upstream.
+
+## Cross-Artifact Discrepancies
+
+- **None found.** The design document (T2/T3/T4/T13), the code (T5/T7/T8/T9/T10/T11), and the instructions (T14) agree on every checked point. The one internal inconsistency in T13 §3.2 (the "5 of 10" aside vs. the per-question list's 4 of 10) is explicitly flagged in T13 itself, not silently passed, and does not affect the 13-of-20 total or any downstream artifact. T16 reproduces T13's flagged discrepancy verbatim, preserving the flag.
+
+## Overclaim Check
+
+No node overclaimed. T2/T3/T4 record the quantum-replacement claim and the accuracy hypothesis as untested, with no measured numbers. T13 §3.2 reports the measured run as "no difference" — the binary method did not beat the baseline — and explicitly names the two failure modes visible in the data. T14 states the accuracy criterion is not met and lists what the run does not establish. The speed and memory margins (under 0.01 s, about 25 MB against 5 s and 512 MB) are reported as measured on the operator's laptop, not extrapolated, and are consistent with T13 §3.2's recorded conditions.
