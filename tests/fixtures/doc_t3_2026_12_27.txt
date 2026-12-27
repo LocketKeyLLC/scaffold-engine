@@ -1,0 +1,38 @@
+## Limits
+
+### What the method cannot do
+
+The engine is a pure binary collapse with a SAT-only rule pass (operator decision T1). It does not compute answers, infer new facts, or perform probabilistic reasoning. It only checks each candidate answer against the fixed rule base R1–R11 and a score cut-off, then chooses among survivors. The operator's fixed settings are: a 5-second budget for the reasoning step only; qwen3:4b scoring runs outside that budget, is reported separately, and is not part of the pass condition; MAX_DECISIONS 4 (one per candidate); a 512 MB peak-memory ceiling; cut-offs τ ∈ {0, 0.05, 0.10, 0.25}; seed 0; and the 20-question task set.
+
+Concretely, the method cannot:
+
+- Produce an answer when no candidate survives the rules and cut-off, except by returning the highest-scoring candidate overall with a warning.
+- Decide a question on the rules alone when more than one candidate survives; in that case the answer is the highest-scoring survivor and the warning flag is set.
+- Improve accuracy on a question where no rule fires and the scores are already correct; the result then matches the conventional baseline.
+- Detect false statements that fall outside R1–R11. The rule base covers only the listed foundational checks: conservation of energy, momentum, charge, and mass; thermodynamic and Carnot limits, including exactly 100% efficiency for a heat engine; absolute zero; the speed limit c and light in a medium (slower than c when n > 1); dimensional consistency; sign and range limits; and stated textbook constants.
+- Replace continuous probability modelling. Scores in [0, 1] are still required as input, are produced outside the 5-second reasoning budget by qwen3:4b via Ollama, are reported separately, and are not part of the pass condition. The collapse discards the score's magnitude except at the cut-off, but the score remains the fallback decision source.
+- Operate without an externally supplied score per candidate. The engine never computes a score itself.
+- Generate free-text or open-ended answers. The method is defined only over a fixed candidate list, in the operator's setting four candidates labelled A–D.
+- Guarantee that the returned answer is correct. The warning flag reports that the binary layer did not force the answer, not that the answer is wrong; a forced answer can also be wrong if the rule base or the question is flawed.
+
+### Untested hypotheses
+
+The design records these as hypotheses. None of them is a measured result.
+
+- That collapsing probabilities to possible/impossible yields faster and more accurate answers on science and engineering questions while fitting on far smaller machines. This is the central hypothesis under test; it has not been measured in this document.
+- That binary SAT-style reasoning over a fixed foundational rule base can add accuracy beyond what the scores alone provide. This is plausible only where R1–R11 eliminates wrong candidates; the design does not yet show it holds.
+- That the method removes the need for quantum computing. This claim is explicitly an untested hypothesis, not a result, and is kept separate from any measured numbers.
+
+No measured results exist in Part 1. The benchmark in Part 2 is what will produce the numbers, and those numbers must be reported as measured on the operator's laptop, not extrapolated. Until then, every performance and accuracy claim above is unproven.
+
+### Known failure modes
+
+- **Over-determined collapse.** If R1–R11 plus the cut-off remove every candidate, the engine returns the highest-scoring candidate overall with the warning flag set and reports the contradiction. This is a safe fallback, but it means the rule base or the cut-off was too aggressive for that question.
+- **Key elimination.** If a rule in R1–R11 eliminates a question's correct answer, the question is invalid. Part 2's consistency check exists to catch this before a run; the harness refuses to run if any key is eliminated. Without that check, the binary method would score zero on such questions by construction.
+- **No rule fires.** On questions where every candidate passes R1–R11 and the cut-off, the answer is determined solely by the scores and the A–D tie-break. The method adds nothing on those questions, and the result can tie the baseline exactly.
+- **Cut-off sensitivity.** At τ = 0 the cut-off removes almost nothing, because a language model almost never emits an exact zero. The operator's other tested settings are τ ∈ {0.05, 0.10, 0.25}. Results can vary materially across these settings. Each cut-off gets its own verdict; if the binary method is better at one cut-off and worse at another, the report states both outcomes and the overall line names both — it does not say "supported" unless no cut-off is worse.
+- **Label tie-break bias.** When scores tie, the engine prefers A, B, C, D in that order. Part 2's seed-0 shuffle places roughly five keys per letter to reduce this bias, but the tie-break itself is still a fixed ordering and can favour earlier labels when the scores are tied.
+- **Annotation leak.** If the implementation reads the hand-written `rule_attribution` and `forced` lists instead of running R1–R11 as general functions of givens and candidate claims, the benchmark measures hand labels, not the method. Part 1 section 4.4 requires the harness to compute the eliminations and compare them with the expected lists; the engine's answer must come from the computed run, never from the file's lists.
+- **Warning semantics.** The warning flag means only that the answer rests on the scores rather than the rules. It is not a correctness indicator and not a refusal in the "cannot establish" sense, because the operator chose always to return a best answer with a warning.
+
+The method's refusal rate is reported as the fraction of questions carrying the warning word. That measures how often the binary layer failed to force an answer, not how often the returned answer is wrong.

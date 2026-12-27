@@ -8,6 +8,12 @@ baseline, seed 42. That text became the job's deliverable; the five files T7–T
 Now the deliverable step places a finished file with a line `<<file engine.py>>` (it is told so, §17.1565's report
 instruction), and the engine puts the file there. Program code in the deliverable that no step built is taken out,
 and a finished file it left out is added at the end: the program in the package is always the program the job built.
+
+§17.3860 — and the documents. Live (job 62bcf026 T16, 2026-12-27 15:25): the package said the design document and the
+run instructions were "reproduced in full in the upstream outputs above" -- outputs a reader of the package never
+sees -- where the run before had named `design_document.md` and `README.md`. A finished step whose planned output is
+a document (a design-doc section, run instructions, a guide …) is placed with `<<step T14>>` the same way, and one the
+deliverable left out is added at the end, in plan order.
 """
 from __future__ import annotations
 
@@ -23,8 +29,16 @@ INSTRUCTION = (
     "line names it, e.g. `# engine.py`), write the line `<<file engine.py>>` by itself instead of the code: the engine "
     "puts the finished file there word for word. Do not write, shorten, rename or invent program code. Describe the "
     "program -- its files, its task set, its settings, how it is run -- only as the upstream steps above show them."
+    "\n\nTHE DOCUMENTS ARE THE FINISHED ONES TOO. Where this deliverable includes a document an earlier step wrote (a "
+    "design-document section, the run instructions, a guide), give it its heading or file name and write the line "
+    "`<<step T14>>` (that step's key) by itself: the engine puts that step's finished text there word for word. Never "
+    "say a document is \"in the upstream outputs above\" -- the reader of this deliverable sees only this deliverable."
 )
 _MARK_RE = re.compile(r"^[ \t]*<<\s*file\s+([\w./-]+?)\s*>>[ \t]*$", re.M)
+_STEP_MARK_RE = re.compile(r"^[ \t]*<<\s*step\s+(T\d+[A-Za-z0-9]*)\s*>>[ \t]*$", re.M | re.I)
+#: §17.3860 — a planned output that is a document the reader is meant to have
+_DOCUMENT_RE = re.compile(r"\b(?:doc(?:ument(?:ation)?)?s?|section|instructions|readme|guide|manual|runbook|"
+                          r"write-?up)\b", re.I)
 _PY_BLOCK_RE = re.compile(r"```(?:python|py)[ \t]*\n(.*?)```", re.S)
 #: a python block shorter than this many lines is an example or a snippet, not a program file
 _PROGRAM_LINES = 12
@@ -43,6 +57,42 @@ def _norm(src: str) -> str:
 
 def _block(src: str) -> str:
     return f"```python\n{src.strip()}\n```"
+
+
+def is_document(row: dict) -> bool:
+    """§17.3860 — a finished model step that wrote a document: a task (not a decision or a check) whose planned output
+    says so. Over the 32 stored jobs with a model-written deliverable this picks one job's T2, T3, T4, T13, T14."""
+    r = row or {}
+    planned = r.get("planned_outputs") or []
+    planned = " ".join(planned) if isinstance(planned, list) else str(planned)
+    return (str(r.get("tool") or "LLM").lower() in ("llm", "") and str(r.get("node_type") or "task") == "task"
+            and not (r.get("is_output_node") or r.get("is_deliverable")) and bool(_DOCUMENT_RE.search(planned)))
+
+
+def assemble_documents(output: str, docs: dict[str, tuple[str, str]]) -> tuple[str, dict]:
+    """§17.3860 — ``output`` with each `<<step KEY>>` replaced by that step's finished text, and every document it
+    does not carry word for word added at the end (``docs``: key -> (title, text), in plan order)."""
+    done: dict = {"placed": [], "unknown": [], "added": []}
+    if not docs:
+        return output, done
+    upper = {k.upper(): k for k in docs}
+
+    def place(m: re.Match) -> str:
+        key = upper.get(m.group(1).upper())
+        if key is None:
+            done["unknown"].append(m.group(1))
+            return m.group(0)
+        done["placed"].append(key)
+        return docs[key][1].strip()
+
+    out = _STEP_MARK_RE.sub(place, output or "")
+    have = _norm(out)
+    missing = [k for k, (_t, body) in docs.items() if _norm(body) not in have]
+    if missing:
+        done["added"] = missing
+        out = out.rstrip() + "\n\n## Documents (as the job's steps wrote them)\n\n" + "\n\n".join(
+            f"### {k} — {docs[k][0]}\n\n{docs[k][1].strip()}" for k in missing) + "\n"
+    return out, done
 
 
 def assemble(output: str, files: dict[str, str]) -> tuple[str, dict]:
@@ -96,8 +146,14 @@ async def with_finished_files(output: str, *, job_id: str, node_key: str) -> str
             rows = (await db.execute(text(
                 "SELECT node_key, output_text FROM dag_nodes WHERE job_id = :j AND lower(coalesce(tool, '')) = 'codegen' "
                 "AND status = 'done' AND output_text IS NOT NULL ORDER BY execution_order"), {"j": job_id})).mappings().all()
+            texts = (await db.execute(text(                                   # §17.3860 — the finished documents
+                "SELECT node_key, title, tool, node_type, is_output_node, is_deliverable, planned_outputs, output_text "
+                "FROM dag_nodes WHERE job_id = :j AND node_key <> :k AND status = 'done' AND output_text IS NOT NULL "
+                "ORDER BY execution_order, node_key"), {"j": job_id, "k": node_key})).mappings().all()
         files, _own = sibling_files([dict(r) for r in rows], node_key, "")
         out, done = assemble(output, files)
+        docs = {str(r["node_key"]): (str(r["title"] or ""), str(r["output_text"])) for r in texts if is_document(dict(r))}
+        out, done_docs = assemble_documents(out, docs)
     except Exception as exc:                        # noqa: BLE001 — the step's own text stands; loud
         logger.error("package_files_failed job=%s node=%s err=%r", job_id, node_key, exc)
         return output
@@ -105,4 +161,8 @@ async def with_finished_files(output: str, *, job_id: str, node_key: str) -> str
         (logger.warning if (done["removed"] or done["added"] or done["unknown"]) else logger.info)(
             "package_files job=%s node=%s placed=%s added=%s removed=%d unknown=%s", job_id, node_key,
             done["placed"], done["added"], done["removed"], done["unknown"])
+    if docs:
+        (logger.warning if (done_docs["added"] or done_docs["unknown"]) else logger.info)(
+            "package_documents job=%s node=%s placed=%s added=%s unknown=%s", job_id, node_key,
+            done_docs["placed"], done_docs["added"], done_docs["unknown"])
     return out

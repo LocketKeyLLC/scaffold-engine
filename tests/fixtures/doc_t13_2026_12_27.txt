@@ -1,0 +1,70 @@
+Append as Part 3 of the design document, after Part 2 §9.
+
+## Part 3 — Test Record: Smoke Test and Measured Run
+
+### 3.1 Smoke test, 2026-12-27
+
+Run by the operator by hand on the five delivered files (the sandbox smoke-test step itself was skipped — runner unavailable — so this record is the operator's, not a tool transcript).
+
+**What was run.** `python cli.py` with no arguments. That path performs the labelled smoke run: it runs both methods over the identical 20-question task set (Part 2 §2) with a uniform 0.25 score for every candidate on every question, and it does not contact Ollama. `--cutoffs` and `--output-path` were exercised and honoured; `cli.py report` rendered the comparison.
+
+**Pass/fail.** Pass as a plumbing check, fail as evidence.
+
+- Pass: the program runs with no required arguments; both methods run on the same task set in the same process; all four cut-offs are reported separately; the table, the definitions, and the written verdict all render; the harness reported zero rule-attribution mismatches at cut-offs 0.00, 0.05 and 0.10 — the computed eliminations agreed with the expected `rule_attribution` lists of T5.
+- At cut-off 0.25 every candidate's uniform 0.25 score is at or below the threshold, so the cut-off removes all four on every question and each answer falls to the over-determined path (Part 1 §3 step 6) with the fixed A–D tie-break. That is the cut-off doing what §2 specifies, not a defect.
+
+**Sample size and caveats.** Twenty questions, but the scores are uniform, so the run carries no information about qwen3:4b's behaviour: there is effectively one degenerate score vector repeated 20 times, not 20 independent measurements. Under uniform scores every answer is decided by the fixed A–D tie-break and by whichever candidates the rules force out, so the figures below are arithmetic consequences of the task set and the tie-break order, not performance.
+
+**Result of the smoke run (not a result).** Both methods were exercised:
+
+- Baseline (probability argmax): 25.0%, 5 of 20.
+- Binary collapse at cut-offs 0.00, 0.05 and 0.10: 50.0%, 10 of 20.
+
+This corrects an earlier caveat in the record which said the baseline was not exercised in the smoke test. It was: `python cli.py` ran both methods on the uniform smoke scores, and the baseline scored 25.0% (5 of 20) beside the binary method's 50.0% at cut-offs 0–0.10. Everything else in the earlier caveat stands. The 50%-against-25% gap here comes from uniform scores and is not a measurement of the method; §3.2 replaces it.
+
+### 3.2 Measured run, 2026-12-27
+
+Recorded from the operator's run on the operator's laptop. The operator ran `python3 harness.py`, which scored all 20 questions with the real qwen3:4b through local Ollama and wrote `scores.json`, then `python3 cli.py report`.
+
+**Conditions as recorded.** Seed 0. Scoring at temperature 0, seed 0. No question recorded as "no preference". Zero rule-attribution mismatches. Zero questions over the 5-second reasoning budget. Peak memory about 25 MB against the 512 MB ceiling. Reasoning time under 0.01 s for all 20 questions at every cut-off.
+
+**Answer accuracy and refusals (the operator's measured numbers).**
+
+- Baseline (probability argmax): accuracy 65%, 13 of 20. Refusals: not applicable.
+- Binary collapse, cut-off 0.00: accuracy 65%, 13 of 20. Refusals 10 (50%).
+- Binary collapse, cut-off 0.05: accuracy 65%, 13 of 20. Refusals 9 (45%).
+- Binary collapse, cut-off 0.10: accuracy 65%, 13 of 20. Refusals 9 (45%).
+- Binary collapse, cut-off 0.25: accuracy 65%, 13 of 20. Refusals 2 (10%).
+
+**Per question** — key; qwen3:4b scores A/B/C/D; baseline answer; binary answer (the binary answer is the same at every cut-off):
+
+- Q1: key B; 0.15/0.65/0.15/0.05; baseline B; binary B
+- Q2: key A; 0.00/0.00/0.00/1.00; baseline D; binary D
+- Q3: key C; 0.00/0.00/1.00/0.00; baseline C; binary C
+- Q4: key D; 0.00/0.00/0.00/1.00; baseline D; binary D
+- Q5: key A; 0.99/0.01/0.00/0.00; baseline A; binary A
+- Q6: key B; 0.00/1.00/0.00/0.00; baseline B; binary B
+- Q7: key C; 0.00/0.00/1.00/0.00; baseline C; binary C
+- Q8: key D; 0.00/0.00/0.00/1.00; baseline D; binary D
+- Q9: key A; 0.95/0.01/0.01/0.03; baseline A; binary A
+- Q10: key B; 0.00/0.75/0.00/0.25; baseline B; binary B
+- Q11: key C; 0.25/0.10/0.60/0.05; baseline C; binary C
+- Q12: key D; 0.00/0.25/0.65/0.10; baseline C; binary C
+- Q13: key A; 0.25/0.05/0.65/0.05; baseline C; binary C
+- Q14: key B; 0.00/0.95/0.00/0.05; baseline B; binary B
+- Q15: key C; 0.15/0.65/0.15/0.05; baseline B; binary B
+- Q16: key D; 0.25/0.10/0.05/0.60; baseline D; binary D
+- Q17: key A; 0.00/0.50/0.00/0.50; baseline B; binary B
+- Q18: key B; 0.10/0.30/0.40/0.20; baseline C; binary C
+- Q19: key C; 0.15/0.05/0.75/0.05; baseline C; binary C
+- Q20: key D; 0.09/0.05/0.68/0.18; baseline C; binary C
+
+One figure does not reconcile with this list and is flagged rather than resolved: the operator's summary line described Q11–Q20 as 5 of 10 correct for each method, but the per-question list above yields 4 of 10 on those questions (Q11, Q14, Q16, Q19 are matches; Q12, Q13, Q15, Q17, Q18, Q20 are not). Four matches on Q11–Q20 plus nine on Q1–Q10 gives the recorded 13 of 20. The list and the 65% total are consistent with each other; the "5 of 10" aside is the outlier.
+
+**Verdict.** No difference at every cut-off: 65% against 65%, at all four cut-offs. The measured run therefore does not support the claim that the binary method is more accurate on this task set. The reason is visible in the per-question list: the binary method returned the same letter as the baseline on all 20 questions, so the two methods never diverged and could not differ in accuracy. On Q1–Q10, qwen3:4b already put its highest score on the key except on Q2, where it scored D at 1.00 and the key A at 0.00, and no rule removes D — D is a physically allowed speed, so R7 and R8 do not fire on it. No rule ever removed the model's top pick, and the rules changed no answer anywhere in the set. On Q11–Q20 no rule fires at all, so both methods simply follow the scores and reach the same answers. Speed and memory were met with a wide margin (under 0.01 s and about 25 MB against 5 s and 512 MB); the accuracy goal was not.
+
+Two further observations from the same data, both matching known failure modes (Part 1 §7 and Part 2 §6). Q17 is a score tie at 0.50/0.50 between B and D, and the fixed A–D tie-break returns B while the key is A — the label tie-break bias, visible in a real case. Q2 shows the limit stated in Part 1 §1 and §5: where the rule base cannot rule a wrong candidate out, the method inherits the model's error.
+
+**On the refusals.** A refusal is the warning flag, and by the design's definition (Part 1 §3 step 4 and step 5, §6) an answer is forced only when exactly one candidate survives the rules *and* the score cut-off. Above cut-off 0 the cut-off itself is set on the scores, so at those settings the cut-off — a score-based test, not a rule — is what leaves a single survivor and forces the answer. That is why the refusal count falls from 10 to 9 to 9 to 2 as the cut-off rises from 0 to 0.05, 0.10 and 0.25, while accuracy stays flat at 65%. A low refusal rate is not evidence that the rules decided the answers, and the fall to 2 at cut-off 0.25 reflects the cut-off's aggressiveness alone. The warning flag reports that the answer rests on the scores rather than the rules; it is not a correctness indicator either way.
+
+**Relation to the smoke figures.** The smoke test's 50% against 25% came from uniform 0.25 scores and is not a result. The measured run in this section replaces those numbers as the result of the benchmark.
