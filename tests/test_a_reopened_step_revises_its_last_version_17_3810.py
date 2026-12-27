@@ -83,7 +83,7 @@ def test_the_executor_attaches_it_through_the_reviewed_draft_call():
     i = src.index("await _dp.reviewed_draft_grounding(")
     assert i < src.index('inputs=str(node_snapshot.get("inputs_sig") or ""), tool=tool_lower)]))') < i + 400
     assert "return await previous_version_grounding(job_id, node_key, step_text, tool=tool)" in \
-        inspect.getsource(dp.reviewed_draft_grounding)
+        inspect.getsource(dp._draft_grounding)          # §17.3930 — the draft half
 
 
 async def test_the_verdict_word_carries_what_the_run_printed():

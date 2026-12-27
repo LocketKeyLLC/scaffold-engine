@@ -1176,14 +1176,27 @@ async def _fetch_upstream_labels(db, job_id: str, keys: list[str]) -> dict[str, 
 async def _settled_keys(db, job_id: str, node_key: str) -> list[str]:
     """§17.1653 — every step of the job already settled, in plan order: what a REPORT step reports on. Its planned
     `depends_on` misses the steps inserted while the job ran (live: RK1/PK1/IB1, the three fixes) and the report
-    never saw them."""
+    never saw them.
+
+    §17.3930 — never a step built on it: live (job 62bcf026 T13, rerun 2026-12-27 20:59 with T14–T16 kept), the test
+    record read the run instructions, the coherence check and the final package -- all three built on T13, the package
+    quoting T13 itself -- and when T15 changed, T13's input fingerprint changed with it and its reviewed draft was
+    dropped (§17.3750) as "written on other inputs". What a step is built on does not include what is built on it."""
     try:
         async with savepoint(db):   # §17.2578 — a failure here leaves the session usable
-            rows = await db.execute(
-                text("SELECT node_key FROM dag_nodes WHERE job_id = :jid AND node_key <> :nk "
-                     "AND status IN ('done', 'skipped', 'failed') ORDER BY execution_order"),
-                {"jid": job_id, "nk": node_key})
-            return [r.node_key for r in rows.fetchall()]
+            rows = (await db.execute(
+                text("SELECT node_key, depends_on, status FROM dag_nodes WHERE job_id = :jid ORDER BY execution_order"),
+                {"jid": job_id})).fetchall()
+            built_on: set[str] = set()
+            grew = True
+            while grew:
+                grew = False
+                for r in rows:
+                    if r.node_key not in built_on and ({node_key} | built_on) & set(r.depends_on or []):
+                        built_on.add(r.node_key)
+                        grew = True
+            return [r.node_key for r in rows if r.node_key != node_key and r.node_key not in built_on
+                    and r.status in ("done", "skipped", "failed")]
     except Exception as exc:
         logger.warning("settled_keys_failed job=%s err=%r", job_id, exc)
         return []
@@ -2983,7 +2996,7 @@ async def execute_next_node(
         from app.modules import decision_pause as _dp
         _grounding_blocks.extend(filter(None, [await _dp.reviewed_draft_grounding(
             job_id, node_key, _task_prompt, superseded=bool(node_snapshot.get("prior_draft")),     # §17.3720
-            inputs=str(node_snapshot.get("inputs_sig") or ""), tool=tool_lower)]))                 # §17.3750/§17.3810
+            inputs=str(node_snapshot.get("inputs_sig") or ""), tool=tool_lower)]))                 # §17.3750/§17.3810/§17.3930
         raw_prompt = _task_prompt + "".join(_grounding_blocks)
 
         # Inject upstream outputs (size-managed + confidence-weighted, §17.477).

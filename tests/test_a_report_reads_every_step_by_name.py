@@ -31,11 +31,13 @@ def test_a_report_budget_keeps_each_result():
 @pytest.mark.asyncio
 async def test_skipped_steps_and_inserted_fixes_reach_the_report():
     db = MagicMock()
-    rows = MagicMock(); rows.fetchall.return_value = [MagicMock(node_key="RK1"), MagicMock(node_key="T15")]
+    rows = MagicMock()
+    rows.fetchall.return_value = [MagicMock(node_key="RK1", depends_on=["T10"], status="done"),
+                                  MagicMock(node_key="T15", depends_on=["T14"], status="skipped"),
+                                  MagicMock(node_key="T31", depends_on=["T15"], status="running"),
+                                  MagicMock(node_key="T32", depends_on=["T31"], status="done")]   # §17.3930 — built on it
     db.execute = AsyncMock(return_value=rows)
     assert await ea._settled_keys(db, "j", "T31") == ["RK1", "T15"]
-    sql = str(db.execute.await_args.args[0])
-    assert "'skipped'" in sql and "node_key <> :nk" in sql
     src = inspect.getsource(ea._fetch_upstream_outputs)
     assert "status IN ('done', 'skipped')" in src
 
