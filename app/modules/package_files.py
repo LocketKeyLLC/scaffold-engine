@@ -13,7 +13,8 @@ and a finished file it left out is added at the end: the program in the package 
 run instructions were "reproduced in full in the upstream outputs above" -- outputs a reader of the package never
 sees -- where the run before had named `design_document.md` and `README.md`. A finished step whose planned output is
 a document (a design-doc section, run instructions, a guide …) is placed with `<<step T14>>` the same way, and one the
-deliverable left out is added at the end, in plan order.
+deliverable left out is added at the end, in plan order. §17.3870 — one the deliverable restated in its own words
+replaces that section instead, so no document is in the package twice.
 """
 from __future__ import annotations
 
@@ -86,6 +87,9 @@ def assemble_documents(output: str, docs: dict[str, tuple[str, str]]) -> tuple[s
         return docs[key][1].strip()
 
     out = _STEP_MARK_RE.sub(place, output or "")
+    present = _norm(out)
+    out = _replace_restated(out, {k: v for k, v in docs.items() if _norm(v[1]) not in present},
+                            [_norm(b) for _t, b in docs.values()], done)
     have = _norm(out)
     missing = [k for k, (_t, body) in docs.items() if _norm(body) not in have]
     if missing:
@@ -93,6 +97,60 @@ def assemble_documents(output: str, docs: dict[str, tuple[str, str]]) -> tuple[s
         out = out.rstrip() + "\n\n## Documents (as the job's steps wrote them)\n\n" + "\n\n".join(
             f"### {k} — {docs[k][0]}\n\n{docs[k][1].strip()}" for k in missing) + "\n"
     return out, done
+
+
+_SECTION_RE = re.compile(r"(?m)^## [^\n]+\n")
+_WORD_RE = re.compile(r"[A-Za-z][A-Za-z0-9_-]{3,}")
+#: §17.3870 — a section restates a document when this share of its words are the document's, and no other document
+#: comes within the margin; a section shorter than the floor (distinct words) is never judged
+_RESTATED, _RESTATED_MARGIN, _RESTATED_FLOOR = 0.85, 0.15, 60
+
+
+def _words(s: str) -> set[str]:
+    return {w.lower() for w in _WORD_RE.findall(s or "")}
+
+
+def _replace_restated(out: str, docs: dict[str, tuple[str, str]], finished: list[str], done: dict) -> str:
+    """§17.3870 — a `## ` section the deliverable wrote in its own words for a document (it used no `<<step>>`) gets
+    that document's finished text under its own heading, instead of the document being added a second time at the
+    end. Live (job 62bcf026 T16, 2026-12-27 16:00): Parts 1-4 and 6 restated T2, T3, T4, T13 and T14 (91-100% of each
+    section's words are its document's; the next document's at most 76%), and the finished five followed in full."""
+    if not docs:
+        return out
+    cuts = [m.start() for m in _SECTION_RE.finditer(out)] + [len(out)]
+    if len(cuts) < 2:
+        return out
+    vocab = {k: _words(body) for k, (_t, body) in docs.items()}
+    best: dict[str, tuple[float, int]] = {}                       # doc -> (share, section index)
+    for i, (a, b) in enumerate(zip(cuts, cuts[1:], strict=False)):
+        sec = out[a:b]
+        if "```" in sec:                                          # a program file's section is never a document
+            continue
+        # one that holds a finished document already (placed, or put here on an earlier pass) is not a restatement
+        if any(f and f in _norm(sec) for f in finished):
+            continue
+        ws = _words(sec.split("\n", 1)[1] if "\n" in sec else "")
+        if len(ws) < _RESTATED_FLOOR:
+            continue
+        shares = sorted(((len(ws & v) / len(ws), k) for k, v in vocab.items()), reverse=True)
+        top, key = shares[0]
+        second = shares[1][0] if len(shares) > 1 else 0.0
+        if top >= _RESTATED and top - second >= _RESTATED_MARGIN and top > best.get(key, (0.0, -1))[0]:
+            best[key] = (top, i)
+    if not best:
+        return out
+    by_section = {i: k for k, (_s, i) in best.items()}
+    pieces = [out[:cuts[0]]]
+    for i, (a, b) in enumerate(zip(cuts, cuts[1:], strict=False)):
+        sec = out[a:b]
+        if i in by_section:
+            head = sec.split("\n", 1)[0]
+            key = by_section[i]
+            pieces.append(f"{head}\n\n{docs[key][1].strip()}\n\n")
+            done.setdefault("replaced", []).append(key)
+        else:
+            pieces.append(sec)
+    return "".join(pieces)
 
 
 def assemble(output: str, files: dict[str, str]) -> tuple[str, dict]:
@@ -163,6 +221,6 @@ async def with_finished_files(output: str, *, job_id: str, node_key: str) -> str
             done["placed"], done["added"], done["removed"], done["unknown"])
     if docs:
         (logger.warning if (done_docs["added"] or done_docs["unknown"]) else logger.info)(
-            "package_documents job=%s node=%s placed=%s added=%s unknown=%s", job_id, node_key,
-            done_docs["placed"], done_docs["added"], done_docs["unknown"])
+            "package_documents job=%s node=%s placed=%s replaced=%s added=%s unknown=%s", job_id, node_key,
+            done_docs["placed"], done_docs.get("replaced", []), done_docs["added"], done_docs["unknown"])
     return out
