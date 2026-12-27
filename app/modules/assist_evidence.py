@@ -715,9 +715,15 @@ _IPV4_RE = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
 # step's task text. This module is deliberately domain-general ("a business job
 # names its SaaS in six facts") and pricing is exactly what such a job states.
 # So the two-digit-minor arm now requires that it NOT be money or a percentage.
+# §17.3900 — and a bare `0.NN` is a decimal, not a release: live (62bcf026 T15) the benchmark's cut-offs `0.05`,
+# `0.10`, `0.25` were "From the plan, not yet confirmed on your system … (version)". Of 541 `0.NN` matches in the
+# stored text outputs, the releases were all PINNED (`uvicorn==0.54`, `tld>=0.13`, `version 0.33`, `uvicorn-0.54`)
+# and the rest scores, thresholds, progress and p-values. So `0.NN` is a version only where it is pinned.
 _VERSION_RE = re.compile(
     r"\b\d{1,4}(?:\.\d{1,4}){2,}\b"
-    r"|(?<![$£€%\d.])\b\d{1,2}\.\d{2}\b(?!\s*(?:%|percent|per\s+cent|/|per\b))")
+    r"|(?<![$£€%\d.])\b(?!0\.)\d{1,2}\.\d{2}\b(?!\s*(?:%|percent|per\s+cent|/|per\b))")
+_PINNED_ZERO_RE = re.compile(
+    r"(?i)(?:[=<>~!]=\s*|[<>@](?=0)|\bv|(?<=[a-z])-|\bversion\b[\s\"':=]*)(0\.\d{2})\b(?![\d.])")
 # §17.1995 — in CODE the two-digit-minor arm is a float literal, never a release: live (69fe61c4 T5, every attempt)
 # `0.05`, `0.10`, `0.25` -- the metrics module's thresholds -- were "Unverified specifics … (version)"; of 126 CodeGen
 # node reports, the commonest flags were `0.05` (15), `0.03` (10), `1.00` (9). Code keeps the dotted-triple arm only.
@@ -804,6 +810,8 @@ def extract_specifics(answer: str, *, code: bool = False) -> list[dict]:
             _add("ip", ip)
     text = _IPV4_RE.sub(" ", text)
     for v in (_CODE_VERSION_RE if code else _VERSION_RE).findall(text):
+        _add("version", v)
+    for v in ([] if code else _PINNED_ZERO_RE.findall(text)):
         _add("version", v)
     for m in _PORT_RE.finditer(text):
         p = m.group(1) or m.group(2)
