@@ -1,0 +1,24 @@
+This is a validation node. I must produce a coverage-plus-verdicts report citing T11 inside MET/NOT MET/UNKNOWN claim lines, and also cite every other code-bearing upstream (T7, T8, T9, T10, T13, T14) so no code-bearing upstream goes uncited.
+
+## Coverage
+
+- T7 (core inference engine): `engine.py` — rule base R1–R11, `collapse_candidates`, `infer`, `check_consistency`.
+- T8 (baseline): `baseline.py` — `infer` argmax with A–D tie-break.
+- T9 (harness): `harness.py` — task set, Ollama scoring, measurement, `run`.
+- T10 (reporter): `reporter.py` — table, definitions, verdict rendering.
+- T11 (CLI entry-point): `cli.py` — argparse subcommands `run`, `score`, `report`, defaults.
+- T13 (test record): Part 3 smoke and measured run numbers.
+- T14 (run instructions): step-by-step operator instructions with expected values.
+
+## Verdicts
+
+- CLI subcommands match the design: MET — T11 `build_parser` defines `run`, `score`, `report`; T14 Step 1 expects exactly those three (`cli.py --help` lists them); T9 exposes `run` and `score_with_ollama`, T10 exposes `produce_report`, so T11 dispatches to the modules the design assigned them to.
+- No-args run behaves as operator asked: MET — T11 `main` falls back to `["run"]` when `args.command is None`; T14 Step 2 expects the no-args path to write `benchmark_comparison.json`, and T13 §3.1 confirms the no-args smoke run was exercised.
+- Defaults honour operator numbers: MET — T11 sets `--seed` default 0, `--cutoffs` default `[0.0, 0.05, 0.1, 0.25]`, `--scores-path scores.json`, `--task-set-path task_set.jsonl`, `--output-path benchmark_comparison.json`; T9 `CUTOFFS`, `SEED`, `SCORES_PATH`, `TASK_SET_PATH`, `OUTPUT_PATH` use the same values; T4 §8 fixes the same cut-offs and seed.
+- Speed and accuracy reported side by side: MET — T10 `render_table` prints accuracy, correct, total, refusals, refusal rate, time, and peak mem for baseline and every cut-off in one table; T9 `run` prints the same side by side; T13 §3.2 reports accuracy and refusal counts together.
+- Refusal rate reported alongside accuracy: MET — T9 computes `refusal_rate` per tau and prints it; T10 renders it in the table; T14 Step 4 lists refusal counts next to accuracy for each cut-off.
+- Quantum-replacement claim marked untested: MET — T10 `render_verdict` appends "Untested hypothesis (not measured): treating each probability as only possible or impossible removes the need for quantum computing"; T14 "What this run does not establish" states the same; T13 §3.2 keeps it separate from measured figures; T2 §7 and T3 record it as hypothesis.
+- No node overclaimed: MET — T13 §3.2 reports 65% vs 65% and says "does not support"; T14 says "the accuracy criterion is not met"; T3 lists untested hypotheses and known failure modes; T2 §7 states the quantum claim is not measured; no upstream claims the binary method beat the baseline.
+- Consistency check present and enforced: MET — T7 `check_consistency` runs R1–R11 on each key; T9 `run` calls it and `sys.exit(1)` on non-empty; T4 §7 and T5 §4 require the same check.
+- Baseline is conventional probability argmax: MET — T8 `infer` is `max(range(len(scores)), key=lambda i: scores[i])`; T4 §4 justifies the baseline; T9 `run_baseline` calls T8.
+- Rule-attribution comparison runs: MET — T9 `run_engine_at_tau` compares computed rule eliminations against expected `rule_attribution` and records `mismatches`; T13 §3.2 records zero mismatches; T5 §1 defines the expected lists.
