@@ -723,11 +723,14 @@ _IPV4_RE = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
 # "0.00/0.00/0.00/1.00" and "scored D at 1.00", and `1.12` in "1.12 km/s". Over the 886 two-part values in the stored
 # text outputs the non-releases were a value with a unit (`7.75 GB`, `3.03 GiB`, `56.99 W`, `15.16 seconds`), an item of
 # a slash list, or a value "at" something; the releases follow a name or a pin (`Ubuntu 22.04`, `grimp>=3.17`).
+# §17.3940 — the list spaced or not: live (62bcf026 T13 rerun) "0.00 / 0.00 / 0.00 / 1.00" kept `1.00` a "version".
+# The cost, as for the unspaced form: a later item of a slash list of releases ("20.04 / 22.04") is not read; no stored
+# step output has one.
 _UNIT = (r"(?:[KMGTP]i?B|[kKMG]?bps|kB|bytes?|it/s|[kmμn]?s|sec(?:ond)?s?|min(?:ute)?s?|h(?:ou)?rs?|days?|"
          r"[kmc]?m(?:/s)?|km/h|mph|[kM]?W|[kM]?Wh|[mk]?V|[mk]?A|[kMG]?Hz|°[CF]?|[kmμ]?g|kg/m³|J|N|Pa|kPa|K)")
 _VERSION_RE = re.compile(
     r"\b\d{1,4}(?:\.\d{1,4}){2,}\b"
-    r"|(?<![$£€%\d.])(?<!\d/)(?<!\bat\s)\b(?!0\.)\d{1,2}\.\d{2}\b"
+    r"|(?<![$£€%\d.])(?<!\d/)(?<!\d/\s)(?<!\d\s/)(?<!\d\s/\s)(?<!\bat\s)\b(?!0\.)\d{1,2}\.\d{2}\b"
     r"(?!\s*(?:%|percent|per\s+cent|/|per\b|" + _UNIT + r"(?![\w/])))")
 # §17.3920 — a fenced block of SOURCE CODE inside a text step (the final package carries the program files) is read as
 # code (§17.1995): `_cand("B", 1.12, "km/s")` is a literal. Shell, YAML and unlabelled fences stay prose: a runbook's
