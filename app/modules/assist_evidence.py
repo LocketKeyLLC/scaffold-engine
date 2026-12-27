@@ -719,9 +719,22 @@ _IPV4_RE = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
 # `0.10`, `0.25` were "From the plan, not yet confirmed on your system … (version)". Of 541 `0.NN` matches in the
 # stored text outputs, the releases were all PINNED (`uvicorn==0.54`, `tld>=0.13`, `version 0.33`, `uvicorn-0.54`)
 # and the rest scores, thresholds, progress and p-values. So `0.NN` is a version only where it is pinned.
+# §17.3920 — nor is a two-part number that is a MEASUREMENT: live (62bcf026 T13/T16 reruns) `1.00` in a score list
+# "0.00/0.00/0.00/1.00" and "scored D at 1.00", and `1.12` in "1.12 km/s". Over the 886 two-part values in the stored
+# text outputs the non-releases were a value with a unit (`7.75 GB`, `3.03 GiB`, `56.99 W`, `15.16 seconds`), an item of
+# a slash list, or a value "at" something; the releases follow a name or a pin (`Ubuntu 22.04`, `grimp>=3.17`).
+_UNIT = (r"(?:[KMGTP]i?B|[kKMG]?bps|kB|bytes?|it/s|[kmμn]?s|sec(?:ond)?s?|min(?:ute)?s?|h(?:ou)?rs?|days?|"
+         r"[kmc]?m(?:/s)?|km/h|mph|[kM]?W|[kM]?Wh|[mk]?V|[mk]?A|[kMG]?Hz|°[CF]?|[kmμ]?g|kg/m³|J|N|Pa|kPa|K)")
 _VERSION_RE = re.compile(
     r"\b\d{1,4}(?:\.\d{1,4}){2,}\b"
-    r"|(?<![$£€%\d.])\b(?!0\.)\d{1,2}\.\d{2}\b(?!\s*(?:%|percent|per\s+cent|/|per\b))")
+    r"|(?<![$£€%\d.])(?<!\d/)(?<!\bat\s)\b(?!0\.)\d{1,2}\.\d{2}\b"
+    r"(?!\s*(?:%|percent|per\s+cent|/|per\b|" + _UNIT + r"(?![\w/])))")
+# §17.3920 — a fenced block of SOURCE CODE inside a text step (the final package carries the program files) is read as
+# code (§17.1995): `_cand("B", 1.12, "km/s")` is a literal. Shell, YAML and unlabelled fences stay prose: a runbook's
+# `python:3.12-slim` is a claim.
+_SOURCE_FENCE_RE = re.compile(
+    r"(?ms)^[ \t]*```(?:python|py|javascript|js|typescript|ts|jsx|tsx|java|go|rust|rs|c|cpp|c\+\+|csharp|cs|ruby|rb|"
+    r"php|kotlin|swift|scala)[ \t]*\n.*?^[ \t]*```")
 _PINNED_ZERO_RE = re.compile(
     r"(?i)(?:[=<>~!]=\s*|[<>@](?=0)|\bv|(?<=[a-z])-|\bversion\b[\s\"':=]*)(0\.\d{2})\b(?![\d.])")
 # §17.1995 — in CODE the two-digit-minor arm is a float literal, never a release: live (69fe61c4 T5, every attempt)
@@ -809,6 +822,11 @@ def extract_specifics(answer: str, *, code: bool = False) -> list[dict]:
         if not _EXAMPLE_IP_RE.match(ip):
             _add("ip", ip)
     text = _IPV4_RE.sub(" ", text)
+    if not code:                                      # §17.3920 — source fences read as code
+        for block in _SOURCE_FENCE_RE.findall(text):
+            for v in _CODE_VERSION_RE.findall(block):
+                _add("version", v)
+        text = _SOURCE_FENCE_RE.sub(" ", text)
     for v in (_CODE_VERSION_RE if code else _VERSION_RE).findall(text):
         _add("version", v)
     for v in ([] if code else _PINNED_ZERO_RE.findall(text)):
