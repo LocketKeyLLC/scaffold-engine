@@ -3116,7 +3116,12 @@ async def execute_next_node(
     # and an output that stops AT the budget was cut off, which the gate below says instead of judging half a file
     _gen_budget = settings.node_generation_max_tokens
     _cut_off: dict = {"at": 0}
-    _whole = tool_lower in ("codegen", "shell")   # §17.1986 — code / commands, not prose
+    # §17.1986 — a step's reply is used whole: redrawn once larger when cut at its limit, refused when still cut.
+    # §17.3950 — prose too: a step's output is a finished piece of work that later steps and the deliverable are built
+    # from, not a guide read once. Live (job 62bcf026 T16, 2026-12-27 22:53): the final package's three draws all used
+    # 8192 of 8192 tokens; the third, cut inside engine.py mid-line with its fence open, was kept, and the finished
+    # files and documents appended after it rendered inside that open code block.
+    _whole = True
     try:
         from app.modules import engine_source as _es_b
         if tool_lower == "codegen" and _es_b.targets_the_engine(brief if isinstance(brief, dict) else {}):

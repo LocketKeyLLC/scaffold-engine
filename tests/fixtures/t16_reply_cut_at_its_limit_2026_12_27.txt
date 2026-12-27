@@ -1,0 +1,25 @@
+ll_candidates):
+        if entry is cand:
+            return LABELS[idx] if idx < len(LABELS) else f"C{idx+1}"
+    for idx, entry in enumerate(all_candidates):
+        if entry == cand:
+            return LABELS[idx] if idx < len(LABELS) else f"C{idx+1}"
+    return "A"
+
+def choose_answer(survivors: List[Dict], all_candidates: List[Dict]) -> Tuple[Dict, bool]:
+    """Pick highest-scoring survivor (or overall best if none); return (answer, warning_flag)."""
+    pool = survivors if survivors else all_candidates
+    warning = len(survivors) != 1
+    best = max(pool, key=lambda c: (c.get("score", 0.0), -LABELS.index(_label_of(c, all_candidates))))
+    return best, warning
+
+def infer(givens: Dict, candidates: List[Dict], tau: float = 0.0) -> Dict:
+    """Full inference: collapse, choose, warn. Returns dict with answer, warning, eliminations, survivors."""
+    survivors, eliminations = collapse_candidates(givens, candidates, tau)
+    answer, warning = choose_answer(survivors, candidates)
+    return {
+        "answer": answer,
+        "warning": warning,
+        "eliminations": eliminations,
+        "survivors": [_label_of(c, candidates) for c in survivors],
+        "forced": len(survivors
