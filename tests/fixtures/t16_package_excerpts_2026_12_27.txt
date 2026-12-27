@@ -1,0 +1,26 @@
+```python
+       "Light travels through an optical fibre core with refractive index 1.5. What is the speed of light in the core?",
+       {"quantity_asked": "speed", "unit_required": "m/s", "refractive_index": 1.5},
+       [_cand("A", 2.0e8, "m/s"), _cand("B", 3.0e8, "m/s"),
+        _cand("C", 4.5e8, "m/s"), _cand("D", 1.5e8, "m/s")],
+       "2.0 × 10⁸ m/s", "A",
+       [{"letter": "B", "rule": "R8", "reason": "exactly c in a medium with n > 1"},
+        {"letter": "C", "rule": "R7", "reason": "faster than c"}],
+       False),
+
+    _q("Q3", "rule-bearing",
+       "What is the escape speed from Earth's surface?",
+       {"quantity_asked": "speed", "unit_required": "km/s"},
+       [_cand("A", 112, "km/s"), _cand("B", 1.12, "km/s"),
+        _cand("C", 11.2, "km/s"), _cand("D", 3.0e8, "m/s")],
+       "11.2 km/s", "C",
+       [{"letter": "D", "rule": "R7", "reason": "massive object at or above c"}],
+       False),
+
+    _q("Q4", "rule-bearing",
+       "What is absolute zero on the Celsius scale?",
+       {"quantity_asked": "temperature", "unit_required": "°C",
+        "stated_constant": "absolute zero", "asks_value_of_absolute_zero": True},
+```
+
+- **Q3 — Escape speed.** What is the escape speed from Earth's surface? Candidates: A = 112 km/s / B = 1.12 km/s / C = 11.2 km/s / D = 3.0 × 10⁸ m/s. Key: 11.2 km/s. Placement: C. Rule that fires: R7 (a massive object at or above c) removes 3.0 × 10⁸ m/s. Possible distractors: 112 km/s and 1.12 km/s (both below c, both physically allowed as speeds, both numerically wrong).
