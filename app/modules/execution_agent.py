@@ -3644,6 +3644,7 @@ async def execute_next_node(
                 job_modules=_job_mods,
                 ran=_exec_ran,                                  # §17.3710 — what the sandbox just saw
                 upstream_work=collect_upstream_work(upstream_outputs, _up_budget),        # §17.3760
+                refused=node_snapshot.get("prior_refusals"),                              # §17.3840
             )
             verify_status = vstatus
             if verify_status == "fail":
