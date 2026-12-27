@@ -57,3 +57,18 @@ def test_the_result_is_stable_and_a_short_or_mixed_section_is_left_alone():
     assert again == out and done["added"] == []
     short = "## Limits\n\nThe method cannot do quantum work.\n"
     assert pf.assemble_documents(short, {"T3": DOCS["T3"]})[1].get("replaced", []) == []
+
+
+SUBSECTIONS = (FIX / "doc_t16_restating_in_subsections_2026_12_27.txt").read_text()
+
+
+def test_restated_subsections_are_replaced_too_17_3871():
+    """§17.3871 — live (16:40): the deliverable put its own Parts 1-3 as `###` under "## Design Document" (T2, T4,
+    T13 at 99/88/99% of their words); §17.3870 looked only at `##` sections and appended the three again."""
+    out, done = pf.assemble_documents(SUBSECTIONS, DOCS)
+    assert done["replaced"] == ["T2", "T4", "T13"] and done["added"] == ["T3"]
+    for key, head in (("T2", "### Part 1"), ("T4", "### Part 2"), ("T13", "### Part 3")):
+        line_end = out.index("\n", out.index(head))
+        assert out[line_end:].lstrip().startswith(DOCS[key][1].strip()), key
+    assert all(out.count(body.strip()) == 1 for _t, body in DOCS.values())
+    assert pf.assemble_documents(out, DOCS)[0] == out                                      # stable

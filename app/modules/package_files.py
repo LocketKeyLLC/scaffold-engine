@@ -89,7 +89,7 @@ def assemble_documents(output: str, docs: dict[str, tuple[str, str]]) -> tuple[s
     out = _STEP_MARK_RE.sub(place, output or "")
     present = _norm(out)
     out = _replace_restated(out, {k: v for k, v in docs.items() if _norm(v[1]) not in present},
-                            [_norm(b) for _t, b in docs.values()], done)
+                            [b.strip() for _t, b in docs.values()], done)
     have = _norm(out)
     missing = [k for k, (_t, body) in docs.items() if _norm(body) not in have]
     if missing:
@@ -99,7 +99,7 @@ def assemble_documents(output: str, docs: dict[str, tuple[str, str]]) -> tuple[s
     return out, done
 
 
-_SECTION_RE = re.compile(r"(?m)^## [^\n]+\n")
+_HEADING_RE = re.compile(r"(?m)^(#{1,3}) [^\n]*\n")
 _WORD_RE = re.compile(r"[A-Za-z][A-Za-z0-9_-]{3,}")
 #: §17.3870 — a section restates a document when this share of its words are the document's, and no other document
 #: comes within the margin; a section shorter than the floor (distinct words) is never judged
@@ -110,47 +110,58 @@ def _words(s: str) -> set[str]:
     return {w.lower() for w in _WORD_RE.findall(s or "")}
 
 
+def _sections(out: str) -> list[tuple[int, int, int]]:
+    """(heading start, body start, end) of every `#`-`###` section; a section runs to the next heading of its level
+    or a higher one, so a `##` part holds its `###` parts."""
+    heads = [(m.start(), m.end(), len(m.group(1))) for m in _HEADING_RE.finditer(out)]
+    spans = []
+    for i, (a, body, level) in enumerate(heads):
+        end = next((h[0] for h in heads[i + 1:] if h[2] <= level), len(out))
+        spans.append((a, body, end))
+    return spans
+
+
 def _replace_restated(out: str, docs: dict[str, tuple[str, str]], finished: list[str], done: dict) -> str:
-    """§17.3870 — a `## ` section the deliverable wrote in its own words for a document (it used no `<<step>>`) gets
-    that document's finished text under its own heading, instead of the document being added a second time at the
-    end. Live (job 62bcf026 T16, 2026-12-27 16:00): Parts 1-4 and 6 restated T2, T3, T4, T13 and T14 (91-100% of each
-    section's words are its document's; the next document's at most 76%), and the finished five followed in full."""
+    """§17.3870 — a section the deliverable wrote in its own words for a document (it used no `<<step>>`) gets that
+    document's finished text under its own heading, instead of the document being added a second time at the end.
+    Live (job 62bcf026 T16, 2026-12-27 16:00): `##` Parts 1-4 and 6 restated T2, T3, T4, T13 and T14 (91-100% of each
+    section's words are its document's; the next document's at most 76%), and the finished five followed in full.
+    §17.3871 — at `###` too (16:40: Parts 1-3 under "## Design Document" restated T2, T4, T13 at 99/88/99%). The
+    sections chosen are the largest that qualify, never overlap, and none lies inside a finished document already in
+    the text."""
     if not docs:
         return out
-    cuts = [m.start() for m in _SECTION_RE.finditer(out)] + [len(out)]
-    if len(cuts) < 2:
-        return out
+    held: list[tuple[int, int]] = []                              # where finished documents already stand
+    for f_raw in finished:
+        at = out.find(f_raw) if f_raw else -1
+        if at >= 0:
+            held.append((at, at + len(f_raw)))
     vocab = {k: _words(body) for k, (_t, body) in docs.items()}
-    best: dict[str, tuple[float, int]] = {}                       # doc -> (share, section index)
-    for i, (a, b) in enumerate(zip(cuts, cuts[1:], strict=False)):
-        sec = out[a:b]
-        if "```" in sec:                                          # a program file's section is never a document
-            continue
-        # one that holds a finished document already (placed, or put here on an earlier pass) is not a restatement
-        if any(f and f in _norm(sec) for f in finished):
-            continue
-        ws = _words(sec.split("\n", 1)[1] if "\n" in sec else "")
+    best: dict[str, tuple[int, tuple[int, int, int]]] = {}        # doc -> (distinct words, section)
+    for span in _sections(out):
+        a, body, end = span
+        sec = out[body:end]
+        if "```" in sec or any(h0 < end and a < h1 for h0, h1 in held):
+            continue                                              # code, or a finished document's own text
+        ws = _words(sec)
         if len(ws) < _RESTATED_FLOOR:
             continue
         shares = sorted(((len(ws & v) / len(ws), k) for k, v in vocab.items()), reverse=True)
         top, key = shares[0]
         second = shares[1][0] if len(shares) > 1 else 0.0
-        if top >= _RESTATED and top - second >= _RESTATED_MARGIN and top > best.get(key, (0.0, -1))[0]:
-            best[key] = (top, i)
-    if not best:
-        return out
-    by_section = {i: k for k, (_s, i) in best.items()}
-    pieces = [out[:cuts[0]]]
-    for i, (a, b) in enumerate(zip(cuts, cuts[1:], strict=False)):
-        sec = out[a:b]
-        if i in by_section:
-            head = sec.split("\n", 1)[0]
-            key = by_section[i]
-            pieces.append(f"{head}\n\n{docs[key][1].strip()}\n\n")
-            done.setdefault("replaced", []).append(key)
-        else:
-            pieces.append(sec)
-    return "".join(pieces)
+        # the WHOLE restatement: of the sections that qualify for a document, the one with the most words -- a
+        # `##` part over its own `###` children (live 16:00, Part 1's "### 1. What the program is given …")
+        if top >= _RESTATED and top - second >= _RESTATED_MARGIN and len(ws) > best.get(key, (0, (0, 0, 0)))[0]:
+            best[key] = (len(ws), span)
+    chosen: list[tuple[tuple[int, int, int], str]] = []
+    for key, (_size, span) in sorted(best.items(), key=lambda kv: -kv[1][0]):
+        if all(span[2] <= c[0] or c[2] <= span[0] for c, _k in chosen):
+            chosen.append((span, key))
+    for (_a, body, end), key in sorted(chosen, key=lambda c: -c[0][0]):    # from the end, so offsets hold
+        out = out[:body] + f"\n{docs[key][1].strip()}\n\n" + out[end:]
+        done.setdefault("replaced", []).append(key)
+    done["replaced"] = sorted(done.get("replaced", []), key=list(docs).index) if chosen else done.get("replaced", [])
+    return out
 
 
 def assemble(output: str, files: dict[str, str]) -> tuple[str, dict]:
