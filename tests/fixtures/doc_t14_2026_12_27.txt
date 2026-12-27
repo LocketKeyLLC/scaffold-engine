@@ -1,0 +1,78 @@
+## Before you start
+
+Put every delivered file in one directory and open a terminal there. Three of them must sit side by side because `cli.py` imports them at start-up: `cli.py`, `harness.py`, `reporter.py` (T11 lines 14–15). Keep the rest of the delivery together with them — `harness.py` reads or writes `task_set.jsonl` and `scores.json` in the current directory, and `reporter.py` writes `benchmark_comparison.json` there too.
+
+Requirements: a Python 3 interpreter on the laptop, CPU only, no GPU. Nothing touches the network while the benchmark runs. The only component that ever talks to a model is the scoring step, and it talks to a model already running on your own laptop through Ollama — never to a cloud service.
+
+Two different things you can run, and they give different numbers. Read the next section before you pick one.
+
+## Step 1 — start the program and confirm it is alive
+
+- In the delivery folder: `python3 cli.py --help`
+- If `python3` is not found, use `python` (T13 records the measured run on `python3`).
+- Expected: the usage line `binary-collapse`, the description, and three sub-commands listed — `run`, `score`, `report`. If you see that list, the program starts and every module imported cleanly.
+
+## Step 2 — plumbing check (no model, no Ollama, done in a second)
+
+- Make sure there is no `scores.json` in the folder yet (move it aside if there is).
+- Run: `python3 cli.py`
+- Expected single line of output, exactly:
+  `Benchmark complete. Comparison written to benchmark_comparison.json.`
+- Then run: `python3 cli.py report`
+- Expected numbers in the rendered report: baseline **25.0%, 5 of 20**; binary collapse **50.0%, 10 of 20** at cut-offs 0.00, 0.05 and 0.10.
+- These numbers are not a result. With no `scores.json`, the program scores every candidate on every question at a flat 0.25, so what you are watching is plumbing: both methods ran, on one task set, in one process, and the report rendered. At cut-off 0.25 every candidate sits at the threshold and is removed, which is the cut-off behaving as specified, not a fault.
+
+## Step 3 — the measured run
+
+- Start your local Ollama with `qwen3:4b` available. This is the only step that involves a model, and it is on your machine.
+- Run: `python3 cli.py score`
+- Expected, exactly: `Scored 20 questions via Ollama and wrote scores.json.`
+  (T13 §3.2 records your measured run being produced by running `harness.py` directly; that path writes the same `scores.json` and is equivalent. Use whichever you prefer — do not run both expecting different numbers.)
+- Then run: `python3 cli.py`
+- Expected single line, exactly: `Benchmark complete. Comparison written to benchmark_comparison.json.`
+- Then run: `python3 cli.py report` to read the comparison.
+- To pin the settings explicitly instead of taking defaults:
+  `python3 cli.py run --seed 0 --cutoffs 0.0 0.05 0.1 0.25 --scores-path scores.json --task-set-path task_set.jsonl --output-path benchmark_comparison.json`
+- Reproducibility check: copy `benchmark_comparison.json` somewhere, run `python3 cli.py` again, and compare the two files. Same seed, same scores file, same task set, so they must be identical.
+
+## Step 4 — exact expected values
+
+The report's sentences come from `reporter.py`; the values below are what it must contain. Judge the run on the numbers, not on the wording.
+
+- Baseline (probability argmax): accuracy 65%, 13 of 20. Refusals: not applicable.
+- Binary collapse, cut-off 0.00: accuracy 65%, 13 of 20. Refusals 10 (50%).
+- Binary collapse, cut-off 0.05: accuracy 65%, 13 of 20. Refusals 9 (45%).
+- Binary collapse, cut-off 0.10: accuracy 65%, 13 of 20. Refusals 9 (45%).
+- Binary collapse, cut-off 0.25: accuracy 65%, 13 of 20. Refusals 2 (10%).
+- Conditions: seed 0, scoring temperature 0, zero questions recorded as "no preference", zero rule-attribution mismatches, zero questions over the 5-second reasoning budget, peak memory about 25 MB, reasoning time under 0.01 s per question at every cut-off.
+
+If your run does not land on 13 of 20 for both methods, stop and check that `scores.json` is the file from your scoring step and that `task_set.jsonl` is the 20-question set, before reading anything into the difference.
+
+Optional, if `/usr/bin/time` is on the machine: `command time -v python3 cli.py` reports peak RSS and wall time next to the program's own line. Skip it if the utility is absent; the figures above came from your own recorded run either way.
+
+## What every reported number means
+
+- **Accuracy (%)** — of the 20 questions, how many the method answered with the keyed correct letter. 65% means 13 right, 7 wrong.
+- **Refusal / warning rate (%)** — the share of questions carrying the warning flag. A warning means the method's rules and the score cut-off did not leave exactly one option standing, so the answer was chosen by the model's scores from among the several options that survived — or from among all of them, when none survived. When exactly one candidate is left, the answer is forced and the warning flag is clear. The flag marks an answer that rests on the scores rather than on the rules; a warning is not an error and an absence of warnings is not a success. Above cut-off 0 the single survivor that forces an answer can be left by the score cut-off rather than by a rule, so a low warning rate is not the rules alone deciding. The program never returns a blank — a best answer is always given, with the flag attached when it applies.
+- **Cut-off** — a score threshold. Any candidate whose score is at or below the cut-off is treated as impossible and removed before a decision. 0.00 removes only candidates the model scored exactly zero; 0.25 removes anything at or under a quarter.
+- **Baseline (probability argmax)** — the conventional method: whatever option the model scored highest, the baseline answers. This is the comparison the plan fixed and the design document justifies.
+- **Binary collapse** — the method under test: each option's probability is treated as only possible or impossible, rules eliminate options that cannot be right, and a binary all-exist/none-exist decision replaces the continuous score.
+- **Per-question scores A/B/C/D** — the four numbers the model gave each question's four options. They are inputs, not results.
+- **Seed** — the fixed number that makes every run draw the same random choices. Seed 0 everywhere.
+- **Temperature 0** — the model samples deterministically, so re-scoring gives the same numbers.
+- **Rule-attribution mismatch** — a count of cases where the options the program eliminated did not match the rules the task set says should have eliminated them. Zero means the eliminations landed on the intended rules.
+- **Reasoning time** — wall-clock seconds the method spent deciding, per question.
+- **Peak memory** — the high-water mark of RAM the whole run used.
+- **Tie-break A–D** — when two or more options survive with equal standing, the method takes the earliest letter. This is a fixed rule of the design, not a neutral one.
+
+## Reading the result against the small-machine criterion
+
+The machine criterion is met with room to spare. The full benchmark on 20 questions finished well inside one second per question against a 5-second budget, used about 25 MB against a 512 MB ceiling, ran CPU-only, made no network call, and needed no GPU or cloud account. That is the "if the algorithm works, running it smaller is not the problem" test, and the run passes it.
+
+The accuracy criterion is not met, and the instructions here cannot change that. On your measured run both methods scored 65%, 13 of 20, at all four cut-offs. The binary method gave the same letter as the baseline on every one of the 20 questions, so the two methods never diverged and could not differ. No rule removed the model's top pick anywhere in the set. Two known failure modes are visible in your data: Q17 is a 0.50/0.50 tie that the fixed A–D tie-break resolves to B while the key is A, and Q2 is a question where the rule base cannot rule out a wrong candidate and simply inherits the model's error. The fall in warnings from 10 to 2 as the cut-off rises is the cut-off's aggressiveness, not the rules taking over.
+
+## What this run does not establish
+
+- **"The algorithm removes the need for quantum computing."** This is the idea's untested hypothesis, recorded as such and kept separate from every measured figure above. Nothing in this benchmark tests it, and nothing in this benchmark should be read as support for it.
+- **That binary collapse beats probability scoring.** The measured run shows no difference on this 20-question set, and that is the result — reported as measured on your laptop, not extrapolated.
+- **The smoke figures.** The 50%-against-25% from the no-scores plumbing check comes from flat 0.25 scores and carries no information about the model or the method; it is superseded by the measured run in Step 3.

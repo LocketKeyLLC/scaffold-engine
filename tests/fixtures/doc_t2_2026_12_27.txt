@@ -1,0 +1,123 @@
+# Inference by Binary Collapse — Design Document, Part 1
+
+Scope of this part: the algorithm, the collapse rule, how a rule is applied and by what code, inference under that rule, contradiction detection, and the best-answer-with-warning behaviour. The rule base R1–R11 lives here, in one place, because every later part refers to it by number. The benchmark questions, the answer key, the score source, the consistency check and the numbers are Part 2's job; this part states the rules they must satisfy.
+
+The engine is a pure binary collapse, SAT-only (operator decision T1, 2026-12-25). There is no probabilistic fallback engine and no second inference path. Scores are used only to choose among candidates the binary layer has already left standing.
+
+## 1. What the program is given and what it returns
+
+Input: one question, a fixed list of candidate answers (the operator's questions use four, labelled A–D), and a score per candidate. The score is a number in [0, 1] produced outside the reasoning step by a local language model, qwen3:4b, run through Ollama on the operator's laptop (Intel i5-8350U, 4 cores / 8 threads, 15 GB memory). Scoring is not part of the 5-second reasoning budget and is reported separately. The program never computes a score itself.
+
+Each question also carries structured data the rule functions read (§4.1–4.2), and a pair of hand-written lists — `rule_attribution` and `forced` — that record the *expected* result only (§4.4). The engine's answer never comes from those lists.
+
+Output: exactly one candidate, plus a warning flag. Never a blank, never "cannot establish" as the whole answer (operator answer #1). The warning flag is set whenever the returned candidate was not forced by the binary layer — i.e. whenever the choice among survivors depended on the scores, or when no candidate survived.
+
+## 2. The collapse rule
+
+Every candidate answer carries a continuous score in [0, 1]. The collapse turns it into one of two states:
+
+- **possible** — the candidate has not been ruled out;
+- **impossible** — the candidate has been ruled out.
+
+Two independent things can rule a candidate out, and they are the only two:
+
+1. **A rule from the rule base (§4)** whose check the candidate fails.
+2. **A score cut-off**: the candidate's score is at or below a threshold τ. The operator's tested settings are τ ∈ {0, 0.05, 0.10, 0.25}, seed 0 (Part 2). τ = 0 keeps the literal "exactly zero" rule the operator asked to retain as one setting; it is reported separately because a language model almost never emits an exact zero, so at τ = 0 the score cut-off rules almost nothing out. The other three settings are the ones that do work, and each is reported as its own verdict (Part 2, pass rule).
+
+Nothing else collapses. There is no third state, no "probably", no partial survival. A candidate is either in the surviving set or out of it.
+
+## 3. Inference under the collapse
+
+The reasoning step is a small SAT-style propagation over the surviving set, run as follows.
+
+1. **Start.** Every candidate is marked possible.
+2. **Apply the rule base.** For each candidate, each rule R1–R11 is run as a function of the question's givens and that candidate's stated claim (§4). A candidate that any rule returns *impossible* for is marked impossible and removed. The rule that removed it is recorded against that candidate; this computed record is what Part 2's per-question attribution reports.
+3. **Apply the cut-off.** Each remaining candidate whose score is at or below τ is marked impossible and removed. The cut-off is recorded as the remover.
+4. **Propagate.** The questions are single-answer multiple choice: exactly one candidate is correct. So the surviving set is constrained by "exactly one of the surviving candidates is the answer". The propagation makes at most MAX_DECISIONS = 4 decisions, one per candidate, with no backtracking search. If the rules have removed all but one candidate, that candidate is forced and the warning flag is clear. If more than one survives, the binary layer has not decided; it hands the survivors to the choice rule in step 5.
+5. **Choose among survivors.** The answer is the highest-scoring survivor. Ties in score break by candidate label in the fixed order A, B, C, D. The warning flag is set, because the binary layer did not force the answer.
+6. **No survivors.** If every candidate was removed, the program returns the highest-scoring candidate overall (same A–D tie-break) and sets the warning flag. It never returns a blank.
+
+The warning flag therefore means one thing throughout: the returned answer rests on the scores, not on the rules. The program's refusal rate is the fraction of questions on which the flag is set. The operator's instruction is that this is a warning attached to a best answer, not a stop.
+
+The rules do not compute answers. They check candidates. A rule may say "this candidate is impossible because it violates conservation of energy"; it may not say "the answer is 140 J". That restriction is what keeps the benchmark a test of the method rather than a test of the answer key (Part 2, consistency check).
+
+## 4. How a rule is applied, and the rule base R1–R11
+
+### 4.1 The data a rule reads — structured givens
+
+Each question record carries a structured `givens` block taken from the question text alone. It contains the quantity the question asks for and the unit that quantity must carry, plus the stated values a rule needs to evaluate a candidate. Which values appear depends on the question; the fields the rule base draws on are:
+
+- the quantity asked for, and its required unit or dimension;
+- reservoir temperatures (hot and cold), in the unit the text states;
+- refractive index of the medium, where the text gives one;
+- whether the described system is closed / sealed;
+- whether a nuclear or relativistic process is stated in the text;
+- charge before a described process, and whether the process is closed;
+- whether the question asks for the value of absolute zero itself (`asks_value_of_absolute_zero`, true only where the text asks what absolute zero is, false or absent elsewhere);
+- any stated textbook constant the question relies on.
+
+Givens never contain the answer, the key, or any statement about which candidate is wrong. A given is a reading of the question text, nothing more.
+
+### 4.2 The data a rule reads — the candidate's stated claim
+
+Each candidate record carries the claim the candidate makes, in structured form: a value and a unit (or a dimensionless value where the quantity is a ratio), or, for qualitative candidates, the stated quantity and its stated outcome (for example `net charge after = +2e`, or `total momentum after = non-zero`). The claim is what the candidate asserts; it is never a pointer to the key.
+
+### 4.3 The rule functions
+
+Each of R1–R11 is **one general function** taking `(givens, candidate)` and returning `impossible` or `survives`. Each is written once and is identical for every question. No rule function reads the question id, the answer key, or `rule_attribution`; none is parameterised per question, and none contains a question-specific number. A rule whose givens do not supply what it needs returns `survives` — the rule base never eliminates on missing information, it simply leaves the candidate to the scores.
+
+### 4.4 Expected result versus computed result
+
+`rule_attribution` and `forced` stay in the task-set file only as the **expected** result. The harness computes the eliminations by actually running the rule functions on the givens and the candidate claims, compares the computed eliminations with the expected lists, and reports every mismatch. The engine's answer always comes from the computed eliminations, never from the file's lists. If the two disagree, the report shows it; the file's list does not override the computation.
+
+The same computation is the consistency check: no rule in R1–R11 may eliminate the key of any question. A question whose key a rule eliminates is invalid and must be rewritten before the run. Part 2 states the result of that check per question.
+
+### 4.5 The rule base R1–R11
+
+One fixed list, written before any question is seen, applied unchanged to every question. Each rule is a general foundational check on a candidate answer. Where a candidate states a quantity, the rule compares that quantity against a foundational limit or a stated textbook constant; where a candidate states a qualitative claim, the rule checks the claim against the same foundations.
+
+- **R1 — Conservation of energy.** A candidate that asserts more energy out of a closed system than went in (perpetual motion, efficiency above 100%, output work exceeding input work in a closed cycle) is impossible.
+- **R2 — Conservation of momentum.** A candidate that asserts a closed system's total momentum changed with no external impulse is impossible.
+- **R3 — Conservation of electric charge.** A candidate that asserts net charge created or destroyed in a closed process is impossible.
+- **R4 — Conservation of mass (non-relativistic and rest mass).** A candidate that asserts rest mass created or destroyed outside a stated nuclear or relativistic process is impossible.
+- **R5 — Second law of thermodynamics / Carnot limit.** A candidate that asserts a heat-engine efficiency above the Carnot limit 1 − T_c/T_h (absolute temperatures) is impossible. A candidate that asserts an efficiency of exactly 100%, or above it, for a heat engine is also impossible: the Kelvin–Planck form of the second law forbids any cyclic device that converts all of its heat into work, so the boundary value itself is ruled out, not only values beyond it. Exactly 100% is removed by R5 alone — R1 removes only output work that *exceeds* input work — so Q5's "exactly 100 J" is removed by R5, and Part 2 records Q5 as forced by R5 and recomputes the forced/fallback counts accordingly.
+- **R6 — Third law / absolute zero.** A candidate that states a temperature at or below 0 K — equivalently at or below −273.15 °C — as a temperature a system can reach is impossible. The absolute-zero rule is T > 0 K. A candidate that states absolute zero itself as the value of the constant (0 K, −273.15 °C) is not a temperature reached by a system and is not removed by this rule. The rule function therefore does not remove a candidate when the givens carry `asks_value_of_absolute_zero = true`; where that given is false or absent, the rule removes a candidate that gives absolute zero as a reachable temperature, as before.
+- **R7 — Speed limit c.** A candidate that asserts a massive object travelling at or above the speed of light in vacuum c is impossible; so is any signal or information travelling faster than c in vacuum.
+- **R8 — Light in a medium.** Light, or any signal, in a medium of refractive index n > 1 travels slower than c. A candidate that states the speed of light in such a medium as exactly c, or faster, is impossible. In vacuum (n = 1) exactly c is the correct speed and is not removed.
+- **R9 — Dimensional consistency.** A candidate whose stated units do not match the quantity the question asks for (a speed given in joules, a force in seconds, an energy in newtons) is impossible.
+- **R10 — Sign and range limits.** A candidate outside a quantity's physical range is impossible: probabilities and efficiencies outside 0–1 (or 0–100%), concentrations negative, absolute temperatures negative, magnitudes of a distance or mass negative, a ratio of a part to a whole above 1.
+- **R11 — Stated textbook constants.** A candidate that contradicts a standard physical constant (c, the elementary charge, Avogadro's number, the gas constant, absolute zero at −273.15 °C, standard gravity) as stated in a standard reference is impossible.
+
+Rules R1–R11 are the whole rule base. No rule names a question or computes a specific question's answer. Where the rule base cannot rule a candidate out, the candidate survives, and the method falls back to the scores as in §3 step 5.
+
+## 5. Contradiction detection
+
+A contradiction is any state in which the binary layer and the question's own constraint cannot both hold. Three cases arise, and the engine handles each explicitly.
+
+- **Forced answer.** Exactly one candidate survives the rules and the cut-off. The question's "exactly one correct" constraint is satisfied by that one candidate. No contradiction; the warning flag is clear.
+- **Under-determined.** More than one candidate survives. The constraint "exactly one is correct" is not contradicted — several candidates are still possible — but it is not resolved by the binary layer alone. The engine records this as under-determination, not as a contradiction, and resolves it by the choice rule in §3 step 5, setting the warning flag.
+- **Over-determined.** No candidate survives. The constraint "exactly one is correct" is contradicted by the rule base plus the cut-off: every candidate has been ruled impossible, yet one must be correct. The engine records this as a contradiction, resolves it by returning the highest-scoring candidate overall with the warning flag set (§3 step 6), and reports the contradiction in the per-question output so the operator can see where the rule base or the cut-off was too aggressive.
+
+The engine never silently drops a contradiction. Every question's output records which case it fell into, which rule (if any) removed which candidate, whether that removal came from the computed rule run or only from the expected list (§4.4), and whether the answer rested on the rules (forced) or on the scores (under-determined or over-determined, warning set).
+
+## 6. Best answer with a warning — the operator's rule
+
+The operator's answer #1 is honoured throughout: the program always gives a best answer, with a warning word attached when the binary layer did not force it. Concretely:
+
+- Forced by the rules → the answer, no warning word.
+- Under-determined → the highest-scoring survivor, with the warning word attached.
+- Over-determined (contradiction) → the highest-scoring candidate overall, with the warning word attached.
+
+There is no path that returns a blank. The refusal rate reported alongside accuracy is the fraction of questions carrying the warning word. That is how the operator's "accuracy over agreeableness" instruction is made measurable: a method that answers everything but warns on most of them is visibly different from one that forces most answers with the rules.
+
+## 7. What this part does not decide
+
+- The 20 questions themselves, written out verbatim with exactly one machine-checkable correct answer each, the answer key, and the seed-0 placement putting about 5 keys on each letter and recording the placement. Part 1 does not carry the questions; Part 2 must contain all 20 with keys and placement, because no later part writes them. Candidates are listed A–D in their final post-shuffle order, so the correct candidate sits at exactly the recorded key letter.
+- The per-question `givens`, candidate claims, `rule_attribution` and `forced` lists matching §4.1–4.4, and the expected-versus-computed comparison reported per question.
+- The source of the scores — qwen3:4b via Ollama, run locally on the operator's laptop, outside the 5-second reasoning budget, reported separately (Part 2).
+- The consistency check that no rule in R1–R11 eliminates any key, and its per-question result (Part 2), including Q4 with `asks_value_of_absolute_zero = true` and Q5 with "exactly 100 J" removed by R5.
+- The baseline — a conventional probability-scored method the operator runs on the same laptop in the same run (Part 2).
+- The numbers: 5-second reasoning budget with scoring outside it, MAX_DECISIONS 4, 512 MB peak-memory ceiling, cut-offs 0 / 0.05 / 0.10 / 0.25, seed 0, question count (Part 2).
+- The pass rule: each cut-off τ ∈ {0, 0.05, 0.10, 0.25} gets its own verdict. An accuracy tie at a cut-off is reported as "no difference"; "supported" at a cut-off means the binary method is strictly more accurate there. When the binary method is better at one cut-off and worse at another, the report states both outcomes and the overall line names both — it does not say "supported" unless no cut-off is worse (Part 2).
+
+The untested hypothesis — that collapsing probabilities to possible/impossible removes the need for quantum computing — is recorded as a hypothesis, not a result. Nothing in Part 1 or Part 2 measures it.
