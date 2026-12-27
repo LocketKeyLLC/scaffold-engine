@@ -933,6 +933,14 @@ async def reviewed_draft_inputs(db: AsyncSession, job_id: str, node_key: str) ->
 
 async def reviewed_draft_grounding(job_id: str, node_key: str, step_text: str, *, superseded: bool = False,
                                    inputs: str = "", tool: str = "") -> str:
+    """The draft the step revises (`_draft_grounding`), then the headings its kept later steps cite (§17.3930,
+    `cited_outline_grounding`). One call from the executor: `execute_next_node` sits at pyright's complexity limit."""
+    draft = await _draft_grounding(job_id, node_key, step_text, superseded=superseded, inputs=inputs, tool=tool)
+    return draft + await cited_outline_grounding(job_id, node_key)
+
+
+async def _draft_grounding(job_id: str, node_key: str, step_text: str, *, superseded: bool = False,
+                           inputs: str = "", tool: str = "") -> str:
     """§17.3600 — the reviewed-draft block for a step carrying a send-back review ('' otherwise, or when unreadable).
     §17.3670 — any operator review of its finished work (`was_reviewed`).
 
@@ -1014,6 +1022,65 @@ async def previous_version_grounding(job_id: str, node_key: str, step_text: str,
         return ""
     logger.info("previous_version_attached job=%s node=%s chars=%d", job_id, node_key, len(draft))
     return previous_version_block(draft)
+
+
+#: §17.3930 — a Markdown heading line of a step's output
+_OUTLINE_RE = re.compile(r"(?m)^#{1,6}[ \t]+\S[^\n]*$")
+
+
+async def cited_version(db: AsyncSession, job_id: str, node_key: str) -> str:
+    """§17.3930 — the finished version of this step that its kept later steps read: the output it had when the newest
+    of its finished dependents last finished ('' when no finished step is built on it, or that version was not kept).
+
+    It is the pre-image of the step's first reset after that moment; with no reset since, the step's current output."""
+    rows = (await db.execute(text(
+        "SELECT node_key, depends_on, status, completed_at FROM dag_nodes WHERE job_id = :jid"),
+        {"jid": job_id})).mappings().all()
+    built_on: set[str] = set()
+    grew = True
+    while grew:
+        grew = False
+        for r in rows:
+            if r["node_key"] not in built_on and ({node_key} | built_on) & set(r["depends_on"] or []):
+                built_on.add(r["node_key"])
+                grew = True
+    read_at = [r["completed_at"] for r in rows
+               if r["node_key"] in built_on and r["status"] == "done" and r["completed_at"] is not None]
+    if not read_at:
+        return ""
+    saved = (await db.execute(text(
+        "SELECT before->>'output_text' FROM dag_node_edits WHERE job_id = :jid AND node_key = :nk AND op = 'reset' "
+        "AND before->>'status' = 'done' AND COALESCE(before->>'output_text', '') <> '' AND created_at > :t "
+        "ORDER BY id LIMIT 1"), {"jid": job_id, "nk": node_key, "t": max(read_at)})).scalar()
+    if saved is not None:
+        return str(saved)
+    return str((await db.execute(text(
+        "SELECT output_text FROM dag_nodes WHERE job_id = :jid AND node_key = :nk AND status = 'done'"),
+        {"jid": job_id, "nk": node_key})).scalar() or "")
+
+
+async def cited_outline_grounding(job_id: str, node_key: str) -> str:
+    """§17.3930 — a step run again while steps built on it are kept is given the headings of the version those steps
+    read, and told to keep them ('' when nothing finished is built on it, or that version had no headings).
+
+    Live (job 62bcf026 T13, 2026-12-27 20:59): rerun with T14, T15 and T16 kept, the test record came back with the
+    same numbers under new headings -- "## Smoke test record (appended)" for "## Part 3 — Test Record …", no §3.1 or
+    §3.2 -- while the three kept steps cite "T13 §3.2" five times. Nothing told the step its headings were cited."""
+    try:
+        from app.database import async_session
+        async with async_session() as db:
+            version = await cited_version(db, job_id, node_key)
+    except Exception as exc:                       # noqa: BLE001 — the step still runs, on its brief
+        logger.warning("cited_outline_unreadable job=%s node=%s err=%r", job_id, node_key, exc)
+        return ""
+    heads = _OUTLINE_RE.findall(version)
+    if not heads:
+        return ""
+    logger.info("cited_outline_attached job=%s node=%s headings=%d", job_id, node_key, len(heads))
+    return ("\n\nTHIS STEP'S HEADINGS -- steps built on this one are finished and kept, and they cite its sections by "
+            "these headings and numbers. Use exactly these headings, worded and numbered as here, in this order; put "
+            "each part of your output under the heading it belongs to. Do not rename, renumber, merge or drop them.\n\n"
+            + "\n".join(heads) + "\n")
 
 
 def previous_version_block(draft: str) -> str:
