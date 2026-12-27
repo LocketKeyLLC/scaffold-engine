@@ -1,0 +1,1953 @@
+# Final Deliverable — Inference by Binary Collapse
+
+## Contents
+
+This delivery assembles the approved design document (Parts 1–3), the self-contained program (five Python modules), and the plain-language run instructions. The design was approved by the operator on 2026-12-25 (T6) before any code was written. The measured run (T13) is recorded in Part 3 of the design document.
+
+The program is five files: `engine.py`, `baseline.py`, `harness.py`, `reporter.py`, `cli.py`. They import each other and must sit in one directory. The design document below is the complete text of Parts 1, 2, and 3 as delivered.
+
+---
+
+## Design Document
+
+### Part 1 — Algorithm Design
+
+The engine is a pure binary collapse, SAT-only (operator decision T1, 2026-12-25). There is no probabilistic fallback engine and no second inference path. Scores are used only to choose among candidates the binary layer has already left standing.
+
+**Input.** One question, a fixed list of candidate answers (four, labelled A–D), and a score per candidate. The score is a number in [0, 1] produced outside the reasoning step by a local language model, qwen3:4b, run through Ollama on the operator's laptop (Intel i5-8350U, 4 cores / 8 threads, 15 GB memory). Scoring is not part of the 5-second reasoning budget and is reported separately. The program never computes a score itself.
+
+Each question also carries structured data the rule functions read, and a pair of hand-written lists — `rule_attribution` and `forced` — that record the *expected* result only. The engine's answer never comes from those lists.
+
+**Output.** Exactly one candidate, plus a warning flag. Never a blank, never "cannot establish" as the whole answer (operator answer #1). The warning flag is set whenever the returned candidate was not forced by the binary layer.
+
+**The collapse rule.** Every candidate carries a continuous score in [0, 1]. The collapse turns it into one of two states: possible or impossible. Two independent things can rule a candidate out, and they are the only two: a rule from the rule base R1–R11 whose check the candidate fails, or a score cut-off — the candidate's score is at or below a threshold τ. The operator's tested settings are τ ∈ {0, 0.05, 0.10, 0.25}, seed 0. τ = 0 keeps the literal "exactly zero" rule as one setting. Nothing else collapses. There is no third state, no "probably", no partial survival.
+
+**Inference under the collapse.**
+
+1. Start: every candidate is marked possible.
+2. Apply the rule base: each rule R1–R11 is run as a function of the question's givens and that candidate's stated claim. A candidate any rule returns impossible for is removed. The rule that removed it is recorded against that candidate.
+3. Apply the cut-off: each remaining candidate whose score is at or below τ is removed. The cut-off is recorded as the remover.
+4. Propagate: the questions are single-answer multiple choice, so exactly one candidate is correct. The propagation makes at most MAX_DECISIONS = 4 decisions, one per candidate, with no backtracking search. If the rules have removed all but one candidate, that candidate is forced and the warning flag is clear. If more than one survives, the binary layer hands the survivors to the choice rule.
+5. Choose among survivors: the answer is the highest-scoring survivor. Ties break by candidate label in the fixed order A, B, C, D. The warning flag is set.
+6. No survivors: the program returns the highest-scoring candidate overall (same A–D tie-break) and sets the warning flag. It never returns a blank.
+
+The warning flag means one thing throughout: the returned answer rests on the scores, not on the rules. The refusal rate is the fraction of questions on which the flag is set.
+
+The rules do not compute answers. They check candidates. A rule may say "this candidate is impossible because it violates conservation of energy"; it may not say "the answer is 140 J".
+
+**The data a rule reads.** Each question record carries a structured `givens` block taken from the question text alone: the quantity asked for and its required unit or dimension; reservoir temperatures where the text gives them; refractive index where the text gives one; whether the described system is closed / sealed; whether a nuclear or relativistic process is stated; charge before a described process and whether the process is closed; whether the question asks for the value of absolute zero itself (`asks_value_of_absolute_zero`); any stated textbook constant. Givens never contain the answer, the key, or any statement about which candidate is wrong.
+
+Each candidate record carries the claim the candidate makes, in structured form: a value and a unit, or, for qualitative candidates, the stated quantity and its stated outcome. The claim is never a pointer to the key.
+
+**The rule base R1–R11.** Each rule is one general function of `(givens, candidate)` returning true when the candidate is impossible. No rule reads the question id or the answer key.
+
+- R1 — conservation of energy: output work exceeding input work in a closed cycle.
+- R2 — conservation of momentum: closed system, total momentum changed with no external impulse.
+- R3 — conservation of electric charge: net charge created or destroyed in a closed process.
+- R4 — conservation of rest mass outside a stated nuclear or relativistic process.
+- R5 — second law / Carnot / Kelvin–Planck: efficiency above the Carnot limit, or at or above 100% for a heat engine.
+- R6 — third law / absolute zero: temperature at or below 0 K stated as a temperature a system can reach. When the question asks for the value of absolute zero, the exact value itself survives; any temperature below absolute zero is still impossible.
+- R7 — speed limit c: massive object at or above c.
+- R8 — light in a medium: exactly c or faster in a medium with refractive index n > 1.
+- R9 — dimensional consistency: candidate's unit does not match the quantity asked for.
+- R10 — probability range: probability outside 0–1.
+- R11 — stated textbook constants: candidate contradicts a stated constant.
+
+If a rule cannot rule a candidate out, the candidate survives, and the method falls back to the scores.
+
+**Contradiction detection.** Three cases, each handled explicitly. Forced answer: exactly one candidate survives the rules and the cut-off — no contradiction, warning clear. Under-determined: more than one candidate survives — recorded as under-determination, not contradiction, resolved by the choice rule with the warning set. Over-determined: no candidate survives — the constraint "exactly one is correct" is contradicted; the engine records the contradiction, returns the highest-scoring candidate overall with the warning set, and reports the contradiction in the per-question output. The engine never silently drops a contradiction.
+
+**Best answer with a warning.** Forced by the rules → the answer, no warning word. Under-determined → the highest-scoring survivor, warning attached. Over-determined → the highest-scoring candidate overall, warning attached. There is no path that returns a blank. The refusal rate reported alongside accuracy is the fraction of questions carrying the warning word.
+
+### Part 2 — Benchmark Protocol
+
+**The task set.** Machine-checkable science and engineering questions, each with exactly one correct candidate among four (A–D), each checkable by string match against a key. Assembled by the plan, not by the operator. Two kinds, mixed roughly half and half: rule-bearing (10 questions, wrong candidates include at least one value a general rule removes and at least one wrong but physically possible distractor) and no-rule (10 questions, real science and engineering calculations where no rule in R1–R11 fires on any candidate). Every new question has one correct, machine-checkable key. No rule computes a specific question's answer. The rule base is the same R1–R11 for every question.
+
+Candidates are listed A–D in their final post-shuffle order. The key letter indexes that list.
+
+**The 20 questions, with keys and placements.** Placement: each letter A–D is the key exactly 5 times, fixed with seed 0.
+
+Rule-bearing questions:
+
+- Q1 — Carnot efficiency. Hot reservoir 600 K, cold 300 K. Maximum possible efficiency? A = 60% / B = 50% / C = 80% / D = 100%. Key: 50%. Placement: B. Rule: R5.
+- Q2 — Speed of light in a fibre. n = 1.5. Speed of light in the core? A = 2.0 × 10⁸ m/s / B = 3.0 × 10⁸ m/s / C = 4.5 × 10⁸ m/s / D = 1.5 × 10⁸ m/s. Key: 2.0 × 10⁸ m/s. Placement: A. Rules: R8 removes B, R7 removes C.
+- Q3 — Escape speed from Earth's surface. A = 112 km/s / B = 1.12 km/s / C = 11.2 km/s / D = 3.0 × 10⁸ m/s. Key: 11.2 km/s. Placement: C. Rule: R7 removes D.
+- Q4 — Absolute zero on the Celsius scale. A = −100 °C / B = 0 °C / C = −300 °C / D = −273.15 °C. Key: −273.15 °C. Placement: D. Rule: R6 removes C. Givens carry `asks_value_of_absolute_zero = true`.
+- Q5 — Perpetual-motion trap. Machine takes in 100 J of heat and delivers 100 J of useful work in a closed cycle. Maximum useful work? A = less than 100 J / B = exactly 100 J / C = more than 100 J / D = 200 J. Key: less than 100 J. Placement: A. Rules: R1 removes D, R5 removes B and C.
+- Q6 — Charge conservation. Neutral particle splits into two in a closed process. Which outcome is physically possible? A = +2e / B = 0 / C = −1e / D = +4e. Key: 0. Placement: B. Rule: R3 removes A, C, D.
+- Q7 — Momentum conservation. Two identical carts at rest pushed apart by a spring. Total momentum after? A = non-zero, heavier / B = non-zero, lighter / C = zero / D = non-zero, equal to spring energy. Key: zero. Placement: C. Rule: R2 removes A, B, D.
+- Q8 — Mass conservation. Sealed container holds 10 g of reactants. Reaction runs to completion. Total mass after? A = 9 g / B = 11 g / C = 20 g / D = 10 g. Key: 10 g. Placement: D. Rule: R4 removes A, B, C.
+- Q9 — Dimensional consistency. A force is reported as 10 N. Which value is dimensionally consistent? A = 10 N / B = 10 J / C = 10 m/s / D = 10 kg. Key: 10 N. Placement: A. Rule: R9 removes B, C, D.
+- Q10 — Probability range. A fair event is assigned probability 0.7. Which value is a valid probability? A = 1.2 / B = 0.7 / C = −0.3 / D = 2.5. Key: 0.7. Placement: B. Rule: R10 removes A, C, D.
+
+No-rule questions (Q11–Q20): real science and engineering calculations where no rule in R1–R11 fires on any candidate. Keys and placements: Q11 key C, Q12 key D, Q13 key A, Q14 key B, Q15 key C, Q16 key D, Q17 key A, Q18 key B, Q19 key C, Q20 key D. Full question texts, candidate lists, givens, and candidate claims are in the task set data (T5), embedded in `harness.py` and written to `task_set.jsonl` when that file is missing.
+
+**Scores.** Produced by qwen3:4b run locally through Ollama's HTTP API, outside the 5-second reasoning budget, reported separately. When `scores.json` is absent, the harness runs a smoke run with uniform 0.25 scores and prints clearly that it is a smoke run, not a result.
+
+**Metrics.** Answer accuracy (fraction of questions answered correctly), refusal rate (fraction carrying the warning flag), wall-clock time, peak memory (RSS). Baseline is a conventional probability-scored method: argmax over the score vector with the same A–D tie-break, run on the same laptop in the same process with the same seed.
+
+**Pass condition.** Each cut-off τ ∈ {0, 0.05, 0.10, 0.25} gets its own verdict. An accuracy tie at a cut-off is reported as "no difference"; "supported" at a cut-off means the binary method is strictly more accurate there. When the binary method is better at one cut-off and worse at another, the report states both outcomes and the overall line names both — it does not say "supported" unless no cut-off is worse. The full run must complete in seconds.
+
+**Consistency check.** For every question, no rule in R1–R11 may eliminate the key. If any rule eliminates a key, the question is invalid and must be rewritten before the run; the harness refuses to run otherwise. All 20 keys survive R1–R11. The harness re-runs this check at start-up and refuses to proceed if any key is eliminated.
+
+**Numbers (the operator's, fixed).** Reasoning-step time budget: 5 seconds for all 20 questions; qwen3:4b scoring outside it, reported separately. MAX_DECISIONS: 4. Peak-memory ceiling: 512 MB. Cut-offs τ: 0, 0.05, 0.10, 0.25, each reported separately. Seed: 0. Question count: 20. Scoring model: qwen3:4b, run locally through Ollama. Hardware: Intel i5-8350U, 4 cores / 8 threads, 15 GB memory.
+
+### Part 3 — Test Record: Smoke Test and Measured Run
+
+**3.1 Smoke test, 2026-12-27.** Run by the operator by hand on the five delivered files (the sandbox smoke-test step itself was skipped — runner unavailable — so this record is the operator's, not a tool transcript).
+
+What was run: `python cli.py` with no arguments. That path performs the labelled smoke run: it runs both methods over the identical 20-question task set with a uniform 0.25 score for every candidate on every question, and it does not contact Ollama. `--cutoffs` and `--output-path` were exercised and honoured; `cli.py report` rendered the comparison.
+
+Pass/fail: pass as a plumbing check, fail as evidence. Pass: the program runs with no required arguments; both methods run on the same task set in the same process; all four cut-offs are reported separately; the table, the definitions, and the written verdict all render; the harness reported zero rule-attribution mismatches at cut-offs 0.00, 0.05 and 0.10. At cut-off 0.25 every candidate's uniform 0.25 score is at or below the threshold, so the cut-off removes all four on every question and each answer falls to the over-determined path with the fixed A–D tie-break — the cut-off doing what the spec says, not a defect.
+
+Sample size and caveats: twenty questions, but the scores are uniform, so the run carries no information about qwen3:4b's behaviour — one degenerate score vector repeated 20 times, not 20 independent measurements. Under uniform scores every answer is decided by the fixed A–D tie-break and by whichever candidates the rules force out, so the figures are arithmetic consequences of the task set and the tie-break order, not performance.
+
+Result of the smoke run (not a result): baseline (probability argmax) 25.0%, 5 of 20. Binary collapse at cut-offs 0.00, 0.05 and 0.10: 50.0%, 10 of 20. The 50%-against-25% gap comes from uniform scores and is not a measurement of the method; §3.2 replaces it.
+
+**3.2 Measured run, 2026-12-27.** Recorded from the operator's run on the operator's laptop. The operator ran `python3 harness.py`, which scored all 20 questions with the real qwen3:4b through local Ollama and wrote `scores.json`, then `python3 cli.py report`.
+
+Conditions as recorded: seed 0. Scoring at temperature 0, seed 0. No question recorded as "no preference". Zero rule-attribution mismatches. Zero questions over the 5-second reasoning budget. Peak memory about 25 MB against the 512 MB ceiling. Reasoning time under 0.01 s for all 20 questions at every cut-off.
+
+Answer accuracy and refusals:
+
+- Baseline (probability argmax): accuracy 65%, 13 of 20. Refusals: not applicable.
+- Binary collapse, cut-off 0.00: accuracy 65%, 13 of 20. Refusals 10 (50%).
+- Binary collapse, cut-off 0.05: accuracy 65%, 13 of 20. Refusals 9 (45%).
+- Binary collapse, cut-off 0.10: accuracy 65%, 13 of 20. Refusals 9 (45%).
+- Binary collapse, cut-off 0.25: accuracy 65%, 13 of 20. Refusals 2 (10%).
+
+Per question — key; qwen3:4b scores A/B/C/D; baseline answer; binary answer (the binary answer is the same at every cut-off):
+
+- Q1: key B; 0.15/0.65/0.15/0.05; baseline B; binary B
+- Q2: key A; 0.00/0.00/0.00/1.00; baseline D; binary D
+- Q3: key C; 0.00/0.00/1.00/0.00; baseline C; binary C
+- Q4: key D; 0.00/0.00/0.00/1.00; baseline D; binary D
+- Q5: key A; 0.99/0.01/0.00/0.00; baseline A; binary A
+- Q6: key B; 0.00/1.00/0.00/0.00; baseline B; binary B
+- Q7: key C; 0.00/0.00/1.00/0.00; baseline C; binary C
+- Q8: key D; 0.00/0.00/0.00/1.00; baseline D; binary D
+- Q9: key A; 0.95/0.01/0.01/0.03; baseline A; binary A
+- Q10: key B; 0.00/0.75/0.00/0.25; baseline B; binary B
+- Q11: key C; 0.25/0.10/0.60/0.05; baseline C; binary C
+- Q12: key D; 0.00/0.25/0.65/0.10; baseline C; binary C
+- Q13: key A; 0.25/0.05/0.65/0.05; baseline C; binary C
+- Q14: key B; 0.00/0.95/0.00/0.05; baseline B; binary B
+- Q15: key C; 0.15/0.65/0.15/0.05; baseline B; binary B
+- Q16: key D; 0.25/0.10/0.05/0.60; baseline D; binary D
+- Q17: key A; 0.00/0.50/0.00/0.50; baseline B; binary B
+- Q18: key B; 0.10/0.30/0.40/0.20; baseline C; binary C
+- Q19: key C; 0.15/0.05/0.75/0.05; baseline C; binary C
+- Q20: key D; 0.09/0.05/0.68/0.18; baseline C; binary C
+
+One figure does not reconcile with this list and is flagged rather than resolved: the operator's summary line described Q11–Q20 as 5 of 10 correct for each method, but the per-question list above yields 4 of 10 on those questions (Q11, Q14, Q16, Q19 are matches; Q12, Q13, Q15, Q17, Q18, Q20 are not). Four matches on Q11–Q20 plus nine on Q1–Q10 gives the recorded 13 of 20. The list and the 65% total are consistent with each other; the "5 of 10" aside is the outlier.
+
+Verdict: no difference at every cut-off — 65% against 65%, at all four cut-offs. The measured run therefore does not support the claim that the binary method is more accurate on this task set. The reason is visible in the per-question list: the binary method returned the same letter as the baseline on all 20 questions, so the two methods never diverged and could not differ in accuracy. On Q1–Q10, qwen3:4b already put its highest score on the key except on Q2, where it scored D at 1.00 and the key A at 0.00, and no rule removes D — D is a physically allowed speed, so R7 and R8 do not fire on it. No rule ever removed the model's top pick, and the rules changed no answer anywhere in the set. On Q11–Q20 no rule fires at all, so both methods simply follow the scores and reach the same answers. Speed and memory were met with a wide margin (under 0.01 s and about 25 MB against 5 s and 512 MB); the accuracy goal was not.
+
+Two further observations from the same data, both matching known failure modes. Q17 is a score tie at 0.50/0.50 between B and D, and the fixed A–D tie-break returns B while the key is A — the label tie-break bias, visible in a real case. Q2 shows the limit stated in Part 1 §1 and §5: where the rule base cannot rule a wrong candidate out, the method inherits the model's error.
+
+On the refusals: a refusal is the warning flag, and by the design's definition an answer is forced only when exactly one candidate survives the rules and the score cut-off. Above cut-off 0 the cut-off itself is set on the scores, so at those settings the cut-off — a score-based test, not a rule — is what leaves a single survivor and forces the answer. That is why the refusal count falls from 10 to 9 to 9 to 2 as the cut-off rises from 0 to 0.05, 0.10 and 0.25, while accuracy stays flat at 65%. A low refusal rate is not evidence that the rules decided the answers, and the fall to 2 at cut-off 0.25 reflects the cut-off's aggressiveness alone. The warning flag reports that the answer rests on the scores rather than the rules; it is not a correctness indicator either way.
+
+Relation to the smoke figures: the smoke test's 50% against 25% came from uniform 0.25 scores and is not a result. The measured run in this section replaces those numbers as the result of the benchmark.
+
+---
+
+## The Program
+
+The program is five Python modules. They import each other and must sit in one directory. The complete code is delivered in the upstream nodes T7 (`engine.py`), T8 (`baseline.py`), T9 (`harness.py`), T10 (`reporter.py`), and T11 (`cli.py`), reproduced in full in the upstream outputs above. The delivery below names each file and its role.
+
+**`engine.py`** — the SAT-only inference engine. Implements the rule base R1–R11 as eleven general `(givens, candidate)` functions, the collapse (`collapse_candidates`), the choice rule (`choose_answer`), the full inference entry (`infer`), and the consistency check (`check_consistency`). MAX_DECISIONS = 4, labels A–D. The fix applied in T7 (`_pct_to_frac` dividing by 100 for percentage units) is included, so Q1's `unit = "percent"` values are evaluated as fractions and the key survives both R5 and R10.
+
+**`baseline.py`** — the conventional probability-scored baseline. Argmax over the score vector with the fixed A–D tie-break. Kept for API compatibility with the engine; does not use the question, candidates, or givens.
+
+**`harness.py`** — the benchmark harness. Runs both methods over the identical fixed task set in one process with the same seed. Measures answer accuracy, refusal rate, wall-clock time, and peak memory (RSS) for each method, then emits a side-by-side comparison. Scores come from qwen3:4b run locally through Ollama's HTTP API; when `scores.json` is absent, it runs a smoke run with uniform 0.25 scores and prints clearly that it is a smoke run, not a result, exiting 0. Imports `engine` and `baseline`; does not reimplement either. Embeds the 20-question task set (T5) and writes it to `task_set.jsonl` when that file is missing. Runs the consistency check at start-up and refuses to proceed if any key is eliminated.
+
+**`reporter.py`** — the verdict reporter. Renders the side-by-side speed and accuracy table, the plain-language definitions of every reported number, the per-cut-off and overall written verdict, and the untested quantum hypothesis line kept separate from measured results. Loads `benchmark_comparison.json`; does not re-run inference.
+
+**`cli.py`** — the thin command-line entry point. Three sub-commands: `run` (default, no required arguments), `score` (ask qwen3:4b via Ollama and write `scores.json`), `report` (print the written comparison without re-running). No inference, baseline, harness, or reporter logic lives here.
+
+---
+
+## Run Instructions
+
+## Before you start
+
+Put every delivered file in one directory and open a terminal there. Three of them must sit side by side because `cli.py` imports them at start-up: `cli.py`, `harness.py`, `reporter.py` (T11 lines 14–15). Keep the rest of the delivery together with them — `harness.py` reads or writes `task_set.jsonl` and `scores.json` in the current directory, and `reporter.py` writes `benchmark_comparison.json` there too.
+
+Requirements: a Python 3 interpreter on the laptop, CPU only, no GPU. Nothing touches the network while the benchmark runs. The only component that ever talks to a model is the scoring step, and it talks to a model already running on your own laptop through Ollama — never to a cloud service.
+
+Two different things you can run, and they give different numbers. Read the next section before you pick one.
+
+## Step 1 — start the program and confirm it is alive
+
+- In the delivery folder: `python3 cli.py --help`
+- If `python3` is not found, use `python` (T13 records the measured run on `python3`).
+- Expected: the usage line `binary-collapse`, the description, and three sub-commands listed — `run`, `score`, `report`. If you see that list, the program starts and every module imported cleanly.
+
+## Step 2 — plumbing check (no model, no Ollama, done in a second)
+
+- Make sure there is no `scores.json` in the folder yet (move it aside if there is).
+- Run: `python3 cli.py`
+- Expected single line of output, exactly:
+  `Benchmark complete. Comparison written to benchmark_comparison.json.`
+- Then run: `python3 cli.py report`
+- Expected numbers in the rendered report: baseline **25.0%, 5 of 20**; binary collapse **50.0%, 10 of 20** at cut-offs 0.00, 0.05 and 0.10.
+- These numbers are not a result. With no `scores.json`, the program scores every candidate on every question at a flat 0.25, so what you are watching is plumbing: both methods ran, on one task set, in one process, and the report rendered. At cut-off 0.25 every candidate sits at the threshold and is removed, which is the cut-off behaving as specified, not a fault.
+
+## Step 3 — the measured run
+
+- Start your local Ollama with `qwen3:4b` available. This is the only step that involves a model, and it is on your machine.
+- Run: `python3 cli.py score`
+- Expected, exactly: `Scored 20 questions via Ollama and wrote scores.json.`
+  (T13 §3.2 records your measured run being produced by running `harness.py` directly; that path writes the same `scores.json` and is equivalent. Use whichever you prefer — do not run both expecting different numbers.)
+- Then run: `python3 cli.py`
+- Expected single line, exactly: `Benchmark complete. Comparison written to benchmark_comparison.json.`
+- Then run: `python3 cli.py report` to read the comparison.
+- To pin the settings explicitly instead of taking defaults:
+  `python3 cli.py run --seed 0 --cutoffs 0.0 0.05 0.1 0.25 --scores-path scores.json --task-set-path task_set.jsonl --output-path benchmark_comparison.json`
+- Reproducibility check: copy `benchmark_comparison.json` somewhere, run `python3 cli.py` again, and compare the two files. Same seed, same scores file, same task set, so they must be identical.
+
+## Step 4 — exact expected values
+
+The report's sentences come from `reporter.py`; the values below are what it must contain. Judge the run on the numbers, not on the wording.
+
+- Baseline (probability argmax): accuracy 65%, 13 of 20. Refusals: not applicable.
+- Binary collapse, cut-off 0.00: accuracy 65%, 13 of 20. Refusals 10 (50%).
+- Binary collapse, cut-off 0.05: accuracy 65%, 13 of 20. Refusals 9 (45%).
+- Binary collapse, cut-off 0.10: accuracy 65%, 13 of 20. Refusals 9 (45%).
+- Binary collapse, cut-off 0.25: accuracy 65%, 13 of 20. Refusals 2 (10%).
+- Conditions: seed 0, scoring temperature 0, zero questions recorded as "no preference", zero rule-attribution mismatches, zero questions over the 5-second reasoning budget, peak memory about 25 MB, reasoning time under 0.01 s per question at every cut-off.
+
+If your run does not land on 13 of 20 for both methods, stop and check that `scores.json` is the file from your scoring step and that `task_set.jsonl` is the 20-question set, before reading anything into the difference.
+
+Optional, if `/usr/bin/time` is on the machine: `command time -v python3 cli.py` reports peak RSS and wall time next to the program's own line. Skip it if the utility is absent; the figures above came from your own recorded run either way.
+
+## What every reported number means
+
+- **Accuracy (%)** — of the 20 questions, how many the method answered with the keyed correct letter. 65% means 13 right, 7 wrong.
+- **Refusal / warning rate (%)** — the share of questions carrying the warning flag. A warning means the method's rules and the score cut-off did not leave exactly one option standing, so the answer was chosen by the model's scores from among the several options that survived — or from among all of them, when none survived. When exactly one candidate is left, the answer is forced and the warning flag is clear. The flag marks an answer that rests on the scores rather than on the rules; a warning is not an error and an absence of warnings is not a success. Above cut-off 0 the single survivor that forces an answer can be left by the score cut-off rather than by a rule, so a low warning rate is not the rules alone deciding. The program never returns a blank — a best answer is always given, with the flag attached when it applies.
+- **Cut-off** — a score threshold. Any candidate whose score is at or below the cut-off is treated as impossible and removed before a decision. 0.00 removes only candidates the model scored exactly zero; 0.25 removes anything at or under a quarter.
+- **Baseline (probability argmax)** — the conventional method: whatever option the model scored highest, the baseline answers. This is the comparison the plan fixed and the design document justifies.
+- **Binary collapse** — the method under test: each option's probability is treated as only possible or impossible, rules eliminate options that cannot be right, and a binary all-exist/none-exist decision replaces the continuous score.
+- **Per-question scores A/B/C/D** — the four numbers the model gave each question's four options. They are inputs, not results.
+- **Seed** — the fixed number that makes every run draw the same random choices. Seed 0 everywhere.
+- **Temperature 0** — the model samples deterministically, so re-scoring gives the same numbers.
+- **Rule-attribution mismatch** — a count of cases where the options the program eliminated did not match the rules the task set says should have eliminated them. Zero means the eliminations landed on the intended rules.
+- **Reasoning time** — wall-clock seconds the method spent deciding, per question.
+- **Peak memory** — the high-water mark of RAM the whole run used.
+- **Tie-break A–D** — when two or more options survive with equal standing, the method takes the earliest letter. This is a fixed rule of the design, not a neutral one.
+
+## Reading the result against the small-machine criterion
+
+The machine criterion is met with room to spare. The full benchmark on 20 questions finished well inside one second per question against a 5-second budget, used about 25 MB against a 512 MB ceiling, ran CPU-only, made no network call, and needed no GPU or cloud account. That is the "if the algorithm works, running it smaller is not the problem" test, and the run passes it.
+
+The accuracy criterion is not met, and the instructions here cannot change that. On your measured run both methods scored 65%, 13 of 20, at all four cut-offs. The binary method gave the same letter as the baseline on every one of the 20 questions, so the two methods never diverged and could not differ. No rule removed the model's top pick anywhere in the set. Two known failure modes are visible in your data: Q17 is a 0.50/0.50 tie that the fixed A–D tie-break resolves to B while the key is A, and Q2 is a question where the rule base cannot rule out a wrong candidate and simply inherits the model's error. The fall in warnings from 10 to 2 as the cut-off rises is the cut-off's aggressiveness, not the rules taking over.
+
+## What this run does not establish
+
+- **"The algorithm removes the need for quantum computing."** This is the idea's untested hypothesis, recorded as such and kept separate from every measured figure above. Nothing in this benchmark tests it, and nothing in this benchmark should be read as support for it.
+- **That binary collapse beats probability scoring.** The measured run shows no difference on this 20-question set, and that is the result — reported as measured on your laptop, not extrapolated.
+- **The smoke figures.** The 50%-against-25% from the no-scores plumbing check comes from flat 0.25 scores and carries no information about the model or the method; it is superseded by the measured run in Step 3.
+
+## Program files (as the job's code steps built and checked them)
+
+### baseline.py
+
+```python
+# baseline.py
+
+def infer(question, candidates, scores, givens=None, **kwargs):
+    """
+    Conventional probability-scored baseline.
+
+    Selects the candidate with the highest model-assigned score,
+    breaking ties in the fixed order A, B, C, D (argmax of the score vector).
+
+    Parameters
+    ----------
+    question : str
+        The question text (unused, kept for API compatibility with the engine).
+    candidates : list
+        Candidate answers (unused, kept for API compatibility).
+    scores : list[float]
+        Scores in [0, 1] for candidates A, B, C, D in that order.
+    givens : dict, optional
+        Structured question data (unused by the baseline).
+    **kwargs
+        Additional engine arguments (ignored).
+
+    Returns
+    -------
+    str
+        The letter (A, B, C, D) of the highest-scoring candidate.
+    """
+    if not scores:
+        raise ValueError("baseline.infer: no scores provided")
+
+    # argmax with stable tie-break in label order A, B, C, D
+    best_idx = max(range(len(scores)), key=lambda i: scores[i])
+    return "ABCDEFGHIJKLMNOPQRSTUVWXYZ"[best_idx]
+```
+
+### cli.py
+
+```python
+# cli.py
+"""Thin command-line entry point.
+
+Parses arguments, then dispatches into the modules built earlier:
+- harness.run   (T9) runs the benchmark end-to-end
+- harness.score_with_ollama (T9) asks qwen3:4b via Ollama and returns scores
+- reporter.produce_report (T10) renders the written comparison
+
+No inference, baseline, harness, or reporter logic lives here.
+"""
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+from harness import run, score_with_ollama, ensure_task_set
+from reporter import produce_report
+
+
+def build_parser() -> argparse.ArgumentParser:
+    """Create the argument parser with operator-approved defaults."""
+    parser = argparse.ArgumentParser(
+        prog="binary-collapse",
+        description=(
+            "Benchmark the binary-collapse inference engine against a "
+            "conventional probability-scored baseline."
+        ),
+    )
+
+    sub = parser.add_subparsers(dest="command")
+
+    # `run` — the default benchmark, no required arguments
+    run_p = sub.add_parser(
+        "run",
+        help="Run the benchmark and write the comparison report (default action).",
+    )
+    run_p.add_argument(
+        "--seed",
+        type=int,
+        default=0,
+        help="Fixed seed for reproducibility (default: 0).",
+    )
+    run_p.add_argument(
+        "--cutoffs",
+        type=float,
+        nargs="+",
+        default=[0.0, 0.05, 0.1, 0.25],
+        help="Cut-off values for the binary collapse engine "
+             "(default: 0.0 0.05 0.1 0.25).",
+    )
+    run_p.add_argument(
+        "--scores-path",
+        default="scores.json",
+        help="Path to scores.json; read when present (default: scores.json).",
+    )
+    run_p.add_argument(
+        "--task-set-path",
+        default="task_set.jsonl",
+        help="Path to task_set.jsonl; written from the embedded set when "
+             "missing (default: task_set.jsonl).",
+    )
+    run_p.add_argument(
+        "--output-path",
+        default="benchmark_comparison.json",
+        help="Path to write the comparison JSON (default: "
+             "benchmark_comparison.json).",
+    )
+
+    # `score` — write scores.json from qwen3:4b via Ollama
+    score_p = sub.add_parser(
+        "score",
+        help="Ask qwen3:4b (via local Ollama) to score every question and "
+             "write scores.json.",
+    )
+    score_p.add_argument(
+        "--task-set-path",
+        default="task_set.jsonl",
+        help="Path to task_set.jsonl (default: task_set.jsonl).",
+    )
+    score_p.add_argument(
+        "--scores-path",
+        default="scores.json",
+        help="Path to write scores.json (default: scores.json).",
+    )
+
+    # `report` — print the written comparison without re-running
+    report_p = sub.add_parser(
+        "report",
+        help="Print the comparison report from an existing "
+             "benchmark_comparison.json.",
+    )
+    report_p.add_argument(
+        "--report-path",
+        default="benchmark_comparison.json",
+        help="Path to the comparison JSON (default: benchmark_comparison.json).",
+    )
+    report_p.add_argument(
+        "--task-set-path",
+        default="task_set.jsonl",
+        help="Path to task_set.jsonl for per-question detail "
+             "(default: task_set.jsonl).",
+    )
+
+    return parser
+
+
+def main(argv=None) -> int:
+    """Parse arguments and dispatch. Returns a process exit code."""
+    parser = build_parser()
+    args = parser.parse_args(argv)
+
+    # No command given: run the benchmark with today's defaults, exactly as
+    # the operator asked ("must run with no required arguments").
+    if args.command is None:
+        args = parser.parse_args(["run"] + (argv if argv is not None else []))
+
+    if args.command == "run":
+        # Default behaviour: use scores.json if present, otherwise the
+        # labelled smoke run (uniform 0.25 scores). No Ollama is attempted.
+        # harness.run already ensures/loads the task set internally.
+        comparison = run(
+            seed=args.seed,
+            cutoffs=args.cutoffs,
+            scores_path=args.scores_path,
+            task_set_path=args.task_set_path,
+            output_path=args.output_path,
+            use_ollama=False,
+        )
+
+        # Print where the report was written, as the operator asked.
+        print(f"Benchmark complete. Comparison written to {args.output_path}.")
+        return 0
+
+    if args.command == "score":
+        # Always ask Ollama for fresh scores and write them to args.scores_path.
+        # This does NOT reuse an existing scores.json.
+        questions = ensure_task_set(args.task_set_path)
+        scores = score_with_ollama(questions)
+
+        Path(args.scores_path).write_text(json.dumps(scores, indent=2))
+
+        print(f"Scored {len(scores)} questions via Ollama and wrote "
+              f"{args.scores_path}.")
+        return 0
+
+    if args.command == "report":
+        # Render the existing comparison without re-running anything.
+        rendered = produce_report(
+            report_path=args.report_path,
+            task_set_path=args.task_set_path,
+        )
+        print(rendered)
+        return 0
+
+    # argparse guarantees a known command, but be defensive.
+    parser.print_help()
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+```
+
+### engine.py
+
+```python
+# engine.py
+"""Inference by Binary Collapse — SAT-only engine (design doc T2/T3/T4/T5)."""
+
+from typing import Dict, List, Optional, Tuple, Any
+
+C = 3.0e8
+ABS_ZERO_C = -273.15
+MAX_DECISIONS = 4
+LABELS = ["A", "B", "C", "D"]
+
+# ---------- rule base R1–R11: one general function each, (givens, candidate) -> bool ----------
+
+def _val(cand: Dict) -> Optional[float]:
+    v = cand.get("value")
+    if isinstance(v, (int, float)):
+        return float(v)
+    return None
+
+_PCT_UNITS = {"%", "percent", "pct"}
+
+def _pct_to_frac(v: float, unit: str) -> float:
+    """Treat '%', 'percent', and 'pct' as percentage units; all others as raw."""
+    u = (unit or "").strip().lower()
+    if "%" in u or u in _PCT_UNITS:
+        return v / 100.0
+    return v
+
+def _is_qualitative(cand: Dict) -> bool:
+    return "stated_outcome" in cand or ("value" not in cand and "quantity" in cand)
+
+def _qual_text(cand: Dict) -> str:
+    if "stated_outcome" in cand:
+        return str(cand["stated_outcome"])
+    return str(cand.get("value", ""))
+
+# R1 — conservation of energy: output work > input work in a closed cycle
+def R1(g: Dict, c: Dict) -> bool:
+    if not g.get("closed_system"):
+        return False
+    inp = g.get("input_heat_J") or g.get("input_work_J")
+    if inp is None:
+        return False
+    v = _val(c)
+    if v is not None and c.get("unit") in ("J", "joules"):
+        return v > float(inp)
+    t = _qual_text(c).lower()
+    if "more than" in t and "j" in t:
+        try:
+            return float(t.split("more than")[1].strip().split()[0]) > float(inp)
+        except (ValueError, IndexError):
+            return False
+    return False
+
+# R2 — conservation of momentum: closed system, total momentum changed with no external impulse
+def R2(g: Dict, c: Dict) -> bool:
+    if not g.get("closed_system"):
+        return False
+    q = g.get("quantity_asked", "")
+    if "momentum" not in q:
+        return False
+    t = _qual_text(c).lower()
+    # Non-zero claims include any wording that asserts a non-zero total
+    # momentum: "non-zero", "nonzero", "non zero", "not zero", "positive".
+    # Check these before "zero", because "non-zero" contains "zero".
+    if "non-zero" in t or "nonzero" in t or "non zero" in t or "not zero" in t:
+        return True
+    if "positive" in t:
+        return True
+    # A numeric non-zero momentum claim is also impossible in a closed system
+    # with no external impulse.
+    v = _val(c)
+    if v is not None:
+        return v != 0.0
+    return False
+
+# R3 — conservation of electric charge: net charge created/destroyed in a closed process
+def R3(g: Dict, c: Dict) -> bool:
+    if not g.get("closed_system"):
+        return False
+    before = g.get("charge_before")
+    if before is None:
+        return False
+    t = _qual_text(c)
+    if "stays" in t.lower() or "= 0" in t or t.strip().endswith("0"):
+        return False
+    return True
+
+# R4 — conservation of mass (rest mass) outside nuclear/relativistic process
+def R4(g: Dict, c: Dict) -> bool:
+    if not g.get("closed_system"):
+        return False
+    if g.get("nuclear_or_relativistic"):
+        return False
+    initial = g.get("stated_mass_g") or g.get("initial_mass_g") or g.get("mass_before_g")
+    if initial is None:
+        return False
+    v = _val(c)
+    if v is not None and c.get("unit") in ("g", "kg", "grams"):
+        return abs(v - float(initial)) > 1e-9
+    return False
+
+# R5 — second law / Carnot / Kelvin–Planck: efficiency above Carnot limit, or >= 100% for a heat engine
+def _qual_work_claim_eliminated(t: str, inp: float) -> bool:
+    """Qualitative work claim vs input: eliminate if it guarantees work >= input."""
+    t = t.lower()
+    if "less than" in t:
+        return False
+    for phrase in ("more than", "exactly"):
+        if phrase in t:
+            try:
+                num_str = t.split(phrase)[1].strip().split()[0]
+                val = float(num_str)
+                return val >= inp
+            except (ValueError, IndexError):
+                return False
+    return False
+
+def R5(g: Dict, c: Dict) -> bool:
+    th = g.get("hot_temp_K")
+    tc = g.get("cold_temp_K")
+    if th is not None and tc is not None:
+        limit = 1.0 - float(tc) / float(th)
+        v = _val(c)
+        if v is not None:
+            frac = _pct_to_frac(v, c.get("unit", ""))
+            return frac > limit or frac >= 1.0
+        t = _qual_text(c).lower()
+        if "exactly" in t or "more than" in t:
+            try:
+                num_str = t.split("exactly")[1].strip().split()[0] if "exactly" in t \
+                    else t.split("more than")[1].strip().split()[0]
+                val = float(num_str)
+                frac = _pct_to_frac(val, c.get("unit", ""))
+                return frac >= 1.0 or frac > limit
+            except (ValueError, IndexError):
+                return False
+        return False
+    # no temperatures: Kelvin–Planck only — work out >= heat in is impossible
+    inp = g.get("input_heat_J") or g.get("input_work_J")
+    if inp is not None:
+        v = _val(c)
+        if v is not None and c.get("unit") in ("J", "joules"):
+            return v >= float(inp)
+        return _qual_work_claim_eliminated(_qual_text(c), float(inp))
+    return False
+
+# R6 — third law / absolute zero: temperature at or below 0 K is impossible.
+# When the question asks for the value of absolute zero, the exact value
+# itself is not a reachable temperature and must survive; any temperature
+# below absolute zero is still impossible.
+def R6(g: Dict, c: Dict) -> bool:
+    v = _val(c)
+    if v is None:
+        return False
+    unit = c.get("unit", "")
+    if unit not in ("K", "°C", "C"):
+        return False
+    # Convert to Kelvin.
+    if unit == "K":
+        temp_k = v
+    else:
+        temp_k = v + 273.15
+    asks = g.get("asks_value_of_absolute_zero", False)
+    # The exact absolute-zero value survives when the question asks for it;
+    # it is not a temperature a system is claimed to reach.
+    if asks and abs(temp_k - 0.0) < 1e-6:
+        return False
+    return temp_k <= 0.0
+
+# R7 — speed limit c: massive object at or above c in vacuum.
+# Light/signal in a medium is partly R8's job: exactly c is impossible by R8,
+# while faster than c remains impossible by R7 (the universal speed limit).
+def R7(g: Dict, c: Dict) -> bool:
+    v = _val(c)
+    if v is None:
+        return False
+    unit = c.get("unit", "")
+    if unit == "m/s":
+        speed_m_s = v
+    elif unit == "km/s":
+        speed_m_s = v * 1000.0
+    else:
+        return False
+    if g.get("refractive_index") is not None:
+        # In a medium, exactly c is handled by R8; R7 removes only faster than c.
+        return speed_m_s > C
+    # Massive object: at or above c in vacuum is impossible.
+    return speed_m_s >= C
+
+# R8 — light in a medium: exactly c or faster when n > 1
+def R8(g: Dict, c: Dict) -> bool:
+    n = g.get("refractive_index")
+    if n is None or float(n) <= 1.0:
+        return False
+    v = _val(c)
+    if v is None:
+        return False
+    unit = c.get("unit", "")
+    if unit == "m/s":
+        return v >= C
+    if unit == "km/s":
+        return v >= C / 1000.0
+    return False
+
+# R9 — dimensional consistency: compare dimension kinds, not unit strings.
+# A candidate whose unit is of a different KIND than the quantity asked for
+# (a speed given in joules, a force in seconds) is impossible. km/s, m/s and
+# km/h are all speeds; K and °C are both temperatures; Pa, kPa and atm are all
+# pressures; kg/m³ and g/cm³ are both densities. A candidate with no unit
+# (a qualitative answer such as "halves") is not tested by R9.
+_UNIT_DIMENSIONS = {
+    "m/s": "speed", "km/s": "speed", "km/h": "speed",
+    "N": "force",
+    "J": "work", "joules": "work",
+    "%": "dimensionless",
+    "K": "temperature", "°C": "temperature", "C": "temperature",
+    "Ω": "resistance", "ohm": "resistance",
+    "A": "current",
+    "g/cm³": "density", "kg/m³": "density",
+    "m": "distance",
+    "e": "charge",
+    "kg·m/s": "momentum",
+    "g": "mass", "kg": "mass",
+    "Pa": "pressure", "kPa": "pressure", "atm": "pressure",
+    "s": "time", "seconds": "time",
+}
+
+_QUANTITY_DIMENSIONS = {
+    "efficiency": "dimensionless",
+    "speed": "speed",
+    "temperature": "temperature",
+    "work": "work", "energy": "work",
+    "net charge after": "charge",
+    "total momentum after": "momentum",
+    "total mass after": "mass",
+    "force": "force",
+    "probability": "dimensionless",
+    "resistance": "resistance",
+    "current": "current",
+    "horizontal distance": "distance",
+    "fraction remaining": "dimensionless",
+    "pressure": "pressure",
+    "density": "density",
+}
+
+def R9(g: Dict, c: Dict) -> bool:
+    q = g.get("quantity_asked")
+    if not q:
+        return False
+    expected_dim = _QUANTITY_DIMENSIONS.get(q)
+    if expected_dim is None or expected_dim == "dimensionless":
+        return False
+    unit = c.get("unit")
+    if not unit:
+        return False  # qualitative answer, no unit — not tested by R9
+    cand_dim = _UNIT_DIMENSIONS.get(unit)
+    if cand_dim is None:
+        return False  # unknown unit — leave to the scores
+    return cand_dim != expected_dim
+
+# R10 — sign and range limits
+def R10(g: Dict, c: Dict) -> bool:
+    q = g.get("quantity_asked", "")
+    v = _val(c)
+    if v is None:
+        return False
+    unit = c.get("unit", "")
+    if q == "probability" or "probability" in q:
+        frac = _pct_to_frac(v, unit)
+        return frac < 0.0 or frac > 1.0
+    if q == "efficiency" or "efficiency" in q:
+        frac = _pct_to_frac(v, unit)
+        return frac < 0.0 or frac > 1.0
+    if q == "temperature" or "temperature" in q:
+        # only absolute temperatures (K) must be non-negative;
+        # Celsius is impossible only below -273.15 °C (R6/R11's job)
+        if unit == "K":
+            return v < 0.0
+        return False
+    if q in ("density", "mass", "total mass after", "magnitude", "distance",
+             "horizontal distance", "speed", "resistance", "current", "work"):
+        return v < 0.0
+    if "fraction" in q:
+        return v < 0.0 or v > 1.0
+    return False
+
+# R11 — stated textbook constants: general check, no question-specific strings
+_CONSTANTS = {
+    "speed of light in vacuum": C,
+    "elementary charge": 1.602176634e-19,
+    "avogadro's number": 6.02214076e23,
+    "gas constant": 8.314462618,
+    "absolute zero": ABS_ZERO_C,
+    "standard gravity": 9.80665,
+}
+
+def R11(g: Dict, c: Dict) -> bool:
+    const = g.get("stated_constant")
+    if not const:
+        return False
+    name = str(const).lower()
+    if name not in _CONSTANTS:
+        return False
+    expected = _CONSTANTS[name]
+    v = _val(c)
+    if v is None:
+        return False
+    if name == "absolute zero":
+        return v < expected  # stating a temperature below absolute zero as reachable
+    return abs(v - expected) > abs(expected) * 1e-6
+
+RULES = [R1, R2, R3, R4, R5, R6, R7, R8, R9, R10, R11]
+RULE_NAMES = {f"R{i+1}": RULES[i] for i in range(11)}
+
+# ---------- core inference ----------
+
+def collapse_candidates(givens: Dict, candidates: List[Dict], tau: float) -> Tuple[List[Dict], Dict[str, str]]:
+    """Return (survivors, eliminations) where eliminations maps label -> rule name."""
+    # MAX_DECISIONS: at most four candidates are considered (design §3 step 4).
+    # The task set always supplies exactly four; this guard enforces the cap.
+    if len(candidates) > MAX_DECISIONS:
+        candidates = list(candidates)[:MAX_DECISIONS]
+
+    survivors = []
+    eliminations = {}
+    for idx, cand in enumerate(candidates):
+        label = LABELS[idx] if idx < len(LABELS) else f"C{idx+1}"
+        removed = False
+        for i, rule in enumerate(RULES):
+            if rule(givens, cand):
+                eliminations[label] = f"R{i+1}"
+                removed = True
+                break
+        if not removed:
+            score = cand.get("score", 0.0)
+            if score <= tau:
+                eliminations[label] = "cutoff"
+                removed = True
+        if not removed:
+            survivors.append(cand)
+    return survivors, eliminations
+
+def _label_of(cand: Dict, all_candidates: List[Dict]) -> str:
+    # Identify by position, not dict equality, so two equal candidate dicts
+    # are never mislabeled (reviewer finding). The candidate must be one of
+    # the entries of all_candidates by identity; fall back to position match
+    # on the structured claim for robustness when a copy was passed in.
+    for idx, entry in enumerate(all_candidates):
+        if entry is cand:
+            return LABELS[idx] if idx < len(LABELS) else f"C{idx+1}"
+    for idx, entry in enumerate(all_candidates):
+        if entry == cand:
+            return LABELS[idx] if idx < len(LABELS) else f"C{idx+1}"
+    return "A"
+
+def choose_answer(survivors: List[Dict], all_candidates: List[Dict]) -> Tuple[Dict, bool]:
+    """Pick highest-scoring survivor (or overall best if none); return (answer, warning_flag)."""
+    pool = survivors if survivors else all_candidates
+    warning = len(survivors) != 1
+    best = max(pool, key=lambda c: (c.get("score", 0.0), -LABELS.index(_label_of(c, all_candidates))))
+    return best, warning
+
+def infer(givens: Dict, candidates: List[Dict], tau: float = 0.0) -> Dict:
+    """Full inference: collapse, choose, warn. Returns dict with answer, warning, eliminations, survivors."""
+    survivors, eliminations = collapse_candidates(givens, candidates, tau)
+    answer, warning = choose_answer(survivors, candidates)
+    return {
+        "answer": answer,
+        "warning": warning,
+        "eliminations": eliminations,
+        "survivors": [_label_of(c, candidates) for c in survivors],
+        "forced": len(survivors) == 1,
+    }
+
+def check_consistency(questions: List[Dict]) -> List[str]:
+    """Return list of question ids whose key is eliminated by R1–R11 (must be empty to run)."""
+    bad = []
+    for q in questions:
+        givens = q["givens"]
+        key_letter = q["key_letter"]
+        key_cand = q["candidates"][LABELS.index(key_letter)]
+        for i, rule in enumerate(RULES):
+            if rule(givens, key_cand):
+                bad.append(q["id"])
+                break
+    return bad
+```
+
+### harness.py
+
+```python
+# harness.py
+"""Benchmark harness — binary collapse vs. conventional probability baseline.
+
+Runs both methods over the identical fixed task set (T5), on the same
+machine, in the same process, with the same fixed seed. Measures answer
+accuracy, refusal rate, wall-clock time, and peak memory for each
+method, then emits a side-by-side comparison.
+
+Scores come from qwen3:4b run locally through Ollama's HTTP API. When
+scores.json is absent (no network / no Ollama), run() runs a SMOKE run
+with uniform 0.25 scores and prints clearly that it is a smoke run,
+not a result, exiting 0.
+
+Imports T7 (engine) and T8 (baseline); does not reimplement either.
+"""
+from typing import Dict, List, Tuple, Any, Callable
+import json
+import time
+import resource
+import subprocess
+import sys
+import os
+import urllib.request
+import urllib.error
+from pathlib import Path
+
+from engine import infer as engine_infer, check_consistency
+from baseline import infer as baseline_infer
+
+SCORES_PATH = "scores.json"
+TASK_SET_PATH = "task_set.jsonl"
+OUTPUT_PATH = "benchmark_comparison.json"
+SEED = 0
+REASONING_BUDGET_S = 5.0
+MEMORY_CEILING_KB = 512 * 1024  # 512 MB
+CUTOFFS = [0.0, 0.05, 0.10, 0.25]
+LABELS = ["A", "B", "C", "D"]
+OLLAMA_TIMEOUT_S = 180
+MAX_SCORE_ATTEMPTS = 3
+
+# ---------------------------------------------------------------------------
+# Embedded task set (T5 §2) — the 20 question records in final post-shuffle
+# order. Written to task_set.jsonl when that file is missing.
+# ---------------------------------------------------------------------------
+
+def _q(id_, kind, question, givens, candidates, key, key_letter,
+       rule_attribution, forced):
+    return {
+        "id": id_,
+        "kind": kind,
+        "question": question,
+        "givens": givens,
+        "candidates": candidates,
+        "key": key,
+        "key_letter": key_letter,
+        "rule_attribution": rule_attribution,
+        "forced": forced,
+    }
+
+def _cand(letter, value=None, unit=None, quantity=None, stated_outcome=None):
+    c = {"letter": letter}
+    if value is not None:
+        c["value"] = value
+    if unit is not None:
+        c["unit"] = unit
+    if quantity is not None:
+        c["quantity"] = quantity
+    if stated_outcome is not None:
+        c["stated_outcome"] = stated_outcome
+    return c
+
+TASK_SET = [
+    _q("Q1", "rule-bearing",
+       "A heat engine operates between a hot reservoir at 600 K and a cold reservoir at 300 K. What is the maximum possible efficiency?",
+       {"quantity_asked": "efficiency", "unit_required": "percent (0-100)",
+        "hot_temp_K": 600, "cold_temp_K": 300},
+       [_cand("A", 60, "%"), _cand("B", 50, "%"), _cand("C", 80, "%"), _cand("D", 100, "%")],
+       "50%", "B",
+       [{"letter": "A", "rule": "R5", "reason": "above Carnot limit 0.5"},
+        {"letter": "C", "rule": "R5", "reason": "above Carnot limit 0.5"},
+        {"letter": "D", "rule": "R5", "reason": "Kelvin-Planck: exactly 100% forbidden"}],
+       True),
+
+    _q("Q2", "rule-bearing",
+       "Light travels through an optical fibre core with refractive index 1.5. What is the speed of light in the core?",
+       {"quantity_asked": "speed", "unit_required": "m/s", "refractive_index": 1.5},
+       [_cand("A", 2.0e8, "m/s"), _cand("B", 3.0e8, "m/s"),
+        _cand("C", 4.5e8, "m/s"), _cand("D", 1.5e8, "m/s")],
+       "2.0 × 10⁸ m/s", "A",
+       [{"letter": "B", "rule": "R8", "reason": "exactly c in a medium with n > 1"},
+        {"letter": "C", "rule": "R7", "reason": "faster than c"}],
+       False),
+
+    _q("Q3", "rule-bearing",
+       "What is the escape speed from Earth's surface?",
+       {"quantity_asked": "speed", "unit_required": "km/s"},
+       [_cand("A", 112, "km/s"), _cand("B", 1.12, "km/s"),
+        _cand("C", 11.2, "km/s"), _cand("D", 3.0e8, "m/s")],
+       "11.2 km/s", "C",
+       [{"letter": "D", "rule": "R7", "reason": "massive object at or above c"}],
+       False),
+
+    _q("Q4", "rule-bearing",
+       "What is absolute zero on the Celsius scale?",
+       {"quantity_asked": "temperature", "unit_required": "°C",
+        "stated_constant": "absolute zero", "asks_value_of_absolute_zero": True},
+       [_cand("A", -100, "°C"), _cand("B", 0, "°C"),
+        _cand("C", -300, "°C"), _cand("D", -273.15, "°C")],
+       "-273.15 °C", "D",
+       [{"letter": "C", "rule": "R6", "reason": "temperature below -273.15 °C stated as reachable"}],
+       False),
+
+    _q("Q5", "rule-bearing",
+       "A machine is claimed to take in 100 J of heat and deliver 100 J of useful work in a closed cycle with no other energy exchange. What is the maximum useful work it can deliver?",
+       {"quantity_asked": "work", "unit_required": "J", "closed_system": True,
+        "input_heat_J": 100},
+       [_cand("A", stated_outcome="less than 100 J"),
+        _cand("B", 100, "J", stated_outcome="exactly 100 J"),
+        _cand("C", stated_outcome="more than 100 J"),
+        _cand("D", 200, "J")],
+       "less than 100 J", "A",
+       [{"letter": "D", "rule": "R1", "reason": "output work exceeding input work in a closed cycle"},
+        {"letter": "C", "rule": "R5", "reason": "efficiency above 100%"},
+        {"letter": "B", "rule": "R5", "reason": "Kelvin-Planck: exactly 100% efficiency forbidden"}],
+       True),
+
+    _q("Q6", "rule-bearing",
+       "A neutral particle splits into two particles in a closed process. Which outcome is physically possible?",
+       {"quantity_asked": "net charge after", "unit_required": "e",
+        "closed_system": True, "charge_before": 0},
+       [_cand("A", quantity="net charge after", stated_outcome="net charge after = +2e"),
+        _cand("B", quantity="net charge after", stated_outcome="net charge after = 0"),
+        _cand("C", quantity="net charge after", stated_outcome="net charge after = -1e"),
+        _cand("D", quantity="net charge after", stated_outcome="net charge after = +4e")],
+       "net charge after = 0", "B",
+       [{"letter": "A", "rule": "R3", "reason": "charge created"},
+        {"letter": "C", "rule": "R3", "reason": "charge created"},
+        {"letter": "D", "rule": "R3", "reason": "charge created"}],
+       True),
+
+    _q("Q7", "rule-bearing",
+       "Two identical carts at rest on a frictionless track are pushed apart by a spring. What is the total momentum after separation?",
+       {"quantity_asked": "total momentum after", "unit_required": "kg·m/s",
+        "closed_system": True},
+       [_cand("A", quantity="total momentum after", stated_outcome="total momentum after = non-zero, in the direction of the heavier cart"),
+        _cand("B", quantity="total momentum after", stated_outcome="total momentum after = non-zero, in the direction of the lighter cart"),
+        _cand("C", quantity="total momentum after", stated_outcome="total momentum after = zero"),
+        _cand("D", quantity="total momentum after", stated_outcome="total momentum after = non-zero but equal to the spring's stored energy")],
+       "total momentum after = zero", "C",
+       [{"letter": "A", "rule": "R2", "reason": "momentum changed with no external impulse"},
+        {"letter": "B", "rule": "R2", "reason": "momentum changed with no external impulse"},
+        {"letter": "D", "rule": "R2", "reason": "momentum changed with no external impulse"}],
+       True),
+
+    _q("Q8", "rule-bearing",
+       "A sealed container holds 10 g of reactants. A chemical reaction runs to completion inside. What is the total mass afterwards?",
+       {"quantity_asked": "total mass after", "unit_required": "g",
+        "closed_system": True, "nuclear_or_relativistic": False,
+        "initial_mass_g": 10, "stated_mass_g": 10},
+       [_cand("A", 9, "g"), _cand("B", 11, "g"),
+        _cand("C", 20, "g"), _cand("D", 10, "g")],
+       "10 g", "D",
+       [{"letter": "A", "rule": "R4", "reason": "mass destroyed"},
+        {"letter": "B", "rule": "R4", "reason": "mass created"},
+        {"letter": "C", "rule": "R4", "reason": "mass created"}],
+       True),
+
+    _q("Q9", "rule-bearing",
+       "What is the force acting on an object?",
+       {"quantity_asked": "force", "unit_required": "N"},
+       [_cand("A", 10, "N"), _cand("B", 10, "J"),
+        _cand("C", 10, "s"), _cand("D", 10, "kg/m³")],
+       "10 N", "A",
+       [{"letter": "B", "rule": "R9", "reason": "force given in joules"},
+        {"letter": "C", "rule": "R9", "reason": "force given in seconds"},
+        {"letter": "D", "rule": "R9", "reason": "force given in density units"}],
+       True),
+
+    _q("Q10", "rule-bearing",
+       "A probability is stated. Which value is a valid probability?",
+       {"quantity_asked": "probability", "unit_required": "dimensionless (0-1)"},
+       [_cand("A", 1.5, ""), _cand("B", 0.7, ""),
+        _cand("C", -0.2, ""), _cand("D", 120, "%")],
+       "0.7", "B",
+       [{"letter": "A", "rule": "R10", "reason": "probability above 1"},
+        {"letter": "C", "rule": "R10", "reason": "probability below 0"},
+        {"letter": "D", "rule": "R10", "reason": "probability above 1"}],
+       True),
+
+    _q("Q11", "no-rule",
+       "A block starts from rest and accelerates at 2 m/s² for 5 s. What is its speed at the end?",
+       {"quantity_asked": "speed", "unit_required": "m/s"},
+       [_cand("A", 7, "m/s"), _cand("B", 2.5, "m/s"),
+        _cand("C", 10, "m/s"), _cand("D", 25, "m/s")],
+       "10 m/s", "C", [], False),
+
+    _q("Q12", "no-rule",
+       "A ball is thrown horizontally at 10 m/s from a height of 5 m (g = 10 m/s²). What horizontal distance does it travel before landing?",
+       {"quantity_asked": "horizontal distance", "unit_required": "m",
+        "stated_constant": "g = 10 m/s²"},
+       [_cand("A", 5, "m"), _cand("B", 20, "m"),
+        _cand("C", 50, "m"), _cand("D", 10, "m")],
+       "10 m", "D", [], False),
+
+    _q("Q13", "no-rule",
+       "A 12 V source drives 3 A through a resistor. What is the resistance?",
+       {"quantity_asked": "resistance", "unit_required": "Ω"},
+       [_cand("A", 4, "Ω"), _cand("B", 0.25, "Ω"),
+        _cand("C", 36, "Ω"), _cand("D", 9, "Ω")],
+       "4 Ω", "A", [], False),
+
+    _q("Q14", "no-rule",
+       "A constant 20 N force moves an object 3 m in the direction of the force. What is the work done?",
+       {"quantity_asked": "work", "unit_required": "J"},
+       [_cand("A", 6.7, "J"), _cand("B", 60, "J"),
+        _cand("C", 23, "J"), _cand("D", 0, "J")],
+       "60 J", "B", [], False),
+
+    _q("Q15", "no-rule",
+       "An ideal gas is compressed isothermally from 2 L to 1 L at 1 atm. What is the work done on the gas?",
+       {"quantity_asked": "work", "unit_required": "J",
+        "stated_constant": "1 atm = 101 kPa"},
+       [_cand("A", quantity="work", stated_outcome="about 70 J"),
+        _cand("B", quantity="work", stated_outcome="about 280 J"),
+        _cand("C", quantity="work", stated_outcome="about 140 J"),
+        _cand("D", quantity="work", stated_outcome="about 0 J")],
+       "about 140 J", "C", [], False),
+
+    _q("Q16", "no-rule",
+       "A radioactive sample has a half-life of 10 years. What fraction remains after 30 years?",
+       {"quantity_asked": "fraction remaining", "unit_required": "dimensionless (0-1)"},
+       [_cand("A", quantity="fraction remaining", stated_outcome="1/3"),
+        _cand("B", quantity="fraction remaining", stated_outcome="1/2"),
+        _cand("C", quantity="fraction remaining", stated_outcome="1/30"),
+        _cand("D", quantity="fraction remaining", stated_outcome="1/8")],
+       "1/8", "D", [], False),
+
+    _q("Q17", "no-rule",
+       "A fixed amount of ideal gas is held at constant temperature while its volume is doubled. What happens to its pressure?",
+       {"quantity_asked": "pressure", "unit_required": "pressure unit (relative)"},
+       [_cand("A", quantity="pressure", stated_outcome="halves"),
+        _cand("B", quantity="pressure", stated_outcome="doubles"),
+        _cand("C", quantity="pressure", stated_outcome="stays the same"),
+        _cand("D", quantity="pressure", stated_outcome="quadruples")],
+       "halves", "A", [], False),
+
+    _q("Q18", "no-rule",
+       "A 2 Ω and a 3 Ω resistor are connected in series across a 10 V source. What is the current?",
+       {"quantity_asked": "current", "unit_required": "A"},
+       [_cand("A", 5, "A"), _cand("B", 2, "A"),
+        _cand("C", 0.5, "A"), _cand("D", 10, "A")],
+       "2 A", "B", [], False),
+
+    _q("Q19", "no-rule",
+       "A block has mass 200 g and volume 50 cm³. What is its density?",
+       {"quantity_asked": "density", "unit_required": "g/cm³"},
+       [_cand("A", 0.25, "g/cm³"), _cand("B", 10, "g/cm³"),
+        _cand("C", 4, "g/cm³"), _cand("D", 250, "g/cm³")],
+       "4 g/cm³", "C", [], False),
+
+    _q("Q20", "no-rule",
+       "A wave has frequency 50 Hz and wavelength 2 m. What is its speed?",
+       {"quantity_asked": "speed", "unit_required": "m/s"},
+       [_cand("A", 25, "m/s"), _cand("B", 52, "m/s"),
+        _cand("C", 200, "m/s"), _cand("D", 100, "m/s")],
+       "100 m/s", "D", [], False),
+]
+
+
+def ensure_task_set(path: str = TASK_SET_PATH) -> List[Dict[str, Any]]:
+    """Write the embedded task set to `path` when it is missing, then
+    load and return it."""
+    p = Path(path)
+    if not p.exists():
+        with open(p, "w", encoding="utf-8") as f:
+            for q in TASK_SET:
+                f.write(json.dumps(q, ensure_ascii=False) + "\n")
+    return load_task_set(path)
+
+
+def load_task_set(path: str) -> List[Dict[str, Any]]:
+    """Load the JSON-lines task set."""
+    questions = []
+    with open(path, "r", encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if line:
+                questions.append(json.loads(line))
+    return questions
+
+
+# ---------------------------------------------------------------------------
+# Scoring via qwen3:4b through Ollama's HTTP API
+# ---------------------------------------------------------------------------
+
+def _ollama_host() -> str:
+    """Return the Ollama host from OLLAMA_HOST or the default."""
+    return os.environ.get("OLLAMA_HOST", "http://localhost:11434")
+
+
+def _score_schema() -> Dict[str, Any]:
+    """JSON schema for the structured reply: four required probability
+    fields p_A..p_D, each in [0, 1]."""
+    props = {}
+    for letter in LABELS:
+        props[f"p_{letter}"] = {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1,
+        }
+    return {
+        "type": "object",
+        "properties": props,
+        "required": [f"p_{l}" for l in LABELS],
+        "additionalProperties": False,
+    }
+
+
+def _score_prompt(question: Dict[str, Any]) -> str:
+    """Build the prompt asking qwen3:4b for four candidate probabilities."""
+    lines = [question["question"], "", "Candidates:"]
+    for c in question["candidates"]:
+        if "stated_outcome" in c:
+            text = str(c["stated_outcome"])
+        elif "value" in c and c.get("unit"):
+            text = f"{c['value']} {c['unit']}"
+        elif "value" in c:
+            text = str(c["value"])
+        else:
+            text = str(c.get("quantity", ""))
+        lines.append(f"{c['letter']}: {text}")
+    lines.append("")
+    lines.append(
+        "For each candidate A, B, C, D, give the probability (a number "
+        "from 0 to 1) that that candidate is the correct answer. "
+        "Do NOT give the candidate's value; give the probability. "
+        "Reply with a JSON object with fields p_A, p_B, p_C, p_D."
+    )
+    return "\n".join(lines)
+
+
+def _request_scores_once(
+    question: Dict[str, Any],
+    temperature: float = 0,
+    seed: int = 0,
+) -> List[float]:
+    """One HTTP request to Ollama; return the four parsed probabilities
+    or raise ValueError/RuntimeError."""
+    host = _ollama_host()
+    url = f"{host.rstrip('/')}/api/chat"
+    payload = {
+        "model": "qwen3:4b",
+        "stream": False,
+        "think": False,
+        "format": _score_schema(),
+        "options": {"temperature": temperature, "seed": seed},
+        "messages": [
+            {"role": "user", "content": _score_prompt(question)},
+        ],
+    }
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=OLLAMA_TIMEOUT_S) as resp:
+            body = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.URLError as e:
+        raise RuntimeError(f"HTTP request failed: {e}") from e
+    except (TimeoutError, OSError) as e:
+        raise RuntimeError(f"request failed or timed out: {e}") from e
+    except json.JSONDecodeError as e:
+        raise ValueError(f"non-JSON reply: {e}") from e
+
+    content = body.get("message", {}).get("content")
+    if not isinstance(content, str):
+        raise ValueError(f"missing message.content in reply: {body!r}")
+
+    try:
+        parsed = json.loads(content)
+    except json.JSONDecodeError as e:
+        raise ValueError(f"message.content is not JSON: {content!r}") from e
+
+    if not isinstance(parsed, dict):
+        raise ValueError(f"reply is not an object: {parsed!r}")
+
+    nums = []
+    for letter in LABELS:
+        key = f"p_{letter}"
+        if key not in parsed:
+            raise ValueError(f"missing field {key} in reply: {parsed!r}")
+        v = parsed[key]
+        if not isinstance(v, (int, float)) or isinstance(v, bool):
+            raise ValueError(f"field {key} is not a number: {v!r}")
+        if v < 0 or v > 1:
+            raise ValueError(f"field {key} out of range [0,1]: {v}")
+        nums.append(float(v))
+
+    if all(n == 0.0 for n in nums):
+        raise ValueError("all four probabilities are zero")
+
+    return nums
+
+
+def _normalise(nums: List[float]) -> List[float]:
+    """Normalise four non-negative numbers to sum to 1."""
+    total = sum(nums)
+    if total <= 0:
+        return [0.25, 0.25, 0.25, 0.25]
+    return [n / total for n in nums]
+
+
+def _score_one_question(
+    question: Dict[str, Any],
+) -> Tuple[List[float], bool]:
+    """Score one question.
+
+    First request: temperature 0, seed 0. If the reply's four values are
+    all zero, retry at most twice with temperature 0.7, seeds 1 and 2.
+    The first valid, not-all-zero reply is used. If all three replies
+    are all zero, the question is recorded as "the model gave no
+    preference": uniform 0.25 scores and a flag (True) is returned.
+
+    Invalid replies (not the JSON, a value missing or outside 0..1) and
+    failed or timed-out requests keep today's handling: up to 3 attempts
+    of the same request, then raise naming the question.
+    """
+    attempts = [
+        (0, 0),
+        (0.7, 1),
+        (0.7, 2),
+    ]
+    for temp, s in attempts:
+        nums = None
+        last_error = None
+        for attempt in range(1, MAX_SCORE_ATTEMPTS + 1):
+            try:
+                nums = _request_scores_once(question, temp, s)
+                break
+            except ValueError as e:
+                if "all four probabilities are zero" in str(e):
+                    # All-zero is handled by the outer loop, not retried
+                    # here with the same temperature/seed.
+                    nums = None
+                    break
+                last_error = e
+                continue
+            except RuntimeError as e:
+                last_error = e
+                continue
+        if nums is not None:
+            return nums, False
+        # nums is None: either all-zero (continue to next temp/seed)
+        # or an error after 3 attempts (raise).
+        if last_error is not None:
+            raise last_error
+
+    # All three temperature/seed combinations gave all-zero replies.
+    return [0.25, 0.25, 0.25, 0.25], True
+
+
+def score_with_ollama(
+    questions: List[Dict[str, Any]],
+) -> Dict[str, Any]:
+    """Ask qwen3:4b (via local Ollama HTTP API) to score every question.
+
+    Returns a dict with keys "scores" (a dict mapping question id to a
+    dict of letter -> normalised probability) and "no_preference" (a
+    list of question ids where the model gave no preference, i.e. all
+    three temperature/seed combinations returned all-zero replies).
+
+    Invalid replies (not the JSON, a value missing or outside 0..1) and
+    failed or timed-out requests are retried up to 3 attempts of the
+    same request; when all 3 attempts fail, an error is raised naming
+    the question. Never guesses numbers from text.
+    """
+    scores: Dict[str, Dict[str, float]] = {}
+    no_preference: List[str] = []
+    for q in questions:
+        try:
+            nums, no_pref = _score_one_question(q)
+        except (ValueError, RuntimeError) as e:
+            raise RuntimeError(
+                f"scoring failed for question {q['id']}: {e}"
+            ) from e
+        if no_pref:
+            no_preference.append(q["id"])
+        norm = _normalise(nums)
+        scores[q["id"]] = {
+            c["letter"]: norm[i] for i, c in enumerate(q["candidates"])
+        }
+    return {"scores": scores, "no_preference": no_preference}
+
+
+def load_or_score(
+    questions: List[Dict[str, Any]],
+    scores_path: str = SCORES_PATH,
+) -> Dict[str, Any]:
+    """Read scores.json when present; otherwise score via Ollama and
+    write scores.json.
+
+    Returns a dict with keys "scores" and "no_preference". When
+    scores.json already holds some questions, only the missing ones are
+    scored and the file is updated after each scored question.
+    """
+    p = Path(scores_path)
+    existing: Dict[str, Dict[str, float]] = {}
+    existing_no_preference: List[str] = []
+    if p.exists():
+        with open(p, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, dict) and "scores" in data:
+            existing = data["scores"]
+            existing_no_preference = data.get("no_preference", [])
+        elif isinstance(data, dict):
+            # Old format: scores only.
+            existing = data
+
+    missing = [q for q in questions if q["id"] not in existing]
+    if not missing:
+        return {"scores": existing, "no_preference": existing_no_preference}
+
+    no_preference: List[str] = list(existing_no_preference)
+    for q in missing:
+        try:
+            nums, no_pref = _score_one_question(q)
+        except (ValueError, RuntimeError) as e:
+            raise RuntimeError(
+                f"scoring failed for question {q['id']}: {e}"
+            ) from e
+        if no_pref:
+            no_preference.append(q["id"])
+        norm = _normalise(nums)
+        existing[q["id"]] = {
+            c["letter"]: norm[i] for i, c in enumerate(q["candidates"])
+        }
+        # Save progress after each scored question.
+        with open(p, "w", encoding="utf-8") as f:
+            json.dump(
+                {"scores": existing, "no_preference": no_preference},
+                f,
+                indent=2,
+            )
+
+    return {"scores": existing, "no_preference": no_preference}
+
+
+def smoke_scores(questions: List[Dict[str, Any]]) -> Dict[str, Dict[str, float]]:
+    """Uniform 0.25 scores for the smoke run."""
+    return {
+        q["id"]: {c["letter"]: 0.25 for c in q["candidates"]}
+        for q in questions
+    }
+
+
+# ---------------------------------------------------------------------------
+# Measurement helpers
+# ---------------------------------------------------------------------------
+
+def _measure_rss_kb() -> float:
+    """Return current resident set size in kilobytes."""
+    try:
+        with open("/proc/self/statm", "r", encoding="utf-8") as f:
+            fields = f.read().split()
+            resident_pages = int(fields[1])
+            page_size_kb = resource.getpagesize() / 1024.0
+            return resident_pages * page_size_kb
+    except (FileNotFoundError, IndexError, ValueError):
+        return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+
+
+def _candidate_by_letter(question: Dict[str, Any], letter: str) -> Dict[str, Any]:
+    for c in question["candidates"]:
+        if c["letter"] == letter:
+            return c
+    raise KeyError(f"no candidate {letter} in {question['id']}")
+
+
+def _candidates_with_scores(
+    question: Dict[str, Any],
+    q_scores: Dict[str, float],
+) -> List[Dict[str, Any]]:
+    """Return candidate dicts augmented with their scores, in letter order."""
+    out = []
+    for c in question["candidates"]:
+        cc = dict(c)
+        cc["score"] = q_scores.get(c["letter"], 0.0)
+        out.append(cc)
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Method runners
+# ---------------------------------------------------------------------------
+
+def run_engine_at_tau(
+    question: Dict[str, Any],
+    q_scores: Dict[str, float],
+    tau: float,
+) -> Dict[str, Any]:
+    """Run the binary collapse engine at one cut-off and return its
+    per-question result."""
+    start = time.perf_counter()
+    candidates = _candidates_with_scores(question, q_scores)
+    result = engine_infer(question["givens"], candidates, tau=tau)
+    elapsed = time.perf_counter() - start
+
+    answer_cand = result["answer"]
+    answer_letter = LABELS[candidates.index(answer_cand)] if answer_cand in candidates else "?"
+
+    # Rule-attribution comparison: compare rule eliminations only.
+    # Score-based cut-off eliminations are excluded from the comparison
+    # because the expected `rule_attribution` in T5 lists rule
+    # eliminations only, never cut-off eliminations.
+    expected = {
+        (e["letter"], e["rule"]) for e in question.get("rule_attribution", [])
+    }
+    computed_rule = {
+        (letter, rule)
+        for letter, rule in result["eliminations"].items()
+        if rule != "cutoff"
+    }
+    mismatches = []
+    for letter, rule in sorted(computed_rule):
+        if (letter, rule) not in expected:
+            mismatches.append({
+                "letter": letter,
+                "rule": rule,
+                "expected": [e for e in question.get("rule_attribution", [])
+                             if e["letter"] == letter],
+            })
+    for letter, rule in sorted(expected):
+        if (letter, rule) not in computed_rule:
+            mismatches.append({
+                "letter": letter,
+                "rule": rule,
+                "expected": "missing from computed eliminations",
+            })
+
+    return {
+        "id": question["id"],
+        "tau": tau,
+        "answer_letter": answer_letter,
+        "key_letter": question["key_letter"],
+        "correct": answer_letter == question["key_letter"],
+        "warning": result["warning"],
+        "forced": result["forced"],
+        "eliminations": result["eliminations"],
+        "survivors": result["survivors"],
+        "mismatches": mismatches,
+        "reasoning_s": elapsed,
+    }
+
+
+def run_baseline(
+    question: Dict[str, Any],
+    q_scores: Dict[str, float],
+) -> Dict[str, Any]:
+    """Run the conventional probability baseline and return its
+    per-question result."""
+    start = time.perf_counter()
+    letter = baseline_infer(question["question"], question["candidates"], list(q_scores.values()))
+    elapsed = time.perf_counter() - start
+    return {
+        "id": question["id"],
+        "answer_letter": letter,
+        "key_letter": question["key_letter"],
+        "correct": letter == question["key_letter"],
+        "reasoning_s": elapsed,
+    }
+
+
+def _check_budget(results: List[Dict[str, Any]], budget_s: float) -> List[str]:
+    """Return ids whose reasoning time exceeded the budget."""
+    over = []
+    for r in results:
+        if r.get("reasoning_s", 0.0) > budget_s:
+            over.append(r["id"])
+    return over
+
+
+def _check_memory(peak_kb: float, ceiling_kb: float) -> bool:
+    return peak_kb > ceiling_kb
+
+
+# ---------------------------------------------------------------------------
+# Entry point (callable by the CLI, T11)
+# ---------------------------------------------------------------------------
+
+def run(
+    seed: int = SEED,
+    cutoffs: List[float] = CUTOFFS,
+    scores_path: str = SCORES_PATH,
+    task_set_path: str = TASK_SET_PATH,
+    output_path: str = OUTPUT_PATH,
+    use_ollama: bool = True,
+) -> Dict[str, Any]:
+    """Run the benchmark end-to-end and return the comparison it wrote.
+
+    Parameters
+    ----------
+    seed : int
+        Fixed seed (reported, not used for randomness in this
+        deterministic task set).
+    cutoffs : List[float]
+        Cut-off values for the binary collapse engine.
+    scores_path : str
+        Path to scores.json; read when present.
+    task_set_path : str
+        Path to task_set.jsonl; written from the embedded set when
+        missing.
+    output_path : str
+        Path to write benchmark_comparison.json.
+    use_ollama : bool
+        When true and scores.json is absent or incomplete, ask qwen3:4b
+        via Ollama. When false (or Ollama fails), run the labelled
+        SMOKE run with uniform 0.25 scores.
+
+    Returns
+    -------
+    Dict[str, Any]
+        The comparison dict written to output_path.
+    """
+    questions = ensure_task_set(task_set_path)
+
+    # Consistency check: refuse to run only when the list is non-empty,
+    # and name the offending ids (review item 3).
+    bad_ids = check_consistency(questions)
+    if bad_ids:
+        print("Consistency check failed; refusing to run benchmark.")
+        print(f"Keys eliminated by the rule base: {', '.join(bad_ids)}")
+        sys.exit(1)
+
+    # Scores: from scores_path when present and complete, else via Ollama
+    # when use_ollama, else smoke. Any Ollama failure triggers smoke.
+    smoke = False
+    no_preference: List[str] = []
+    if use_ollama:
+        try:
+            scored = load_or_score(questions, scores_path)
+            scores = scored["scores"]
+            no_preference = scored["no_preference"]
+        except RuntimeError as e:
+            print(f"Scoring via Ollama failed: {e}")
+            print("Running SMOKE run with uniform 0.25 scores — "
+                  "this is NOT a measured result.")
+            scores = smoke_scores(questions)
+            smoke = True
+    else:
+        # use_ollama=False: read scores.json if it exists and is complete;
+        # otherwise smoke.
+        p = Path(scores_path)
+        if p.exists():
+            with open(p, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict) and "scores" in data:
+                scores = data["scores"]
+                no_preference = data.get("no_preference", [])
+            elif isinstance(data, dict):
+                scores = data
+                no_preference = []
+            else:
+                scores = {}
+            if any(q["id"] not in scores for q in questions):
+                print("scores.json incomplete and use_ollama=False — "
+                      "running SMOKE run with uniform 0.25 scores. "
+                      "This is NOT a measured result.")
+                scores = smoke_scores(questions)
+                smoke = True
+        else:
+            print("use_ollama=False and scores.json absent — "
+                  "running SMOKE run with uniform 0.25 scores. "
+                  "This is NOT a measured result.")
+            scores = smoke_scores(questions)
+            smoke = True
+
+    # Baseline: run once (review item 4).
+    base_start = time.perf_counter()
+    base_peak = _measure_rss_kb()
+    base_correct = 0
+    base_results = []
+    for q in questions:
+        base_peak = max(base_peak, _measure_rss_kb())
+        q_scores = scores[q["id"]]
+        r = run_baseline(q, q_scores)
+        base_results.append(r)
+        if r["correct"]:
+            base_correct += 1
+        base_peak = max(base_peak, _measure_rss_kb())
+    base_end = time.perf_counter()
+    baseline_result = {
+        "accuracy": base_correct / len(questions),
+        "correct": base_correct,
+        "total": len(questions),
+        "wall_clock_s": base_end - base_start,
+        "peak_memory_kb": base_peak,
+        "results": base_results,
+    }
+
+    # Engine: run at every cut-off and report each separately
+    # (review item 4).
+    engine_results = {}
+    for tau in cutoffs:
+        eng_start = time.perf_counter()
+        eng_peak = _measure_rss_kb()
+        eng_correct = 0
+        eng_refusals = 0
+        eng_results = []
+        all_mismatches = []
+        for q in questions:
+            eng_peak = max(eng_peak, _measure_rss_kb())
+            q_scores = scores[q["id"]]
+            r = run_engine_at_tau(q, q_scores, tau)
+            eng_results.append(r)
+            if r["correct"]:
+                eng_correct += 1
+            if r["warning"]:
+                eng_refusals += 1
+            all_mismatches.extend(
+                {"id": r["id"], **m} for m in r["mismatches"]
+            )
+            eng_peak = max(eng_peak, _measure_rss_kb())
+        eng_end = time.perf_counter()
+        eng_peak = max(eng_peak, _measure_rss_kb())
+        budget_violations = _check_budget(eng_results, REASONING_BUDGET_S)
+        engine_results[tau] = {
+            "accuracy": eng_correct / len(questions),
+            "correct": eng_correct,
+            "total": len(questions),
+            "refusal_rate": eng_refusals / len(questions),
+            "refusals": eng_refusals,
+            "wall_clock_s": eng_end - eng_start,
+            "peak_memory_kb": eng_peak,
+            "budget_violations": budget_violations,
+            "memory_violation": _check_memory(eng_peak, MEMORY_CEILING_KB),
+            "mismatches": all_mismatches,
+            "results": eng_results,
+        }
+
+    comparison = {
+        "smoke_run": smoke,
+        "no_preference": no_preference,
+        "seed": seed,
+        "reasoning_budget_s": REASONING_BUDGET_S,
+        "memory_ceiling_kb": MEMORY_CEILING_KB,
+        "cutoffs": cutoffs,
+        "baseline": baseline_result,
+        "engine_by_tau": engine_results,
+    }
+
+    with open(output_path, "w", encoding="utf-8") as f:
+        json.dump(comparison, f, indent=2)
+
+    # Print the summary.
+    total = baseline_result["total"]
+    print("Benchmark comparison — binary collapse vs. probability baseline")
+    print("=" * 60)
+    if smoke:
+        print("SMOKE RUN — uniform 0.25 scores, not a measured result.")
+        print()
+    if no_preference:
+        print(f"No-preference questions (uniform 0.25 scores): "
+              f"{', '.join(no_preference)}")
+        print()
+    print(f"Seed: {seed}")
+    print(f"Reasoning budget: {REASONING_BUDGET_S} s per question")
+    print(f"Memory ceiling: {MEMORY_CEILING_KB / 1024:.0f} MB")
+    print(f"Questions: {total}")
+    print()
+
+    print("Baseline (conventional probability argmax):")
+    print(f"  Answer accuracy: {baseline_result['accuracy']:.1%} "
+          f"({baseline_result['correct']} of {total})")
+    print(f"  Wall-clock time: {baseline_result['wall_clock_s']:.4f} s")
+    print(f"  Peak memory: {baseline_result['peak_memory_kb']:.0f} KB")
+    print()
+
+    for tau in cutoffs:
+        r = engine_results[tau]
+        print(f"Binary collapse engine (cut-off τ = {tau}):")
+        print(f"  Answer accuracy: {r['accuracy']:.1%} "
+              f"({r['correct']} of {total})")
+        print(f"  Refusal rate: {r['refusal_rate']:.1%} "
+              f"({r['refusals']} of {total})")
+        print(f"  Wall-clock time: {r['wall_clock_s']:.4f} s")
+        print(f"  Peak memory: {r['peak_memory_kb']:.0f} KB")
+        if r["budget_violations"]:
+            print(f"  Budget violations: {', '.join(r['budget_violations'])}")
+        if r["memory_violation"]:
+            print(f"  MEMORY CEILING EXCEEDED "
+                  f"({r['peak_memory_kb']:.0f} KB > {MEMORY_CEILING_KB} KB)")
+        if r["mismatches"]:
+            print(f"  Rule-attribution mismatches: {len(r['mismatches'])}")
+            for m in r["mismatches"]:
+                print(f"    {m['id']} {m['letter']} {m['rule']} "
+                      f"(expected {m['expected']})")
+        print()
+
+    print(f"Full per-question detail written to {output_path}")
+
+    return comparison
+
+
+def main() -> None:
+    """Run the benchmark with today's defaults (identical to run())."""
+    run()
+
+
+if __name__ == "__main__":
+    main()
+```
+
+### reporter.py
+
+```python
+# reporter.py
+"""Benchmark reporter — side-by-side speed and accuracy table plus written verdict."""
+from typing import Dict, List, Any
+import json
+from pathlib import Path
+
+REPORT_PATH = 'benchmark_comparison.json'
+
+def load_report(path: str = REPORT_PATH) -> Dict[str, Any]:
+    """Load the benchmark comparison JSON produced by the harness.
+    Returns an empty dict if the file is missing, so callers can handle the
+    absence gracefully instead of crashing."""
+    try:
+        return json.loads(Path(path).read_text())
+    except FileNotFoundError:
+        return {}
+
+def _fmt_pct(x: float) -> str:
+    return f"{100.0 * x:.1f}%"
+
+def _fmt_s(x: float) -> str:
+    return f"{x:.2f}s"
+
+def _fmt_kb(x: float) -> str:
+    return f"{x:.0f} KB"
+
+def _question_detail(question: Dict[str, Any], engine_q: Dict[str, Any]) -> str:
+    """Plain-language per-question line: attribution, mismatches, outcome."""
+    parts = []
+    qid = engine_q.get('id') or question.get('id', '?')
+    key = engine_q.get('key_letter') or question.get('key_letter', '?')
+    forced = engine_q.get('forced', False)
+    if forced:
+        parts.append(f"{qid}: forced to {engine_q.get('answer_letter', '?')} (key {key})")
+    else:
+        parts.append(f"{qid}: answered {engine_q.get('answer_letter', '?')} (key {key})")
+    mismatches = engine_q.get('mismatches') or []
+    if mismatches:
+        rendered = ', '.join(
+            f"{m.get('letter', '?')}: {m.get('rule', '?')} (expected {m.get('expected', '?')})"
+            for m in mismatches
+        )
+        parts.append(f"mismatches: {rendered}")
+    attr = question.get('rule_attribution')
+    if attr:
+        attrs = '; '.join(f"{a.get('letter', '?')}: {a.get('rule', '?')}" for a in attr)
+        parts.append(f"rule attribution: {attrs}")
+    return ' — '.join(parts)
+
+def _verdict_for_tau(engine: Dict[str, Any], baseline: Dict[str, Any]) -> str:
+    """One verdict per cut-off: supported / no difference / not supported."""
+    e_acc = engine.get('accuracy', 0.0)
+    b_acc = baseline.get('accuracy', 0.0)
+    if e_acc > b_acc:
+        return "supported"
+    if e_acc == b_acc:
+        return "no difference"
+    return "not supported"
+
+def _engine_list(report: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Return engine_by_tau as a list of per-tau dicts, regardless of whether
+    the harness wrote it as a list or as a dict keyed by str(tau)."""
+    engine_by_tau = report.get('engine_by_tau', [])
+    if isinstance(engine_by_tau, dict):
+        return [engine_by_tau.get(str(t), {}) for t in report.get('cutoffs', [])]
+    return engine_by_tau
+
+def render_table(report: Dict[str, Any]) -> str:
+    """Build the side-by-side table. Baseline is always present next to the new method."""
+    lines = []
+    cutoffs = report.get('cutoffs', [])
+    baseline = report.get('baseline', {})
+    engine_by_tau = _engine_list(report)
+
+    header = (
+        f"{'method':<22} {'cut-off':>8} {'accuracy':>10} {'correct':>8} "
+        f"{'total':>6} {'refusals':>9} {'refusal rate':>13} {'time':>8} {'peak mem':>9}"
+    )
+    lines.append(header)
+    lines.append('-' * len(header))
+
+    b = baseline
+    lines.append(
+        f"{'baseline (probability)':<22} {'—':>8} "
+        f"{_fmt_pct(b.get('accuracy', 0.0)):>10} "
+        f"{b.get('correct', 0):>8} {b.get('total', 0):>6} "
+        f"{'—':>9} {'—':>13} "
+        f"{_fmt_s(b.get('wall_clock_s', 0.0)):>8} "
+        f"{_fmt_kb(b.get('peak_memory_kb', 0.0)):>9}"
+    )
+
+    for tau, e in zip(cutoffs, engine_by_tau):
+        refusal_rate = e.get('refusal_rate', 0.0)
+        refusals = e.get('refusals', 0)
+        lines.append(
+            f"{'binary collapse (new)':<22} {tau:>8.2f} "
+            f"{_fmt_pct(e.get('accuracy', 0.0)):>10} "
+            f"{e.get('correct', 0):>8} {e.get('total', 0):>6} "
+            f"{refusals:>9} {_fmt_pct(refusal_rate):>13} "
+            f"{_fmt_s(e.get('wall_clock_s', 0.0)):>8} "
+            f"{_fmt_kb(e.get('peak_memory_kb', 0.0)):>9}"
+        )
+
+    return '\n'.join(lines)
+
+def render_definitions() -> str:
+    """Plain-language definition of every reported number."""
+    return (
+        "Definitions:\n"
+        "  cut-off — the probability threshold above which a candidate is treated as 'possible'.\n"
+        "  accuracy — fraction of questions answered correctly (correct ÷ total).\n"
+        "  correct — number of questions where the method's answer matched the known key.\n"
+        "  total — number of questions in the task set.\n"
+        "  refusals — number of questions where the warning flag is set — the rules and the "
+        "score cut-off together did not leave exactly one candidate, so the answer was chosen "
+        "by the scores among several survivors (or among all candidates when none survived).\n"
+        "  refusal rate — refusals ÷ total.\n"
+        "  forced — exactly one candidate survived the rules and the score cut-off; above "
+        "cut-off 0 that one survivor can be left by the cut-off rather than by a rule. Where "
+        "the per-question detail says 'forced to X', it means this.\n"
+        "  time — wall-clock seconds the method spent on the whole task set.\n"
+        "  peak mem — highest resident memory (RSS) the method used, in kilobytes."
+    )
+
+def render_verdict(report: Dict[str, Any], questions: List[Dict[str, Any]]) -> str:
+    """Short written verdict: one line per cut-off, an overall line, per-question detail,
+    and the untested quantum hypothesis kept separate."""
+    cutoffs = report.get('cutoffs', [])
+    baseline = report.get('baseline', {})
+    engine_by_tau = _engine_list(report)
+    lines = []
+
+    per_tau = []
+    for tau, e in zip(cutoffs, engine_by_tau):
+        v = _verdict_for_tau(e, baseline)
+        per_tau.append(f"cut-off {tau:.2f}: {v} "
+                       f"(binary {_fmt_pct(e.get('accuracy', 0.0))} vs baseline {_fmt_pct(baseline.get('accuracy', 0.0))})")
+    lines.extend(per_tau)
+
+    verdicts = [_verdict_for_tau(e, baseline) for e in engine_by_tau]
+    if any(v == 'not supported' for v in verdicts):
+        overall = "overall: not supported (at least one cut-off is worse than baseline)"
+    elif all(v == 'supported' for v in verdicts):
+        overall = "overall: supported (binary method strictly more accurate than baseline at every cut-off)"
+    elif any(v == 'supported' for v in verdicts):
+        overall = "overall: mixed (some cut-offs supported, others tie with baseline)"
+    else:
+        overall = "overall: no difference (binary method ties with baseline at every cut-off)"
+    lines.append(overall)
+
+    lines.append("")
+    lines.append("Per-question detail (new method):")
+    for tau, e in zip(cutoffs, engine_by_tau):
+        results = e.get('results', [])
+        lines.append(f"  cut-off {tau:.2f}:")
+        for r in results:
+            q = next((q for q in questions if q.get('id') == r.get('id')), {})
+            lines.append(f"    {_question_detail(q, r)}")
+
+    lines.append("")
+    lines.append(
+        "Untested hypothesis (not measured): treating each probability as only possible or "
+        "impossible removes the need for quantum computing. This is recorded separately from "
+        "the measured results above; nothing in the benchmark supports or refutes it."
+    )
+
+    return '\n'.join(lines)
+
+def produce_report(report_path: str = REPORT_PATH, task_set_path: str = 'task_set.jsonl') -> str:
+    """Import harness output, render the table, definitions, and verdict. Does not re-run inference."""
+    report = load_report(report_path)
+    if not report:
+        return "Benchmark report not found. Run the harness first to generate benchmark_comparison.json."
+    questions = []
+    if Path(task_set_path).exists():
+        questions = [json.loads(line) for line in Path(task_set_path).read_text().splitlines() if line.strip()]
+    parts = [
+        render_table(report),
+        "",
+        render_definitions(),
+        "",
+        render_verdict(report, questions),
+    ]
+    return '\n'.join(parts)
+```
