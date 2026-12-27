@@ -795,7 +795,7 @@ async def _give_back_rounds(db: AsyncSession, job_id: str, node_key: str, edited
 
 async def reset_node(
     job_id: str, node_key: str, *, edited_by: str | None = None, db: AsyncSession,
-    cascade: bool = False,
+    cascade: bool = False, base_edit: int | None = None,
 ) -> dict:
     """Reset ANY-status node to pending; with ``cascade=True`` also its
     transitive downstream. Generalizes retry_failed_node beyond FAILED; does
@@ -819,6 +819,14 @@ async def reset_node(
     if not node:
         return {"error": f"node {node_key} not found", "http_status": 404}
 
+    if base_edit is not None:                   # §17.3810 — a finished version of THIS step, saved by a reset
+        ok = (await db.execute(text(
+            "SELECT 1 FROM dag_node_edits WHERE id = :id AND job_id = :j AND node_key = :nk AND op = 'reset' "
+            "AND before->>'status' = 'done' AND COALESCE(before->>'output_text', '') <> ''"),
+            {"id": base_edit, "j": job_id, "nk": node_key})).scalar()
+        if not ok:
+            return {"error": f"edit {base_edit} is not a reset that saved a finished version of {node_key}",
+                    "http_status": 400}
     all_downstream = _transitive_downstream(nodes, node_key)
     downstream = all_downstream if cascade else set()
     reset_keys = sorted({node_key} | downstream)
@@ -833,7 +841,7 @@ async def reset_node(
     await _audit(
         db, job_id, node_key, "reset",
         {"status": node["status"], **({"converging_rounds": rounds} if rounds else {})},
-        {"status": "pending", "cascade": sorted(downstream)},
+        {"status": "pending", "cascade": sorted(downstream), **({"base_edit": base_edit} if base_edit else {})},
         edited_by,
     )
     await db.commit()

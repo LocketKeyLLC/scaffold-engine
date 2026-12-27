@@ -83,5 +83,5 @@ async def test_a_draft_written_on_the_same_inputs_is_still_revised():
 
 def test_the_executor_passes_the_steps_fingerprint():
     src = inspect.getsource(ea)
-    i = src.index('inputs=str(node_snapshot.get("inputs_sig") or ""))]))')
+    i = src.index('inputs=str(node_snapshot.get("inputs_sig") or ""), tool=tool_lower)]))')   # §17.3810 — and its tool
     assert src.index("await _mark_inputs(job_id, str(node_id), node_key, node_snapshot, upstream_outputs)") < i

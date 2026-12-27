@@ -192,4 +192,5 @@ async def node_reset(
     return _dispatch(await node_editor.reset_node(
         job_id, node_key, edited_by=edited_by, db=db,
         cascade=bool(body.cascade) if body else False,      # §17.1284
+        base_edit=body.base_edit if body else None,         # §17.3810
     ))
