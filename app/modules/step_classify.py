@@ -367,7 +367,10 @@ def step_is_hands_on(node: dict, *, shell_backend: bool | None = None, mcp_enabl
     for cmd, sentence in cmds:
         if forbidden_for(sentence, cmd):
             continue
-        if sentence and _OBSERVE_RE.search(sentence) and _parses(cmd):
+        # §17.3850 — the observation is said in the prose, not in a command's own words. Live (job 62bcf026 T13,
+        # 2026-12-27): a text-only step's review said the operator ran (`python3 harness.py`, ... then `python3 cli.py
+        # report`); the only "observation" was the `report` subcommand, and the step was sent to the runner.
+        if sentence and _OBSERVE_RE.search(_INLINE_RE.sub(" ", sentence)) and _parses(cmd):
             return True, f"observed:{cmd[:60]}"
     host = _HOST_RE.search(text)
     if host and any(_parses(c) for c, _ in cmds):
