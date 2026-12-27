@@ -58,7 +58,8 @@ def test_the_extractor_reads_code_as_code_and_prose_as_before():
     assert {"0.10", "0.05", "0.25"}.isdisjoint(in_code)
     assert {"2.31.0", "https://quotes.vendor-feed.test/v9/bars"} <= in_code      # real claims still read
     prose = {f["value"] for f in ev.extract_specifics(CODE)}
-    assert {"0.10", "0.05", "0.25", "2.31.0"} <= prose                          # prose unchanged
+    assert "2.31.0" in prose                                                    # prose still reads the release
+    assert {"0.10", "0.05", "0.25"}.isdisjoint(prose)                           # §17.3900 — a bare 0.NN is a decimal
 
 
 @pytest.mark.asyncio
@@ -80,5 +81,5 @@ async def test_the_same_text_on_a_prose_step_is_still_checked_in_full(monkeypatc
     judge = AsyncMock(return_value=None)
     monkeypatch.setattr(ev, "citation_report", judge)
     _, rep = await xe.verify_node_output(CODE, **_kw("LLM"))
-    assert {"0.10", "0.05", "0.25"} <= {u["value"] for u in rep["unsupported"]}
+    assert {"2.31.0", "https://quotes.vendor-feed.test/v9/bars"} <= {u["value"] for u in rep["unsupported"]}
     judge.assert_awaited()
