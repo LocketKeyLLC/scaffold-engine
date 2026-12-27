@@ -1138,7 +1138,11 @@ async def _fetch_upstream_outputs(
         return {}
     rows = await db.execute(
         text(
-            "SELECT node_key, output_text, confidence FROM dag_nodes "
+            # §17.3820 — a step skipped with no output carries why (its reason: "skipped by <who>: <why>"). Live (job
+            # 62bcf026 T13, 2026-12-27): T12 was skipped with the record of the smoke test run by hand; T13 was handed
+            # an empty T12 and wrote "smoke test: not run".
+            "SELECT node_key, COALESCE(NULLIF(output_text, ''), CASE WHEN status = 'skipped' "
+            "THEN last_verification_reason END) AS output_text, confidence FROM dag_nodes "
             # §17.1653 — a SKIPPED step carries its evidence too (the skip note: "measured instead", "nothing to fix")
             "WHERE job_id = :jid AND node_key = ANY(:keys) AND status IN ('done', 'skipped')"
         ),
@@ -1632,7 +1636,16 @@ _UNCHANGED_NOTICE = (
 _UNCHANGED_TEMPERATURE = 1.0
 
 
-async def _redraw_if_unchanged(output: str, *, tool: object, node_snapshot: dict, regen, node_key: str) -> str:
+async def _redraw_if_unchanged(output: str, *, tool: object, node_snapshot: dict, regen, node_key: str,
+                               job_id: str = "") -> str:
+    """The output as it leaves generation: redrawn when a code retry is unchanged (§17.3650), and -- for the job's
+    deliverable step -- carrying the finished program files (§17.3820, `package_files`; here, not in
+    `execute_next_node`, which is at pyright's complexity limit)."""
+    out = await _redraw_unchanged_code(output, tool=tool, node_snapshot=node_snapshot, regen=regen, node_key=node_key)
+    return await with_finished_files(out, job_id=job_id, node_key=node_key) if job_id else out
+
+
+async def _redraw_unchanged_code(output: str, *, tool: object, node_snapshot: dict, regen, node_key: str) -> str:
     """§17.3650 — a code retry that returns its refused draft unchanged is redrawn once, told so, before any check
     spends the attempt on it. Live (job 62bcf026 T9, 2026-12-26): three attempts, each handed the draft and the
     refusal, each returned the draft byte for byte (md5 f262f349…, 29,314 chars); the step failed on its third without
@@ -1890,7 +1903,11 @@ def _build_prompt(node: dict, brief: dict, environment: dict | None = None) -> s
 #: raw profile JSON took it and T9 wrote "payload truncated" for the measurements it had been handed
 _FORMATS_UPSTREAM_RE = re.compile(
     r"\b(?:format|summari[sz]e|report|compile|write\s+up|present|collate|consolidate|tabulate"
-    r"|aggregate|combine|synthesi[sz]e|merge|roll\s*up)\b", re.I)
+    r"|aggregate|combine|synthesi[sz]e|merge|roll\s*up"
+    # §17.3820 — and a step that assembles the deliverable or checks the pieces agree. Live (job 62bcf026): T16
+    # "Assemble the user-facing final artifact" and T15 "Validate deliverables coherence" read only their planned
+    # dependencies; the code never reached either, and T16 wrote a program of its own.
+    r"|assemble|bundle|final\s+(?:artifact|deliverable|package)|coheren\w*)\b", re.I)
 
 
 def formats_what_came_before(node: dict) -> str:
@@ -1911,6 +1928,7 @@ def formats_what_came_before(node: dict) -> str:
     text = " ".join(str(n.get(k) or "") for k in ("title", "prompt_template", "description"))
     if not _FORMATS_UPSTREAM_RE.search(text):
         return ""
+    from app.modules.package_files import INSTRUCTION, wants_files
     return (
         "\n\nTHIS STEP FORMATS WHAT CAME BEFORE. Its inputs are the upstream results above, from steps that "
         "already ran; the project goal is what the whole JOB did, not what this step must now do. Produce the "
@@ -1919,13 +1937,14 @@ def formats_what_came_before(node: dict) -> str:
         "perform, and do not doubt that the upstream steps ran: a listed output is a result. If an upstream "
         "result is missing or contradicts another, say so in one line inside the deliverable — and still "
         "produce it."
-    )
+    ) + (INSTRUCTION if wants_files(n) else "")                              # §17.3820
 
 # §17.299 — `_format_reviewer_feedback` lives in `execution_retry` so the
 # audit's hot-path-file convention is met. Re-import keeps the original
 # name reachable from this module (tests + the `_build_prompt` caller above
 # both reference it on `execution_agent`).
 from app.modules.execution_retry import _format_reviewer_feedback
+from app.modules.package_files import with_finished_files   # §17.3820
 # §17.1039 — the evidence layer on the executor (need → dated sources → verified output).
 from app.modules.execution_evidence import (
     evidence_summary, fetch_upstream_flagged, node_need, render_node_sources,
@@ -3302,7 +3321,7 @@ async def execute_next_node(
             return _resp.text.strip() if _resp.success else ""
 
         output = await _redraw_if_unchanged(output, tool=tool, node_snapshot=node_snapshot, regen=_regen_node,
-                                            node_key=node_key)                    # §17.3650
+                                            node_key=node_key, job_id=job_id)     # §17.3650 / §17.3820
         output, _evidence_report = await verify_node_output(
             output, need=_node_need, sources=_node_sources, brief=brief,
             input_text=job.get("input_text"), task_text=node_task_text_for(node_snapshot),

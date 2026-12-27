@@ -1,0 +1,164 @@
+```python
+# cli.py
+"""Thin command-line entry point.
+
+Parses arguments, then dispatches into the modules built earlier:
+- harness.run   (T9) runs the benchmark end-to-end
+- harness.score_with_ollama (T9) asks qwen3:4b via Ollama and returns scores
+- reporter.produce_report (T10) renders the written comparison
+
+No inference, baseline, harness, or reporter logic lives here.
+"""
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+from harness import run, score_with_ollama, ensure_task_set
+from reporter import produce_report
+
+
+def build_parser() -> argparse.ArgumentParser:
+    """Create the argument parser with operator-approved defaults."""
+    parser = argparse.ArgumentParser(
+        prog="binary-collapse",
+        description=(
+            "Benchmark the binary-collapse inference engine against a "
+            "conventional probability-scored baseline."
+        ),
+    )
+
+    sub = parser.add_subparsers(dest="command")
+
+    # `run` — the default benchmark, no required arguments
+    run_p = sub.add_parser(
+        "run",
+        help="Run the benchmark and write the comparison report (default action).",
+    )
+    run_p.add_argument(
+        "--seed",
+        type=int,
+        default=0,
+        help="Fixed seed for reproducibility (default: 0).",
+    )
+    run_p.add_argument(
+        "--cutoffs",
+        type=float,
+        nargs="+",
+        default=[0.0, 0.05, 0.1, 0.25],
+        help="Cut-off values for the binary collapse engine "
+             "(default: 0.0 0.05 0.1 0.25).",
+    )
+    run_p.add_argument(
+        "--scores-path",
+        default="scores.json",
+        help="Path to scores.json; read when present (default: scores.json).",
+    )
+    run_p.add_argument(
+        "--task-set-path",
+        default="task_set.jsonl",
+        help="Path to task_set.jsonl; written from the embedded set when "
+             "missing (default: task_set.jsonl).",
+    )
+    run_p.add_argument(
+        "--output-path",
+        default="benchmark_comparison.json",
+        help="Path to write the comparison JSON (default: "
+             "benchmark_comparison.json).",
+    )
+
+    # `score` — write scores.json from qwen3:4b via Ollama
+    score_p = sub.add_parser(
+        "score",
+        help="Ask qwen3:4b (via local Ollama) to score every question and "
+             "write scores.json.",
+    )
+    score_p.add_argument(
+        "--task-set-path",
+        default="task_set.jsonl",
+        help="Path to task_set.jsonl (default: task_set.jsonl).",
+    )
+    score_p.add_argument(
+        "--scores-path",
+        default="scores.json",
+        help="Path to write scores.json (default: scores.json).",
+    )
+
+    # `report` — print the written comparison without re-running
+    report_p = sub.add_parser(
+        "report",
+        help="Print the comparison report from an existing "
+             "benchmark_comparison.json.",
+    )
+    report_p.add_argument(
+        "--report-path",
+        default="benchmark_comparison.json",
+        help="Path to the comparison JSON (default: benchmark_comparison.json).",
+    )
+    report_p.add_argument(
+        "--task-set-path",
+        default="task_set.jsonl",
+        help="Path to task_set.jsonl for per-question detail "
+             "(default: task_set.jsonl).",
+    )
+
+    return parser
+
+
+def main(argv=None) -> int:
+    """Parse arguments and dispatch. Returns a process exit code."""
+    parser = build_parser()
+    args = parser.parse_args(argv)
+
+    # No command given: run the benchmark with today's defaults, exactly as
+    # the operator asked ("must run with no required arguments").
+    if args.command is None:
+        args = parser.parse_args(["run"] + (argv if argv is not None else []))
+
+    if args.command == "run":
+        # Default behaviour: use scores.json if present, otherwise the
+        # labelled smoke run (uniform 0.25 scores). No Ollama is attempted.
+        # harness.run already ensures/loads the task set internally.
+        comparison = run(
+            seed=args.seed,
+            cutoffs=args.cutoffs,
+            scores_path=args.scores_path,
+            task_set_path=args.task_set_path,
+            output_path=args.output_path,
+            use_ollama=False,
+        )
+
+        # Print where the report was written, as the operator asked.
+        print(f"Benchmark complete. Comparison written to {args.output_path}.")
+        return 0
+
+    if args.command == "score":
+        # Always ask Ollama for fresh scores and write them to args.scores_path.
+        # This does NOT reuse an existing scores.json.
+        questions = ensure_task_set(args.task_set_path)
+        scores = score_with_ollama(questions)
+
+        Path(args.scores_path).write_text(json.dumps(scores, indent=2))
+
+        print(f"Scored {len(scores)} questions via Ollama and wrote "
+              f"{args.scores_path}.")
+        return 0
+
+    if args.command == "report":
+        # Render the existing comparison without re-running anything.
+        rendered = produce_report(
+            report_path=args.report_path,
+            task_set_path=args.task_set_path,
+        )
+        print(rendered)
+        return 0
+
+    # argparse guarantees a known command, but be defensive.
+    parser.print_help()
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+```
