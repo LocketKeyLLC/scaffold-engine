@@ -2666,7 +2666,7 @@ async def execute_next_node(
             _context_keys = list(dict.fromkeys(list(depends_on) + await _settled_keys(db, job_id, node_key)))
         # §17.3620 — a step standing on an approval reads the work that was approved, at the report budget
         from app.modules.decision_pause import context_through_decisions as _through
-        _context_keys, _up_budget = await _through(db, job_id, _context_keys, report=_reports)
+        _context_keys, _up_budget = await _through(db, job_id, _context_keys, report=_reports, step=node_key)  # §17.3880
         _upstream_labels = await _fetch_upstream_labels(db, job_id, _context_keys) if _context_keys else {}
         # Sprint X.4 — upstream-fetch try/except wrap. Same rationale as W.4:
         # without this, a DB-layer failure inside _fetch_upstream_outputs
