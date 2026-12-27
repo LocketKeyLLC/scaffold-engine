@@ -184,6 +184,8 @@ async def _run_verification(
     # the step is failed on it. Live (5b4880c0 T6U8, 2026-10-27): the attempt passed every engine check and the
     # sandbox; glm-5.3-flash spent its whole 12,288-token budget deliberating in six draws and the step failed on
     # "verifier produced no tool call" -- its last attempt, so the fix step failed (7 of 526 failures in 7 days).
+    # §17.3830 — so is a fail with no reason and no defect (62bcf026 T9, 2026-12-27: glm-5.3-flash returned
+    # pass=false, reason "x", no defects, confidence 0, and the step lost an attempt to it).
     fallback = settings.verifier_fallback_role
     if reason in _NO_VERDICT and fallback and fallback != role:
         logger.warning("verifier_fallback role=%s -> %s reason=%s", role, fallback, reason)
@@ -198,8 +200,11 @@ async def _run_verification(
 
 
 #: the verdicts that are no verdict: the model never judged the output
+_EMPTY_FAIL = "verifier failed it with no reason and no defect"
 _NO_VERDICT = frozenset({"verifier produced no tool call", "verifier arguments not an object",
-                         "verifier response missing 'pass' key"})
+                         "verifier response missing 'pass' key", _EMPTY_FAIL})
+#: §17.3830 — a reason with no word in it ("x", "", "-")
+_HAS_WORD_RE = re.compile(r"[^\W\d_]{2,}")
 
 
 async def _verify_once(
@@ -260,6 +265,10 @@ async def _verify_once(
         # §17.2025 — a defect the reviewer names is a FAIL, however its verdict reads
         named, harmless, upstream = (sorted_defects(args) if "defects" in tool.input_schema["properties"]
                                      else ([], [], []))
+        # §17.3830 — a fail that says nothing and names nothing has not judged the output: no verdict, never cached
+        if status == "fail" and not (named or harmless or upstream) and not _HAS_WORD_RE.search(reason):
+            logger.warning("verify_empty_fail reason=%r confidence=%s", reason[:40], confidence)
+            return "fail", _EMPTY_FAIL, 0.0
         for key, what in upstream:                    # §17.3790 — the operator's to send back, not this step's to fix
             logger.warning("verifier_upstream_defect upstream=%s what=%r", key, what[:300])
         if status == "pass" and named:
