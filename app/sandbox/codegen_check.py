@@ -67,10 +67,33 @@ def _is_cli_args_required(stderr: str, exit_code: int) -> bool:
     return exit_code == 2 and "usage:" in low and "error:" in low
 
 
+class Verdict(str):
+    """§17.3810 — a verdict word that also carries what the run printed (``.output``): it reaches the reviewer
+    through the executor's one `_exec_ran = _chk.verdict` line unchanged (that function is at pyright's limit)."""
+    output: str
+
+    def __new__(cls, word: str, output: str = "") -> "Verdict":
+        v = super().__new__(cls, word)
+        v.output = output
+        return v
+
+
 @dataclass
 class ExecCheckResult:
     verdict: str  # "pass" | "skip" | "fail"
     reason: str
+    output: str = ""   # §17.3810 — on a pass, the last lines it printed (the reviewer reads them)
+
+    def __post_init__(self) -> None:
+        self.verdict = Verdict(str(self.verdict), self.output)
+
+
+_PRINTED_KEEP = 40
+
+
+def _printed(stdout: str) -> str:
+    lines = [ln for ln in (stdout or "").splitlines() if ln.strip()]
+    return "\n".join(lines[-_PRINTED_KEEP:])[-4000:]
 
 
 _TEST_BLOCK_RE = re.compile(r"^(?:FAIL|ERROR): ", re.M)
@@ -150,7 +173,7 @@ async def codegen_exec_smoke(output: str, *, timeout_s: float = 20.0,
     if res.timed_out:
         return ExecCheckResult("skip", "execution timed out (ambiguous — not treated as a failure)")
     if res.ok:
-        return ExecCheckResult("pass", "module executed cleanly")
+        return ExecCheckResult("pass", "module executed cleanly", _printed(getattr(res, "stdout", "") or ""))
 
     stderr = res.stderr or ""
     if _import_miss(stderr):
@@ -163,7 +186,11 @@ async def codegen_exec_smoke(output: str, *, timeout_s: float = 20.0,
 _PRODUCER_FAILED = 97
 
 
-def _reader_driver(producer: str, funcs: list[str]) -> str:
+#: §17.3810 — the writer ran cleanly and wrote no such file: nothing to read it from, not the reader's fault
+_NOT_WRITTEN = 98
+
+
+def _reader_driver(producer: str, funcs: list[str], data: str = "") -> str:
     calls = "\n".join(f"print('calling {f}()', flush=True)\n_r = solution.{f}()" for f in funcs)
     return (
         "import runpy, sys, traceback\n"
@@ -173,7 +200,8 @@ def _reader_driver(producer: str, funcs: list[str]) -> str:
         f"    if e.code not in (0, None):\n        sys.exit({_PRODUCER_FAILED})\n"
         "except BaseException:\n"
         f"    traceback.print_exc()\n    sys.exit({_PRODUCER_FAILED})\n"
-        "import solution\n" + calls + "\n"
+        + (f"import os\nif not os.path.exists({data!r}):\n    sys.exit({_NOT_WRITTEN})\n" if data else "")
+        + "import solution\n" + calls + "\n"
     )
 
 
@@ -188,7 +216,7 @@ async def reader_smoke(output: str, siblings: dict[str, str], producer: str, dat
     bodies = ["\n".join(ln for ln in b.splitlines() if not ln.strip().startswith("from __future__ import")) for b in blocks]
     src = "\n".join(futures) + ("\n\n" if futures else "") + "\n\n".join(bodies)
     res = await run_code(
-        {**siblings, "solution.py": src, "_reader_check.py": _reader_driver(producer, funcs)},
+        {**siblings, "solution.py": src, "_reader_check.py": _reader_driver(producer, funcs, data)},
         ["python", "_reader_check.py"],
         timeout_s=timeout_s,
         cpu_seconds=int(timeout_s) + 5,
@@ -199,7 +227,11 @@ async def reader_smoke(output: str, siblings: dict[str, str], producer: str, dat
     if res.timed_out:
         return ExecCheckResult("skip", "reader run timed out (ambiguous — not treated as a failure)")
     if res.ok:
-        return ExecCheckResult("pass", f"read {data} as {producer} wrote it: {', '.join(f + '()' for f in funcs)} ran cleanly")
+        return ExecCheckResult("pass", f"read {data} as {producer} wrote it: {', '.join(f + '()' for f in funcs)} ran cleanly",
+                               _printed(res.stdout or ""))
+    if res.exit_code == _NOT_WRITTEN:
+        logger.warning("reader_smoke_not_written producer=%s data=%s", producer, data)
+        return ExecCheckResult("skip", f"{producer} ran and wrote no {data}")
     if res.exit_code == _PRODUCER_FAILED or _import_miss(res.stderr or ""):
         return ExecCheckResult("skip", f"{producer} did not write {data} in the sandbox")
     tail = "\n".join((res.stderr or "").strip().splitlines()[-15:])

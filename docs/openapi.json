@@ -4844,6 +4844,18 @@
       "NodeResetInput": {
         "description": "Body for POST /nodes/{job_id}/{node_key}/reset. §17.1284 — ``cascade``\nis opt-in: a retry of one step touches nothing else unless asked.",
         "properties": {
+          "base_edit": {
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Base Edit"
+          },
           "cascade": {
             "default": false,
             "title": "Cascade",

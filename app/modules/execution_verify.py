@@ -15,7 +15,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-from typing import Literal
+from typing import Any, Literal
 
 from app import model_router
 from app.config import get_model, settings
@@ -462,7 +462,7 @@ async def _verify_codegen_output(
     step_text: str = "",
     other_steps: list[str] | None = None,
     job_modules: list[str] | None = None,
-    ran: str = "",
+    ran: Any = "",
     upstream_work: list[tuple[str, str]] | None = None,
 ) -> tuple[Literal["pass", "fail"], str, float]:
     """Stricter verifier for CodeGen nodes (§17.429).
@@ -493,10 +493,17 @@ async def _verify_codegen_output(
     # §17.3710 — what running it showed. Live (job 62bcf026 T9, 2026-12-26 14:12): the sandbox ran the harness with
     # the job's files beside it ("module executed cleanly") and the reviewer refused it because its imports "would
     # raise at import time".
-    if ran == "pass":
+    printed = str(getattr(ran, "output", "") or "")
+    if getattr(ran, "verdict", ran) == "pass":
         parts.append("\nRUN IN THE SANDBOX: this output was executed (`python solution.py`, the job's other code files "
                      "beside it) and ran to the end without an error. Its imports resolve and it does not crash at "
                      "import or at run time -- do not refuse it for that; judge what it does against the task.")
+        # §17.3810 — and what it printed: a program that ends cleanly can still say it did not do its work. Live (job
+        # 62bcf026 T9, 2026-12-26 23:57): the harness printed "BENCHMARK REFUSED TO RUN … Q5: key eliminated by R2"
+        # and returned 0; the reviewer was told only that it "ran to the end without an error".
+        if printed.strip():
+            parts.append("What it printed (its last lines) -- if it says it refused, skipped or could not do its "
+                         "work, it has not done it:\n```\n" + printed + "\n```")
     if upstream_work:                                     # §17.3760 — the design and data it must follow
         parts.append("\nUPSTREAM WORK THIS STEP BUILDS ON (the design, data and decisions earlier steps produced -- "
                      "what the code copies from it must match it exactly, and it adds nothing it does not have):\n"

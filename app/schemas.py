@@ -884,6 +884,9 @@ class NodeResetInput(BaseModel):
     is opt-in: a retry of one step touches nothing else unless asked."""
     edited_by: str | None = None
     cascade: bool = False
+    #: §17.3810 — the finished version the step revises when it runs again: the id of the `reset` edit
+    #: (dag_node_edits) that saved it; omitted, it revises its newest finished version
+    base_edit: int | None = Field(default=None, ge=1)
 
 
 class NodeSatisfiedInput(BaseModel):

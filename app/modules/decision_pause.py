@@ -923,7 +923,7 @@ async def reviewed_draft_inputs(db: AsyncSession, job_id: str, node_key: str) ->
 
 
 async def reviewed_draft_grounding(job_id: str, node_key: str, step_text: str, *, superseded: bool = False,
-                                   inputs: str = "") -> str:
+                                   inputs: str = "", tool: str = "") -> str:
     """§17.3600 — the reviewed-draft block for a step carrying a send-back review ('' otherwise, or when unreadable).
     §17.3670 — any operator review of its finished work (`was_reviewed`).
 
@@ -937,8 +937,10 @@ async def reviewed_draft_grounding(job_id: str, node_key: str, step_text: str, *
     18:48): T9 was reset to rebuild on the whole task set (§17.3730) and on T7's fixed engine; its prompt carried all
     20 approved questions AND the reviewed draft, written when T5 reached it cut -- and it kept the draft's twelve
     invented questions word for word."""
-    if superseded or not was_reviewed(step_text):
+    if superseded:
         return ""
+    if not was_reviewed(step_text):                 # §17.3810 — a reopened code step revises its last version
+        return await previous_version_grounding(job_id, node_key, step_text, tool=tool)
     try:
         from app.database import async_session
         async with async_session() as db:
@@ -954,6 +956,55 @@ async def reviewed_draft_grounding(job_id: str, node_key: str, step_text: str, *
         return ""
     logger.info("reviewed_draft_attached job=%s node=%s chars=%d", job_id, node_key, len(draft))
     return reviewed_draft_block(draft)
+
+
+async def previous_version(db: AsyncSession, job_id: str, node_key: str) -> str:
+    """§17.3810 — the finished output a reopened step revises: the one the operator named when resetting it
+    (``base_edit``, the id of the `reset` edit that saved it), else its newest finished pre-image (`reviewed_draft`)."""
+    base = (await db.execute(text(
+        "SELECT after->>'base_edit' FROM dag_node_edits WHERE job_id = :jid AND node_key = :nk AND op = 'reset' "
+        "ORDER BY id DESC LIMIT 1"), {"jid": job_id, "nk": node_key})).scalar()
+    if base and str(base).isdigit():
+        row = (await db.execute(text(
+            "SELECT before->>'output_text' FROM dag_node_edits WHERE id = :id AND job_id = :jid AND node_key = :nk "
+            "AND op = 'reset' AND before->>'status' = 'done'"), {"id": int(base), "jid": job_id, "nk": node_key})).scalar()
+        if row:
+            return str(row)
+    return await reviewed_draft(db, job_id, node_key)
+
+
+async def previous_version_grounding(job_id: str, node_key: str, step_text: str, *, tool: str = "",
+                                     superseded: bool = False) -> str:
+    """§17.3810 — a code step reopened after it finished revises that finished version, not a blank page ('' for a
+    retry carrying its own refused draft, a step with an operator review (§17.3600's block), another tool, or no
+    finished version).
+
+    Live (job 62bcf026, 2026-12-26 23:48–23:57): sending T5 back reopened T7 and T9, both finished and checked. Each
+    was written again from nothing: T7's new R2 fired on any closed-system answer without "zero" and eliminated Q5's
+    and Q6's keys; T9's new harness no longer wrote `benchmark_comparison.json`, the file T10 reads. Only steps the
+    operator had reviewed were given their draft back."""
+    if superseded or (tool or "").lower() != "codegen" or was_reviewed(step_text):
+        return ""
+    try:
+        from app.database import async_session
+        async with async_session() as db:
+            draft = await previous_version(db, job_id, node_key)
+    except Exception as exc:                       # noqa: BLE001 — the step still runs, on its brief
+        logger.warning("previous_version_unreadable job=%s node=%s err=%r", job_id, node_key, exc)
+        return ""
+    if not draft:
+        return ""
+    logger.info("previous_version_attached job=%s node=%s chars=%d", job_id, node_key, len(draft))
+    return previous_version_block(draft)
+
+
+def previous_version_block(draft: str) -> str:
+    body = draft if len(draft) <= REVIEWED_DRAFT_CHARS else draft[:REVIEWED_DRAFT_CHARS] + "\n… (cut)"
+    return ("\n\nTHIS STEP'S PREVIOUS VERSION -- it was finished and passed its checks; the step is open again because "
+            "the work it builds on changed (or it was rerun). Revise THIS version: keep its structure, names, function "
+            "signatures, the files it reads and writes and their layout, and every part the upstream work above does "
+            "not change. Change only what the upstream work now requires, and what a refusal names. Do not write it "
+            "again from nothing.\n\n" + body + "\n")
 
 
 def reviewed_draft_block(draft: str) -> str:
