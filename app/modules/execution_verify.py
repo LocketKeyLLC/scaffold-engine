@@ -460,6 +460,35 @@ def collect_upstream_work(upstream_outputs: dict | None, budget: int | None = No
     return list(items.items())
 
 
+#: §17.3840 — the step's text the reviewer reads; longer keeps its head (the task) and tail (the newest reviews)
+_STEP_TASK_KEEP = 16_000
+#: §17.3840 — the newest refusals of this step the reviewer checks, each cut to this many characters
+_REFUSED_SHOWN, _REFUSED_KEEP = 3, 1_500
+
+
+def step_task(step_text: str) -> str:
+    """§17.3840 — the step's whole text for the reviewer. Live (job 62bcf026 T9, 2026-12-27): it was cut at 3,000
+    characters; T9's ran to 7,315, the operator's reviews are appended at its end, and no review that day saw the two
+    newest -- the second passed a harness that recorded a dead Ollama as "no preference", against the review it never
+    read ("failed requests keep today's handling ... then raises"). A text past the keep keeps head and tail."""
+    if len(step_text) <= _STEP_TASK_KEEP:
+        return step_text
+    tail = _STEP_TASK_KEEP // 2
+    head = _STEP_TASK_KEEP - tail
+    return (f"{step_text[:head]}\n… [{len(step_text) - head - tail} chars of the step's text cut] …\n"
+            f"{step_text[-tail:]}")
+
+
+def refused_block(refused: list[str]) -> str:
+    """§17.3840 — the reasons this step's newest attempts were refused (`prior_refusals`, oldest first), for the
+    reviewer to check. Live (job 62bcf026 T9, 2026-12-27 12:28/12:29): attempt 1 was refused for "a failed Ollama
+    connection is presented as a measured 'no preference' run"; attempt 2's reviewer, never told, passed the same code."""
+    shown = [" ".join(r.split())[:_REFUSED_KEEP] for r in refused[-_REFUSED_SHOWN:] if (r or "").strip()]
+    return ("\nEARLIER ATTEMPTS OF THIS STEP WERE REFUSED FOR (oldest first) -- check this output against each: a "
+            "defect named there that is still in this output is a defect of this step; one this output fixed, or a "
+            "refusal that was mistaken, is not:\n" + "\n".join(f"- {r}" for r in shown))
+
+
 async def _verify_codegen_output(
     task_title: str,
     output: str,
@@ -473,6 +502,7 @@ async def _verify_codegen_output(
     job_modules: list[str] | None = None,
     ran: Any = "",
     upstream_work: list[tuple[str, str]] | None = None,
+    refused: list[str] | None = None,
 ) -> tuple[Literal["pass", "fail"], str, float]:
     """Stricter verifier for CodeGen nodes (§17.429).
 
@@ -486,7 +516,7 @@ async def _verify_codegen_output(
     # calculator"): refused for "sharpe_ratio and turnover are hardcoded None … SPY benchmark never computed" -- the
     # metrics step's (T22) work; the verifier saw only the title and the whole brief.
     if step_text:
-        parts.append(f"\nTHIS STEP'S TASK:\n{step_text[:3000]}")
+        parts.append(f"\nTHIS STEP'S TASK:\n{step_task(step_text)}")
     if brief_goal:
         parts.append(f"\nPROJECT GOAL / BRIEF:\n{brief_goal}")
     if other_steps:
@@ -513,6 +543,8 @@ async def _verify_codegen_output(
         if printed.strip():
             parts.append("What it printed (its last lines) -- if it says it refused, skipped or could not do its "
                          "work, it has not done it:\n```\n" + printed + "\n```")
+    if refused:                                           # §17.3840 — what the last attempts were refused for
+        parts.append(refused_block(refused))
     if upstream_work:                                     # §17.3760 — the design and data it must follow
         parts.append("\nUPSTREAM WORK THIS STEP BUILDS ON (the design, data and decisions earlier steps produced -- "
                      "what the code copies from it must match it exactly, and it adds nothing it does not have):\n"
