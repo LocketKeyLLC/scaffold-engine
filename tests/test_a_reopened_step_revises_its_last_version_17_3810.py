@@ -127,3 +127,25 @@ async def test_a_writer_that_ran_and_wrote_nothing_is_a_skip_and_a_clean_run_car
         ran = await cc.codegen_exec_smoke("```python\nprint('BENCHMARK REFUSED TO RUN')\n```")
     assert res.verdict == "skip" and "wrote no benchmark_results.json" in res.reason
     assert ran.verdict == "pass" and ran.output == "BENCHMARK REFUSED TO RUN"
+
+
+@pytest.mark.integration
+@pytest.mark.timeout(900)
+async def test_a_named_version_wins_for_a_reviewed_step_too_17_3811():
+    """Live (T7, 2026-12-27 00:52): T7 carries operator reviews, so the reviewed-draft path ran and handed back the
+    newest finished pre-image (the rewrite) instead of the version named on reset."""
+    from app.database import async_session
+    jid = str(uuid.uuid4())
+    reviewed = "Implement the engine.\n\nOperator review 2026-12-26 of the code: fix R9."
+    try:
+        ids = await _seed(jid)
+        async with async_session() as db:
+            assert (await node_editor.reset_node(jid, "T7", db=db, base_edit=ids["good"]))["status"] == "ok"
+        block = await dp.reviewed_draft_grounding(jid, "T7", reviewed, inputs="0f0f", tool="codegen")
+        assert GOOD in block and LATER not in block
+        async with async_session() as db:
+            assert (await node_editor.reset_node(jid, "T7", db=db))["status"] == "ok"      # a plain reset names none
+        block = await dp.reviewed_draft_grounding(jid, "T7", reviewed, tool="codegen")
+        assert GOOD not in block
+    finally:
+        await _drop(jid)
