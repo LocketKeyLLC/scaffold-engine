@@ -73,19 +73,26 @@ def is_document(row: dict) -> bool:
 _HEADED_STEP_MARK_RE = re.compile(
     r"^(?:(?P<head>[ \t]*#{1,6}[ \t]+(?P<htext>[^\n]+?)[ \t]*\n(?:[ \t]*\n)*))?"
     r"[ \t]*<<\s*step\s+(?P<key>T\d+[A-Za-z0-9]*)\s*>>[ \t]*$", re.M | re.I)
-_FIRST_HEADING_RE = re.compile(r"#{1,6}[ \t]+([^\n]+)")
+_FIRST_HEADING_RE = re.compile(r"(?P<hashes>#{1,6})[ \t]+([^\n]+)")
 _HEADING_WORD_RE = re.compile(r"[a-z0-9]+")
+#: words that number or join a heading, not name it: "Part 2" and "Part 3" are not the same section
+_GENERIC_HEADING_WORDS = frozenset({"part", "section", "chapter", "appendix", "the", "and", "of", "a", "an", "to", "for"})
 
 
-def same_heading(a: str, b: str) -> bool:
-    """§17.4030 — two headings name the same section: the same words once case and punctuation are set aside, or one's
-    words (two or more) all in the other's -- one generic word ("Design" over "… Design Document, Part 1") is not. Live (job 62bcf026 T16, 2026-12-28 23:00): "### Limits" over T3's "## Limits", and "###
-    Part 3 — Test Record: Smoke Test and Measured Run" over T13's own copy of it. Not the same: "Part 1 — Algorithm"
-    over T2's "Inference by Binary Collapse — Design Document, Part 1" ("algorithm" is not in it), "Plain-language run
+def same_heading(above: str, own: str) -> bool:
+    """§17.4030 — the heading the deliverable wrote above a marker (``above``) names the same section as the placed
+    document's own opening heading (``own``). Words compared without case, punctuation, bare numbers (the deliverable
+    renumbers parts) or words that only number or join ("part", "and"). Same: the same words; the document's heading words all in the one above; or the one above's words
+    (two or more) all in the document's -- one generic word ("Design" over "… Design Document, Part 1") is not.
+    Live (job 62bcf026 T16, 2026-12-28): "### Limits" over T3's "## Limits"; then, §17.4031, a draw that wrote
+    "### Part 2 — Limits: what the method cannot do, …" over it and "### Part 4 — Test record: smoke test and measured
+    run" over T13's "## Part 3 — Test Record: Smoke Test and Measured Run". Not the same: "Plain-language run
     instructions" over T14's "Before you start"."""
-    wa, wb = set(_HEADING_WORD_RE.findall(a.lower())), set(_HEADING_WORD_RE.findall(b.lower()))
-    short, long_ = sorted((wa, wb), key=len)
-    return bool(short) and (wa == wb or (len(short) >= 2 and short <= long_))
+    wa = {w for w in _HEADING_WORD_RE.findall(above.lower()) if not w.isdigit() and w not in _GENERIC_HEADING_WORDS}
+    wb = {w for w in _HEADING_WORD_RE.findall(own.lower()) if not w.isdigit() and w not in _GENERIC_HEADING_WORDS}
+    if not wa or not wb:
+        return False
+    return wa == wb or wb <= wa or (len(wa) >= 2 and wa <= wb)
 
 
 def assemble_documents(output: str, docs: dict[str, tuple[str, str]]) -> tuple[str, dict]:
@@ -104,8 +111,10 @@ def assemble_documents(output: str, docs: dict[str, tuple[str, str]]) -> tuple[s
         done["placed"].append(key)
         body = docs[key][1].strip()
         own = _FIRST_HEADING_RE.match(body)
-        if m.group("head") and own and same_heading(m.group("htext"), own.group(1)):
-            done.setdefault("heading_dropped", []).append(key)          # §17.4030 — the document's own heading stays
+        if m.group("head") and own and (len(own.group("hashes")) == 1 or same_heading(m.group("htext"), own.group(2))):
+            # §17.4030 — the document's own heading stays; §17.4031 — always over a titled document (a level-1 `#`
+            # heading: live, "### Part 3 — Benchmark protocol …" over T4's "# … Design Document, Part 2")
+            done.setdefault("heading_dropped", []).append(key)
             return body
         return (m.group("head") or "") + body
 

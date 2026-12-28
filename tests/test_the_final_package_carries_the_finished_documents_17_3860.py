@@ -42,7 +42,9 @@ def test_a_marker_places_the_document_and_the_result_is_stable():
     draft = "# Package\n\n## README.md\n\n<<step t14>>\n\n## Design\n\n<<step T2>>\n\n<<step T99>>\n"
     out, done = pf.assemble_documents(draft, IN_PLAN_ORDER)
     assert done["placed"] == ["T14", "T2"] and done["unknown"] == ["T99"]
-    assert out.index("## README.md") < out.index(DOCS["T14"].strip()) < out.index("## Design")
+    # §17.4031 — "## Design" above T2 is dropped: T2 is titled ("# … Design Document, Part 1")
+    assert out.index("## README.md") < out.index(DOCS["T14"].strip()) < out.index(DOCS["T2"].strip())
+    assert "## Design\n" not in out
     assert done["added"] == ["T3", "T4", "T13"]
     again, done2 = pf.assemble_documents(out, IN_PLAN_ORDER)
     assert again == out and done2["added"] == []                                          # idempotent
