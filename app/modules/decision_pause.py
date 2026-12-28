@@ -967,16 +967,87 @@ async def _draft_grounding(job_id: str, node_key: str, step_text: str, *, supers
             named = await named_version(db, job_id, node_key)
             draft = named or await reviewed_draft(db, job_id, node_key)
             drawn_on = await reviewed_draft_inputs(db, job_id, node_key) if (draft and inputs and not named) else ""
+            changed, read = await _changed_or_unknown(db, job_id, node_key, named=bool(named)) if draft else ([], 0)
     except Exception as exc:                       # noqa: BLE001 — the step still runs, on its brief and notes
         logger.warning("reviewed_draft_unreadable job=%s node=%s err=%r", job_id, node_key, exc)
         return ""
     if not draft:
         return ""
     if drawn_on and drawn_on != inputs:
-        logger.info("reviewed_draft_on_other_inputs job=%s node=%s was=%s now=%s", job_id, node_key, drawn_on, inputs)
-        return ""
+        # §17.3990 — explained by a minority of what it builds on finishing again: revise the draft, told what changed
+        if not changed or len(changed) * 2 > read:
+            logger.info("reviewed_draft_on_other_inputs job=%s node=%s was=%s now=%s changed=%s of %d", job_id,
+                        node_key, drawn_on, inputs, [k for k, _ in changed], read)
+            return ""
+        logger.info("reviewed_draft_on_changed_inputs job=%s node=%s changed=%s of %d", job_id, node_key,
+                    [k for k, _ in changed], read)
     logger.info("reviewed_draft_attached job=%s node=%s chars=%d", job_id, node_key, len(draft))
-    return reviewed_draft_block(draft)
+    # the note only where the inputs differ (a re-finish with the same output changed nothing), or for a named version
+    noted = changed if (named or (drawn_on and drawn_on != inputs)) else []
+    return reviewed_draft_block(draft) + changed_since_block(noted)
+
+
+def _built_on(rows, node_key: str) -> set[str]:
+    """§17.3930 — the steps built on ``node_key``, transitively (from rows with ``node_key`` and ``depends_on``)."""
+    built: set[str] = set()
+    grew = True
+    while grew:
+        grew = False
+        for r in rows:
+            if r["node_key"] not in built and ({node_key} | built) & set(r["depends_on"] or []):
+                built.add(r["node_key"])
+                grew = True
+    return built
+
+
+async def changed_since_draft(db: AsyncSession, job_id: str, node_key: str, *, named: bool) -> tuple[list, int]:
+    """§17.3990 — the steps this step builds on that finished again after the draft it revises was written, as
+    ``[(key, title)]``, and how many finished steps it could build on (every finished step not built on it).
+    ``([], 0)`` when the draft's own finishing time is not recorded.
+
+    Live (job 62bcf026, 2026-12-28 02:00): T9 (the harness) was sent back for a 30-line forced check; T13 and T14 read
+    it, their input fingerprints changed, and §17.3750 withheld their reviewed drafts -- both were written again from
+    nothing: T13 lost a flagged discrepancy and its flag totals, T14 called Q11–Q20 "the rule-bearing half" and
+    printed another machine's timings as "exactly" what the report shows. One of the eleven steps T13 reads had
+    changed, by one function."""
+    base_clause = ("id = (SELECT CAST(after->>'base_edit' AS BIGINT) FROM dag_node_edits WHERE job_id = :jid AND "
+                   "node_key = :nk AND op = 'reset' AND after ? 'cascade' ORDER BY id DESC LIMIT 1)") if named else (
+        "id = (SELECT max(id) FROM dag_node_edits WHERE job_id = :jid AND node_key = :nk AND op = 'reset' "
+        "AND before->>'status' = 'done' AND COALESCE(before->>'output_text', '') <> '')")
+    written = (await db.execute(text(
+        "SELECT before->>'completed_at' FROM dag_node_edits WHERE job_id = :jid AND node_key = :nk AND "  # noqa: S608 — constant clauses
+        + base_clause), {"jid": job_id, "nk": node_key})).scalar()
+    if not written:
+        return [], 0
+    rows = (await db.execute(text(
+        "SELECT node_key, title, depends_on, status, completed_at FROM dag_nodes WHERE job_id = :jid"),
+        {"jid": job_id})).mappings().all()
+    built = _built_on(rows, node_key) | {node_key}
+    t = datetime.fromisoformat(str(written))
+    readable = [r for r in rows if r["node_key"] not in built and r["status"] in ("done", "skipped")]
+    changed = [(r["node_key"], str(r["title"] or "")) for r in readable
+               if r["status"] == "done" and r["completed_at"] is not None and r["completed_at"] > t]
+    return changed, len(readable)
+
+
+async def _changed_or_unknown(db: AsyncSession, job_id: str, node_key: str, *, named: bool) -> tuple[list, int]:
+    """`changed_since_draft`, or unknown (``([], 0)``) when it cannot be read: the note is optional, the draft is not --
+    an unknown change is handled exactly as before §17.3990."""
+    try:
+        return await changed_since_draft(db, job_id, node_key, named=named)
+    except Exception as exc:                       # noqa: BLE001 — the last read on this session; the draft stands
+        logger.warning("changed_since_draft_unreadable job=%s node=%s err=%r", job_id, node_key, exc)
+        return [], 0
+
+
+def changed_since_block(changed: list) -> str:
+    """§17.3990 — what finished again since the draft was written ('' when nothing did)."""
+    if not changed:
+        return ""
+    names = "; ".join(f"{k} \"{title}\"" for k, title in changed)
+    return ("\n\nSINCE THAT DRAFT WAS WRITTEN, these steps it builds on finished again: " + names + ". Their current "
+            "results are in the upstream block. Keep everything in the draft they do not affect, word for word; where "
+            "the draft states something they now say differently, follow them.")
 
 
 async def named_version(db: AsyncSession, job_id: str, node_key: str) -> str:
@@ -1040,14 +1111,7 @@ async def cited_version(db: AsyncSession, job_id: str, node_key: str) -> str:
     rows = (await db.execute(text(
         "SELECT node_key, depends_on, status, completed_at FROM dag_nodes WHERE job_id = :jid"),
         {"jid": job_id})).mappings().all()
-    built_on: set[str] = set()
-    grew = True
-    while grew:
-        grew = False
-        for r in rows:
-            if r["node_key"] not in built_on and ({node_key} | built_on) & set(r["depends_on"] or []):
-                built_on.add(r["node_key"])
-                grew = True
+    built_on = _built_on(rows, node_key)
     read_at = [r["completed_at"] for r in rows
                if r["node_key"] in built_on and r["status"] == "done" and r["completed_at"] is not None]
     if not read_at:
