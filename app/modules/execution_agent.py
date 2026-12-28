@@ -1894,6 +1894,18 @@ async def prior_imports(db, job_id: str, node_id: str) -> list[str]:
     return sorted(out)
 
 
+def _plan_fields(node, tool) -> dict:
+    """§17.4020 — what the prompt needs from the step's plan that the node snapshot does not carry: its tool and whether
+    it is the job's deliverable. Live (job 62bcf026 T16, 2026-12-28): the snapshot had neither, so `wants_files` and
+    `formats_what_came_before` saw a step with no tool, flags or dependencies, and §17.3820's "write `<<file engine.py>>`
+    … `<<step T14>>`" instruction reached no deliverable prompt since it was written (every package log: placed=[]).
+    T16 copied the design document and the code into its reply and two of three attempts were refused at the
+    16,384-token limit (58,500 chars). Nested under the snapshot's `plan` and unpacked by `_build_prompt` only: a top-level
+    `tool` on the snapshot would change `step_module`."""
+    n = node if hasattr(node, "get") else {}
+    return {"tool": tool, "is_output_node": bool(n.get("is_output_node")), "is_deliverable": bool(n.get("is_deliverable"))}
+
+
 def _build_prompt(node: dict, brief: dict, environment: dict | None = None) -> str:
     """Build execution prompt from node template + brief context.
 
@@ -1908,8 +1920,12 @@ def _build_prompt(node: dict, brief: dict, environment: dict | None = None) -> s
     non-empty, a "Reviewer feedback" block is prepended (autonomous-only) so a
     retry sees the prior rejection instead of re-emitting the identical output.
     """
+    node = {**node, **(node.get("plan") or {})}                           # §17.4020 — the step's tool and flags
     body = build_base_prompt(node, brief, environment, autonomous=True)   # §17.1564 — a run cannot ask
-    body += formats_what_came_before(node)                                 # §17.1565
+    from app.modules.package_files import INSTRUCTION, wants_files
+    # §17.4020 — the deliverable step is told to place the finished files and documents whether or not the "formats"
+    # block applies (it carries the same instruction when it does)
+    body += formats_what_came_before(node) or (INSTRUCTION if wants_files(node) else "")     # §17.1565 / §17.3820
     feedback = _format_reviewer_feedback(node)
     return f"{feedback}{body}" if feedback else body
 
@@ -2775,6 +2791,7 @@ async def execute_next_node(
             "retry_count": node.get("retry_count") or 0,
             "last_verification_reason": node.get("last_verification_reason"),
             "operator_files": _operator_files.files_of(node.get("tool_config")),   # §17.3960 — the operator's run
+            "plan": _plan_fields(node, tool),                                     # §17.4020 — for the prompt only
         }
         # §17.1779 — and every earlier refusal of this step, not only the last: live (job f00ea97f T7/T8, six attempts
         # each) one attempt fixed the sample contact and re-invented `write_ingested_item`, the next fixed that and
