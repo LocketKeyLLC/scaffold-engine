@@ -1,0 +1,47 @@
+# Inference by Binary Collapse — Final Deliverable
+
+This deliverable assembles the finished design and code: the approved design document in four parts, the self-contained program in five files, and the plain-language run instructions. All content below is reproduced from the completed upstream steps word for word; nothing here re-derives or modifies it.
+
+## 1. Design document
+
+The design document was approved by the operator (T6, "Approve as written — start implementation") before any code was written. It consists of four parts, given here under their finished headings.
+
+### Part 1 — Algorithm, collapse rule, rule base R1–R11, and warning behaviour
+
+<<step T2>>
+
+### Part 2 — Limits: what the method cannot do, hypotheses, and known failure modes
+
+<<step T3>>
+
+### Part 3 — Benchmark protocol: task set, keys, metrics, pass condition, consistency check, numbers
+
+<<step T4>>
+
+### Part 4 — Test record: smoke test and measured run
+
+<<step T13>>
+
+## 2. The program
+
+The program is five Python files plus data files it writes or reads at run time. The engine is a pure binary collapse, SAT-only (operator decision T1): it checks each candidate against the fixed rule base R1–R11 and a score cut-off, then chooses among survivors. The baseline is a conventional probability-scored argmax over the same scores. Scores come from qwen3:4b run locally through Ollama, outside the 5-second reasoning budget.
+
+Files and roles:
+
+- **engine.py** — the binary collapse inference engine: R1–R11 as general functions of `(givens, candidate)`, the collapse, survivor choice, warning flag, and the key-elimination consistency check.
+- **baseline.py** — the conventional baseline: highest-scoring candidate with the fixed A–D tie-break.
+- **harness.py** — the benchmark harness: embeds the 20-question task set, scores via the Ollama HTTP API (or a labelled smoke run with uniform 0.25 scores when Ollama is unavailable), runs both methods on the same scores in the same process, measures accuracy, refusal rate, wall-clock time, and peak memory, and writes the comparison.
+- **reporter.py** — renders the side-by-side speed-and-accuracy table, plain-language definitions, and the written verdict.
+- **cli.py** — the thin command-line entry point with sub-commands `run`, `score`, and `report`; runs the benchmark with no required arguments.
+
+Fixed settings, as the design document fixes them: seed 0; cut-offs τ ∈ {0.00, 0.05, 0.10, 0.25}; reasoning budget 5 seconds for all 20 questions; 512 MB peak-memory ceiling; MAX_DECISIONS 4; task set of 20 questions with five keys per letter A–D; scoring model qwen3:4b via local Ollama. `task_set.jsonl` is written by the harness from its embedded set when missing; `scores.json` and `benchmark_comparison.json` are produced at run time.
+
+<<file engine.py>>
+<<file baseline.py>>
+<<file harness.py>>
+<<file reporter.py>>
+<<file cli.py>>
+
+## 3. Run instructions
+
+<<step T14>>
