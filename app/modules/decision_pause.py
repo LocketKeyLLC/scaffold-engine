@@ -1026,6 +1026,10 @@ async def previous_version_grounding(job_id: str, node_key: str, step_text: str,
 
 #: §17.3930 — a Markdown heading line of a step's output
 _OUTLINE_RE = re.compile(r"(?m)^#{1,6}[ \t]+\S[^\n]*$")
+#: §17.3980 — a fenced block: a `#` line inside one is code (a Python comment, a shell comment), not a heading. Live
+#: (job 62bcf026 T9, harness.py, before its send-back 2026-12-28): the cited-headings block listed "# harness.py" and
+#: eleven "# -----" separators and comments as headings to keep "worded and numbered as here".
+_FENCE_RE = re.compile(r"(?ms)^[ \t]*```.*?^[ \t]*```[^\n]*$")
 
 
 async def cited_version(db: AsyncSession, job_id: str, node_key: str) -> str:
@@ -1073,7 +1077,7 @@ async def cited_outline_grounding(job_id: str, node_key: str) -> str:
     except Exception as exc:                       # noqa: BLE001 — the step still runs, on its brief
         logger.warning("cited_outline_unreadable job=%s node=%s err=%r", job_id, node_key, exc)
         return ""
-    heads = _OUTLINE_RE.findall(version)
+    heads = _OUTLINE_RE.findall(_FENCE_RE.sub("", version))
     if not heads:
         return ""
     logger.info("cited_outline_attached job=%s node=%s headings=%d", job_id, node_key, len(heads))

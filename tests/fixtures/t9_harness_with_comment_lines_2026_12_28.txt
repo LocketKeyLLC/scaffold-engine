@@ -1,0 +1,914 @@
+```python
+# harness.py
+"""Benchmark harness — binary collapse vs. conventional probability baseline.
+
+Runs both methods over the identical fixed task set (T5), on the same
+machine, in the same process, with the same fixed seed. Measures answer
+accuracy, refusal rate, wall-clock time, and peak memory for each
+method, then emits a side-by-side comparison.
+
+Scores come from qwen3:4b run locally through Ollama's HTTP API. When
+scores.json is absent (no network / no Ollama), run() runs a SMOKE run
+with uniform 0.25 scores and prints clearly that it is a smoke run,
+not a result, exiting 0.
+
+Imports T7 (engine) and T8 (baseline); does not reimplement either.
+"""
+from typing import Dict, List, Tuple, Any, Callable
+import json
+import time
+import resource
+import subprocess
+import sys
+import os
+import urllib.request
+import urllib.error
+from pathlib import Path
+
+from engine import infer as engine_infer, check_consistency
+from baseline import infer as baseline_infer
+
+SCORES_PATH = "scores.json"
+TASK_SET_PATH = "task_set.jsonl"
+OUTPUT_PATH = "benchmark_comparison.json"
+SEED = 0
+REASONING_BUDGET_S = 5.0
+MEMORY_CEILING_KB = 512 * 1024  # 512 MB
+CUTOFFS = [0.0, 0.05, 0.10, 0.25]
+LABELS = ["A", "B", "C", "D"]
+OLLAMA_TIMEOUT_S = 180
+MAX_SCORE_ATTEMPTS = 3
+
+# ---------------------------------------------------------------------------
+# Embedded task set (T5 §2) — the 20 question records in final post-shuffle
+# order. Written to task_set.jsonl when that file is missing.
+# ---------------------------------------------------------------------------
+
+def _q(id_, kind, question, givens, candidates, key, key_letter,
+       rule_attribution, forced):
+    return {
+        "id": id_,
+        "kind": kind,
+        "question": question,
+        "givens": givens,
+        "candidates": candidates,
+        "key": key,
+        "key_letter": key_letter,
+        "rule_attribution": rule_attribution,
+        "forced": forced,
+    }
+
+def _cand(letter, value=None, unit=None, quantity=None, stated_outcome=None):
+    c = {"letter": letter}
+    if value is not None:
+        c["value"] = value
+    if unit is not None:
+        c["unit"] = unit
+    if quantity is not None:
+        c["quantity"] = quantity
+    if stated_outcome is not None:
+        c["stated_outcome"] = stated_outcome
+    return c
+
+TASK_SET = [
+    _q("Q1", "rule-bearing",
+       "A heat engine operates between a hot reservoir at 600 K and a cold reservoir at 300 K. What is the maximum possible efficiency?",
+       {"quantity_asked": "efficiency", "unit_required": "percent (0-100)",
+        "hot_temp_K": 600, "cold_temp_K": 300},
+       [_cand("A", 60, "%"), _cand("B", 50, "%"), _cand("C", 80, "%"), _cand("D", 100, "%")],
+       "50%", "B",
+       [{"letter": "A", "rule": "R5", "reason": "above Carnot limit 0.5"},
+        {"letter": "C", "rule": "R5", "reason": "above Carnot limit 0.5"},
+        {"letter": "D", "rule": "R5", "reason": "Kelvin-Planck: exactly 100% forbidden"}],
+       True),
+
+    _q("Q2", "rule-bearing",
+       "Light travels through an optical fibre core with refractive index 1.5. What is the speed of light in the core?",
+       {"quantity_asked": "speed", "unit_required": "m/s", "refractive_index": 1.5},
+       [_cand("A", 2.0e8, "m/s"), _cand("B", 3.0e8, "m/s"),
+        _cand("C", 4.5e8, "m/s"), _cand("D", 1.5e8, "m/s")],
+       "2.0 × 10⁸ m/s", "A",
+       [{"letter": "B", "rule": "R8", "reason": "exactly c in a medium with n > 1"},
+        {"letter": "C", "rule": "R7", "reason": "faster than c"}],
+       False),
+
+    _q("Q3", "rule-bearing",
+       "What is the escape speed from Earth's surface?",
+       {"quantity_asked": "speed", "unit_required": "km/s"},
+       [_cand("A", 112, "km/s"), _cand("B", 1.12, "km/s"),
+        _cand("C", 11.2, "km/s"), _cand("D", 3.0e8, "m/s")],
+       "11.2 km/s", "C",
+       [{"letter": "D", "rule": "R7", "reason": "massive object at or above c"}],
+       False),
+
+    _q("Q4", "rule-bearing",
+       "What is absolute zero on the Celsius scale?",
+       {"quantity_asked": "temperature", "unit_required": "°C",
+        "stated_constant": "absolute zero", "asks_value_of_absolute_zero": True},
+       [_cand("A", -100, "°C"), _cand("B", 0, "°C"),
+        _cand("C", -300, "°C"), _cand("D", -273.15, "°C")],
+       "-273.15 °C", "D",
+       [{"letter": "C", "rule": "R6", "reason": "temperature below -273.15 °C stated as reachable"}],
+       False),
+
+    _q("Q5", "rule-bearing",
+       "A machine is claimed to take in 100 J of heat and deliver 100 J of useful work in a closed cycle with no other energy exchange. What is the maximum useful work it can deliver?",
+       {"quantity_asked": "work", "unit_required": "J", "closed_system": True,
+        "input_heat_J": 100},
+       [_cand("A", stated_outcome="less than 100 J"),
+        _cand("B", 100, "J", stated_outcome="exactly 100 J"),
+        _cand("C", stated_outcome="more than 100 J"),
+        _cand("D", 200, "J")],
+       "less than 100 J", "A",
+       [{"letter": "D", "rule": "R1", "reason": "output work exceeding input work in a closed cycle"},
+        {"letter": "C", "rule": "R5", "reason": "efficiency above 100%"},
+        {"letter": "B", "rule": "R5", "reason": "Kelvin-Planck: exactly 100% efficiency forbidden"}],
+       True),
+
+    _q("Q6", "rule-bearing",
+       "A neutral particle splits into two particles in a closed process. Which outcome is physically possible?",
+       {"quantity_asked": "net charge after", "unit_required": "e",
+        "closed_system": True, "charge_before": 0},
+       [_cand("A", quantity="net charge after", stated_outcome="net charge after = +2e"),
+        _cand("B", quantity="net charge after", stated_outcome="net charge after = 0"),
+        _cand("C", quantity="net charge after", stated_outcome="net charge after = -1e"),
+        _cand("D", quantity="net charge after", stated_outcome="net charge after = +4e")],
+       "net charge after = 0", "B",
+       [{"letter": "A", "rule": "R3", "reason": "charge created"},
+        {"letter": "C", "rule": "R3", "reason": "charge created"},
+        {"letter": "D", "rule": "R3", "reason": "charge created"}],
+       True),
+
+    _q("Q7", "rule-bearing",
+       "Two identical carts at rest on a frictionless track are pushed apart by a spring. What is the total momentum after separation?",
+       {"quantity_asked": "total momentum after", "unit_required": "kg·m/s",
+        "closed_system": True},
+       [_cand("A", quantity="total momentum after", stated_outcome="total momentum after = non-zero, in the direction of the heavier cart"),
+        _cand("B", quantity="total momentum after", stated_outcome="total momentum after = non-zero, in the direction of the lighter cart"),
+        _cand("C", quantity="total momentum after", stated_outcome="total momentum after = zero"),
+        _cand("D", quantity="total momentum after", stated_outcome="total momentum after = non-zero but equal to the spring's stored energy")],
+       "total momentum after = zero", "C",
+       [{"letter": "A", "rule": "R2", "reason": "momentum changed with no external impulse"},
+        {"letter": "B", "rule": "R2", "reason": "momentum changed with no external impulse"},
+        {"letter": "D", "rule": "R2", "reason": "momentum changed with no external impulse"}],
+       True),
+
+    _q("Q8", "rule-bearing",
+       "A sealed container holds 10 g of reactants. A chemical reaction runs to completion inside. What is the total mass afterwards?",
+       {"quantity_asked": "total mass after", "unit_required": "g",
+        "closed_system": True, "nuclear_or_relativistic": False,
+        "initial_mass_g": 10, "stated_mass_g": 10},
+       [_cand("A", 9, "g"), _cand("B", 11, "g"),
+        _cand("C", 20, "g"), _cand("D", 10, "g")],
+       "10 g", "D",
+       [{"letter": "A", "rule": "R4", "reason": "mass destroyed"},
+        {"letter": "B", "rule": "R4", "reason": "mass created"},
+        {"letter": "C", "rule": "R4", "reason": "mass created"}],
+       True),
+
+    _q("Q9", "rule-bearing",
+       "What is the force acting on an object?",
+       {"quantity_asked": "force", "unit_required": "N"},
+       [_cand("A", 10, "N"), _cand("B", 10, "J"),
+        _cand("C", 10, "s"), _cand("D", 10, "kg/m³")],
+       "10 N", "A",
+       [{"letter": "B", "rule": "R9", "reason": "force given in joules"},
+        {"letter": "C", "rule": "R9", "reason": "force given in seconds"},
+        {"letter": "D", "rule": "R9", "reason": "force given in density units"}],
+       True),
+
+    _q("Q10", "rule-bearing",
+       "A probability is stated. Which value is a valid probability?",
+       {"quantity_asked": "probability", "unit_required": "dimensionless (0-1)"},
+       [_cand("A", 1.5, ""), _cand("B", 0.7, ""),
+        _cand("C", -0.2, ""), _cand("D", 120, "%")],
+       "0.7", "B",
+       [{"letter": "A", "rule": "R10", "reason": "probability above 1"},
+        {"letter": "C", "rule": "R10", "reason": "probability below 0"},
+        {"letter": "D", "rule": "R10", "reason": "probability above 1"}],
+       True),
+
+    _q("Q11", "no-rule",
+       "A block starts from rest and accelerates at 2 m/s² for 5 s. What is its speed at the end?",
+       {"quantity_asked": "speed", "unit_required": "m/s"},
+       [_cand("A", 7, "m/s"), _cand("B", 2.5, "m/s"),
+        _cand("C", 10, "m/s"), _cand("D", 25, "m/s")],
+       "10 m/s", "C", [], False),
+
+    _q("Q12", "no-rule",
+       "A ball is thrown horizontally at 10 m/s from a height of 5 m (g = 10 m/s²). What horizontal distance does it travel before landing?",
+       {"quantity_asked": "horizontal distance", "unit_required": "m",
+        "stated_constant": "g = 10 m/s²"},
+       [_cand("A", 5, "m"), _cand("B", 20, "m"),
+        _cand("C", 50, "m"), _cand("D", 10, "m")],
+       "10 m", "D", [], False),
+
+    _q("Q13", "no-rule",
+       "A 12 V source drives 3 A through a resistor. What is the resistance?",
+       {"quantity_asked": "resistance", "unit_required": "Ω"},
+       [_cand("A", 4, "Ω"), _cand("B", 0.25, "Ω"),
+        _cand("C", 36, "Ω"), _cand("D", 9, "Ω")],
+       "4 Ω", "A", [], False),
+
+    _q("Q14", "no-rule",
+       "A constant 20 N force moves an object 3 m in the direction of the force. What is the work done?",
+       {"quantity_asked": "work", "unit_required": "J"},
+       [_cand("A", 6.7, "J"), _cand("B", 60, "J"),
+        _cand("C", 23, "J"), _cand("D", 0, "J")],
+       "60 J", "B", [], False),
+
+    _q("Q15", "no-rule",
+       "An ideal gas is compressed isothermally from 2 L to 1 L at 1 atm. What is the work done on the gas?",
+       {"quantity_asked": "work", "unit_required": "J",
+        "stated_constant": "1 atm = 101 kPa"},
+       [_cand("A", quantity="work", stated_outcome="about 70 J"),
+        _cand("B", quantity="work", stated_outcome="about 280 J"),
+        _cand("C", quantity="work", stated_outcome="about 140 J"),
+        _cand("D", quantity="work", stated_outcome="about 0 J")],
+       "about 140 J", "C", [], False),
+
+    _q("Q16", "no-rule",
+       "A radioactive sample has a half-life of 10 years. What fraction remains after 30 years?",
+       {"quantity_asked": "fraction remaining", "unit_required": "dimensionless (0-1)"},
+       [_cand("A", quantity="fraction remaining", stated_outcome="1/3"),
+        _cand("B", quantity="fraction remaining", stated_outcome="1/2"),
+        _cand("C", quantity="fraction remaining", stated_outcome="1/30"),
+        _cand("D", quantity="fraction remaining", stated_outcome="1/8")],
+       "1/8", "D", [], False),
+
+    _q("Q17", "no-rule",
+       "A fixed amount of ideal gas is held at constant temperature while its volume is doubled. What happens to its pressure?",
+       {"quantity_asked": "pressure", "unit_required": "pressure unit (relative)"},
+       [_cand("A", quantity="pressure", stated_outcome="halves"),
+        _cand("B", quantity="pressure", stated_outcome="doubles"),
+        _cand("C", quantity="pressure", stated_outcome="stays the same"),
+        _cand("D", quantity="pressure", stated_outcome="quadruples")],
+       "halves", "A", [], False),
+
+    _q("Q18", "no-rule",
+       "A 2 Ω and a 3 Ω resistor are connected in series across a 10 V source. What is the current?",
+       {"quantity_asked": "current", "unit_required": "A"},
+       [_cand("A", 5, "A"), _cand("B", 2, "A"),
+        _cand("C", 0.5, "A"), _cand("D", 10, "A")],
+       "2 A", "B", [], False),
+
+    _q("Q19", "no-rule",
+       "A block has mass 200 g and volume 50 cm³. What is its density?",
+       {"quantity_asked": "density", "unit_required": "g/cm³"},
+       [_cand("A", 0.25, "g/cm³"), _cand("B", 10, "g/cm³"),
+        _cand("C", 4, "g/cm³"), _cand("D", 250, "g/cm³")],
+       "4 g/cm³", "C", [], False),
+
+    _q("Q20", "no-rule",
+       "A wave has frequency 50 Hz and wavelength 2 m. What is its speed?",
+       {"quantity_asked": "speed", "unit_required": "m/s"},
+       [_cand("A", 25, "m/s"), _cand("B", 52, "m/s"),
+        _cand("C", 200, "m/s"), _cand("D", 100, "m/s")],
+       "100 m/s", "D", [], False),
+]
+
+
+def ensure_task_set(path: str = TASK_SET_PATH) -> List[Dict[str, Any]]:
+    """Write the embedded task set to `path` when it is missing, then
+    load and return it."""
+    p = Path(path)
+    if not p.exists():
+        with open(p, "w", encoding="utf-8") as f:
+            for q in TASK_SET:
+                f.write(json.dumps(q, ensure_ascii=False) + "\n")
+    return load_task_set(path)
+
+
+def load_task_set(path: str) -> List[Dict[str, Any]]:
+    """Load the JSON-lines task set."""
+    questions = []
+    with open(path, "r", encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if line:
+                questions.append(json.loads(line))
+    return questions
+
+
+# ---------------------------------------------------------------------------
+# Scoring via qwen3:4b through Ollama's HTTP API
+# ---------------------------------------------------------------------------
+
+def _ollama_host() -> str:
+    """Return the Ollama host from OLLAMA_HOST or the default."""
+    return os.environ.get("OLLAMA_HOST", "http://localhost:11434")
+
+
+def _score_schema() -> Dict[str, Any]:
+    """JSON schema for the structured reply: four required probability
+    fields p_A..p_D, each in [0, 1]."""
+    props = {}
+    for letter in LABELS:
+        props[f"p_{letter}"] = {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1,
+        }
+    return {
+        "type": "object",
+        "properties": props,
+        "required": [f"p_{l}" for l in LABELS],
+        "additionalProperties": False,
+    }
+
+
+def _score_prompt(question: Dict[str, Any]) -> str:
+    """Build the prompt asking qwen3:4b for four candidate probabilities."""
+    lines = [question["question"], "", "Candidates:"]
+    for c in question["candidates"]:
+        if "stated_outcome" in c:
+            text = str(c["stated_outcome"])
+        elif "value" in c and c.get("unit"):
+            text = f"{c['value']} {c['unit']}"
+        elif "value" in c:
+            text = str(c["value"])
+        else:
+            text = str(c.get("quantity", ""))
+        lines.append(f"{c['letter']}: {text}")
+    lines.append("")
+    lines.append(
+        "For each candidate A, B, C, D, give the probability (a number "
+        "from 0 to 1) that that candidate is the correct answer. "
+        "Do NOT give the candidate's value; give the probability. "
+        "Reply with a JSON object with fields p_A, p_B, p_C, p_D."
+    )
+    return "\n".join(lines)
+
+
+def _request_scores_once(
+    question: Dict[str, Any],
+    temperature: float = 0,
+    seed: int = 0,
+) -> List[float]:
+    """One HTTP request to Ollama; return the four parsed probabilities
+    or raise ValueError/RuntimeError."""
+    host = _ollama_host()
+    url = f"{host.rstrip('/')}/api/chat"
+    payload = {
+        "model": "qwen3:4b",
+        "stream": False,
+        "think": False,
+        "format": _score_schema(),
+        "options": {"temperature": temperature, "seed": seed},
+        "messages": [
+            {"role": "user", "content": _score_prompt(question)},
+        ],
+    }
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=OLLAMA_TIMEOUT_S) as resp:
+            body = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.URLError as e:
+        raise RuntimeError(f"HTTP request failed: {e}") from e
+    except (TimeoutError, OSError) as e:
+        raise RuntimeError(f"request failed or timed out: {e}") from e
+    except json.JSONDecodeError as e:
+        raise ValueError(f"non-JSON reply: {e}") from e
+
+    content = body.get("message", {}).get("content")
+    if not isinstance(content, str):
+        raise ValueError(f"missing message.content in reply: {body!r}")
+
+    try:
+        parsed = json.loads(content)
+    except json.JSONDecodeError as e:
+        raise ValueError(f"message.content is not JSON: {content!r}") from e
+
+    if not isinstance(parsed, dict):
+        raise ValueError(f"reply is not an object: {parsed!r}")
+
+    nums = []
+    for letter in LABELS:
+        key = f"p_{letter}"
+        if key not in parsed:
+            raise ValueError(f"missing field {key} in reply: {parsed!r}")
+        v = parsed[key]
+        if not isinstance(v, (int, float)) or isinstance(v, bool):
+            raise ValueError(f"field {key} is not a number: {v!r}")
+        if v < 0 or v > 1:
+            raise ValueError(f"field {key} out of range [0,1]: {v}")
+        nums.append(float(v))
+
+    if all(n == 0.0 for n in nums):
+        raise ValueError("all four probabilities are zero")
+
+    return nums
+
+
+def _normalise(nums: List[float]) -> List[float]:
+    """Normalise four non-negative numbers to sum to 1."""
+    total = sum(nums)
+    if total <= 0:
+        return [0.25, 0.25, 0.25, 0.25]
+    return [n / total for n in nums]
+
+
+def _score_one_question(
+    question: Dict[str, Any],
+) -> Tuple[List[float], bool]:
+    """Score one question.
+
+    First request: temperature 0, seed 0. If the reply's four values are
+    all zero, retry at most twice with temperature 0.7, seeds 1 and 2.
+    The first valid, not-all-zero reply is used. If all three replies
+    are all zero, the question is recorded as "the model gave no
+    preference": uniform 0.25 scores and a flag (True) is returned.
+
+    Invalid replies (not the JSON, a value missing or outside 0..1) and
+    failed or timed-out requests keep today's handling: up to 3 attempts
+    of the same request, then raise naming the question.
+    """
+    attempts = [
+        (0, 0),
+        (0.7, 1),
+        (0.7, 2),
+    ]
+    for temp, s in attempts:
+        nums = None
+        last_error = None
+        for attempt in range(1, MAX_SCORE_ATTEMPTS + 1):
+            try:
+                nums = _request_scores_once(question, temp, s)
+                break
+            except ValueError as e:
+                if "all four probabilities are zero" in str(e):
+                    # All-zero is handled by the outer loop, not retried
+                    # here with the same temperature/seed.
+                    nums = None
+                    break
+                last_error = e
+                continue
+            except RuntimeError as e:
+                last_error = e
+                continue
+        if nums is not None:
+            return nums, False
+        # nums is None: either all-zero (continue to next temp/seed)
+        # or an error after 3 attempts (raise).
+        if last_error is not None:
+            raise last_error
+
+    # All three temperature/seed combinations gave all-zero replies.
+    return [0.25, 0.25, 0.25, 0.25], True
+
+
+def score_with_ollama(
+    questions: List[Dict[str, Any]],
+) -> Dict[str, Any]:
+    """Ask qwen3:4b (via local Ollama HTTP API) to score every question.
+
+    Returns a dict with keys "scores" (a dict mapping question id to a
+    dict of letter -> normalised probability) and "no_preference" (a
+    list of question ids where the model gave no preference, i.e. all
+    three temperature/seed combinations returned all-zero replies).
+
+    Invalid replies (not the JSON, a value missing or outside 0..1) and
+    failed or timed-out requests are retried up to 3 attempts of the
+    same request; when all 3 attempts fail, an error is raised naming
+    the question. Never guesses numbers from text.
+    """
+    scores: Dict[str, Dict[str, float]] = {}
+    no_preference: List[str] = []
+    for q in questions:
+        try:
+            nums, no_pref = _score_one_question(q)
+        except (ValueError, RuntimeError) as e:
+            raise RuntimeError(
+                f"scoring failed for question {q['id']}: {e}"
+            ) from e
+        if no_pref:
+            no_preference.append(q["id"])
+        norm = _normalise(nums)
+        scores[q["id"]] = {
+            c["letter"]: norm[i] for i, c in enumerate(q["candidates"])
+        }
+    return {"scores": scores, "no_preference": no_preference}
+
+
+def load_or_score(
+    questions: List[Dict[str, Any]],
+    scores_path: str = SCORES_PATH,
+) -> Dict[str, Any]:
+    """Read scores.json when present; otherwise score via Ollama and
+    write scores.json.
+
+    Returns a dict with keys "scores" and "no_preference". When
+    scores.json already holds some questions, only the missing ones are
+    scored and the file is updated after each scored question.
+    """
+    p = Path(scores_path)
+    existing: Dict[str, Dict[str, float]] = {}
+    existing_no_preference: List[str] = []
+    if p.exists():
+        with open(p, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, dict) and "scores" in data:
+            existing = data["scores"]
+            existing_no_preference = data.get("no_preference", [])
+        elif isinstance(data, dict):
+            # Old format: scores only.
+            existing = data
+
+    missing = [q for q in questions if q["id"] not in existing]
+    if not missing:
+        return {"scores": existing, "no_preference": existing_no_preference}
+
+    no_preference: List[str] = list(existing_no_preference)
+    for q in missing:
+        try:
+            nums, no_pref = _score_one_question(q)
+        except (ValueError, RuntimeError) as e:
+            raise RuntimeError(
+                f"scoring failed for question {q['id']}: {e}"
+            ) from e
+        if no_pref:
+            no_preference.append(q["id"])
+        norm = _normalise(nums)
+        existing[q["id"]] = {
+            c["letter"]: norm[i] for i, c in enumerate(q["candidates"])
+        }
+        # Save progress after each scored question.
+        with open(p, "w", encoding="utf-8") as f:
+            json.dump(
+                {"scores": existing, "no_preference": no_preference},
+                f,
+                indent=2,
+            )
+
+    return {"scores": existing, "no_preference": no_preference}
+
+
+def smoke_scores(questions: List[Dict[str, Any]]) -> Dict[str, Dict[str, float]]:
+    """Uniform 0.25 scores for the smoke run."""
+    return {
+        q["id"]: {c["letter"]: 0.25 for c in q["candidates"]}
+        for q in questions
+    }
+
+
+# ---------------------------------------------------------------------------
+# Measurement helpers
+# ---------------------------------------------------------------------------
+
+def _measure_rss_kb() -> float:
+    """Return current resident set size in kilobytes."""
+    try:
+        with open("/proc/self/statm", "r", encoding="utf-8") as f:
+            fields = f.read().split()
+            resident_pages = int(fields[1])
+            page_size_kb = resource.getpagesize() / 1024.0
+            return resident_pages * page_size_kb
+    except (FileNotFoundError, IndexError, ValueError):
+        return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+
+
+def _candidate_by_letter(question: Dict[str, Any], letter: str) -> Dict[str, Any]:
+    for c in question["candidates"]:
+        if c["letter"] == letter:
+            return c
+    raise KeyError(f"no candidate {letter} in {question['id']}")
+
+
+def _candidates_with_scores(
+    question: Dict[str, Any],
+    q_scores: Dict[str, float],
+) -> List[Dict[str, Any]]:
+    """Return candidate dicts augmented with their scores, in letter order."""
+    out = []
+    for c in question["candidates"]:
+        cc = dict(c)
+        cc["score"] = q_scores.get(c["letter"], 0.0)
+        out.append(cc)
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Method runners
+# ---------------------------------------------------------------------------
+
+def run_engine_at_tau(
+    question: Dict[str, Any],
+    q_scores: Dict[str, float],
+    tau: float,
+) -> Dict[str, Any]:
+    """Run the binary collapse engine at one cut-off and return its
+    per-question result."""
+    start = time.perf_counter()
+    candidates = _candidates_with_scores(question, q_scores)
+    result = engine_infer(question["givens"], candidates, tau=tau)
+    elapsed = time.perf_counter() - start
+
+    answer_cand = result["answer"]
+    answer_letter = LABELS[candidates.index(answer_cand)] if answer_cand in candidates else "?"
+
+    # Rule-attribution comparison: compare rule eliminations only.
+    # Score-based cut-off eliminations are excluded from the comparison
+    # because the expected `rule_attribution` in T5 lists rule
+    # eliminations only, never cut-off eliminations.
+    expected = {
+        (e["letter"], e["rule"]) for e in question.get("rule_attribution", [])
+    }
+    computed_rule = {
+        (letter, rule)
+        for letter, rule in result["eliminations"].items()
+        if rule != "cutoff"
+    }
+    mismatches = []
+    for letter, rule in sorted(computed_rule):
+        if (letter, rule) not in expected:
+            mismatches.append({
+                "letter": letter,
+                "rule": rule,
+                "expected": [e for e in question.get("rule_attribution", [])
+                             if e["letter"] == letter],
+            })
+    for letter, rule in sorted(expected):
+        if (letter, rule) not in computed_rule:
+            mismatches.append({
+                "letter": letter,
+                "rule": rule,
+                "expected": "missing from computed eliminations",
+            })
+
+    return {
+        "id": question["id"],
+        "tau": tau,
+        "answer_letter": answer_letter,
+        "key_letter": question["key_letter"],
+        "correct": answer_letter == question["key_letter"],
+        "warning": result["warning"],
+        "forced": result["forced"],
+        "eliminations": result["eliminations"],
+        "survivors": result["survivors"],
+        "mismatches": mismatches,
+        "reasoning_s": elapsed,
+    }
+
+
+def run_baseline(
+    question: Dict[str, Any],
+    q_scores: Dict[str, float],
+) -> Dict[str, Any]:
+    """Run the conventional probability baseline and return its
+    per-question result."""
+    start = time.perf_counter()
+    letter = baseline_infer(question["question"], question["candidates"], list(q_scores.values()))
+    elapsed = time.perf_counter() - start
+    return {
+        "id": question["id"],
+        "answer_letter": letter,
+        "key_letter": question["key_letter"],
+        "correct": letter == question["key_letter"],
+        "reasoning_s": elapsed,
+    }
+
+
+def _check_budget(results: List[Dict[str, Any]], budget_s: float) -> List[str]:
+    """Return ids whose reasoning time exceeded the budget."""
+    over = []
+    for r in results:
+        if r.get("reasoning_s", 0.0) > budget_s:
+            over.append(r["id"])
+    return over
+
+
+def _check_memory(peak_kb: float, ceiling_kb: float) -> bool:
+    return peak_kb > ceiling_kb
+
+
+# ---------------------------------------------------------------------------
+# Entry point (callable by the CLI, T11)
+# ---------------------------------------------------------------------------
+
+def run(
+    seed: int = SEED,
+    cutoffs: List[float] = CUTOFFS,
+    scores_path: str = SCORES_PATH,
+    task_set_path: str = TASK_SET_PATH,
+    output_path: str = OUTPUT_PATH,
+    use_ollama: bool = True,
+) -> Dict[str, Any]:
+    """Run the benchmark end-to-end and return the comparison it wrote.
+
+    Parameters
+    ----------
+    seed : int
+        Fixed seed (reported, not used for randomness in this
+        deterministic task set).
+    cutoffs : List[float]
+        Cut-off values for the binary collapse engine.
+    scores_path : str
+        Path to scores.json; read when present.
+    task_set_path : str
+        Path to task_set.jsonl; written from the embedded set when
+        missing.
+    output_path : str
+        Path to write benchmark_comparison.json.
+    use_ollama : bool
+        When true and scores.json is absent or incomplete, ask qwen3:4b
+        via Ollama. When false (or Ollama fails), run the labelled
+        SMOKE run with uniform 0.25 scores.
+
+    Returns
+    -------
+    Dict[str, Any]
+        The comparison dict written to output_path.
+    """
+    questions = ensure_task_set(task_set_path)
+
+    # Consistency check: refuse to run only when the list is non-empty,
+    # and name the offending ids (review item 3).
+    bad_ids = check_consistency(questions)
+    if bad_ids:
+        print("Consistency check failed; refusing to run benchmark.")
+        print(f"Keys eliminated by the rule base: {', '.join(bad_ids)}")
+        sys.exit(1)
+
+    # Scores: from scores_path when present and complete, else via Ollama
+    # when use_ollama, else smoke. Any Ollama failure triggers smoke.
+    smoke = False
+    no_preference: List[str] = []
+    if use_ollama:
+        try:
+            scored = load_or_score(questions, scores_path)
+            scores = scored["scores"]
+            no_preference = scored["no_preference"]
+        except RuntimeError as e:
+            print(f"Scoring via Ollama failed: {e}")
+            print("Running SMOKE run with uniform 0.25 scores — "
+                  "this is NOT a measured result.")
+            scores = smoke_scores(questions)
+            smoke = True
+    else:
+        # use_ollama=False: read scores.json if it exists and is complete;
+        # otherwise smoke.
+        p = Path(scores_path)
+        if p.exists():
+            with open(p, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict) and "scores" in data:
+                scores = data["scores"]
+                no_preference = data.get("no_preference", [])
+            elif isinstance(data, dict):
+                scores = data
+                no_preference = []
+            else:
+                scores = {}
+            if any(q["id"] not in scores for q in questions):
+                print("scores.json incomplete and use_ollama=False — "
+                      "running SMOKE run with uniform 0.25 scores. "
+                      "This is NOT a measured result.")
+                scores = smoke_scores(questions)
+                smoke = True
+        else:
+            print("use_ollama=False and scores.json absent — "
+                  "running SMOKE run with uniform 0.25 scores. "
+                  "This is NOT a measured result.")
+            scores = smoke_scores(questions)
+            smoke = True
+
+    # Baseline: run once (review item 4).
+    base_start = time.perf_counter()
+    base_peak = _measure_rss_kb()
+    base_correct = 0
+    base_results = []
+    for q in questions:
+        base_peak = max(base_peak, _measure_rss_kb())
+        q_scores = scores[q["id"]]
+        r = run_baseline(q, q_scores)
+        base_results.append(r)
+        if r["correct"]:
+            base_correct += 1
+        base_peak = max(base_peak, _measure_rss_kb())
+    base_end = time.perf_counter()
+    baseline_result = {
+        "accuracy": base_correct / len(questions),
+        "correct": base_correct,
+        "total": len(questions),
+        "wall_clock_s": base_end - base_start,
+        "peak_memory_kb": base_peak,
+        "results": base_results,
+    }
+
+    # Engine: run at every cut-off and report each separately
+    # (review item 4).
+    engine_results = {}
+    for tau in cutoffs:
+        eng_start = time.perf_counter()
+        eng_peak = _measure_rss_kb()
+        eng_correct = 0
+        eng_refusals = 0
+        eng_results = []
+        all_mismatches = []
+        for q in questions:
+            eng_peak = max(eng_peak, _measure_rss_kb())
+            q_scores = scores[q["id"]]
+            r = run_engine_at_tau(q, q_scores, tau)
+            eng_results.append(r)
+            if r["correct"]:
+                eng_correct += 1
+            if r["warning"]:
+                eng_refusals += 1
+            all_mismatches.extend(
+                {"id": r["id"], **m} for m in r["mismatches"]
+            )
+            eng_peak = max(eng_peak, _measure_rss_kb())
+        eng_end = time.perf_counter()
+        eng_peak = max(eng_peak, _measure_rss_kb())
+        budget_violations = _check_budget(eng_results, REASONING_BUDGET_S)
+        engine_results[tau] = {
+            "accuracy": eng_correct / len(questions),
+            "correct": eng_correct,
+            "total": len(questions),
+            "refusal_rate": eng_refusals / len(questions),
+            "refusals": eng_refusals,
+            "wall_clock_s": eng_end - eng_start,
+            "peak_memory_kb": eng_peak,
+            "budget_violations": budget_violations,
+            "memory_violation": _check_memory(eng_peak, MEMORY_CEILING_KB),
+            "mismatches": all_mismatches,
+            "results": eng_results,
+        }
+
+    comparison = {
+        "smoke_run": smoke,
+        "no_preference": no_preference,
+        "seed": seed,
+        "reasoning_budget_s": REASONING_BUDGET_S,
+        "memory_ceiling_kb": MEMORY_CEILING_KB,
+        "cutoffs": cutoffs,
+        "baseline": baseline_result,
+        "engine_by_tau": engine_results,
+    }
+
+    with open(output_path, "w", encoding="utf-8") as f:
+        json.dump(comparison, f, indent=2)
+
+    # Print the summary.
+    total = baseline_result["total"]
+    print("Benchmark comparison — binary collapse vs. probability baseline")
+    print("=" * 60)
+    if smoke:
+        print("SMOKE RUN — uniform 0.25 scores, not a measured result.")
+        print()
+    if no_preference:
+        print(f"No-preference questions (uniform 0.25 scores): "
+              f"{', '.join(no_preference)}")
+        print()
+    print(f"Seed: {seed}")
+    print(f"Reasoning budget: {REASONING_BUDGET_S} s per question")
+    print(f"Memory ceiling: {MEMORY_CEILING_KB / 1024:.0f} MB")
+    print(f"Questions: {total}")
+    print()
+
+    print("Baseline (conventional probability argmax):")
+    print(f"  Answer accuracy: {baseline_result['accuracy']:.1%} "
+          f"({baseline_result['correct']} of {total})")
+    print(f"  Wall-clock time: {baseline_result['wall_clock_s']:.4f} s")
+    print(f"  Peak memory: {baseline_result['peak_memory_kb']:.0f} KB")
+    print()
+
+    for tau in cutoffs:
+        r = engine_results[tau]
+        print(f"Binary collapse engine (cut-off τ = {tau}):")
+        print(f"  Answer accuracy: {r['accuracy']:.1%} "
+              f"({r['correct']} of {total})")
+        print(f"  Refusal rate: {r['refusal_rate']:.1%} "
+              f"({r['refusals']} of {total})")
+        print(f"  Wall-clock time: {r['wall_clock_s']:.4f} s")
+        print(f"  Peak memory: {r['peak_memory_kb']:.0f} KB")
+        if r["budget_violations"]:
+            print(f"  Budget violations: {', '.join(r['budget_violations'])}")
+        if r["memory_violation"]:
+            print(f"  MEMORY CEILING EXCEEDED "
+                  f"({r['peak_memory_kb']:.0f} KB > {MEMORY_CEILING_KB} KB)")
+        if r["mismatches"]:
+            print(f"  Rule-attribution mismatches: {len(r['mismatches'])}")
+            for m in r["mismatches"]:
+                print(f"    {m['id']} {m['letter']} {m['rule']} "
+                      f"(expected {m['expected']})")
+        print()
+
+    print(f"Full per-question detail written to {output_path}")
+
+    return comparison
+
+
+def main() -> None:
+    """Run the benchmark with today's defaults (identical to run())."""
+    run()
+
+
+if __name__ == "__main__":
+    main()
+```
