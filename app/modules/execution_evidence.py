@@ -47,9 +47,16 @@ from app.modules.assist_evidence import (
 logger = logging.getLogger("scaffold")
 
 
-def node_task_text(node: dict) -> str:
+def _task_line(node: dict) -> str:
     return "\n".join(p for p in (str(node.get("title") or ""),
                                  str(node.get("prompt_template") or "")) if p)
+
+
+def node_task_text(node: dict) -> str:
+    """The step's task as its value check reads it: title, template and -- §17.3960 -- the files from the operator's
+    own run attached to it (`operator_files.render`; `verify_node_output` counts their text as confirmed)."""
+    from app.modules.operator_files import render
+    return _task_line(node) + render(node.get("operator_files"))
 
 
 def node_need(node: dict, brief: Optional[dict]) -> Need:
@@ -63,7 +70,7 @@ def node_need(node: dict, brief: Optional[dict]) -> Need:
         if not goal:
             goals = brief.get("goals") or []
             goal = str(goals[0]) if goals else ""
-    need = derive_need(node_task_text(node), title=title,
+    need = derive_need(_task_line(node), title=title,
                        goal_terms=f"{title}. {goal}".strip(". "))
     if not need.researchable:
         need = Need(kind="goal", subject=title, query=" ".join(title.split()[:12]),
@@ -207,13 +214,17 @@ async def verify_node_output(
     regenerate: Callable[[str], Awaitable[str]],
 ) -> tuple[str, dict]:
     """Verify one node's output against its grounding. Returns the (possibly
-    regenerated) output — never annotated — and the verifier's report."""
+    regenerated) output — never annotated — and the verifier's report.
+
+    §17.3960 — the files from the operator's own run that ``task_text`` carries (`node_task_text`) are what the
+    operator gave, so their text joins the confirmed tier: a value copied from one is not "from the plan"."""
     if not settings.execution_answer_verification_enabled or not (output or "").strip():
         return output, {"checked": False}
     tool_l = (tool or "").lower()
     if tool_l == "mcp":
         return output, {"checked": False}
-    given = given_text(brief, input_text)
+    from app.modules.operator_files import text_in
+    given = "\n".join(p for p in (given_text(brief, input_text), text_in(task_text)) if p)
     corpus = "\n".join(p for p in (given, task_text, upstream_text) if p)
 
     async def _regen(notice: str) -> str:

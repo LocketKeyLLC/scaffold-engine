@@ -1,0 +1,1732 @@
+{
+  "smoke_run": false,
+  "no_preference": [],
+  "seed": 0,
+  "reasoning_budget_s": 5.0,
+  "memory_ceiling_kb": 524288,
+  "cutoffs": [
+    0.0,
+    0.05,
+    0.1,
+    0.25
+  ],
+  "baseline": {
+    "accuracy": 0.65,
+    "correct": 13,
+    "total": 20,
+    "wall_clock_s": 0.0015626735985279083,
+    "peak_memory_kb": 25572.0,
+    "results": [
+      {
+        "id": "Q1",
+        "answer_letter": "B",
+        "key_letter": "B",
+        "correct": true,
+        "reasoning_s": 1.86040997505188e-05
+      },
+      {
+        "id": "Q2",
+        "answer_letter": "D",
+        "key_letter": "A",
+        "correct": false,
+        "reasoning_s": 7.079914212226868e-06
+      },
+      {
+        "id": "Q3",
+        "answer_letter": "C",
+        "key_letter": "C",
+        "correct": true,
+        "reasoning_s": 4.746951162815094e-06
+      },
+      {
+        "id": "Q4",
+        "answer_letter": "D",
+        "key_letter": "D",
+        "correct": true,
+        "reasoning_s": 4.043802618980408e-06
+      },
+      {
+        "id": "Q5",
+        "answer_letter": "A",
+        "key_letter": "A",
+        "correct": true,
+        "reasoning_s": 4.279427230358124e-06
+      },
+      {
+        "id": "Q6",
+        "answer_letter": "B",
+        "key_letter": "B",
+        "correct": true,
+        "reasoning_s": 4.0978193283081055e-06
+      },
+      {
+        "id": "Q7",
+        "answer_letter": "C",
+        "key_letter": "C",
+        "correct": true,
+        "reasoning_s": 3.909692168235779e-06
+      },
+      {
+        "id": "Q8",
+        "answer_letter": "D",
+        "key_letter": "D",
+        "correct": true,
+        "reasoning_s": 3.866851329803467e-06
+      },
+      {
+        "id": "Q9",
+        "answer_letter": "A",
+        "key_letter": "A",
+        "correct": true,
+        "reasoning_s": 3.844499588012695e-06
+      },
+      {
+        "id": "Q10",
+        "answer_letter": "B",
+        "key_letter": "B",
+        "correct": true,
+        "reasoning_s": 4.05777245759964e-06
+      },
+      {
+        "id": "Q11",
+        "answer_letter": "C",
+        "key_letter": "C",
+        "correct": true,
+        "reasoning_s": 4.159286618232727e-06
+      },
+      {
+        "id": "Q12",
+        "answer_letter": "C",
+        "key_letter": "D",
+        "correct": false,
+        "reasoning_s": 4.351139068603516e-06
+      },
+      {
+        "id": "Q13",
+        "answer_letter": "C",
+        "key_letter": "A",
+        "correct": false,
+        "reasoning_s": 3.850087523460388e-06
+      },
+      {
+        "id": "Q14",
+        "answer_letter": "B",
+        "key_letter": "B",
+        "correct": true,
+        "reasoning_s": 3.7997961044311523e-06
+      },
+      {
+        "id": "Q15",
+        "answer_letter": "B",
+        "key_letter": "C",
+        "correct": false,
+        "reasoning_s": 3.9674341678619385e-06
+      },
+      {
+        "id": "Q16",
+        "answer_letter": "D",
+        "key_letter": "D",
+        "correct": true,
+        "reasoning_s": 3.905035555362701e-06
+      },
+      {
+        "id": "Q17",
+        "answer_letter": "B",
+        "key_letter": "A",
+        "correct": false,
+        "reasoning_s": 3.82494181394577e-06
+      },
+      {
+        "id": "Q18",
+        "answer_letter": "C",
+        "key_letter": "B",
+        "correct": false,
+        "reasoning_s": 3.809109330177307e-06
+      },
+      {
+        "id": "Q19",
+        "answer_letter": "C",
+        "key_letter": "C",
+        "correct": true,
+        "reasoning_s": 4.225410521030426e-06
+      },
+      {
+        "id": "Q20",
+        "answer_letter": "C",
+        "key_letter": "D",
+        "correct": false,
+        "reasoning_s": 3.8994476199150085e-06
+      }
+    ]
+  },
+  "engine_by_tau": {
+    "0.0": {
+      "accuracy": 0.65,
+      "correct": 13,
+      "total": 20,
+      "refusal_rate": 0.5,
+      "refusals": 10,
+      "wall_clock_s": 0.0026401299983263016,
+      "peak_memory_kb": 25580.0,
+      "budget_violations": [],
+      "memory_violation": false,
+      "mismatches": [],
+      "results": [
+        {
+          "id": "Q1",
+          "tau": 0.0,
+          "answer_letter": "B",
+          "key_letter": "B",
+          "correct": true,
+          "warning": false,
+          "forced": true,
+          "eliminations": {
+            "A": "R5",
+            "C": "R5",
+            "D": "R5"
+          },
+          "survivors": [
+            "B"
+          ],
+          "mismatches": [],
+          "reasoning_s": 5.611404776573181e-05
+        },
+        {
+          "id": "Q2",
+          "tau": 0.0,
+          "answer_letter": "D",
+          "key_letter": "A",
+          "correct": false,
+          "warning": false,
+          "forced": true,
+          "eliminations": {
+            "A": "cutoff",
+            "B": "R8",
+            "C": "R7"
+          },
+          "survivors": [
+            "D"
+          ],
+          "mismatches": [],
+          "reasoning_s": 5.249492824077606e-05
+        },
+        {
+          "id": "Q3",
+          "tau": 0.0,
+          "answer_letter": "C",
+          "key_letter": "C",
+          "correct": true,
+          "warning": false,
+          "forced": true,
+          "eliminations": {
+            "A": "cutoff",
+            "B": "cutoff",
+            "D": "R7"
+          },
+          "survivors": [
+            "C"
+          ],
+          "mismatches": [],
+          "reasoning_s": 3.5542063415050507e-05
+        },
+        {
+          "id": "Q4",
+          "tau": 0.0,
+          "answer_letter": "D",
+          "key_letter": "D",
+          "correct": true,
+          "warning": false,
+          "forced": true,
+          "eliminations": {
+            "A": "cutoff",
+            "B": "cutoff",
+            "C": "R6"
+          },
+          "survivors": [
+            "D"
+          ],
+          "mismatches": [],
+          "reasoning_s": 4.197657108306885e-05
+        },
+        {
+          "id": "Q5",
+          "tau": 0.0,
+          "answer_letter": "A",
+          "key_letter": "A",
+          "correct": true,
+          "warning": false,
+          "forced": true,
+          "eliminations": {
+            "B": "R5",
+            "C": "R5",
+            "D": "R1"
+          },
+          "survivors": [
+            "A"
+          ],
+          "mismatches": [],
+          "reasoning_s": 4.251301288604736e-05
+        },
+        {
+          "id": "Q6",
+          "tau": 0.0,
+          "answer_letter": "B",
+          "key_letter": "B",
+          "correct": true,
+          "warning": false,
+          "forced": true,
+          "eliminations": {
+            "A": "R3",
+            "C": "R3",
+            "D": "R3"
+          },
+          "survivors": [
+            "B"
+          ],
+          "mismatches": [],
+          "reasoning_s": 2.9626302421092987e-05
+        },
+        {
+          "id": "Q7",
+          "tau": 0.0,
+          "answer_letter": "C",
+          "key_letter": "C",
+          "correct": true,
+          "warning": false,
+          "forced": true,
+          "eliminations": {
+            "A": "R2",
+            "B": "R2",
+            "D": "R2"
+          },
+          "survivors": [
+            "C"
+          ],
+          "mismatches": [],
+          "reasoning_s": 2.5326386094093323e-05
+        },
+        {
+          "id": "Q8",
+          "tau": 0.0,
+          "answer_letter": "D",
+          "key_letter": "D",
+          "correct": true,
+          "warning": false,
+          "forced": true,
+          "eliminations": {
+            "A": "R4",
+            "B": "R4",
+            "C": "R4"
+          },
+          "survivors": [
+            "D"
+          ],
+          "mismatches": [],
+          "reasoning_s": 3.554392606019974e-05
+        },
+        {
+          "id": "Q9",
+          "tau": 0.0,
+          "answer_letter": "A",
+          "key_letter": "A",
+          "correct": true,
+          "warning": false,
+          "forced": true,
+          "eliminations": {
+            "B": "R9",
+            "C": "R9",
+            "D": "R9"
+          },
+          "survivors": [
+            "A"
+          ],
+          "mismatches": [],
+          "reasoning_s": 3.239791840314865e-05
+        },
+        {
+          "id": "Q10",
+          "tau": 0.0,
+          "answer_letter": "B",
+          "key_letter": "B",
+          "correct": true,
+          "warning": false,
+          "forced": true,
+          "eliminations": {
+            "A": "R10",
+            "C": "R10",
+            "D": "R10"
+          },
+          "survivors": [
+            "B"
+          ],
+          "mismatches": [],
+          "reasoning_s": 3.726780414581299e-05
+        },
+        {
+          "id": "Q11",
+          "tau": 0.0,
+          "answer_letter": "C",
+          "key_letter": "C",
+          "correct": true,
+          "warning": true,
+          "forced": false,
+          "eliminations": {},
+          "survivors": [
+            "A",
+            "B",
+            "C",
+            "D"
+          ],
+          "mismatches": [],
+          "reasoning_s": 4.141591489315033e-05
+        },
+        {
+          "id": "Q12",
+          "tau": 0.0,
+          "answer_letter": "C",
+          "key_letter": "D",
+          "correct": false,
+          "warning": true,
+          "forced": false,
+          "eliminations": {
+            "A": "cutoff"
+          },
+          "survivors": [
+            "B",
+            "C",
+            "D"
+          ],
+          "mismatches": [],
+          "reasoning_s": 4.215072840452194e-05
+        },
+        {
+          "id": "Q13",
+          "tau": 0.0,
+          "answer_letter": "C",
+          "key_letter": "A",
+          "correct": false,
+          "warning": true,
+          "forced": false,
+          "eliminations": {},
+          "survivors": [
+            "A",
+            "B",
+            "C",
+            "D"
+          ],
+          "mismatches": [],
+          "reasoning_s": 0.00016207993030548096
+        },
+        {
+          "id": "Q14",
+          "tau": 0.0,
+          "answer_letter": "B",
+          "key_letter": "B",
+          "correct": true,
+          "warning": true,
+          "forced": false,
+          "eliminations": {
+            "A": "cutoff",
+            "C": "cutoff"
+          },
+          "survivors": [
+            "B",
+            "D"
+          ],
+          "mismatches": [],
+          "reasoning_s": 3.771297633647919e-05
+        },
+        {
+          "id": "Q15",
+          "tau": 0.0,
+          "answer_letter": "B",
+          "key_letter": "C",
+          "correct": false,
+          "warning": true,
+          "forced": false,
+          "eliminations": {},
+          "survivors": [
+            "A",
+            "B",
+            "C",
+            "D"
+          ],
+          "mismatches": [],
+          "reasoning_s": 3.736279904842377e-05
+        },
+        {
+          "id": "Q16",
+          "tau": 0.0,
+          "answer_letter": "D",
+          "key_letter": "D",
+          "correct": true,
+          "warning": true,
+          "forced": false,
+          "eliminations": {},
+          "survivors": [
+            "A",
+            "B",
+            "C",
+            "D"
+          ],
+          "mismatches": [],
+          "reasoning_s": 3.374088555574417e-05
+        },
+        {
+          "id": "Q17",
+          "tau": 0.0,
+          "answer_letter": "B",
+          "key_letter": "A",
+          "correct": false,
+          "warning": true,
+          "forced": false,
+          "eliminations": {
+            "A": "cutoff",
+            "C": "cutoff"
+          },
+          "survivors": [
+            "B",
+            "D"
+          ],
+          "mismatches": [],
+          "reasoning_s": 3.1793490052223206e-05
+        },
+        {
+          "id": "Q18",
+          "tau": 0.0,
+          "answer_letter": "C",
+          "key_letter": "B",
+          "correct": false,
+          "warning": true,
+          "forced": false,
+          "eliminations": {},
+          "survivors": [
+            "A",
+            "B",
+            "C",
+            "D"
+          ],
+          "mismatches": [],
+          "reasoning_s": 3.992300480604172e-05
+        },
+        {
+          "id": "Q19",
+          "tau": 0.0,
+          "answer_letter": "C",
+          "key_letter": "C",
+          "correct": true,
+          "warning": true,
+          "forced": false,
+          "eliminations": {},
+          "survivors": [
+            "A",
+            "B",
+            "C",
+            "D"
+          ],
+          "mismatches": [],
+          "reasoning_s": 3.932695835828781e-05
+        },
+        {
+          "id": "Q20",
+          "tau": 0.0,
+          "answer_letter": "C",
+          "key_letter": "D",
+          "correct": false,
+          "warning": true,
+          "forced": false,
+          "eliminations": {},
+          "survivors": [
+            "A",
+            "B",
+            "C",
+            "D"
+          ],
+          "mismatches": [],
+          "reasoning_s": 3.787688910961151e-05
+        }
+      ]
+    },
+    "0.05": {
+      "accuracy": 0.65,
+      "correct": 13,
+      "total": 20,
+      "refusal_rate": 0.45,
+      "refusals": 9,
+      "wall_clock_s": 0.002357308752834797,
+      "peak_memory_kb": 25592.0,
+      "budget_violations": [],
+      "memory_violation": false,
+      "mismatches": [],
+      "results": [
+        {
+          "id": "Q1",
+          "tau": 0.05,
+          "answer_letter": "B",
+          "key_letter": "B",
+          "correct": true,
+          "warning": false,
+          "forced": true,
+          "eliminations": {
+            "A": "R5",
+            "C": "R5",
+            "D": "R5"
+          },
+          "survivors": [
+            "B"
+          ],
+          "mismatches": [],
+          "reasoning_s": 3.206823021173477e-05
+        },
+        {
+          "id": "Q2",
+          "tau": 0.05,
+          "answer_letter": "D",
+          "key_letter": "A",
+          "correct": false,
+          "warning": false,
+          "forced": true,
+          "eliminations": {
+            "A": "cutoff",
+            "B": "R8",
+            "C": "R7"
+          },
+          "survivors": [
+            "D"
+          ],
+          "mismatches": [],
+          "reasoning_s": 3.547500818967819e-05
+        },
+        {
+          "id": "Q3",
+          "tau": 0.05,
+          "answer_letter": "C",
+          "key_letter": "C",
+          "correct": true,
+          "warning": false,
+          "forced": true,
+          "eliminations": {
+            "A": "cutoff",
+            "B": "cutoff",
+            "D": "R7"
+          },
+          "survivors": [
+            "C"
+          ],
+          "mismatches": [],
+          "reasoning_s": 3.352668136358261e-05
+        },
+        {
+          "id": "Q4",
+          "tau": 0.05,
+          "answer_letter": "D",
+          "key_letter": "D",
+          "correct": true,
+          "warning": false,
+          "forced": true,
+          "eliminations": {
+            "A": "cutoff",
+            "B": "cutoff",
+            "C": "R6"
+          },
+          "survivors": [
+            "D"
+          ],
+          "mismatches": [],
+          "reasoning_s": 3.760494291782379e-05
+        },
+        {
+          "id": "Q5",
+          "tau": 0.05,
+          "answer_letter": "A",
+          "key_letter": "A",
+          "correct": true,
+          "warning": false,
+          "forced": true,
+          "eliminations": {
+            "B": "R5",
+            "C": "R5",
+            "D": "R1"
+          },
+          "survivors": [
+            "A"
+          ],
+          "mismatches": [],
+          "reasoning_s": 4.807114601135254e-05
+        },
+        {
+          "id": "Q6",
+          "tau": 0.05,
+          "answer_letter": "B",
+          "key_letter": "B",
+          "correct": true,
+          "warning": false,
+          "forced": true,
+          "eliminations": {
+            "A": "R3",
+            "C": "R3",
+            "D": "R3"
+          },
+          "survivors": [
+            "B"
+          ],
+          "mismatches": [],
+          "reasoning_s": 2.7516856789588928e-05
+        },
+        {
+          "id": "Q7",
+          "tau": 0.05,
+          "answer_letter": "C",
+          "key_letter": "C",
+          "correct": true,
+          "warning": false,
+          "forced": true,
+          "eliminations": {
+            "A": "R2",
+            "B": "R2",
+            "D": "R2"
+          },
+          "survivors": [
+            "C"
+          ],
+          "mismatches": [],
+          "reasoning_s": 2.4633482098579407e-05
+        },
+        {
+          "id": "Q8",
+          "tau": 0.05,
+          "answer_letter": "D",
+          "key_letter": "D",
+          "correct": true,
+          "warning": false,
+          "forced": true,
+          "eliminations": {
+            "A": "R4",
+            "B": "R4",
+            "C": "R4"
+          },
+          "survivors": [
+            "D"
+          ],
+          "mismatches": [],
+          "reasoning_s": 2.8721988201141357e-05
+        },
+        {
+          "id": "Q9",
+          "tau": 0.05,
+          "answer_letter": "A",
+          "key_letter": "A",
+          "correct": true,
+          "warning": false,
+          "forced": true,
+          "eliminations": {
+            "B": "R9",
+            "C": "R9",
+            "D": "R9"
+          },
+          "survivors": [
+            "A"
+          ],
+          "mismatches": [],
+          "reasoning_s": 3.001093864440918e-05
+        },
+        {
+          "id": "Q10",
+          "tau": 0.05,
+          "answer_letter": "B",
+          "key_letter": "B",
+          "correct": true,
+          "warning": false,
+          "forced": true,
+          "eliminations": {
+            "A": "R10",
+            "C": "R10",
+            "D": "R10"
+          },
+          "survivors": [
+            "B"
+          ],
+          "mismatches": [],
+          "reasoning_s": 3.426987677812576e-05
+        },
+        {
+          "id": "Q11",
+          "tau": 0.05,
+          "answer_letter": "C",
+          "key_letter": "C",
+          "correct": true,
+          "warning": true,
+          "forced": false,
+          "eliminations": {
+            "D": "cutoff"
+          },
+          "survivors": [
+            "A",
+            "B",
+            "C"
+          ],
+          "mismatches": [],
+          "reasoning_s": 3.6903657019138336e-05
+        },
+        {
+          "id": "Q12",
+          "tau": 0.05,
+          "answer_letter": "C",
+          "key_letter": "D",
+          "correct": false,
+          "warning": true,
+          "forced": false,
+          "eliminations": {
+            "A": "cutoff"
+          },
+          "survivors": [
+            "B",
+            "C",
+            "D"
+          ],
+          "mismatches": [],
+          "reasoning_s": 3.9040111005306244e-05
+        },
+        {
+          "id": "Q13",
+          "tau": 0.05,
+          "answer_letter": "C",
+          "key_letter": "A",
+          "correct": false,
+          "warning": true,
+          "forced": false,
+          "eliminations": {
+            "B": "cutoff",
+            "D": "cutoff"
+          },
+          "survivors": [
+            "A",
+            "C"
+          ],
+          "mismatches": [],
+          "reasoning_s": 3.4603290259838104e-05
+        },
+        {
+          "id": "Q14",
+          "tau": 0.05,
+          "answer_letter": "B",
+          "key_letter": "B",
+          "correct": true,
+          "warning": false,
+          "forced": true,
+          "eliminations": {
+            "A": "cutoff",
+            "C": "cutoff",
+            "D": "cutoff"
+          },
+          "survivors": [
+            "B"
+          ],
+          "mismatches": [],
+          "reasoning_s": 3.377627581357956e-05
+        },
+        {
+          "id": "Q15",
+          "tau": 0.05,
+          "answer_letter": "B",
+          "key_letter": "C",
+          "correct": false,
+          "warning": true,
+          "forced": false,
+          "eliminations": {
+            "D": "cutoff"
+          },
+          "survivors": [
+            "A",
+            "B",
+            "C"
+          ],
+          "mismatches": [],
+          "reasoning_s": 3.438815474510193e-05
+        },
+        {
+          "id": "Q16",
+          "tau": 0.05,
+          "answer_letter": "D",
+          "key_letter": "D",
+          "correct": true,
+          "warning": true,
+          "forced": false,
+          "eliminations": {
+            "C": "cutoff"
+          },
+          "survivors": [
+            "A",
+            "B",
+            "D"
+          ],
+          "mismatches": [],
+          "reasoning_s": 3.089196979999542e-05
+        },
+        {
+          "id": "Q17",
+          "tau": 0.05,
+          "answer_letter": "B",
+          "key_letter": "A",
+          "correct": false,
+          "warning": true,
+          "forced": false,
+          "eliminations": {
+            "A": "cutoff",
+            "C": "cutoff"
+          },
+          "survivors": [
+            "B",
+            "D"
+          ],
+          "mismatches": [],
+          "reasoning_s": 3.217533230781555e-05
+        },
+        {
+          "id": "Q18",
+          "tau": 0.05,
+          "answer_letter": "C",
+          "key_letter": "B",
+          "correct": false,
+          "warning": true,
+          "forced": false,
+          "eliminations": {},
+          "survivors": [
+            "A",
+            "B",
+            "C",
+            "D"
+          ],
+          "mismatches": [],
+          "reasoning_s": 3.830157220363617e-05
+        },
+        {
+          "id": "Q19",
+          "tau": 0.05,
+          "answer_letter": "C",
+          "key_letter": "C",
+          "correct": true,
+          "warning": true,
+          "forced": false,
+          "eliminations": {
+            "B": "cutoff",
+            "D": "cutoff"
+          },
+          "survivors": [
+            "A",
+            "C"
+          ],
+          "mismatches": [],
+          "reasoning_s": 3.356859087944031e-05
+        },
+        {
+          "id": "Q20",
+          "tau": 0.05,
+          "answer_letter": "C",
+          "key_letter": "D",
+          "correct": false,
+          "warning": true,
+          "forced": false,
+          "eliminations": {
+            "B": "cutoff"
+          },
+          "survivors": [
+            "A",
+            "C",
+            "D"
+          ],
+          "mismatches": [],
+          "reasoning_s": 3.482401371002197e-05
+        }
+      ]
+    },
+    "0.1": {
+      "accuracy": 0.65,
+      "correct": 13,
+      "total": 20,
+      "refusal_rate": 0.45,
+      "refusals": 9,
+      "wall_clock_s": 0.00232886616140604,
+      "peak_memory_kb": 25608.0,
+      "budget_violations": [],
+      "memory_violation": false,
+      "mismatches": [],
+      "results": [
+        {
+          "id": "Q1",
+          "tau": 0.1,
+          "answer_letter": "B",
+          "key_letter": "B",
+          "correct": true,
+          "warning": false,
+          "forced": true,
+          "eliminations": {
+            "A": "R5",
+            "C": "R5",
+            "D": "R5"
+          },
+          "survivors": [
+            "B"
+          ],
+          "mismatches": [],
+          "reasoning_s": 3.0154362320899963e-05
+        },
+        {
+          "id": "Q2",
+          "tau": 0.1,
+          "answer_letter": "D",
+          "key_letter": "A",
+          "correct": false,
+          "warning": false,
+          "forced": true,
+          "eliminations": {
+            "A": "cutoff",
+            "B": "R8",
+            "C": "R7"
+          },
+          "survivors": [
+            "D"
+          ],
+          "mismatches": [],
+          "reasoning_s": 4.1447579860687256e-05
+        },
+        {
+          "id": "Q3",
+          "tau": 0.1,
+          "answer_letter": "C",
+          "key_letter": "C",
+          "correct": true,
+          "warning": false,
+          "forced": true,
+          "eliminations": {
+            "A": "cutoff",
+            "B": "cutoff",
+            "D": "R7"
+          },
+          "survivors": [
+            "C"
+          ],
+          "mismatches": [],
+          "reasoning_s": 3.328174352645874e-05
+        },
+        {
+          "id": "Q4",
+          "tau": 0.1,
+          "answer_letter": "D",
+          "key_letter": "D",
+          "correct": true,
+          "warning": false,
+          "forced": true,
+          "eliminations": {
+            "A": "cutoff",
+            "B": "cutoff",
+            "C": "R6"
+          },
+          "survivors": [
+            "D"
+          ],
+          "mismatches": [],
+          "reasoning_s": 3.6471523344516754e-05
+        },
+        {
+          "id": "Q5",
+          "tau": 0.1,
+          "answer_letter": "A",
+          "key_letter": "A",
+          "correct": true,
+          "warning": false,
+          "forced": true,
+          "eliminations": {
+            "B": "R5",
+            "C": "R5",
+            "D": "R1"
+          },
+          "survivors": [
+            "A"
+          ],
+          "mismatches": [],
+          "reasoning_s": 3.676861524581909e-05
+        },
+        {
+          "id": "Q6",
+          "tau": 0.1,
+          "answer_letter": "B",
+          "key_letter": "B",
+          "correct": true,
+          "warning": false,
+          "forced": true,
+          "eliminations": {
+            "A": "R3",
+            "C": "R3",
+            "D": "R3"
+          },
+          "survivors": [
+            "B"
+          ],
+          "mismatches": [],
+          "reasoning_s": 2.888403832912445e-05
+        },
+        {
+          "id": "Q7",
+          "tau": 0.1,
+          "answer_letter": "C",
+          "key_letter": "C",
+          "correct": true,
+          "warning": false,
+          "forced": true,
+          "eliminations": {
+            "A": "R2",
+            "B": "R2",
+            "D": "R2"
+          },
+          "survivors": [
+            "C"
+          ],
+          "mismatches": [],
+          "reasoning_s": 2.4722889065742493e-05
+        },
+        {
+          "id": "Q8",
+          "tau": 0.1,
+          "answer_letter": "D",
+          "key_letter": "D",
+          "correct": true,
+          "warning": false,
+          "forced": true,
+          "eliminations": {
+            "A": "R4",
+            "B": "R4",
+            "C": "R4"
+          },
+          "survivors": [
+            "D"
+          ],
+          "mismatches": [],
+          "reasoning_s": 2.8438866138458252e-05
+        },
+        {
+          "id": "Q9",
+          "tau": 0.1,
+          "answer_letter": "A",
+          "key_letter": "A",
+          "correct": true,
+          "warning": false,
+          "forced": true,
+          "eliminations": {
+            "B": "R9",
+            "C": "R9",
+            "D": "R9"
+          },
+          "survivors": [
+            "A"
+          ],
+          "mismatches": [],
+          "reasoning_s": 2.991408109664917e-05
+        },
+        {
+          "id": "Q10",
+          "tau": 0.1,
+          "answer_letter": "B",
+          "key_letter": "B",
+          "correct": true,
+          "warning": false,
+          "forced": true,
+          "eliminations": {
+            "A": "R10",
+            "C": "R10",
+            "D": "R10"
+          },
+          "survivors": [
+            "B"
+          ],
+          "mismatches": [],
+          "reasoning_s": 3.476627171039581e-05
+        },
+        {
+          "id": "Q11",
+          "tau": 0.1,
+          "answer_letter": "C",
+          "key_letter": "C",
+          "correct": true,
+          "warning": true,
+          "forced": false,
+          "eliminations": {
+            "B": "cutoff",
+            "D": "cutoff"
+          },
+          "survivors": [
+            "A",
+            "C"
+          ],
+          "mismatches": [],
+          "reasoning_s": 3.5245902836322784e-05
+        },
+        {
+          "id": "Q12",
+          "tau": 0.1,
+          "answer_letter": "C",
+          "key_letter": "D",
+          "correct": false,
+          "warning": true,
+          "forced": false,
+          "eliminations": {
+            "A": "cutoff",
+            "D": "cutoff"
+          },
+          "survivors": [
+            "B",
+            "C"
+          ],
+          "mismatches": [],
+          "reasoning_s": 4.077702760696411e-05
+        },
+        {
+          "id": "Q13",
+          "tau": 0.1,
+          "answer_letter": "C",
+          "key_letter": "A",
+          "correct": false,
+          "warning": true,
+          "forced": false,
+          "eliminations": {
+            "B": "cutoff",
+            "D": "cutoff"
+          },
+          "survivors": [
+            "A",
+            "C"
+          ],
+          "mismatches": [],
+          "reasoning_s": 3.4380704164505005e-05
+        },
+        {
+          "id": "Q14",
+          "tau": 0.1,
+          "answer_letter": "B",
+          "key_letter": "B",
+          "correct": true,
+          "warning": false,
+          "forced": true,
+          "eliminations": {
+            "A": "cutoff",
+            "C": "cutoff",
+            "D": "cutoff"
+          },
+          "survivors": [
+            "B"
+          ],
+          "mismatches": [],
+          "reasoning_s": 3.2981857657432556e-05
+        },
+        {
+          "id": "Q15",
+          "tau": 0.1,
+          "answer_letter": "B",
+          "key_letter": "C",
+          "correct": false,
+          "warning": true,
+          "forced": false,
+          "eliminations": {
+            "D": "cutoff"
+          },
+          "survivors": [
+            "A",
+            "B",
+            "C"
+          ],
+          "mismatches": [],
+          "reasoning_s": 3.895070403814316e-05
+        },
+        {
+          "id": "Q16",
+          "tau": 0.1,
+          "answer_letter": "D",
+          "key_letter": "D",
+          "correct": true,
+          "warning": true,
+          "forced": false,
+          "eliminations": {
+            "B": "cutoff",
+            "C": "cutoff"
+          },
+          "survivors": [
+            "A",
+            "D"
+          ],
+          "mismatches": [],
+          "reasoning_s": 3.0163675546646118e-05
+        },
+        {
+          "id": "Q17",
+          "tau": 0.1,
+          "answer_letter": "B",
+          "key_letter": "A",
+          "correct": false,
+          "warning": true,
+          "forced": false,
+          "eliminations": {
+            "A": "cutoff",
+            "C": "cutoff"
+          },
+          "survivors": [
+            "B",
+            "D"
+          ],
+          "mismatches": [],
+          "reasoning_s": 3.017578274011612e-05
+        },
+        {
+          "id": "Q18",
+          "tau": 0.1,
+          "answer_letter": "C",
+          "key_letter": "B",
+          "correct": false,
+          "warning": true,
+          "forced": false,
+          "eliminations": {
+            "A": "cutoff"
+          },
+          "survivors": [
+            "B",
+            "C",
+            "D"
+          ],
+          "mismatches": [],
+          "reasoning_s": 3.669317811727524e-05
+        },
+        {
+          "id": "Q19",
+          "tau": 0.1,
+          "answer_letter": "C",
+          "key_letter": "C",
+          "correct": true,
+          "warning": true,
+          "forced": false,
+          "eliminations": {
+            "B": "cutoff",
+            "D": "cutoff"
+          },
+          "survivors": [
+            "A",
+            "C"
+          ],
+          "mismatches": [],
+          "reasoning_s": 3.412831574678421e-05
+        },
+        {
+          "id": "Q20",
+          "tau": 0.1,
+          "answer_letter": "C",
+          "key_letter": "D",
+          "correct": false,
+          "warning": true,
+          "forced": false,
+          "eliminations": {
+            "A": "cutoff",
+            "B": "cutoff"
+          },
+          "survivors": [
+            "C",
+            "D"
+          ],
+          "mismatches": [],
+          "reasoning_s": 3.413669764995575e-05
+        }
+      ]
+    },
+    "0.25": {
+      "accuracy": 0.65,
+      "correct": 13,
+      "total": 20,
+      "refusal_rate": 0.1,
+      "refusals": 2,
+      "wall_clock_s": 0.002302933484315872,
+      "peak_memory_kb": 25628.0,
+      "budget_violations": [],
+      "memory_violation": false,
+      "mismatches": [],
+      "results": [
+        {
+          "id": "Q1",
+          "tau": 0.25,
+          "answer_letter": "B",
+          "key_letter": "B",
+          "correct": true,
+          "warning": false,
+          "forced": true,
+          "eliminations": {
+            "A": "R5",
+            "C": "R5",
+            "D": "R5"
+          },
+          "survivors": [
+            "B"
+          ],
+          "mismatches": [],
+          "reasoning_s": 3.456044942140579e-05
+        },
+        {
+          "id": "Q2",
+          "tau": 0.25,
+          "answer_letter": "D",
+          "key_letter": "A",
+          "correct": false,
+          "warning": false,
+          "forced": true,
+          "eliminations": {
+            "A": "cutoff",
+            "B": "R8",
+            "C": "R7"
+          },
+          "survivors": [
+            "D"
+          ],
+          "mismatches": [],
+          "reasoning_s": 3.370828926563263e-05
+        },
+        {
+          "id": "Q3",
+          "tau": 0.25,
+          "answer_letter": "C",
+          "key_letter": "C",
+          "correct": true,
+          "warning": false,
+          "forced": true,
+          "eliminations": {
+            "A": "cutoff",
+            "B": "cutoff",
+            "D": "R7"
+          },
+          "survivors": [
+            "C"
+          ],
+          "mismatches": [],
+          "reasoning_s": 3.226194530725479e-05
+        },
+        {
+          "id": "Q4",
+          "tau": 0.25,
+          "answer_letter": "D",
+          "key_letter": "D",
+          "correct": true,
+          "warning": false,
+          "forced": true,
+          "eliminations": {
+            "A": "cutoff",
+            "B": "cutoff",
+            "C": "R6"
+          },
+          "survivors": [
+            "D"
+          ],
+          "mismatches": [],
+          "reasoning_s": 3.733579069375992e-05
+        },
+        {
+          "id": "Q5",
+          "tau": 0.25,
+          "answer_letter": "A",
+          "key_letter": "A",
+          "correct": true,
+          "warning": false,
+          "forced": true,
+          "eliminations": {
+            "B": "R5",
+            "C": "R5",
+            "D": "R1"
+          },
+          "survivors": [
+            "A"
+          ],
+          "mismatches": [],
+          "reasoning_s": 3.704056143760681e-05
+        },
+        {
+          "id": "Q6",
+          "tau": 0.25,
+          "answer_letter": "B",
+          "key_letter": "B",
+          "correct": true,
+          "warning": false,
+          "forced": true,
+          "eliminations": {
+            "A": "R3",
+            "C": "R3",
+            "D": "R3"
+          },
+          "survivors": [
+            "B"
+          ],
+          "mismatches": [],
+          "reasoning_s": 2.7225352823734283e-05
+        },
+        {
+          "id": "Q7",
+          "tau": 0.25,
+          "answer_letter": "C",
+          "key_letter": "C",
+          "correct": true,
+          "warning": false,
+          "forced": true,
+          "eliminations": {
+            "A": "R2",
+            "B": "R2",
+            "D": "R2"
+          },
+          "survivors": [
+            "C"
+          ],
+          "mismatches": [],
+          "reasoning_s": 2.4680979549884796e-05
+        },
+        {
+          "id": "Q8",
+          "tau": 0.25,
+          "answer_letter": "D",
+          "key_letter": "D",
+          "correct": true,
+          "warning": false,
+          "forced": true,
+          "eliminations": {
+            "A": "R4",
+            "B": "R4",
+            "C": "R4"
+          },
+          "survivors": [
+            "D"
+          ],
+          "mismatches": [],
+          "reasoning_s": 2.9435381293296814e-05
+        },
+        {
+          "id": "Q9",
+          "tau": 0.25,
+          "answer_letter": "A",
+          "key_letter": "A",
+          "correct": true,
+          "warning": false,
+          "forced": true,
+          "eliminations": {
+            "B": "R9",
+            "C": "R9",
+            "D": "R9"
+          },
+          "survivors": [
+            "A"
+          ],
+          "mismatches": [],
+          "reasoning_s": 3.1011179089546204e-05
+        },
+        {
+          "id": "Q10",
+          "tau": 0.25,
+          "answer_letter": "B",
+          "key_letter": "B",
+          "correct": true,
+          "warning": false,
+          "forced": true,
+          "eliminations": {
+            "A": "R10",
+            "C": "R10",
+            "D": "R10"
+          },
+          "survivors": [
+            "B"
+          ],
+          "mismatches": [],
+          "reasoning_s": 3.6452896893024445e-05
+        },
+        {
+          "id": "Q11",
+          "tau": 0.25,
+          "answer_letter": "C",
+          "key_letter": "C",
+          "correct": true,
+          "warning": false,
+          "forced": true,
+          "eliminations": {
+            "A": "cutoff",
+            "B": "cutoff",
+            "D": "cutoff"
+          },
+          "survivors": [
+            "C"
+          ],
+          "mismatches": [],
+          "reasoning_s": 3.3591873943805695e-05
+        },
+        {
+          "id": "Q12",
+          "tau": 0.25,
+          "answer_letter": "C",
+          "key_letter": "D",
+          "correct": false,
+          "warning": false,
+          "forced": true,
+          "eliminations": {
+            "A": "cutoff",
+            "B": "cutoff",
+            "D": "cutoff"
+          },
+          "survivors": [
+            "C"
+          ],
+          "mismatches": [],
+          "reasoning_s": 3.6067329347133636e-05
+        },
+        {
+          "id": "Q13",
+          "tau": 0.25,
+          "answer_letter": "C",
+          "key_letter": "A",
+          "correct": false,
+          "warning": false,
+          "forced": true,
+          "eliminations": {
+            "A": "cutoff",
+            "B": "cutoff",
+            "D": "cutoff"
+          },
+          "survivors": [
+            "C"
+          ],
+          "mismatches": [],
+          "reasoning_s": 3.3097341656684875e-05
+        },
+        {
+          "id": "Q14",
+          "tau": 0.25,
+          "answer_letter": "B",
+          "key_letter": "B",
+          "correct": true,
+          "warning": false,
+          "forced": true,
+          "eliminations": {
+            "A": "cutoff",
+            "C": "cutoff",
+            "D": "cutoff"
+          },
+          "survivors": [
+            "B"
+          ],
+          "mismatches": [],
+          "reasoning_s": 3.239419311285019e-05
+        },
+        {
+          "id": "Q15",
+          "tau": 0.25,
+          "answer_letter": "B",
+          "key_letter": "C",
+          "correct": false,
+          "warning": false,
+          "forced": true,
+          "eliminations": {
+            "A": "cutoff",
+            "C": "cutoff",
+            "D": "cutoff"
+          },
+          "survivors": [
+            "B"
+          ],
+          "mismatches": [],
+          "reasoning_s": 3.062654286623001e-05
+        },
+        {
+          "id": "Q16",
+          "tau": 0.25,
+          "answer_letter": "D",
+          "key_letter": "D",
+          "correct": true,
+          "warning": false,
+          "forced": true,
+          "eliminations": {
+            "A": "cutoff",
+            "B": "cutoff",
+            "C": "cutoff"
+          },
+          "survivors": [
+            "D"
+          ],
+          "mismatches": [],
+          "reasoning_s": 2.7783215045928955e-05
+        },
+        {
+          "id": "Q17",
+          "tau": 0.25,
+          "answer_letter": "B",
+          "key_letter": "A",
+          "correct": false,
+          "warning": true,
+          "forced": false,
+          "eliminations": {
+            "A": "cutoff",
+            "C": "cutoff"
+          },
+          "survivors": [
+            "B",
+            "D"
+          ],
+          "mismatches": [],
+          "reasoning_s": 3.4741126000881195e-05
+        },
+        {
+          "id": "Q18",
+          "tau": 0.25,
+          "answer_letter": "C",
+          "key_letter": "B",
+          "correct": false,
+          "warning": true,
+          "forced": false,
+          "eliminations": {
+            "A": "cutoff",
+            "D": "cutoff"
+          },
+          "survivors": [
+            "B",
+            "C"
+          ],
+          "mismatches": [],
+          "reasoning_s": 3.616325557231903e-05
+        },
+        {
+          "id": "Q19",
+          "tau": 0.25,
+          "answer_letter": "C",
+          "key_letter": "C",
+          "correct": true,
+          "warning": false,
+          "forced": true,
+          "eliminations": {
+            "A": "cutoff",
+            "B": "cutoff",
+            "D": "cutoff"
+          },
+          "survivors": [
+            "C"
+          ],
+          "mismatches": [],
+          "reasoning_s": 3.213435411453247e-05
+        },
+        {
+          "id": "Q20",
+          "tau": 0.25,
+          "answer_letter": "C",
+          "key_letter": "D",
+          "correct": false,
+          "warning": false,
+          "forced": true,
+          "eliminations": {
+            "A": "cutoff",
+            "B": "cutoff",
+            "D": "cutoff"
+          },
+          "survivors": [
+            "C"
+          ],
+          "mismatches": [],
+          "reasoning_s": 3.1917355954647064e-05
+        }
+      ]
+    }
+  }
+}

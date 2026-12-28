@@ -6,6 +6,9 @@ Routes:
   DELETE /nodes/{job_id}/{node_key}        — node_delete
   POST   /nodes/{job_id}/reorder           — node_reorder
   POST   /nodes/{job_id}/{node_key}/reset  — node_reset
+  GET    /nodes/{job_id}/{node_key}/files  — node_files (§17.3960)
+  POST   /nodes/{job_id}/{node_key}/files  — node_file_attach
+  DELETE /nodes/{job_id}/{node_key}/files/{name} — node_file_remove
 
 Each validates the job_id (400 on malformed) and maps a module-layer
 ``{"error", "http_status"}`` result to the corresponding HTTPException.
@@ -18,9 +21,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.authz import Principal, assert_visible, get_principal
 from app.database import get_db
-from app.modules import node_editor
+from app.modules import node_editor, operator_files
 from app.schemas import (
     NodeEditInput,
+    NodeFileInput,
     NodeInsertInput,
     NodeReorderInput,
     NodeResetInput,
@@ -194,3 +198,37 @@ async def node_reset(
         cascade=bool(body.cascade) if body else False,      # §17.1284
         base_edit=body.base_edit if body else None,         # §17.3810
     ))
+
+
+@router.get("/nodes/{job_id}/{node_key}/files")
+async def node_files(
+    job_id: UuidPath, node_key: str, db: AsyncSession = Depends(get_db),
+    principal: Principal = Depends(get_principal),
+):
+    """§17.3960 — the files from the operator's own run attached to this step (name, size, sha256, when, who)."""
+    await _guard(db, principal, job_id)
+    return _dispatch(await operator_files.list_files(db, str(job_id), node_key))
+
+
+@router.post("/nodes/{job_id}/{node_key}/files")
+async def node_file_attach(
+    job_id: UuidPath, node_key: str, body: NodeFileInput, db: AsyncSession = Depends(get_db),
+    principal: Principal = Depends(get_principal),
+):
+    """§17.3960 — attach a file from the operator's own run to this step; the step reads it word for word as its
+    source and keeps it across resets. A file of the same name is replaced; one over the size limit is refused."""
+    await _guard(db, principal, job_id)
+    return _dispatch(await operator_files.attach(
+        db, str(job_id), node_key, name=body.name, content=body.content,
+        edited_by=_attributed(principal, body.edited_by)))
+
+
+@router.delete("/nodes/{job_id}/{node_key}/files/{name}")
+async def node_file_remove(
+    job_id: UuidPath, node_key: str, name: str, edited_by: str | None = None,
+    db: AsyncSession = Depends(get_db), principal: Principal = Depends(get_principal),
+):
+    """§17.3960 — remove an attached file from this step."""
+    await _guard(db, principal, job_id)
+    return _dispatch(await operator_files.remove(
+        db, str(job_id), node_key, name=name, edited_by=_attributed(principal, edited_by)))
