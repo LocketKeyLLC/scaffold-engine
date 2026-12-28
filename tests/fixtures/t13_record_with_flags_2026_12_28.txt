@@ -1,0 +1,89 @@
+## Part 3 — Test Record: Smoke Test and Measured Run
+
+### 3.1 Smoke test, 2026-12-27
+
+Run by hand on the five delivered files, after the sandbox runner was unavailable and the automated smoke step was skipped. Sample size: all 20 questions of the fixed task set, with **uniform 0.25 scores for every candidate** in place of model output. It is a mechanics check, not a measurement.
+
+What it showed:
+
+- `python cli.py` with no arguments ran the labelled smoke run end to end; the output path and the `--cutoffs` values were honoured; `report` rendered the comparison from the written JSON. The pipeline ran without error.
+- **Both methods were exercised.** The baseline ran on the same uniform scores and scored **25.0% (5 of 20)** — the correct letter is A on five questions, and with all scores tied the argmax tie-break returns A every time. This corrects an earlier note in the record that said the baseline was not exercised; it was.
+- The binary method scored **50.0% (10 of 20)** at cut-offs 0, 0.05 and 0.10. At cut-off 0.25 the cut-off removed every candidate, because every smoke score sat exactly at 0.25, so every question fell to the no-survivor path and returned the overall best score with the flag set.
+- **0 rule-attribution mismatches** at cut-offs 0, 0.05 and 0.10: the computed eliminations agreed with the expected lists in T5 on every question, so the rule functions R1–R11 fired where the data file said they would and nowhere else.
+- Real qwen3:4b scoring through the local Ollama HTTP API was confirmed working on Q1–Q3 at roughly 20 s per question. A full measured run was not done at that point.
+
+Caveats, stated plainly:
+
+- The 50%-against-25% gap is an artefact of the uniform scores and the fixed A–D tie-break, not evidence about the method. With every candidate tied, the baseline can only return A, and the binary method inherits that same tie among survivors.
+- The smoke run cannot establish or refute the pass condition, because the scores it reads are not model output. It establishes only that the code path runs, that both methods run in the same process on the same inputs, that the rule base fires as attributed, and that the report renders.
+- The 25% and 50% figures are smoke numbers. They are not a result and are superseded by §3.2.
+
+### 3.2 Measured run, 2026-12-27
+
+Run by the operator on the operator's laptop on 2026-12-27, with the real qwen3:4b through local Ollama. Scoring was done by `python3 harness.py`, which scored all 20 questions at temperature 0 and seed 0 and wrote `scores.json`; the written comparison was then produced by `python3 cli.py report`. Seed 0 throughout. No question was recorded as "no preference". 0 rule-attribution mismatches. 0 questions over the 5-second reasoning budget. Peak memory about 25 MB against the 512 MB ceiling. Reasoning time under 0.01 s for all 20 questions at every cut-off.
+
+Results, as measured:
+
+- Baseline (probability argmax), no cut-off: **65% (13 of 20)**.
+- Binary collapse, cut-off 0.00: **65% (13 of 20)**, refusals 10 (50%).
+- Binary collapse, cut-off 0.05: **65% (13 of 20)**, refusals 9 (45%).
+- Binary collapse, cut-off 0.10: **65% (13 of 20)**, refusals 9 (45%).
+- Binary collapse, cut-off 0.25: **65% (13 of 20)**, refusals 2 (10%).
+
+Per question — key; qwen3:4b's scores in A/B/C/D order; baseline answer; binary answer at every cut-off:
+
+- Q1 — key B; 0.15 / 0.65 / 0.15 / 0.05; baseline B; binary B.
+- Q2 — key A; 0.00 / 0.00 / 0.00 / 1.00; baseline D; binary D.
+- Q3 — key C; 0.00 / 0.00 / 1.00 / 0.00; baseline C; binary C.
+- Q4 — key D; 0.00 / 0.00 / 0.00 / 1.00; baseline D; binary D.
+- Q5 — key A; 0.99 / 0.01 / 0.00 / 0.00; baseline A; binary A.
+- Q6 — key B; 0.00 / 1.00 / 0.00 / 0.00; baseline B; binary B.
+- Q7 — key C; 0.00 / 0.00 / 1.00 / 0.00; baseline C; binary C.
+- Q8 — key D; 0.00 / 0.00 / 0.00 / 1.00; baseline D; binary D.
+- Q9 — key A; 0.95 / 0.01 / 0.01 / 0.03; baseline A; binary A.
+- Q10 — key B; 0.00 / 0.75 / 0.00 / 0.25; baseline B; binary B.
+- Q11 — key C; 0.25 / 0.10 / 0.60 / 0.05; baseline C; binary C.
+- Q12 — key D; 0.00 / 0.25 / 0.65 / 0.10; baseline C; binary C.
+- Q13 — key A; 0.25 / 0.05 / 0.65 / 0.05; baseline C; binary C.
+- Q14 — key B; 0.00 / 0.95 / 0.00 / 0.05; baseline B; binary B.
+- Q15 — key C; 0.15 / 0.65 / 0.15 / 0.05; baseline B; binary B.
+- Q16 — key D; 0.25 / 0.10 / 0.05 / 0.60; baseline D; binary D.
+- Q17 — key A; 0.00 / 0.50 / 0.00 / 0.50; baseline B; binary B.
+- Q18 — key B; 0.10 / 0.30 / 0.40 / 0.20; baseline C; binary C.
+- Q19 — key C; 0.15 / 0.05 / 0.75 / 0.05; baseline C; binary C.
+- Q20 — key D; 0.09 / 0.05 / 0.68 / 0.18; baseline C; binary C.
+
+(The operator's summary line gives "5 of 10 correct each" for Q11–Q20; the per-question list above gives 9 of 10 correct on Q1–Q10 and 4 of 10 on Q11–Q20, which is the 13 of 20 — 65% — reported in the table.)
+
+Per question — warning flag and forced flag at each cut-off, copied from `benchmark_comparison.json` (`engine_by_tau` → cut-off → `results`). "forced" means exactly one candidate survived the rules and the score cut-off, so the warning flag is clear; "warning" means the flag was set, i.e. more than one survivor (the answer came from the scores) or none survived:
+
+- Q1 — 0.00 forced, no warning; 0.05 forced, no warning; 0.10 forced, no warning; 0.25 forced, no warning.
+- Q2 — 0.00 forced, no warning; 0.05 forced, no warning; 0.10 forced, no warning; 0.25 forced, no warning.
+- Q3 — 0.00 forced, no warning; 0.05 forced, no warning; 0.10 forced, no warning; 0.25 forced, no warning.
+- Q4 — 0.00 forced, no warning; 0.05 forced, no warning; 0.10 forced, no warning; 0.25 forced, no warning.
+- Q5 — 0.00 forced, no warning; 0.05 forced, no warning; 0.10 forced, no warning; 0.25 forced, no warning.
+- Q6 — 0.00 forced, no warning; 0.05 forced, no warning; 0.10 forced, no warning; 0.25 forced, no warning.
+- Q7 — 0.00 forced, no warning; 0.05 forced, no warning; 0.10 forced, no warning; 0.25 forced, no warning.
+- Q8 — 0.00 forced, no warning; 0.05 forced, no warning; 0.10 forced, no warning; 0.25 forced, no warning.
+- Q9 — 0.00 forced, no warning; 0.05 forced, no warning; 0.10 forced, no warning; 0.25 forced, no warning.
+- Q10 — 0.00 forced, no warning; 0.05 forced, no warning; 0.10 forced, no warning; 0.25 forced, no warning.
+- Q11 — 0.00 warning, not forced; 0.05 warning, not forced; 0.10 warning, not forced; 0.25 forced, no warning.
+- Q12 — 0.00 warning, not forced; 0.05 warning, not forced; 0.10 warning, not forced; 0.25 forced, no warning.
+- Q13 — 0.00 warning, not forced; 0.05 warning, not forced; 0.10 warning, not forced; 0.25 forced, no warning.
+- Q14 — 0.00 warning, not forced; 0.05 forced, no warning; 0.10 forced, no warning; 0.25 forced, no warning.
+- Q15 — 0.00 warning, not forced; 0.05 warning, not forced; 0.10 warning, not forced; 0.25 forced, no warning.
+- Q16 — 0.00 warning, not forced; 0.05 warning, not forced; 0.10 warning, not forced; 0.25 forced, no warning.
+- Q17 — 0.00 warning, not forced; 0.05 warning, not forced; 0.10 warning, not forced; 0.25 warning, not forced.
+- Q18 — 0.00 warning, not forced; 0.05 warning, not forced; 0.10 warning, not forced; 0.25 warning, not forced.
+- Q19 — 0.00 warning, not forced; 0.05 warning, not forced; 0.10 warning, not forced; 0.25 forced, no warning.
+- Q20 — 0.00 warning, not forced; 0.05 warning, not forced; 0.10 warning, not forced; 0.25 forced, no warning.
+
+Flag totals, which agree with the refusal counts in the results list above: 10 questions carry the flag at cut-off 0.00 (Q11–Q20), 9 at 0.05 (Q11, Q12, Q13, Q15, Q16, Q17, Q18, Q19, Q20), 9 at 0.10 (the same nine), and 2 at 0.25 (Q17, Q18).
+
+**Verdict: no difference at every cut-off** — 65% against 65%. The measured run does not support the claim that the binary method is more accurate than the conventional baseline on this task set. Under the pass condition in Part 2 §6, with every cut-off tied, the verdict is "no difference" and the small-machine goal is reported as met on speed and memory only, not on accuracy: reasoning stayed far inside the 5-second budget and peak memory about 25 MB stayed far inside the 512 MB ceiling, at all four cut-offs.
+
+The reason is visible in the per-question list: **the binary method returned the same letter as the baseline on all 20 questions.** On Q1–Q10 qwen3:4b's highest score was already on the key, with one exception — Q2, where it scored D at 1.00 and the key A at 0.00, and no rule in R1–R11 removes D (a candidate slower than c in the medium is physically allowed). No rule ever removed the model's top pick, so the rules changed no answer on the rule-bearing half. On Q11–Q20 no rule fires at all and both methods simply follow the scores, with the same correct and incorrect outcomes. The collapse removed candidates the scores had already ranked below the winner; it never removed the winner.
+
+The refusal rate moving from 10 down to 2 as the cut-off rises is not the rules taking over. By the design's definition (Part 1 §3, §6), an answer is forced when exactly one candidate survives the rules **and** the score cut-off. Above cut-off 0 the cut-off is a score-based test, so raising it is what leaves a single survivor on most questions: at 0.25 the cut-off alone forces 8 of the 10 no-rule questions, and the rules force none of them. At cut-off 0 the literal "exactly zero" rule is all that fires, and the questions whose wrong candidates score exactly 0.00 lose them that way. A low refusal count therefore means the threshold decided, not that R1–R11 decided. Accuracy did not move across any of the four settings, which is the same fact stated the other way.
+
+The smoke-test figures in §3.1 — 50% for the binary method against 25% for the baseline — came from uniform 0.25 scores that no model produced. They are not a result, and the measured run above replaces them as the record of what the method does on the operator's laptop.
