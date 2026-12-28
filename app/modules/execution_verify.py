@@ -121,6 +121,136 @@ CODEGEN_VERIFY_TOOL = Tool(
 )
 
 
+#: §17.4000 — a text step that reads files from the operator's own run (§17.3960) is checked against them: the presence
+#: check above saw only the step title and the output, so a statement the files contradict passed. Live (job 62bcf026
+#: T13/T14, 2026-12-28): both said the τ = 0 cut-off "left a single survivor without any rule firing" / "no rule was
+#: involved" on Q2–Q4, while the attached benchmark_comparison.json lists R8 and R7 removing Q2's B and C, R7 Q3's D and
+#: R6 Q4's C; both passed.
+FILE_CHECK_RULES = """
+
+FILES FROM THE OPERATOR'S OWN RUN are attached below the output. They are the record of what happened. Besides the
+rules above, check the output against them claim by claim, in `claims`: every sentence that says what the run showed
+-- a count or figure, which item or option, what removed, decided or caused what, and above all every NEGATIVE
+statement ("no rule fired", "nothing was removed", "never", "without", "none", "only") -- each with what the files
+show for exactly that claim, quoted or named field by field, and whether the two agree. For a negative statement, name
+in `denied` the event it says did not happen and list in `counter_entries` every file entry where that event did happen. A negative statement agrees
+only when every entry the files hold for it agrees: one entry that shows the thing happening contradicts it. A claim
+the files contradict fails the output however complete it is. Not a contradiction: a statement the files do not cover,
+wording that differs while the fact agrees, or -- where two files hold different values for the same thing (a re-check
+on another machine beside the run itself) -- a statement that agrees with one of them."""
+
+FILE_VERIFY_TOOL = Tool(
+    name="record_verification",
+    description=VERIFY_TOOL.description,
+    input_schema={
+        "type": "object",
+        "properties": {
+            **VERIFY_TOOL.input_schema["properties"],
+            "claims": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "quote": {"type": "string", "description": "The output's sentence, quoted."},
+                        "files_show": {"type": "string",
+                                       "description": "What the files hold for exactly this claim: the entries, "
+                                                      "fields and values, quoted."},
+                        "agrees": {"type": "boolean",
+                                   "description": "false when the files contradict the claim."},
+                        "denied": {"type": "string",
+                                   "description": "What this sentence says did NOT happen, or happened only one "
+                                                  "way, as a plain event (e.g. \"a rule removed a candidate on Q2\"); "
+                                                  "\"\" when it denies nothing."},
+                        "counter_entries": {"type": "array", "items": {"type": "string"},
+                                            "description": "The entries in the files that show `denied` happening, "
+                                                           "quoted; [] when no entry does."},
+                    },
+                    "required": ["quote", "files_show", "agrees", "denied", "counter_entries"],
+                },
+                "description": "Every statement in the output about what the run showed, each checked against "
+                               "the files.",
+            },
+        },
+        "required": ["pass", "reason", "confidence", "claims"],
+    },
+)
+
+
+#: §17.4000 — the words that make a sentence a negative or exclusive claim about the run
+_ABSOLUTE_RE = re.compile(r"\b(?:no|never|without|nothing|none|not|only|alone|neither|nor)\b", re.I)
+_SENTENCE_RE = re.compile(r"(?<=[.!?])\s+(?=[A-Z(*])")
+_LIST_ROW_RE = re.compile(r"^-\s*Q\d+\s")
+
+
+def absolute_sentences(output: str, cap: int = 60) -> list[str]:
+    """§17.4000 — the output's sentences that say something did NOT happen, or happened ONLY one way ("no rule fired",
+    "the cut-off alone"), outside headings, tables, code and per-item data rows. Listed for the file check by name: in
+    the live replays (62bcf026 T13, 2026-12-28) the reviewer, told to check every claim, checked every figure and never
+    once listed the sentence "left a single survivor without any rule firing"."""
+    out: list[str] = []
+    fenced = False
+    for line in (output or "").split("\n"):
+        p = line.strip()
+        if p.startswith("```"):
+            fenced = not fenced
+            continue
+        if fenced or not p or p.startswith(("#", "|")):
+            continue
+        for sent in _SENTENCE_RE.split(p):
+            if _ABSOLUTE_RE.search(sent) and not _LIST_ROW_RE.match(sent):
+                out.append(sent.strip()[:400])
+    return list(dict.fromkeys(out))[:cap]
+
+
+_CLAUSE_END_RE = re.compile(r"[;,:.!?—–()]|\s-\s")
+
+
+def denials(sentence: str) -> list[str]:
+    """§17.4000 — each negative or exclusive clause in the sentence, from its cue word to the clause's end: 'left a
+    single survivor without any rule firing.' -> ['without any rule firing']. In the replays the model, left to find
+    the clause itself, filled `denied` with the sentence's first one ('never to remove anything') and checked only that."""
+    out, pos = [], 0
+    for m in _ABSOLUTE_RE.finditer(sentence):
+        if m.start() < pos:
+            continue
+        end_m = _CLAUSE_END_RE.search(sentence, m.end())
+        clause = sentence[m.start():end_m.start() if end_m else len(sentence)].rstrip()
+        out.append(clause)
+        pos = m.start() + len(clause)
+    return out
+
+
+def _absolute_block(output: str, cap: int = 60) -> str:
+    rows = [(d, sent) for sent in absolute_sentences(output) for d in denials(sent)][:cap]
+    if not rows:
+        return ""
+    return ("\n\nDENIALS TO CHECK ONE BY ONE -- each line is a clause of the output that says something did not happen "
+            "or happened only one way, and the sentence it is in. Give every line its own entry in `claims`: `quote` "
+            "the sentence, `denied` the clause as a plain event, `counter_entries` every file entry where that event "
+            "did happen:\n" + "\n".join(f"- DENIES \"{d}\" IN: {sent}" for d, sent in rows))
+
+
+def contradicted_claims(args: dict) -> list[str]:
+    """§17.4000 — the claims a file-check verdict marks as contradicted by the operator's files, each as
+    'quoted sentence -- the files show …'."""
+    raw = args.get("claims")
+    if not isinstance(raw, list):
+        return []
+    out = []
+    for c in raw:
+        if not isinstance(c, dict) or not str(c.get("quote") or "").strip():
+            continue
+        # the engine judges a denial, not the model: an entry that shows the denied event happening contradicts it,
+        # whatever `agrees` says (live replay, T13: it quoted R8/R7/R6 removing options and called "without any rule
+        # firing" agreeing)
+        counter = [str(x).strip() for x in (c.get("counter_entries") or []) if str(x).strip()] \
+            if str(c.get("denied") or "").strip() and isinstance(c.get("counter_entries"), list) else []
+        if c.get("agrees") is False or counter:
+            shown = "; ".join(counter)[:300] if counter else str(c.get("files_show") or "").strip()[:300]
+            out.append(f"\"{str(c['quote']).strip()[:300]}\" -- the files show: {shown}")
+    return list(dict.fromkeys(out))[:10]
+
+
 def sorted_defects(args: dict) -> tuple[list[str], list[str], list[tuple[str, str]]]:
     """§17.3790 — the defects a verdict lists, sorted: (this step's that change the output, this step's that change
     nothing on the job's data, [(upstream key, defect)] whose cause is an earlier step's work). A plain-string item
@@ -264,6 +394,7 @@ async def _verify_once(
         reason = str(args.get("reason", ""))
         # §17.2025 — a defect the reviewer names is a FAIL, however its verdict reads
         named, harmless, upstream = (sorted_defects(args) if "defects" in tool.input_schema["properties"]
+                                     else (contradicted_claims(args), [], []) if tool is FILE_VERIFY_TOOL
                                      else ([], [], []))
         # §17.3830 — a fail that says nothing and names nothing has not judged the output: no verdict, never cached
         if status == "fail" and not (named or harmless or upstream) and not _HAS_WORD_RE.search(reason):
@@ -271,9 +402,13 @@ async def _verify_once(
             return "fail", _EMPTY_FAIL, 0.0
         for key, what in upstream:                    # §17.3790 — the operator's to send back, not this step's to fix
             logger.warning("verifier_upstream_defect upstream=%s what=%r", key, what[:300])
+        if status == "fail" and named and tool is FILE_VERIFY_TOOL:      # §17.4000 — the retry is told which claims
+            reason += " | Contradicted by the operator's files: " + "; ".join(named)
         if status == "pass" and named:
             logger.warning("verifier_named_defects_on_pass n=%d first=%r", len(named), named[0][:200])
-            status, reason = "fail", ("The reviewer passed it but named defect(s) in the code: "
+            where = ("statement(s) the operator's files contradict" if tool is FILE_VERIFY_TOOL   # §17.4000
+                     else "defect(s) in the code")
+            status, reason = "fail", (f"The reviewer passed it but named {where}: "
                                       + "; ".join(named) + f" (its verdict: {reason})")
         if harmless:
             reason += " | Noted, changes nothing on this job's data: " + "; ".join(harmless)
@@ -299,14 +434,26 @@ async def _verify_output(
     *,
     role: str = "model_verifier",
     overrides: dict | None = None,
+    files: list | None = None,
 ) -> tuple[Literal["pass", "fail"], str, float]:
     """Generic verifier — the lenient presence-checker for all node types.
+
+    §17.4000 — with ``files`` (the step's files from the operator's own run) it also checks the output's statements
+    about that run against them, and a contradiction it lists fails the output (`FILE_VERIFY_TOOL`).
 
     Unchanged across §17.429: builds the same messages and routes through
     ``_run_verification`` so behavior (and the cache key) is byte-identical
     to the pre-refactor implementation. CodeGen nodes route through
     ``_verify_codegen_output`` instead when ``codegen_verifier_strict``.
     """
+    if files:
+        from app.modules.operator_files import render
+        messages = [
+            {"role": "system", "content": VERIFY_SYSTEM + FILE_CHECK_RULES},
+            {"role": "user", "content": f"TASK: {task_title}\n\nOUTPUT:\n{output}{render(files)}{_absolute_block(output)}"},
+        ]
+        return await _run_verification(messages, role=settings.operator_file_check_role or role, overrides=overrides,
+                                       tool=FILE_VERIFY_TOOL)
     messages = [
         {"role": "system", "content": VERIFY_SYSTEM},
         {"role": "user", "content": f"TASK: {task_title}\n\nOUTPUT:\n{output}"},
