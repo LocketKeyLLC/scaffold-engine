@@ -36,7 +36,6 @@ INSTRUCTION = (
     "say a document is \"in the upstream outputs above\" -- the reader of this deliverable sees only this deliverable."
 )
 _MARK_RE = re.compile(r"^[ \t]*<<\s*file\s+([\w./-]+?)\s*>>[ \t]*$", re.M)
-_STEP_MARK_RE = re.compile(r"^[ \t]*<<\s*step\s+(T\d+[A-Za-z0-9]*)\s*>>[ \t]*$", re.M | re.I)
 #: §17.3860 — a planned output that is a document the reader is meant to have
 _DOCUMENT_RE = re.compile(r"\b(?:doc(?:ument(?:ation)?)?s?|section|instructions|readme|guide|manual|runbook|"
                           r"write-?up)\b", re.I)
@@ -70,6 +69,25 @@ def is_document(row: dict) -> bool:
             and not (r.get("is_output_node") or r.get("is_deliverable")) and bool(_DOCUMENT_RE.search(planned)))
 
 
+#: §17.4030 — a `<<step …>>` line with the heading the deliverable wrote right above it (blank lines between)
+_HEADED_STEP_MARK_RE = re.compile(
+    r"^(?:(?P<head>[ \t]*#{1,6}[ \t]+(?P<htext>[^\n]+?)[ \t]*\n(?:[ \t]*\n)*))?"
+    r"[ \t]*<<\s*step\s+(?P<key>T\d+[A-Za-z0-9]*)\s*>>[ \t]*$", re.M | re.I)
+_FIRST_HEADING_RE = re.compile(r"#{1,6}[ \t]+([^\n]+)")
+_HEADING_WORD_RE = re.compile(r"[a-z0-9]+")
+
+
+def same_heading(a: str, b: str) -> bool:
+    """§17.4030 — two headings name the same section: the same words once case and punctuation are set aside, or one's
+    words (two or more) all in the other's -- one generic word ("Design" over "… Design Document, Part 1") is not. Live (job 62bcf026 T16, 2026-12-28 23:00): "### Limits" over T3's "## Limits", and "###
+    Part 3 — Test Record: Smoke Test and Measured Run" over T13's own copy of it. Not the same: "Part 1 — Algorithm"
+    over T2's "Inference by Binary Collapse — Design Document, Part 1" ("algorithm" is not in it), "Plain-language run
+    instructions" over T14's "Before you start"."""
+    wa, wb = set(_HEADING_WORD_RE.findall(a.lower())), set(_HEADING_WORD_RE.findall(b.lower()))
+    short, long_ = sorted((wa, wb), key=len)
+    return bool(short) and (wa == wb or (len(short) >= 2 and short <= long_))
+
+
 def assemble_documents(output: str, docs: dict[str, tuple[str, str]]) -> tuple[str, dict]:
     """§17.3860 — ``output`` with each `<<step KEY>>` replaced by that step's finished text, and every document it
     does not carry word for word added at the end (``docs``: key -> (title, text), in plan order)."""
@@ -79,14 +97,19 @@ def assemble_documents(output: str, docs: dict[str, tuple[str, str]]) -> tuple[s
     upper = {k.upper(): k for k in docs}
 
     def place(m: re.Match) -> str:
-        key = upper.get(m.group(1).upper())
+        key = upper.get(m.group("key").upper())
         if key is None:
-            done["unknown"].append(m.group(1))
+            done["unknown"].append(m.group("key"))
             return m.group(0)
         done["placed"].append(key)
-        return docs[key][1].strip()
+        body = docs[key][1].strip()
+        own = _FIRST_HEADING_RE.match(body)
+        if m.group("head") and own and same_heading(m.group("htext"), own.group(1)):
+            done.setdefault("heading_dropped", []).append(key)          # §17.4030 — the document's own heading stays
+            return body
+        return (m.group("head") or "") + body
 
-    out = _STEP_MARK_RE.sub(place, output or "")
+    out = _HEADED_STEP_MARK_RE.sub(place, output or "")
     present = _norm(out)
     out = _replace_restated(out, {k: v for k, v in docs.items() if _norm(v[1]) not in present},
                             [b.strip() for _t, b in docs.values()], done)

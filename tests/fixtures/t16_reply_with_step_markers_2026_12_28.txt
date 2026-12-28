@@ -1,0 +1,39 @@
+# Inference by Binary Collapse — Final Delivery
+
+## Approved design document
+
+### Part 1 — Algorithm
+
+<<step T2>>
+
+### Limits
+
+<<step T3>>
+
+### Part 2 — Benchmark Protocol
+
+<<step T4>>
+
+### Part 3 — Test Record: Smoke Test and Measured Run
+
+<<step T13>>
+
+## Self-contained program and benchmark harness
+
+<<file engine.py>>
+<<file baseline.py>>
+<<file harness.py>>
+<<file reporter.py>>
+<<file cli.py>>
+
+- `engine.py` implements the rule base R1–R11 and the binary collapse inference (T7).
+- `baseline.py` implements the conventional probability-scored argmax with the A–D tie-break (T8).
+- `harness.py` runs both methods on the same 20-question task set in the same process, handles qwen3:4b scoring through local Ollama, measures accuracy, refusal rate, wall-clock time, and peak memory, and writes the comparison JSON (T9). The fixed task set from T5 is embedded and written to `task_set.jsonl` when missing.
+- `reporter.py` renders the side-by-side table, plain-language definitions, and the written verdict (T10).
+- `cli.py` dispatches `run`, `score`, and `report` with the operator-approved defaults (T11).
+
+The five files above are the finished code from the upstream steps. No shell or command execution is performed in this job; the operator runs the program on their own laptop using the instructions below.
+
+## Plain-language run instructions
+
+<<step T14>>
