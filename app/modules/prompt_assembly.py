@@ -757,6 +757,9 @@ def build_base_prompt(node: dict, brief: dict, environment: dict | None = None, 
         tail += ("\n\nWHAT THIS STEP MUST DO — from the plan, including any correction the "
                  "operator has made to it. This is the specification; where it disagrees with "
                  "the task line above, this wins:\n" + desc)
+    # §17.3960 — files from the operator's own run, attached to the step: whole, as the record of what happened
+    from app.modules.operator_files import render as _render_operator_files
+    tail += _render_operator_files(node.get("operator_files"))
     # §17.1477 — the operator's decisions, which outrank older notes in the step's own text. §17.1473 made them
     # facts in `job_environment`, but this prompt carried only `profile`: live, T37 was drafted twice more testing
     # Jellyfin/Radarr/Sonarr/Prowlarr at public URLs because its text still held the EARLIER plan note "each service

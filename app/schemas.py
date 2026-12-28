@@ -889,6 +889,14 @@ class NodeResetInput(BaseModel):
     base_edit: int | None = Field(default=None, ge=1)
 
 
+class NodeFileInput(BaseModel):
+    """§17.3960 — body for POST /nodes/{job_id}/{node_key}/files: a file from the operator's own run, attached to the
+    step and read by it word for word (replaces a file of the same name)."""
+    name: str = Field(min_length=1, max_length=120)
+    content: str = Field(min_length=1)
+    edited_by: str | None = None
+
+
 class NodeSatisfiedInput(BaseModel):
     """§17.1226 — body for POST /nodes/{job_id}/{node_key}/satisfied."""
     evidence: str = Field(min_length=1, max_length=8000,

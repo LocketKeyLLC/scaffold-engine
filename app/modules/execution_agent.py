@@ -87,6 +87,7 @@ from app.modules.cost_budget import enforce_job_budget  # §17.777
 from app.modules import node_liveness  # §17.2135
 from app.utils.llm_retry import chat_until_nonempty  # §17.465
 from app.utils import cut_reply as _cut_reply  # §17.1986
+from app.modules import operator_files as _operator_files  # §17.3960
 from app.modules.untrusted import fence  # §17.2163
 
 logger = logging.getLogger(__name__)
@@ -2773,6 +2774,7 @@ async def execute_next_node(
             # when retry_count > 0 AND a prior rejection reason is on the row.
             "retry_count": node.get("retry_count") or 0,
             "last_verification_reason": node.get("last_verification_reason"),
+            "operator_files": _operator_files.files_of(node.get("tool_config")),   # §17.3960 — the operator's run
         }
         # §17.1779 — and every earlier refusal of this step, not only the last: live (job f00ea97f T7/T8, six attempts
         # each) one attempt fixed the sample contact and re-invented `write_ingested_item`, the next fixed that and

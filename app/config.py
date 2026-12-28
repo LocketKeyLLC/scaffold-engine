@@ -2158,6 +2158,11 @@ class Settings(BaseSettings):
     # harness lost 24,547 from its middle, and the check -- and the package quoting it -- asked the operator to confirm a
     # consistency check that was there all along (harness.py:730).
     max_whole_job_upstream_chars: int = Field(default=200000, ge=1000, le=400000)
+    # §17.3960 — a file from the operator's own run attached to a step (app/modules/operator_files.py): the largest
+    # one a step takes (refused above it, never cut; the measured run's benchmark_comparison.json is ~41,000) and how
+    # many one step holds.
+    operator_file_max_chars: int = Field(default=120000, ge=1000, le=400000)
+    operator_files_max_per_step: int = Field(default=5, ge=1, le=20)
     # §17.477 (Phase 3) — when over max_upstream_chars, allocate each upstream
     # node's surviving char budget by (verifier confidence × length) instead of
     # length alone, so higher-confidence upstream context is preserved. NULL
