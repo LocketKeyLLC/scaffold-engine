@@ -3,7 +3,7 @@
 # Stage 1: builder — installs ALL deps (prod + dev), pre-downloads HF weights.
 # Discarded once runtime/dev are built.
 # ────────────────────────────────────────────────────────────────────────────
-FROM python:3.14.11-slim@sha256:03d49e06b761277805c529646a538515c22d7b1e2240fc62b704b0e027a2ae2e AS builder
+FROM python:3.14.11-slim@sha256:6d1ef73b35eb9aa9e2e268517bc82e2e8ec7a74dbac397b46c70b020331084d0 AS builder
 
 WORKDIR /code
 
@@ -100,7 +100,7 @@ RUN for i in 1 2 3 4 5; do \
 # Existing volumes from a root-era build need a one-time chown — see
 # scripts/chown_named_volumes.sh.
 # ────────────────────────────────────────────────────────────────────────────
-FROM python:3.14.11-slim@sha256:03d49e06b761277805c529646a538515c22d7b1e2240fc62b704b0e027a2ae2e AS runtime
+FROM python:3.14.11-slim@sha256:6d1ef73b35eb9aa9e2e268517bc82e2e8ec7a74dbac397b46c70b020331084d0 AS runtime
 
 WORKDIR /code
 
@@ -214,7 +214,7 @@ CMD ["python", "-m", "app.run_server"]
 # Runs as the same scaffold UID/GID (10001) as runtime so test artifacts
 # created via the writable bench mount land at predictable ownership.
 # ────────────────────────────────────────────────────────────────────────────
-FROM python:3.14.11-slim@sha256:03d49e06b761277805c529646a538515c22d7b1e2240fc62b704b0e027a2ae2e AS dev
+FROM python:3.14.11-slim@sha256:6d1ef73b35eb9aa9e2e268517bc82e2e8ec7a74dbac397b46c70b020331084d0 AS dev
 
 WORKDIR /code
 
