@@ -665,7 +665,8 @@ async def _get_next_node(db: AsyncSession, job_id: str) -> dict | None:
             WHERE id = :id AND status = 'pending'
             RETURNING id, node_key, title, node_type, depends_on, description,
                       assigned_model, prompt_template, execution_order, tool, domain,
-                      tool_config, retry_count, last_verification_reason
+                      tool_config, retry_count, last_verification_reason,
+                      is_output_node, is_deliverable                       -- §17.4021
         """),
         {"id": str(target["id"])},
     )
@@ -758,7 +759,8 @@ async def _claim_ready_nodes_sql(
             )
             RETURNING id, node_key, title, node_type, depends_on, description,
                       assigned_model, prompt_template, execution_order, tool, domain,
-                      tool_config, retry_count, last_verification_reason
+                      tool_config, retry_count, last_verification_reason,
+                      is_output_node, is_deliverable                       -- §17.4021
         """),
         {"jid": job_id, "lim": limit, "ask": ask, "delegated": delegated, "exclude": list(exclude or [])},
     )
