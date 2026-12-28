@@ -3,7 +3,7 @@
 # Isolates the ngspice CLI behind a small FastAPI HTTP surface so the
 # orchestrator never runs untrusted SPICE input in its own process tree.
 # Network-only contract — no shared volumes, no host filesystem access.
-FROM python:3.14.11-slim@sha256:03d49e06b761277805c529646a538515c22d7b1e2240fc62b704b0e027a2ae2e AS runtime
+FROM python:3.14.11-slim@sha256:6d1ef73b35eb9aa9e2e268517bc82e2e8ec7a74dbac397b46c70b020331084d0 AS runtime
 
 WORKDIR /code
 
