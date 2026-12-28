@@ -3675,6 +3675,7 @@ async def execute_next_node(
         else:
             vstatus, reason, confidence = await _verify_output(
                 title, output, overrides=model_overrides,
+                files=node_snapshot.get("operator_files"),            # §17.4000 — checked against them
             )
             verify_status = vstatus
             if verify_status == "fail":

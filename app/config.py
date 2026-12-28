@@ -2163,6 +2163,9 @@ class Settings(BaseSettings):
     # many one step holds.
     operator_file_max_chars: int = Field(default=120000, ge=1000, le=400000)
     operator_files_max_per_step: int = Field(default=5, ge=1, le=20)
+    #: §17.4000 — the role that checks a text step's statements against the operator's files: glm-5.3-flash (the
+    #: verifier) passed the live T13 "without any rule firing" in 2 of 2 replays; the heavy model reads the whole file
+    operator_file_check_role: str = "model_cloud_heavy"
     # §17.477 (Phase 3) — when over max_upstream_chars, allocate each upstream
     # node's surviving char budget by (verifier confidence × length) instead of
     # length alone, so higher-confidence upstream context is preserved. NULL
