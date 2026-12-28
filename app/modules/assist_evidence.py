@@ -738,8 +738,11 @@ _VERSION_RE = re.compile(
 _SOURCE_FENCE_RE = re.compile(
     r"(?ms)^[ \t]*```(?:python|py|javascript|js|typescript|ts|jsx|tsx|java|go|rust|rs|c|cpp|c\+\+|csharp|cs|ruby|rb|"
     r"php|kotlin|swift|scala)[ \t]*\n.*?^[ \t]*```")
+# §17.3970 — a bare `<`/`>` pins only when a package name is attached (`jiter<0.15`; not `p<0.05`), and a value with a unit is a
+# measurement (`<0.01 s`): live (62bcf026 T15, 2026-12-28) "~25 MB, <0.01 s" was "`0.01` (version)".
 _PINNED_ZERO_RE = re.compile(
-    r"(?i)(?:[=<>~!]=\s*|[<>@](?=0)|\bv|(?<=[a-z])-|\bversion\b[\s\"':=]*)(0\.\d{2})\b(?![\d.])")
+    r"(?i)(?:[=<>~!]=\s*|(?<=[\w\]]{2})[<>](?=0)|@(?=0)|\bv|(?<=[a-z])-|\bversion\b[\s\"':=]*)(0\.\d{2})\b(?![\d.])"
+    r"(?!\s*" + _UNIT + r"(?![\w/]))")
 # §17.1995 — in CODE the two-digit-minor arm is a float literal, never a release: live (69fe61c4 T5, every attempt)
 # `0.05`, `0.10`, `0.25` -- the metrics module's thresholds -- were "Unverified specifics … (version)"; of 126 CodeGen
 # node reports, the commonest flags were `0.05` (15), `0.03` (10), `1.00` (9). Code keeps the dotted-triple arm only.
