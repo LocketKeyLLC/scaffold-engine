@@ -815,6 +815,28 @@ def upstream_codegen_keys(node_key: str, rows: list[dict]) -> list[str]:
     return [r["node_key"] for r in rows if r["node_key"] in hit and r.get("status") == "done"]
 
 
+async def cited_code_block(db, job_id: str, node: dict) -> str:
+    """§17.4050 — a validation step is told, before it writes, which code steps the §17.377 guard will hold it to: the
+    same `upstream_codegen_keys` set, named with their titles ('' for any other step, or when nothing is required).
+    Live (job 62bcf026 T15 "Validate deliverables coherence", 2026-12-28, every rerun): the first attempt cited T11 only
+    in passing -- its prompt said "cite every relevant upstream" and never which -- and was refused "missing=['T11']";
+    the retry, told, cited it. A retry spent every run on a fact the engine held before the first draw."""
+    n = node or {}
+    if not _is_validation_llm_node(n.get("node_type"), n.get("tool"), n.get("title")):
+        return ""
+    from sqlalchemy import text as _text
+    rows = [dict(r) for r in (await db.execute(_text(
+        "SELECT node_key, title, depends_on, tool, status FROM dag_nodes WHERE job_id = :j ORDER BY execution_order"),
+        {"j": job_id})).mappings().all()]
+    keys = upstream_codegen_keys(str(n.get("node_key") or ""), rows)
+    if not keys:
+        return ""
+    titles = {r["node_key"]: r.get("title") or "" for r in rows}
+    return ("\n\nTHE CODE THIS CHECK READS -- cite each of these steps by its key on at least one MET / NOT MET / "
+            "UNKNOWN line, with the evidence from its code (a passing mention elsewhere does not count): "
+            + "; ".join(f"{k} ({titles.get(k, '')})" for k in keys) + ".")
+
+
 def check_validation_citation_coverage(
     output: str,
     expected_codegen_keys: list[str],
