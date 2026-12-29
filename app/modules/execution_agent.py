@@ -1896,6 +1896,14 @@ async def prior_imports(db, job_id: str, node_id: str) -> list[str]:
     return sorted(out)
 
 
+async def _check_step_blocks(db, job_id: str, node: dict) -> str:
+    """The blocks a checking step reads: the lab's pages as served (§17.2005), and the code steps it must cite
+    (§17.4050). One call from the executor: `execute_next_node` sits at pyright's complexity limit."""
+    from app.modules.lab_pages import block_for_step
+    from app.modules.execution_verify import cited_code_block
+    return ((await block_for_step(db, job_id, node)) or "") + await cited_code_block(db, job_id, node)
+
+
 def _plan_fields(node, tool) -> dict:
     """§17.4020 — what the prompt needs from the step's plan that the node snapshot does not carry: its tool and whether
     it is the job's deliverable. Live (job 62bcf026 T16, 2026-12-28): the snapshot had neither, so `wants_files` and
@@ -3002,12 +3010,11 @@ async def execute_next_node(
                 logger.warning("carried_code_block_failed job=%s node=%s err=%r", job_id, node_key, exc)
         # §17.2005 — a check after the delivery reads the lab's pages as the running engine serves them
         try:
-            from app.modules.lab_pages import block_for_step as _lab_pages_block
             # §17.2579 — its own short session: the Phase-1 `db` closed at the marker above, and a query on it began a
             # new transaction nothing closed -- a pooled connection idle-in-transaction through the whole generation
             async with async_session() as _lp_db:
-                _lp = await _lab_pages_block(_lp_db, job_id,
-                                             {**node, "node_key": node_key, "title": title, "tool": tool})
+                _lp = await _check_step_blocks(_lp_db, job_id,
+                                               {**node, "node_key": node_key, "title": title, "tool": tool})
             if _lp:
                 _grounding_blocks.append(_lp)
         except Exception as exc:
