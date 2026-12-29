@@ -832,8 +832,13 @@ async def cited_code_block(db, job_id: str, node: dict) -> str:
     if not keys:
         return ""
     titles = {r["node_key"]: r.get("title") or "" for r in rows}
-    return ("\n\nTHE CODE THIS CHECK READS -- cite each of these steps by its key on at least one MET / NOT MET / "
-            "UNKNOWN line, with the evidence from its code (a passing mention elsewhere does not count): "
+    # §17.4051 — said as a citation duty, never as the check's scope. Live (62bcf026 T15, 2026-12-29, first run with
+    # "THE CODE THIS CHECK READS -- cite each …"): it checked 5 requirements, all about T11, where every run before had
+    # walked 17; replayed on that prompt, this wording walked them all (9,083 / 11,514 chars) and cited T11 7 times
+    return ("\n\nCODE STEPS THIS CHECK MUST CITE -- this list is not the scope of the check: walk every requirement of "
+            "the brief across all the steps above, exactly as you would without it; and among those lines, cite each "
+            "of these code steps by its key on at least one MET / NOT MET / UNKNOWN line, with the evidence from its "
+            "code (a passing mention elsewhere does not count): "
             + "; ".join(f"{k} ({titles.get(k, '')})" for k in keys) + ".")
 
 

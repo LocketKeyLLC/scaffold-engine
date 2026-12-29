@@ -15,7 +15,7 @@ from tests.conftest import mock_session
 T15 = {"id": "node-15", "node_key": "T15", "title": "Validate deliverables coherence", "tool": "LLM",
        "node_type": "checkpoint", "prompt_template": "Check the deliverables agree.", "domain": None,
        "depends_on": ["T13", "T14"], "assigned_model": None, "retry_count": 0, "last_verification_reason": None}
-SENTINEL = "\n\nTHE CODE THIS CHECK READS -- cite each of these steps by its key ...: T11 (Implement CLI entry-point)."
+SENTINEL = "\n\nCODE STEPS THIS CHECK MUST CITE -- cite each of these steps by its key ...: T11 (Implement CLI entry-point)."
 
 
 @pytest.mark.asyncio

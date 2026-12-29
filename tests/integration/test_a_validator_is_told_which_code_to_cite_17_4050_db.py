@@ -38,6 +38,7 @@ async def test_the_live_check_is_told_to_cite_t11_and_a_writing_step_is_told_not
                                                  "tool": "LLM", "node_type": "checkpoint"})
         t14 = await _check_step_blocks(db, jid, {"node_key": "T14", "title": "Write run instructions",
                                                  "tool": "LLM", "node_type": "task"})
-    assert "THE CODE THIS CHECK READS" in t15 and "T11 (Implement CLI entry-point)" in t15
+    assert "CODE STEPS THIS CHECK MUST CITE" in t15 and "T11 (Implement CLI entry-point)" in t15
+    assert "this list is not the scope of the check: walk every requirement" in t15      # §17.4051
     assert "T9 (" not in t15                                   # the nearest code only (§17.1755): T11 builds on T9
-    assert "THE CODE THIS CHECK READS" not in t14
+    assert "CODE STEPS THIS CHECK MUST CITE" not in t14
