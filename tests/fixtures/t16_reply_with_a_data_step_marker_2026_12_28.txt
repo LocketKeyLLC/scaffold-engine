@@ -1,0 +1,53 @@
+# Final Artifact — Inference by Binary Collapse
+
+The design document was approved by the operator on 2026-12-25 (approve as written — start implementation). The engine is a pure binary collapse, SAT-only, per the operator's scope decision.
+
+## Design Document
+
+### Part 1 — Algorithm and Rule Base
+
+<<step T2>>
+
+### Limits
+
+<<step T3>>
+
+### Part 2 — Benchmark Protocol
+
+<<step T4>>
+
+### Task-Set Data
+
+<<step T5>>
+
+### Part 3 — Test Record (Smoke Test and Measured Run)
+
+<<step T13>>
+
+## Self-Contained Program
+
+The program is five Python files. Keep them in one directory, because `cli.py` imports `harness.py` and `reporter.py` at start-up, and `harness.py` imports `engine.py` and `baseline.py`. The 20-question task set is embedded in `harness.py` and written to `task_set.jsonl` when that file is missing.
+
+### engine.py
+
+<<file engine.py>>
+
+### baseline.py
+
+<<file baseline.py>>
+
+### harness.py
+
+<<file harness.py>>
+
+### reporter.py
+
+<<file reporter.py>>
+
+### cli.py
+
+<<file cli.py>>
+
+## Run Instructions
+
+<<step T14>>

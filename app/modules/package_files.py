@@ -32,7 +32,9 @@ INSTRUCTION = (
     "program -- its files, its task set, its settings, how it is run -- only as the upstream steps above show them."
     "\n\nTHE DOCUMENTS ARE THE FINISHED ONES TOO. Where this deliverable includes a document an earlier step wrote (a "
     "design-document section, the run instructions, a guide), give it its heading or file name and write the line "
-    "`<<step T14>>` (that step's key) by itself: the engine puts that step's finished text there word for word. Never "
+    "`<<step T14>>` (that step's key) by itself: the engine puts that step's finished text there word for word. Only "
+    "a step that wrote a document can be placed this way -- not one that produced data, code, a check or a decision; "
+    "a marker for any other step is removed with its heading. Never "
     "say a document is \"in the upstream outputs above\" -- the reader of this deliverable sees only this deliverable."
 )
 _MARK_RE = re.compile(r"^[ \t]*<<\s*file\s+([\w./-]+?)\s*>>[ \t]*$", re.M)
@@ -106,8 +108,9 @@ def assemble_documents(output: str, docs: dict[str, tuple[str, str]]) -> tuple[s
     def place(m: re.Match) -> str:
         key = upper.get(m.group("key").upper())
         if key is None:
+            # §17.4040 — nothing goes there: the marker and the heading written for it are removed, never left raw
             done["unknown"].append(m.group("key"))
-            return m.group(0)
+            return ""
         done["placed"].append(key)
         body = docs[key][1].strip()
         own = _FIRST_HEADING_RE.match(body)
