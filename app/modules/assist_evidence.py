@@ -728,9 +728,13 @@ _IPV4_RE = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
 # step output has one.
 _UNIT = (r"(?:[KMGTP]i?B|[kKMG]?bps|kB|bytes?|it/s|[kmμn]?s|sec(?:ond)?s?|min(?:ute)?s?|h(?:ou)?rs?|days?|"
          r"[kmc]?m(?:/s)?|km/h|mph|[kM]?W|[kM]?Wh|[mk]?V|[mk]?A|[kMG]?Hz|°[CF]?|[kmμ]?g|kg/m³|J|N|Pa|kPa|K)")
+# §17.4060 — nor a two-digit value right after a score word or a JSON key: live (62bcf026 T13, 2026-12-28) "the one
+# qwen3:4b rated 1.00" stood in the step's footer as "`1.00` (version)"; over the stored model-written steps the arm's
+# nine hits were sshpass 1.10, libc 2.35, Ubuntu 22.04 (kept) and `"elapsed_s":8.79` and that 1.00 (not versions).
 _VERSION_RE = re.compile(
     r"\b\d{1,4}(?:\.\d{1,4}){2,}\b"
-    r"|(?<![$£€%\d.])(?<!\d/)(?<!\d/\s)(?<!\d\s/)(?<!\d\s/\s)(?<!\bat\s)\b(?!0\.)\d{1,2}\.\d{2}\b"
+    r"|(?<![$£€%\d.])(?<!\d/)(?<!\d/\s)(?<!\d\s/)(?<!\d\s/\s)(?<!\bat\s)"
+    r"(?<!rated\s)(?<!scored\s)(?<!score\s)(?<!scores\s)(?<!\":)(?<!\":\s)\b(?!0\.)\d{1,2}\.\d{2}\b"
     r"(?!\s*(?:%|percent|per\s+cent|/|per\b|" + _UNIT + r"(?![\w/])))")
 # §17.3920 — a fenced block of SOURCE CODE inside a text step (the final package carries the program files) is read as
 # code (§17.1995): `_cand("B", 1.12, "km/s")` is a literal. Shell, YAML and unlabelled fences stay prose: a runbook's
