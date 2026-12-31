@@ -4846,6 +4846,24 @@
         "title": "NodeLog",
         "type": "object"
       },
+      "NodeRecheckInput": {
+        "description": "§17.4070 — body for POST /nodes/{job_id}/{node_key}/recheck.",
+        "properties": {
+          "edited_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Edited By"
+          }
+        },
+        "title": "NodeRecheckInput",
+        "type": "object"
+      },
       "NodeReorderInput": {
         "description": "Body for POST /nodes/{job_id}/reorder.",
         "properties": {
@@ -16996,6 +17014,79 @@
           }
         ],
         "summary": "Node File Remove"
+      }
+    },
+    "/nodes/{job_id}/{node_key}/recheck": {
+      "post": {
+        "description": "§17.4070 — re-read a finished step's evidence footer with the current value rules, without running it again.\nOnly narrows: values the rules no longer read are dropped; the step's text and downstream are untouched.",
+        "operationId": "node_recheck_nodes__job_id___node_key__recheck_post",
+        "parameters": [
+          {
+            "description": "UUID (8-4-4-4-12 hex)",
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "description": "UUID (8-4-4-4-12 hex)",
+              "format": "uuid",
+              "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+              "title": "Job Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "node_key",
+            "required": true,
+            "schema": {
+              "title": "Node Key",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/NodeRecheckInput"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Node Recheck"
       }
     },
     "/nodes/{job_id}/{node_key}/reset": {

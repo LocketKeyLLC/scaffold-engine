@@ -40,8 +40,8 @@ from sqlalchemy import text
 
 from app.config import settings
 from app.modules.assist_evidence import (
-    Need, derive_need, finalize_query, owned_hosts, rank_evidence, unsupported_specifics,
-    verify_answer,
+    Need, derive_need, extract_specifics, finalize_query, grounding_footer, owned_hosts, rank_evidence,
+    unsupported_specifics, verify_answer,
 )
 
 logger = logging.getLogger("scaffold")
@@ -196,6 +196,40 @@ def evidence_summary(report: dict) -> dict:
         # without contaminating the node output. Finding withdrawn, not fixed.
         "footer": report.get("footer") or "",
     }
+
+
+# §17.4070 — the footer lines a recheck can narrow, by the summary field whose values they list.
+_RECHECK_LINES = {"plan_only": "ℹ️ **From the plan, not yet confirmed", "unsupported": "⚠️ **Unverified specifics**"}
+
+
+def recheck_summary(evidence: Optional[dict], output: str, *, tool: Optional[str]) -> tuple[dict, list[str]]:
+    """§17.4070 — a step's stored evidence re-read with the value rules the engine has NOW, without redrawing it.
+
+    A footer is computed once, when the step runs: live (62bcf026, 2026-12-29) T2-T5 and T16 still showed the cut-offs
+    `0.05` / `0.10` / `0.25`, a quiz choice `1.12 km/s` and a score `rated 1.00` as release versions, long after
+    §17.3900-4060 taught the rules otherwise -- and the only way to clear them was to rerun the step, which has the
+    model redraw text the operator had already approved. The recheck only ever NARROWS: a flagged value the current
+    rules no longer read as a value in the step's text is dropped; every value still read stays flagged exactly as it
+    was (crediting is not redone -- the sources the step was checked against are not kept). Returns the new summary
+    and the values dropped."""
+    ev = dict(evidence or {})
+    if not ev.get("checked"):
+        return ev, []
+    found = {f["value"]: f["kind"] for f in extract_specifics(output or "", code=(tool or "").lower() == "codegen")}
+    dropped: list[str] = []
+    footer_lines = (ev.get("footer") or "").split("\n")
+    for field, heading in _RECHECK_LINES.items():
+        kept = [v for v in ev.get(field) or [] if v in found]
+        dropped += [v for v in ev.get(field) or [] if v not in found]
+        ev[field] = kept
+        items = [{"value": v, "kind": found[v]} for v in kept]
+        line = ((grounding_footer([], None, plan_only=items) if field == "plan_only"
+                 else grounding_footer(items, None)).split("\n")[-1] if kept else None)
+        footer_lines = [ln if not ln.startswith(heading) else line for ln in footer_lines]
+        footer_lines = [ln for ln in footer_lines if ln is not None]
+    rest = [ln for ln in footer_lines if ln.strip() and ln.strip() != "---"]
+    ev["footer"] = "\n".join(footer_lines) if rest else ""
+    return ev, dropped
 
 
 async def verify_node_output(

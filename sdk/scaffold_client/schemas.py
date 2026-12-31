@@ -897,6 +897,11 @@ class NodeFileInput(BaseModel):
     edited_by: str | None = None
 
 
+class NodeRecheckInput(BaseModel):
+    """§17.4070 — body for POST /nodes/{job_id}/{node_key}/recheck."""
+    edited_by: str | None = None
+
+
 class NodeSatisfiedInput(BaseModel):
     """§17.1226 — body for POST /nodes/{job_id}/{node_key}/satisfied."""
     evidence: str = Field(min_length=1, max_length=8000,

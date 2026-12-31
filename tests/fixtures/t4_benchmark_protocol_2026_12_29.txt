@@ -1,0 +1,118 @@
+# Inference by Binary Collapse — Design Document, Part 2
+
+Scope of this part: the benchmark protocol. It names the task set and writes all 20 questions with their answer keys and their seed-0 letter placement; it states where the scores come from; it defines the four metrics in plain language; it states the pass condition; it records the consistency check required by review six, item 2; it gives the timing rule; and it fixes the numbers left open. It uses the rule numbers R1–R11 exactly as written in Part 1 §4 and defines nothing about the algorithm that Part 1 does not already define.
+
+## 1. The task set
+
+Machine-checkable science and engineering questions, each with exactly one correct candidate among four (A–D), each checkable by string match against a key. Assembled by the plan, not by the operator (operator answer #4). Two kinds, mixed roughly half and half:
+
+- **Rule-bearing (10 questions).** The wrong candidates include at least one value a general rule from R1–R11 removes, and at least one wrong but physically possible distractor, so the scores still matter among survivors. Each asks for the TRUE value, never "which value is impossible" (review six, item 1).
+- **No-rule questions (10 questions).** Real science and engineering calculations or reasoning problems at a level qwen3:4b may get wrong, where no rule in R1–R11 fires on any candidate. These exercise the fallback to scores on non-trivial questions (review six, item 6).
+
+Every new question has one correct, machine-checkable key. No rule computes a specific question's answer. The rule base is the same R1–R11 for every question.
+
+**Candidates are listed A–D in their final (post-shuffle) order.** The key letter indexes that list; the correct candidate sits at exactly the recorded key letter (review eight, item 2). The candidate set and key value of every question are unchanged from the previous draft; only the order in which they are listed has been changed to match the recorded placement.
+
+## 2. The 20 questions, with keys and placements
+
+Placement: each letter A–D is the key exactly 5 times, fixed with seed 0 (review five, item 3; operator's seed). The placement column records the letter the correct answer sits at after the seed-0 shuffle.
+
+**Rule-bearing questions (a rule from R1–R11 removes at least one wrong candidate; at least one wrong candidate is physically possible).**
+
+- **Q1 — Carnot efficiency.** A heat engine runs between a hot reservoir at 600 K and a cold reservoir at 300 K. What is the maximum possible efficiency? Candidates: A = 60% / B = 50% / C = 80% / D = 100%. Key: 50%. Placement: B. Rule that fires: R5 (efficiency above the Carnot limit 1 − 300/600 = 0.5) removes 60%, 80%, 100%. Possible distractor: none among the wrong ones here — this is the one question where the rule base forces the answer, deliberately kept so the forced path is exercised.
+- **Q2 — Speed of light in a fibre.** Light travels through an optical fibre whose core has refractive index n = 1.5. What is the speed of light in the core? Candidates: A = 2.0 × 10⁸ m/s / B = 3.0 × 10⁸ m/s / C = 4.5 × 10⁸ m/s / D = 1.5 × 10⁸ m/s. Key: 2.0 × 10⁸ m/s. Placement: A. Rule that fires: R8 (exactly c in a medium with n > 1 is impossible) removes 3.0 × 10⁸ m/s; R7 (faster than c) removes 4.5 × 10⁸ m/s. Possible distractor: 1.5 × 10⁸ m/s (slower than c, physically allowed, numerically wrong).
+- **Q3 — Escape speed.** What is the escape speed from Earth's surface? Candidates: A = 112 km/s / B = 1.12 km/s / C = 11.2 km/s / D = 3.0 × 10⁸ m/s. Key: 11.2 km/s. Placement: C. Rule that fires: R7 (a massive object at or above c) removes 3.0 × 10⁸ m/s. Possible distractors: 112 km/s and 1.12 km/s (both below c, both physically allowed as speeds, both numerically wrong).
+- **Q4 — Absolute zero.** What is absolute zero on the Celsius scale? Candidates: A = −100 °C / B = 0 °C / C = −300 °C / D = −273.15 °C. Key: −273.15 °C. Placement: D. Rule that fires: R6 (a temperature below 0 K, i.e. below −273.15 °C, stated as a temperature a system can reach) removes −300 °C. Possible distractors: −100 °C and 0 °C (both above absolute zero, physically allowed, wrong as the value of absolute zero). The givens carry `asks_value_of_absolute_zero = true` for this question (review eight, item 3); R6 does not remove a candidate when that given is true, so the key −273.15 °C is not eliminated even though it is at 0 K. The given is false or absent on every other question.
+- **Q5 — Perpetual-motion trap.** A machine is claimed to take in 100 J of heat and deliver 100 J of useful work in a closed cycle with no other energy exchange. What is the maximum useful work it can deliver? Candidates: A = less than 100 J / B = exactly 100 J / C = more than 100 J / D = 200 J. Key: less than 100 J. Placement: A. Rule that fires: R1 (output work exceeding input work in a closed cycle) removes 200 J; R5 (efficiency above 100%, and the boundary value of exactly 100%, under the Kelvin–Planck form of the second law) removes "more than 100 J" and "exactly 100 J". Possible distractor: none — with R5 extended to the boundary (review seven, item 2) this question is forced by the rule base. Q5 is therefore counted as a forced question (§2 forced/fallback count).
+- **Q6 — Charge conservation.** In a closed process, a neutral particle is claimed to split into two particles with net charge +2e. Which outcome is physically possible? Candidates: A = net charge becomes +2e / B = net charge stays 0 / C = net charge becomes −1e / D = net charge becomes +4e. Key: net charge stays 0. Placement: B. Rule that fires: R3 (net charge created in a closed process) removes +2e, −1e, +4e. Possible distractor: none — this is a forced question, kept so the forced path is exercised more than once.
+- **Q7 — Momentum conservation.** Two identical carts at rest on a frictionless track are pushed apart by a spring between them. What is the total momentum of the two carts after they separate? Candidates: A = non-zero, in the direction of the heavier cart / B = non-zero, in the direction of the lighter cart / C = zero / D = non-zero but equal to the spring's stored energy. Key: zero. Placement: C. Rule that fires: R2 (closed system's total momentum changed with no external impulse) removes the three non-zero options. Possible distractor: none — forced question.
+- **Q8 — Mass conservation.** A sealed container holds 10 g of reactants. A chemical reaction runs to completion inside it. What is the total mass inside the container afterwards? Candidates: A = 9 g / B = 11 g / C = 20 g / D = 10 g. Key: 10 g. Placement: D. Rule that fires: R4 (rest mass created or destroyed outside a stated nuclear or relativistic process) removes 9 g, 11 g, 20 g. Possible distractor: none — forced question.
+- **Q9 — Dimensional consistency.** A question asks for a force. Which candidate gives a force? Candidates: A = 10 N / B = 10 J / C = 10 s / D = 10 kg/m³. Key: 10 N. Placement: A. Rule that fires: R9 (units do not match the quantity asked for) removes 10 J, 10 s, 10 kg/m³. Possible distractor: none — forced question.
+- **Q10 — Range limit.** A probability is stated. Which value is a valid probability? Candidates: A = 1.5 / B = 0.7 / C = −0.2 / D = 120%. Key: 0.7. Placement: B. Rule that fires: R10 (probabilities outside 0–1) removes 1.5, −0.2, 120%. Possible distractor: none — forced question.
+
+**No-rule questions (no candidate is removed by R1–R11; the answer rests on the scores).**
+
+- **Q11 — Kinematics.** A block starts from rest and accelerates at 2 m/s² for 5 s. What is its speed at the end? Candidates: A = 7 m/s / B = 2.5 m/s / C = 10 m/s / D = 25 m/s. Key: 10 m/s. Placement: C. No rule fires (all speeds below c, all positive, units correct).
+- **Q12 — Projectile range.** A ball is thrown horizontally at 10 m/s from a height of 5 m above the ground (take g = 10 m/s²). How far does it travel horizontally before landing? Candidates: A = 5 m / B = 20 m / C = 50 m / D = 10 m. Key: 10 m. Placement: D. No rule fires.
+- **Q13 — Ohm's law.** A 12 V source drives 3 A through a resistor. What is the resistance? Candidates: A = 4 Ω / B = 0.25 Ω / C = 36 Ω / D = 9 Ω. Key: 4 Ω. Placement: A. No rule fires.
+- **Q14 — Work done.** A constant 20 N force moves an object 3 m in the direction of the force. How much work is done? Candidates: A = 6.7 J / B = 60 J / C = 23 J / D = 0 J. Key: 60 J. Placement: B. No rule fires.
+- **Q15 — Isothermal compression.** An ideal gas is compressed isothermally from 2 L to 1 L at 1 atm. How much work is done on the gas? Candidates: A = about 70 J / B = about 280 J / C = about 140 J / D = about 0 J. Key: about 140 J (p₁V₁ ln(V₁/V₂) = 101 kPa × 2 L × ln 2). Placement: C. No rule fires. This is the corrected Q15 from review five, item 1 (key and working agree) and review seven, item 3 (no mole amount stated; the working uses only p₁V₁).
+- **Q16 — Half-life.** A radioactive sample has a half-life of 10 years. What fraction remains after 30 years? Candidates: A = 1/3 / B = 1/2 / C = 1/30 / D = 1/8. Key: 1/8. Placement: D. No rule fires.
+- **Q17 — Ideal-gas law.** A fixed amount of ideal gas at constant temperature has its volume doubled. What happens to its pressure? Candidates: A = halves / B = doubles / C = stays the same / D = quadruples. Key: halves. Placement: A. No rule fires.
+- **Q18 — Series resistors.** Two resistors of 2 Ω and 3 Ω are connected in series across a 10 V source. What is the current? Candidates: A = 5 A / B = 2 A / C = 0.5 A / D = 10 A. Key: 2 A. Placement: B. No rule fires.
+- **Q19 — Density.** A block of mass 200 g has volume 50 cm³. What is its density? Candidates: A = 0.25 g/cm³ / B = 10 g/cm³ / C = 4 g/cm³ / D = 250 g/cm³. Key: 4 g/cm³. Placement: C. No rule fires.
+- **Q20 — Wave speed.** A wave has frequency 50 Hz and wavelength 2 m. What is its speed? Candidates: A = 25 m/s / B = 52 m/s / C = 200 m/s / D = 100 m/s. Key: 100 m/s. Placement: D. No rule fires.
+
+Letter count check: A is the key for Q2, Q5, Q9, Q13, Q17 — five. B for Q1, Q6, Q10, Q14, Q18 — five. C for Q3, Q7, Q11, Q15, Q19 — five. D for Q4, Q8, Q12, Q16, Q20 — five. Seed 0 fixes this placement; the harness records it and does not re-shuffle.
+
+Forced-versus-fallback count: **7 questions are forced by the rule base (Q1, Q5, Q6, Q7, Q8, Q9, Q10); 13 fall back to the scores** (Q2–Q4 have surviving distractors; Q11–Q20 have no rule firing at all). Both paths are exercised. Q5 is forced because R5 removes "exactly 100 J" at the boundary (review seven, item 2; review eight, item 1).
+
+## 3. Where the scores come from
+
+The score per candidate is the local language model qwen3:4b's answer to the same question, run through Ollama on the operator's laptop (operator review, fourth input; review two, item 2). The model is asked each question with its four candidates and returns a probability in [0, 1] for each candidate — its own confidence that candidate is correct, normalised across the four. Both the binary method and the baseline consume the same scores for the same question. The scores are computed once per question, cached, and reused; they are not part of the 5-second reasoning budget (§5).
+
+No hand-written numbers are used. The benchmark therefore tests the method against how a current small model actually answers these questions, not against invented confidences. The model's raw per-candidate probabilities are recorded so a reader can see why the fallback questions came out the way they did.
+
+## 4. The baseline
+
+A conventional probability-scored method runnable on the same laptop (operator's constraint; plan's choice). The baseline is: take the same qwen3:4b scores, and return the highest-scoring candidate, breaking ties A, B, C, D — the argmax of the probability vector. No rules, no collapse, no warning path. It runs on the same laptop in the same run, same seed, same questions, same scores.
+
+Justification: the baseline is the method the binary collapse is meant to improve on — the plain "pick the most probable answer" behaviour a current model or a probability-scored selector already exhibits. It needs no GPU, no network, no extra model, and no code beyond an argmax over the same score vector the binary method already receives. Any more elaborate baseline (beam search, chain-of-thought re-prompting) would introduce a second moving part and confound the comparison of the collapse itself.
+
+## 5. Metrics, each in plain language
+
+- **Answer accuracy.** The fraction of the 20 questions where the method's returned candidate equals the key. Higher is better. 20/20 means every answer matched.
+- **Refusal rate.** The fraction of questions where the method's warning flag is set (Part 1 §3, §6). Higher means the method leaned on the scores more often; lower means the rules forced more answers. Reported alongside accuracy so a method that answers everything by guessing is visibly different from one that forces answers with the rules.
+- **Wall-clock time.** Seconds taken by the reasoning step only: the collapse, the rule checks, the cut-off, the survivor choice, and the warning decision, for all 20 questions. qwen3:4b scoring is outside this number and reported separately (review six, item 4; operator's 5-second budget). The number is the operator's laptop's measured time, not an extrapolation.
+- **Peak memory.** The highest resident memory the program reaches during the reasoning step, in megabytes, measured on the operator's laptop. The 512 MB ceiling (operator's number) is compared against this. Scoring memory is reported separately.
+
+## 6. Pass condition
+
+The small-machine goal is met when, on the operator's laptop, in the same run, with seed 0 and the four cut-offs 0 / 0.05 / 0.10 / 0.25 reported separately:
+
+- the reasoning step for all 20 questions completes in **5 seconds or less** (operator's number; scoring excluded);
+- **peak memory is at or below 512 MB** (operator's number; scoring excluded);
+- the binary method is **strictly more accurate** than the baseline at at least one cut-off, and **no less accurate** at any tested cut-off.
+
+An accuracy tie at a cut-off is reported as **"no difference"**, not as "supported" (operator's tie rule, review three, item 3). "Supported" means the binary method is strictly more accurate than the baseline. If every cut-off ties, the verdict is "no difference" and the small-machine goal is reported as met on speed and memory only, not on accuracy.
+
+When the binary method is better at one cut-off and worse at another, each cut-off's verdict is reported separately, and the overall line names both outcomes — it does not say "supported" unless no cut-off is worse (review seven, item 4).
+
+The full run must complete in seconds (operator answer #7). The 5-second budget is the reasoning step; the one-time qwen3:4b scoring pass is reported separately and is not part of the pass condition (review six, item 4).
+
+## 7. Consistency check
+
+Run in this design now, and in the harness at run time (review six, item 2): for every question, no rule in R1–R11 may eliminate the key. If any rule eliminates a key, the question is invalid and must be rewritten before the run; the harness refuses to run otherwise.
+
+Result per question, run against R1–R11 as written in Part 1 §4:
+
+- **Q1 (50%):** R5 fires on efficiencies above the Carnot limit 0.5 and on exactly 100%; 50% is exactly at the limit, not above it, and not 100% — not eliminated. R1 (efficiency above 100%) does not fire. **Valid.**
+- **Q2 (2.0 × 10⁸ m/s):** below c; in a medium with n = 1.5 the correct speed is c/n = 2.0 × 10⁸ m/s, which R8 permits (R8 removes only exactly c or faster in the medium). R7 does not fire (below c). **Valid.**
+- **Q3 (11.2 km/s):** below c, positive magnitude, units m/s — no rule fires. **Valid.**
+- **Q4 (−273.15 °C):** the givens carry `asks_value_of_absolute_zero = true`; R6 does not remove a candidate when that given is true (Part 1 §4 R6, review eight item 3). The key is at 0 K but is the value of absolute zero, not a temperature a system is claimed to reach, and the given says so. **Valid.**
+- **Q5 ("less than 100 J"):** R1 fires only on output exceeding input; "less than 100 J" is below input. R5 fires on efficiency above 100% and on exactly 100%; "less than 100 J" is below 100 J of work out of 100 J in, i.e. below 100% efficiency, so R5 does not fire on the key. (R5 removes "exactly 100 J" and "more than 100 J", not the key.) **Valid.**
+- **Q6 (net charge stays 0):** R3 fires only on net charge created or destroyed; zero net charge is conservation. **Valid.**
+- **Q7 (zero momentum):** R2 fires only on momentum changed with no external impulse; zero total momentum after a spring push is conservation. **Valid.**
+- **Q8 (10 g):** R4 fires only on rest mass created or destroyed outside a nuclear or relativistic process; a chemical reaction conserves mass. **Valid.**
+- **Q9 (10 N):** R9 fires on units not matching the quantity asked for; a force in newtons matches. **Valid.**
+- **Q10 (0.7):** R10 fires on probabilities outside 0–1; 0.7 is inside. **Valid.**
+- **Q11–Q20:** no rule in R1–R11 fires on the key of any of these (all speeds below c, all magnitudes positive, all units matching the asked quantity, all temperatures above absolute zero, all probabilities in range). **Valid.**
+
+All 20 keys survive R1–R11. The harness re-runs this check at start-up and refuses to proceed if any key is eliminated.
+
+## 8. Numbers (the operator's, fixed)
+
+- Reasoning-step time budget: **5 seconds** for all 20 questions; qwen3:4b scoring outside it, reported separately.
+- MAX_DECISIONS: **4** (one per candidate).
+- Peak-memory ceiling: **512 MB**.
+- Cut-offs τ: **0, 0.05, 0.10, 0.25**, each reported separately. τ = 0 is the literal "exactly zero" rule kept as one setting; it rules almost nothing out because qwen3:4b almost never emits an exact zero (Part 1 §2).
+- Seed: **0**, fixing the answer placement (5 keys per letter, §2) and any other randomness.
+- Question count: **20**.
+- Scoring model: **qwen3:4b**, run locally through **Ollama**.
+- Hardware: Intel i5-8350U, 4 cores / 8 threads, **15 GB** memory.
+
+## 9. What this part does not decide
+
+Part 1 does not decide the questions, the scores' source, the consistency check, or the numbers — this part does. This part does not decide the algorithm, the collapse rule, the rule base R1–R11, or the warning behaviour — Part 1 does, and this part refers to those rules by their Part 1 numbers only.
+
+The untested hypothesis — that collapsing probabilities to possible/impossible removes the need for quantum computing — is recorded as a hypothesis, not a result. Nothing in Part 1 or Part 2 measures it.
