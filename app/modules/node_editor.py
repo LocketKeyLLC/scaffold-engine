@@ -773,6 +773,36 @@ async def mark_satisfied(
             "node_status": "done", "cascade": []}
 
 
+async def recheck_evidence(job_id: str, node_key: str, *, edited_by: str | None, db: AsyncSession) -> dict:
+    """§17.4070 — re-read a finished step's evidence footer with the engine's current value rules, without running
+    the step: its text, status and downstream are untouched (`execution_evidence.recheck_summary`). Records the
+    pre-image (§17.1211). Refuses a step that is running or has no checked evidence."""
+    from app.modules.execution_evidence import recheck_summary
+    row = (await db.execute(text(
+        "SELECT status, output_text, evidence, tool FROM dag_nodes WHERE job_id = :j AND node_key = :nk "
+        "AND superseded_by IS NULL"), {"j": job_id, "nk": node_key})).mappings().first()
+    if not row:
+        return {"error": f"node {node_key} not found", "http_status": 404}
+    if row["status"] == "running":
+        return {"error": f"{node_key} is running — a worker owns it; wait for it to land", "http_status": 409}
+    ev = row["evidence"]
+    if isinstance(ev, str):
+        ev = json.loads(ev or "{}")
+    if not (ev or {}).get("checked"):
+        return {"error": f"{node_key} has no checked evidence to recheck", "http_status": 409}
+    new, dropped = recheck_summary(ev, row["output_text"] or "", tool=row["tool"])
+    if dropped:
+        await db.execute(text("UPDATE dag_nodes SET evidence = CAST(:ev AS jsonb), updated_at = NOW() "
+                              "WHERE job_id = :j AND node_key = :nk AND superseded_by IS NULL"),
+                         {"ev": json.dumps(new), "j": job_id, "nk": node_key})
+        await _audit(db, job_id, node_key, "recheck_evidence", {"evidence": ev}, {"evidence": new}, edited_by)
+        await db.commit()
+    logger.info("node_evidence_rechecked job=%s node=%s dropped=%r", job_id, node_key, dropped)
+    return {"status": "ok", "node_key": node_key, "dropped": dropped,
+            "plan_only": new.get("plan_only") or [], "unsupported": new.get("unsupported") or [],
+            "footer": new.get("footer") or ""}
+
+
 async def _give_back_rounds(db: AsyncSession, job_id: str, node_key: str, edited_by: str | None) -> int:
     """§17.2012 — the operator's reset gives the step its extra rounds back, as §17.1752 gives its retries: the rounds
     §17.1923 grants a converging step are counted in its tool_config and never cleared. Live (69fe61c4 NOKEY2,

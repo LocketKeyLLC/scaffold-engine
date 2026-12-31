@@ -6,6 +6,7 @@ Routes:
   DELETE /nodes/{job_id}/{node_key}        — node_delete
   POST   /nodes/{job_id}/reorder           — node_reorder
   POST   /nodes/{job_id}/{node_key}/reset  — node_reset
+  POST   /nodes/{job_id}/{node_key}/recheck — node_recheck (§17.4070)
   GET    /nodes/{job_id}/{node_key}/files  — node_files (§17.3960)
   POST   /nodes/{job_id}/{node_key}/files  — node_file_attach
   DELETE /nodes/{job_id}/{node_key}/files/{name} — node_file_remove
@@ -26,6 +27,7 @@ from app.schemas import (
     NodeEditInput,
     NodeFileInput,
     NodeInsertInput,
+    NodeRecheckInput,
     NodeReorderInput,
     NodeResetInput,
     NodeSatisfiedInput,
@@ -198,6 +200,19 @@ async def node_reset(
         cascade=bool(body.cascade) if body else False,      # §17.1284
         base_edit=body.base_edit if body else None,         # §17.3810
     ))
+
+
+@router.post("/nodes/{job_id}/{node_key}/recheck")
+async def node_recheck(
+    job_id: UuidPath, node_key: str, body: NodeRecheckInput | None = None,
+    db: AsyncSession = Depends(get_db),
+    principal: Principal = Depends(get_principal),
+):
+    """§17.4070 — re-read a finished step's evidence footer with the current value rules, without running it again.
+    Only narrows: values the rules no longer read are dropped; the step's text and downstream are untouched."""
+    await _guard(db, principal, job_id)
+    return _dispatch(await node_editor.recheck_evidence(
+        str(job_id), node_key, edited_by=_attributed(principal, body.edited_by if body else None), db=db))
 
 
 @router.get("/nodes/{job_id}/{node_key}/files")
