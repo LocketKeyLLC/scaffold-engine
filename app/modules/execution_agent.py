@@ -1658,6 +1658,8 @@ async def _redraw_if_unchanged(output: str, *, tool: object, node_snapshot: dict
     deliverable step -- carrying the finished program files (§17.3820, `package_files`; here, not in
     `execute_next_node`, which is at pyright's complexity limit); a text step's opening self-talk dropped (§17.3890)."""
     out = await _redraw_unchanged_code(output, tool=tool, node_snapshot=node_snapshot, regen=regen, node_key=node_key)
+    from app.modules.revision_guard import keep_unasked                 # §17.4080 — data it was not asked to change
+    out = await keep_unasked(out, tool=tool, node_snapshot=node_snapshot, job_id=job_id, node_key=node_key)
     if str(tool or "").lower() != "codegen":                       # §17.3890 — not the model talking to itself
         from app.modules.self_talk import strip_self_talk
         out = strip_self_talk(out, node_key=node_key)
