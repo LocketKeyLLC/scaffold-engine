@@ -57,19 +57,46 @@ async def builds_on_files(db, job_id: str) -> list[HeldFile]:
     return out
 
 
+#: §17.4181 — how much of one held file's outline the draft is shown
+OUTLINE_CHARS = 8_000
+
+
+def outline(h: HeldFile) -> str:
+    """§17.4181 — what a held file defines, as the sandbox step's plan sees it (`sandbox_step.plan_prompt`): its
+    interface (constants, signatures, one-line docstrings) and, for a command line, each command and option whole.
+
+    Live (job c937f020 T2, 2027-01-01 22:40): told only the held files' names and digests, T2 asked the operator for
+    job 62bcf026's task_set.jsonl -- which harness.py embeds and writes itself (`ensure_task_set(path)`: "Write the
+    embedded task set to `path` when it is missing"). T1's first draft had invented `harness.py --task-set … --out …`
+    for the same reason."""
+    if not h.name.endswith(".py"):
+        return ""
+    from app.modules.code_interface import python_interface
+    from app.modules.sandbox_step import _cli_lines
+    iface = (python_interface(f"```python\n{h.content}\n```") or "").strip()
+    cli = _cli_lines(h.content)
+    text_out = iface + ("\nIts command line:\n" + "\n".join(cli) if cli else "")
+    return text_out[:OUTLINE_CHARS] + (" …(cut)" if len(text_out) > OUTLINE_CHARS else "")
+
+
 def held_block(held: list[HeldFile]) -> str:
-    """The draft's view: what the engine holds and how a step gets it on the machine ('' when nothing)."""
+    """The draft's view: what the engine holds, what each file defines (§17.4181), and how a step gets it on the
+    machine ('' when nothing)."""
     if not held:
         return ""
     jobs = ", ".join(dict.fromkeys(f"job {h.job8}" for h in held))
     lines = "\n".join(f"- `{h.name}` (from job {h.job8}): `{h.path}`, sha256 `{h.sha256}`" for h in held)
+    shapes = "\n\n".join(f"`{h.name}` defines:\n{o}" for h in held if (o := outline(h)))
     return ("\n\nFILES THIS JOB BUILDS ON — " + jobs + "'s finished files are held by the ENGINE, not on this machine: "
             "there is no folder of " + jobs + " to find or ask for, so never ask the operator for one. If this step "
             "needs one of them on the machine, name its path below in a command: the engine writes that exact file "
             "there before your commands run, in the block the operator approves. Copy it where the step needs it "
             "(`cp <held path> <folder>/<name>`) and check the copy (`sha256sum <folder>/<name>`, against the value "
             "below). Never retype, edit or write these files yourself, and do not copy one a step does not need:\n"
-            + lines)
+            + lines
+            + ("\n\nWhat they define — use these functions, commands and options as they are; a file or value one "
+               "of them writes or holds (an embedded data set, a default path) comes from it, never from the operator, "
+               "and an option not listed here does not exist:\n" + shapes if shapes else ""))
 
 
 def attach(files: list[dict], texts: list[str], held: list[HeldFile] | None) -> list[dict]:
