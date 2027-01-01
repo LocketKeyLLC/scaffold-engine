@@ -63,3 +63,44 @@ async def test_no_earlier_version_or_no_draft_is_nothing(insert_job):
     jid2 = await insert_job(status="running")
     await _job(jid2, "Run on 2027-01-01")
     assert await changed_inputs_since_version(jid2, "T13") == []             # no draft at all
+
+
+T12_NOW = "Run on 2027-01-01\n1. cli ok\n2. report ok\n3. harness ok\nResult: all 3 commands exited 0."
+T12_THEN = "Run undated\n1. cli ok\n2. report ok\nResult: both exited 0."
+SHOWN = ("T12", "T12", ["Run on 2027-01-01", "3. harness ok", "Result: all 3 commands exited 0."])
+
+
+@pytest.mark.asyncio
+async def test_a_byte_identical_copy_is_dated_where_the_copies_begin_17_4161(insert_job):
+    """Live (T13, 18:01): T13's newest version (15:17) came after T12's rerun (15:16) but was its 14:41 draft word
+    for word; T12 must still read as changed since the draft, with its new lines."""
+    jid = await insert_job(status="running")
+    await _job(jid, T12_NOW)
+    await _pre_image(jid, "T12", T12_THEN, 6)
+    await _pre_image(jid, "T13", "draft: smoke test, 2026-12-27", 5)         # written on T12_THEN
+    await _pre_image(jid, "T13", "draft: smoke test, 2026-12-27", 0.5)       # the copy, after T12 finished (1h)
+    assert await changed_inputs_since_version(jid, "T13") == [SHOWN]
+
+
+@pytest.mark.asyncio
+async def test_a_rewritten_version_is_dated_where_it_was_written_17_4161(insert_job):
+    jid = await insert_job(status="running")
+    await _job(jid, T12_NOW)
+    await _pre_image(jid, "T12", T12_THEN, 6)
+    await _pre_image(jid, "T13", "draft: smoke test, 2026-12-27", 5)
+    await _pre_image(jid, "T13", "draft: smoke test, 2027-01-01, 3 commands", 0.5)   # written on T12_NOW
+    assert await changed_inputs_since_version(jid, "T13") == []
+
+
+@pytest.mark.asyncio
+async def test_the_writer_is_told_on_the_copy_without_an_inputs_change_17_4161(insert_job):
+    from app.modules import decision_pause as dp
+    jid = await insert_job(status="running")
+    await _job(jid, T12_NOW)
+    await _pre_image(jid, "T12", T12_THEN, 6)
+    await _pre_image(jid, "T13", "draft: smoke test, 2026-12-27", 5)
+    await _pre_image(jid, "T13", "draft: smoke test, 2026-12-27", 0.5)
+    step = f"Record the smoke test.\n\n{dp.REVIEW_HEAD} 2026-12-28 of the smoke record: keep it."
+    block = await dp._draft_grounding(jid, "T13", step, inputs="same-fingerprint")
+    assert "draft: smoke test, 2026-12-27" in block and "SINCE THAT DRAFT WAS WRITTEN" in block
+    assert "> 3. harness ok" in block and "> Result: all 3 commands exited 0." in block
