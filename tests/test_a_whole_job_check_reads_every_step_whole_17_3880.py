@@ -57,7 +57,7 @@ def test_at_that_budget_the_live_harness_reaches_the_check_whole():
         else "check_consistency(questions)"
     whole = ea._format_upstream_block(ups, "T15", budget=settings.max_whole_job_upstream_chars)
     assert "[...truncated" not in whole and harness.strip() in whole and call in whole
-    cut = ea._format_upstream_block(ups, "T15", budget=settings.max_report_upstream_chars)
+    cut = ea._format_upstream_block(ups, "T15", budget=settings.max_report_upstream_chars, code_interfaces=False)
     assert "[...truncated" in cut and harness.strip() not in cut                       # what T15 was given
 
 

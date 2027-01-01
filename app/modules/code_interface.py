@@ -343,7 +343,7 @@ def python_interface(text: str) -> str | None:
     for code in python_code_blocks(text or ""):            # §17.3690 — a bare module too
         try:
             tree = ast.parse(code)
-        except SyntaxError:
+        except (SyntaxError, ValueError, MemoryError, RecursionError):   # §17.4090 — a parser overflow is no module
             continue
         lines: list[str] = []
         doc = _doc(tree)

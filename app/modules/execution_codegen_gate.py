@@ -73,9 +73,11 @@ def python_code_blocks(output: str) -> list[str]:
         return blocks
     try:
         compile(output, "<answer>", "exec", dont_inherit=True)
-    except (SyntaxError, ValueError):
+        tree = ast.parse(output)
+    except (SyntaxError, ValueError, MemoryError, RecursionError):
+        # §17.4090 — long prose overflows the parser ("Parser stack overflowed - Python source too complex to parse",
+        # a MemoryError) before it is found not to be Python: it is not a module
         return []
-    tree = ast.parse(output)
     if not any(isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Import, ast.ImportFrom))
                for n in tree.body):
         return []                                     # prose that happens to parse ("Done.") is not a module

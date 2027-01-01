@@ -1271,7 +1271,7 @@ def _result_of(output_text: str) -> str:
 
 def _format_upstream_block(upstream_outputs: dict, node_key: str = "", finished: dict | None = None,
                            labels: dict | None = None, budget: int | None = None, primary: list | None = None,
-                           code_interfaces: bool = False) -> str:
+                           code_interfaces: bool = True) -> str:
     """§17.477 — render the MANDATORY-CONTEXT upstream block from
     ``{node_key: (text, confidence)}`` items.
 
@@ -1319,6 +1319,11 @@ def _format_upstream_block(upstream_outputs: dict, node_key: str = "", finished:
             # exact) instead of its head and tail; a module that fits its share stays whole. Then, only if still over,
             # the fair-share cut runs on what is left. Live (job 2772acae T22): 14 modules, 147k chars, each cut in the
             # middle; the tests guessed `result.orders` and an import T14 no longer has. As interfaces: 24.6k.
+            # §17.4090 — and so does EVERY step (the default): a module's head and tail serve no reader better than its
+            # exact interface. Replayed on job 5b4880c0's pending T11 "Validate end-to-end result" (an LLM check over
+            # T9, T10, RUN and the approved work behind them: 900,621 chars at a 100,000 budget), the middle cut took
+            # 802,562 chars -- every module reached the check as a head and a tail; with interfaces, 119,447, and every
+            # module's names and signatures came through exact. Under its budget a step reads the same as before.
             from app.modules.code_interface import shrink_code
             for nk in texts:
                 if len(texts[nk]) > max(settings.compile_output_min_chunk, shares[nk]):
@@ -3031,8 +3036,7 @@ async def execute_next_node(
         _upstream_block = _format_upstream_block(upstream_outputs, node_key, finished=_upstream_finished,
                                                  labels=_upstream_labels,
                                                  budget=_up_budget,
-                                                 primary=list(depends_on) if _reports else None,   # §17.1688
-                                                 code_interfaces=tool_lower == "codegen")          # §17.1758
+                                                 primary=list(depends_on) if _reports else None)   # §17.1688
         if _upstream_block:
             raw_prompt = _upstream_block + raw_prompt
 

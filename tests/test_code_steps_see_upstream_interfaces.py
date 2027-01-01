@@ -74,12 +74,12 @@ def test_a_code_step_gets_interfaces_for_what_does_not_fit_and_whole_text_for_wh
     assert block.count("[interface only") == 2 and "[...truncated" not in block
     assert "    trades: list = field(default_factory=list)" in block            # the field the live tests guessed at
     assert "def approve(p):\n    return False" in block                         # small enough: kept whole
-    assert legacy.count("[...truncated") == 2 and "[interface only" not in legacy  # every other step: unchanged
+    assert legacy.count("[...truncated") == 2 and "[interface only" not in legacy  # the old cut, when turned off
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("tool,expected", [("CodeGen", True), ("LLM", False)])
-async def test_the_executor_asks_for_interfaces_only_for_a_code_step(tool, expected):
+@pytest.mark.parametrize("tool,expected", [("CodeGen", True), ("LLM", True)])   # §17.4090 — every step
+async def test_the_executor_asks_for_interfaces_for_every_step(tool, expected):
     db = mock_session(); db.commit = AsyncMock()
     rows = MagicMock(); rows.mappings.return_value.all.return_value = []
     db.execute = AsyncMock(return_value=rows)
@@ -112,4 +112,4 @@ async def test_the_executor_asks_for_interfaces_only_for_a_code_step(tool, expec
          patch("app.modules.execution_agent._set_node_status", new=AsyncMock()), \
          patch("app.modules.execution_agent._log_execution", new=AsyncMock()):
         await xa.execute_next_node("j")
-    assert seen.get("code_interfaces") is expected
+    assert seen.get("code_interfaces", True) is expected        # §17.4090 — the default, not turned off
