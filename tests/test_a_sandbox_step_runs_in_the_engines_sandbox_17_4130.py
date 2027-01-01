@@ -119,6 +119,7 @@ async def test_a_run_is_recorded_from_the_sandbox_and_nothing_else():
          patch("app.sandbox.client.run_code", run):
         out = await sb.run_sandbox_step(_db(), "j", T12)
     assert out.status == "done" and "run ok" in out.output and "report ok" in out.output
+    assert " UTC (isolated" in out.output                                  # §17.4132 — dated
     sent = run.await_args.args[0]
     assert set(FILES) <= set(sent) and json.loads(sent["_sandbox_plan.json"])["plan"] == [
         ["python", "cli.py", "run"], ["python", "cli.py", "report"]]
@@ -165,3 +166,13 @@ async def test_the_executor_settles_a_sandbox_run_and_hands_back_anything_else()
     with patch("app.modules.sandbox_step.run_sandbox_step", AsyncMock(side_effect=RuntimeError("boom"))), \
          patch.object(ea, "_hand_back_for_approval", AsyncMock(return_value=held)):
         assert await ea._sandbox_or_hand_back(db, "j", node, "Shell") is held
+
+
+def test_the_record_says_when_it_ran():
+    """§17.4132 — live: T13 kept "Smoke test, 2026-12-27" over T12's 2027-01-01 run; the record named no date."""
+    from datetime import datetime, timedelta, timezone
+    plan = [["python", "cli.py"]]
+    res = [{"argv": plan[0], "rc": 0, "out": "", "err": ""}]
+    when = datetime(2027, 1, 1, 8, 39, tzinfo=timezone(timedelta(hours=-5)))
+    assert "Run in the engine's sandbox on 2027-01-01 at 13:39 UTC (isolated" in sb.record(FILES, res, plan, when=when).output
+    assert "Run in the engine's sandbox (isolated" in sb.record(FILES, res, plan).output
