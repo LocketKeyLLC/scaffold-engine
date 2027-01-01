@@ -1064,6 +1064,8 @@ async def with_plan_scope(db: AsyncSession, job_id: str, node: dict) -> dict:
             rows = (await db.execute(text(
                 "SELECT node_key, title, description, prompt_template, execution_order FROM dag_nodes "
                 "WHERE job_id = :jid ORDER BY execution_order, node_key"), {"jid": job_id})).mappings().all()
+            from app.modules.held_files import builds_on_files
+            held = await builds_on_files(db, job_id)       # §17.4180 — the files the job builds on, the engine's to write
         rows = [dict(r) for r in rows if r["node_key"] != node.get("node_key")]
         later = [(str(r["node_key"]), str(r["title"] or ""), _node_text(r)) for r in rows
                  if int(r["execution_order"] or 0) > me]
@@ -1072,6 +1074,8 @@ async def with_plan_scope(db: AsyncSession, job_id: str, node: dict) -> dict:
         logger.warning("plan_scope_unreadable job=%s node=%s err=%r", job_id, node.get("node_key"), exc)
         return node
     node["plan_later"], node["plan_before"] = later, before
+    if held:
+        node["held_files"] = held
     return node
 
 
@@ -1100,7 +1104,7 @@ def a_later_steps_files(commands: list[str], node: Optional[dict], files: Option
     if not later:
         return []
     own = _node_text(node) + "\n" + str((node or {}).get("plan_before") or "")
-    have = set(_STEP_FILE_RE.findall(own))
+    have = set(_STEP_FILE_RE.findall(own)) | {h.name for h in (node or {}).get("held_files") or []}   # §17.4180
     block = "\n".join(str(c) for c in commands or []) + "\n" + "\n".join(str(f.get("path") or "") for f in files or [])
     hits: dict[str, list[str]] = {}
     for name in dict.fromkeys(_STEP_FILE_RE.findall(block)):
@@ -4746,6 +4750,8 @@ async def draft_runbook(node: dict, brief: dict | str, upstream: str = "", *,
     # §17.1247 — what the last attempt at this step did, and why it stopped.
     prompt += attempt_feedback(node)
     prompt += plan_scope_block(node)                     # §17.4170 — this step only, the plan's later steps named
+    from app.modules.held_files import held_block
+    prompt += held_block(node.get("held_files") or [])    # §17.4180 — what the engine writes onto the machine itself
     # §17.1262 — what the machine lists is what EXISTS; whether it still works
     # today is a web question, and research was only ever wired into diagnosing
     # a failure rather than drafting the step.
@@ -8002,6 +8008,9 @@ def fill_files(files: list[dict], values: dict[str, str]) -> tuple[list[dict], l
     out: list[dict] = []
     problems: list[dict] = []
     for f in files or []:
+        if (f or {}).get("verbatim"):               # §17.4180 — a held file is the engine's exact bytes
+            out.append(f)
+            continue
         content = substitute([str((f or {}).get("content") or "")], values or {})[0]
         left = placeholders([content])
         for n in left:
@@ -8332,6 +8341,13 @@ def frame_run(node: dict, runbook: str, spec, policy: dict, env: Optional[dict] 
     files, _lookup_repairs = repair_lookups_under_set_e(files)   # §17.1288o — before anything reads them
     files, _noop_repairs = repair_ignored_failures_under_set_e(files)   # §17.1972 — `a; b; true` under set -e
     files, _stop_repairs = repair_no_op_stops_under_set_e(files)   # §17.1979 — a stop with nothing to stop
+    # §17.4180 — the held files the block names: the engine's finished bytes, added to the frame AFTER the gates (they
+    # judge what a draft writes -- the finished code of the job this one builds on is not a draft's script)
+    _held_files: list[dict] = []
+    if (policy or {}).get("can_write_files"):
+        from app.modules import held_files as _held
+        _held_files = _held.attach([], list(cmds) + list(verify), node.get("held_files") if node else None)
+        files = [f for f in files if str(f.get("path") or "") not in {h["path"] for h in _held_files}]
     _noop_repairs = list(_noop_repairs) + _stop_repairs
     _lookup_repairs = list(_lookup_repairs) + _noop_repairs
     # §17.1657 — an *arr API call inside its own guest with no key gets one, FIRST, so every later step (the
@@ -8990,7 +9006,8 @@ def frame_run(node: dict, runbook: str, spec, policy: dict, env: Optional[dict] 
         "file_channel": bool((policy or {}).get("can_write_files")),   # §17.1276b
         "files": [{"path": f["path"], "bytes": len(str(f["content"]).encode()),
                    "lines": str(f["content"]).count("\n") + (0 if str(f["content"]).endswith("\n") else 1),
-                   "content": f["content"]} for f in files],
+                   "content": f["content"], **({"verbatim": True} if f.get("verbatim") else {})}
+                  for f in files + _held_files],
         # §17.1270 — a command the engine CORRECTED is a changed command, and the
         # operator approves what they are shown. Never a silent repair.
         "engine_fixed": [r["why"] for r in _repairs],
@@ -9229,7 +9246,8 @@ async def resolve_run(db: AsyncSession, job_id: str, node_key: str, choice: str,
     if asked:                                     # §17.1187 — the values the runbook asked for, checked
         _all, problems = check_inputs([i["name"] for i in asked], inputs,
                                       texts=commands + verify_cmds + [str((f or {}).get("content") or "")
-                                                                       for f in waiting.get("files") or []])
+                                                                       for f in waiting.get("files") or []
+                                                                       if not (f or {}).get("verbatim")])
         if problems:
             return {"outcome": "inputs_missing", "problems": problems, "inputs": asked}
         values = {k: v for k, v in _all.items() if k in {i["name"] for i in need}}
@@ -9263,7 +9281,8 @@ async def resolve_run(db: AsyncSession, job_id: str, node_key: str, choice: str,
                 f"placeholder itself (§17.1649).")}])}
     # §17.2056 — the same judgement `frame_run` made, on what is about to run: a frame parked before it, or a check
     # the frame never saw, is refused here -- before anything is claimed or sent -- never printed into the record
-    _leaks = secret_output_refusals(commands, verify_cmds, [f for f in (waiting.get("files") or []) if isinstance(f, dict)])
+    _leaks = secret_output_refusals(commands, verify_cmds, [f for f in (waiting.get("files") or [])
+                                                            if isinstance(f, dict) and not f.get("verbatim")])   # §17.4180
     if _leaks:
         return {"outcome": "not_runnable",
                 "refused": with_codes([{"command": mask_secrets(r["command"], values, need), "why": r["why"]} for r in _leaks])}
@@ -9278,7 +9297,8 @@ async def resolve_run(db: AsyncSession, job_id: str, node_key: str, choice: str,
         return {"outcome": "not_runnable", "refused": with_codes([{"command": mask_secrets(r["command"], values, need), "why": r["why"]} for r in refused])}
     # §17.2361 — and the secret gates frame_run ran, on the FINAL text: a secret typed at approval is `$NAME` only now
     _sec = secret_command_line_refusals(commands, verify_cmds,
-                                        [f for f in (waiting.get("files") or []) if isinstance(f, dict)],
+                                        [f for f in (waiting.get("files") or [])
+                                         if isinstance(f, dict) and not f.get("verbatim")],   # §17.4180
                                         {**policy, "held": list(policy.get("held") or [])
                                          + [i["name"] for i in secrets_asked]}, targets=False)
     if _sec:
@@ -9286,7 +9306,8 @@ async def resolve_run(db: AsyncSession, job_id: str, node_key: str, choice: str,
                 "refused": with_codes([{"command": mask_secrets(r["command"], values, need), "why": r["why"]} for r in _sec])}
     # §17.1457 — the last look before anything runs: the machine may have moved since the frame was drawn
     from app.modules.rewrite_guard import destructive_rewrites
-    _lost = await destructive_rewrites(runnable, spec, [f for f in (waiting.get("files") or []) if (f or {}).get("path")])
+    _lost = await destructive_rewrites(runnable, spec, [f for f in (waiting.get("files") or [])
+                                                        if (f or {}).get("path") and not f.get("verbatim")])   # §17.4180
     if _lost:
         return {"outcome": "not_runnable", "refused": with_codes([{"command": mask_secrets(r["command"], values, need), "why": r["why"]} for r in _lost])}
     # §17.1466 — the addresses of the guests this block touches, read before it runs
@@ -9296,7 +9317,7 @@ async def resolve_run(db: AsyncSession, job_id: str, node_key: str, choice: str,
     # own signed approval. They come BEFORE the commands because the commands are
     # what run them, and a failure to write stops the block exactly as a failed
     # command does: the records share one shape and one sequence.
-    _files = [{"path": f["path"], "content": f["content"]}
+    _files = [{"path": f["path"], "content": f["content"], **({"verbatim": True} if f.get("verbatim") else {})}
               for f in (waiting.get("files") or []) if (f or {}).get("path")]
     # §17.1280 — the values the operator supplied (or the machine answered) go
     # into the files as well as the commands; a placeholder left over is a
