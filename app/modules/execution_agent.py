@@ -2288,9 +2288,12 @@ async def _give_back_preclaimed(job_id: str, node: dict | None, why: str) -> Non
 
 
 async def _review_changed_check(job_id: str, node_key: str) -> str:
-    """§17.4120 — the reviewer's note of what of the step's text is new since its previous version ('' when none)."""
-    from app.modules.decision_pause import review_changed_check, review_changed_lines
-    return review_changed_check(await review_changed_lines(job_id, node_key))
+    """§17.4120 — the reviewer's note of what of the step's text is new since its previous version ('' when none);
+    §17.4160 — then what of the results it builds on is new since that version."""
+    from app.modules.decision_pause import (changed_inputs_check, changed_inputs_since_version, review_changed_check,
+                                            review_changed_lines)
+    return (review_changed_check(await review_changed_lines(job_id, node_key))
+            + changed_inputs_check(await changed_inputs_since_version(job_id, node_key)))
 
 
 @_beats_while_it_works
