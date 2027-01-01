@@ -18,6 +18,7 @@ import logging
 import re
 import shlex
 from dataclasses import dataclass
+from datetime import datetime, timezone
 
 from sqlalchemy import text
 
@@ -151,9 +152,13 @@ def _tail(s: str) -> str:
     return (f"… ({cut} earlier lines not shown)\n" + "\n".join(lines[-_SHOWN_LINES:])) if cut > 0 else "\n".join(lines)
 
 
-def record(files: dict[str, str], results: list[dict], plan: list[list[str]], stopped: str = "") -> Outcome:
-    head = ("Run in the engine's sandbox (isolated, no network, not the operator's machine), the job's finished files "
-            "side by side in one directory: " + ", ".join(sorted(files)) + ".\n")
+def record(files: dict[str, str], results: list[dict], plan: list[list[str]], stopped: str = "",
+           when: datetime | None = None) -> Outcome:
+    # §17.4132 — the record says when it ran. Live (T13 rerun, 2027-01-01 14:5x): T13 rewrote §3.1 from T12's sandbox
+    # run but kept its heading "Smoke test, 2026-12-27" -- the hand run's date; T12's record gave no other
+    at = f" on {when.astimezone(timezone.utc):%Y-%m-%d at %H:%M} UTC" if when else ""
+    head = (f"Run in the engine's sandbox{at} (isolated, no network, not the operator's machine), the job's finished "
+            "files side by side in one directory: " + ", ".join(sorted(files)) + ".\n")
     lines = [head]
     for i, r in enumerate(results, 1):
         cmd = " ".join(r.get("argv") or [])
@@ -220,6 +225,7 @@ async def run_sandbox_step(db, job_id: str, node: dict) -> Outcome | None:
         why = "no runnable command could be drafted for this step (each must be `python <one of the job's files> …`)"
         return Outcome("failed", f"Not run in the engine's sandbox: {why}.", why)
     logger.info("sandbox_step_plan job=%s node=%s commands=%s", job_id, node_key, [" ".join(a) for a in plan])
+    started = datetime.now(timezone.utc)
     res = await run_code({**files, "_sandbox_plan.json": json.dumps(sandbox_spec(plan)),
                           "_run_sandbox_plan.py": DRIVER},
                          ["python", "_run_sandbox_plan.py"], timeout_s=_SANDBOX_MAX_S, cpu_seconds=_SANDBOX_MAX_S,
@@ -230,6 +236,6 @@ async def run_sandbox_step(db, job_id: str, node: dict) -> Outcome | None:
                        + "; ".join(f"`{' '.join(a)}`" for a in plan) + ".", why)
     stopped = ("the sandbox stopped the run at its time limit" if res.timed_out else
                f"the run ended with exit code {res.exit_code}" + (f": {_tail(res.stderr)[-600:]}" if res.stderr else ""))
-    out = record(files, results_of(res.stdout), plan, stopped)
+    out = record(files, results_of(res.stdout), plan, stopped, when=started)
     logger.info("sandbox_step_ran job=%s node=%s status=%s %s", job_id, node_key, out.status, out.reason)
     return out
