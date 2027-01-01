@@ -1071,7 +1071,9 @@ async def _draft_grounding(job_id: str, node_key: str, step_text: str, *, supers
                     [k for k, _ in changed], read)
     logger.info("reviewed_draft_attached job=%s node=%s chars=%d", job_id, node_key, len(draft))
     # the note only where the inputs differ (a re-finish with the same output changed nothing), or for a named version
-    noted = changed if (named or (drawn_on and drawn_on != inputs)) else []
+    # §17.4161 — or where an input's result has lines the draft was never written on (a byte-for-byte copy of a
+    # draft that predates them carries the same input fingerprint as the run now)
+    noted = changed if (named or (drawn_on and drawn_on != inputs) or shown) else []
     return reviewed_draft_block(draft) + changed_since_block(noted, shown if noted else [])
 
 
@@ -1090,15 +1092,32 @@ def _built_on(rows, node_key: str) -> set[str]:
 
 async def _draft_written(db: AsyncSession, job_id: str, node_key: str, *, named: bool) -> str:
     """§17.3990 — when the draft a rerun revises finished (the named version's, else the newest finished pre-image's
-    ``completed_at``; '' when not recorded)."""
+    ``completed_at``; '' when not recorded).
+
+    §17.4161 — a rerun that returned the draft byte for byte wrote nothing: the draft was written where the run of
+    identical copies begins (as §17.4120 dates a version). Live (job 62bcf026 T13, 2027-01-01 18:01): T13's newest
+    version finished at 15:17, after T12's 15:16 rerun, but was its 14:41 draft word for word -- so T12 read as
+    unchanged "since the draft", and the draft's 2026-12-27 heading and two commands were handed back to be kept."""
     base_clause = ("id = (SELECT CAST(after->>'base_edit' AS BIGINT) FROM dag_node_edits WHERE job_id = :jid AND "
                    "node_key = :nk AND op = 'reset' AND after ? 'cascade' ORDER BY id DESC LIMIT 1)") if named else (
         "id = (SELECT max(id) FROM dag_node_edits WHERE job_id = :jid AND node_key = :nk AND op = 'reset' "
         "AND before->>'status' = 'done' AND COALESCE(before->>'output_text', '') <> '')")
-    written = (await db.execute(text(
-        "SELECT before->>'completed_at' FROM dag_node_edits WHERE job_id = :jid AND node_key = :nk AND "  # noqa: S608 — constant clauses
-        + base_clause), {"jid": job_id, "nk": node_key})).scalar()
-    return str(written or "")
+    base = (await db.execute(text(
+        "SELECT id, md5(COALESCE(before->>'output_text', '')) AS h, before->>'completed_at' AS c FROM dag_node_edits "  # noqa: S608 — constant clauses
+        "WHERE job_id = :jid AND node_key = :nk AND " + base_clause), {"jid": job_id, "nk": node_key})).first()
+    if base is None or not base.c:
+        return ""
+    earlier = (await db.execute(text(
+        "SELECT md5(before->>'output_text') AS h, before->>'completed_at' AS c FROM dag_node_edits WHERE job_id = :jid "
+        "AND node_key = :nk AND op = 'reset' AND id < :id AND before->>'status' = 'done' "
+        "AND COALESCE(before->>'output_text', '') <> '' AND COALESCE(before->>'completed_at', '') <> '' "
+        "ORDER BY id DESC LIMIT 50"), {"jid": job_id, "nk": node_key, "id": base.id})).all()
+    written = str(base.c)
+    for v in earlier:
+        if v.h != base.h:
+            break
+        written = str(v.c)
+    return written
 
 
 async def changed_since_draft(db: AsyncSession, job_id: str, node_key: str, *, named: bool) -> tuple[list, int]:
