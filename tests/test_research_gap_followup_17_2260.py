@@ -61,8 +61,10 @@ def test_facets_fall_back_to_uncovered_outline_matching_without_parentheticals()
 
 
 def test_queries_anchor_each_facet_on_the_topics_names_and_skip_searched_ones():
-    hist = {"prowlarr sonarr dht indexers 2026"}  # already searched (with recency cue)
     with patch.object(ra.settings, "research_recency_query_boost", True):
+        # already searched, with the recency cue as the search step adds it (the current year: a literal "2026" here
+        # failed every run from 2027-01-01)
+        hist = {ra._apply_recency_cue("Prowlarr Sonarr DHT indexers").lower()}
         qs = ra._gap_followup_queries(
             _TOPIC, ["semi-private trackers", "DHT indexers", "Semi-private trackers",
                      "Usenet indexer paid tier pricing (NinjaCentral, NZBGeek, DrunkenSlug)"],
