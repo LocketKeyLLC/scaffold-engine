@@ -29,7 +29,10 @@ _SANDBOX_RE = re.compile(r"\bengine'?s\s+(?:own\s+)?sandbox\b|\b(?:in|inside)\s+
 _MACHINE_RE = re.compile(r"\b[\w.-]+@[\w.-]+\b|\bpct\s+exec\b|\bqm\s+guest\b|\bssh\s", re.I)
 _PY = ("python", "python3")
 _ARG_RE = re.compile(r"^[\w./=:,+%-]{1,200}$")
-_MAX_COMMANDS, _COMMAND_TIMEOUT_S = 8, 120
+_MAX_COMMANDS = 8
+#: §17.4131 — the sandbox's own bounds per request (docker/coderunner/server.py: timeout_s and cpu_seconds le=300);
+#: the commands share them. Live (T12 rerun, 13:39): three commands asked for 390 s and the sandbox refused (422).
+_SANDBOX_MAX_S, _SPARE_S = 300, 20
 _SHOWN_LINES = 40
 
 
@@ -107,14 +110,20 @@ PLAN_SYSTEM = ("You plan a smoke run of a finished program in an isolated sandbo
 #: runs the commands in order in one directory; one JSON line per command, after a marker the program cannot print
 DRIVER = r'''
 import json, subprocess, sys
-for argv in json.load(open("_sandbox_plan.json")):
+spec = json.load(open("_sandbox_plan.json"))
+for argv in spec["plan"]:
     try:
-        p = subprocess.run([sys.executable] + argv[1:], capture_output=True, text=True, timeout=%d)
+        p = subprocess.run([sys.executable] + argv[1:], capture_output=True, text=True, timeout=spec["each_s"])
         r = {"argv": argv, "rc": p.returncode, "out": p.stdout[-6000:], "err": p.stderr[-3000:]}
     except subprocess.TimeoutExpired as e:
         r = {"argv": argv, "rc": "timeout", "out": str(e.stdout or "")[-6000:], "err": str(e.stderr or "")[-3000:]}
     print("\x1eSANDBOX-STEP " + json.dumps(r), flush=True)
-''' % _COMMAND_TIMEOUT_S
+'''
+
+
+def sandbox_spec(plan: list[list[str]]) -> dict:
+    """The plan and each command's share of the sandbox's one run (§17.4131)."""
+    return {"plan": plan, "each_s": max(10, (_SANDBOX_MAX_S - _SPARE_S) // max(1, len(plan)))}
 
 
 @dataclass
@@ -211,11 +220,12 @@ async def run_sandbox_step(db, job_id: str, node: dict) -> Outcome | None:
         why = "no runnable command could be drafted for this step (each must be `python <one of the job's files> …`)"
         return Outcome("failed", f"Not run in the engine's sandbox: {why}.", why)
     logger.info("sandbox_step_plan job=%s node=%s commands=%s", job_id, node_key, [" ".join(a) for a in plan])
-    wall = _COMMAND_TIMEOUT_S * len(plan) + 30
-    res = await run_code({**files, "_sandbox_plan.json": json.dumps(plan), "_run_sandbox_plan.py": DRIVER},
-                         ["python", "_run_sandbox_plan.py"], timeout_s=wall, cpu_seconds=wall, mem_mb=1024)
+    res = await run_code({**files, "_sandbox_plan.json": json.dumps(sandbox_spec(plan)),
+                          "_run_sandbox_plan.py": DRIVER},
+                         ["python", "_run_sandbox_plan.py"], timeout_s=_SANDBOX_MAX_S, cpu_seconds=_SANDBOX_MAX_S,
+                         mem_mb=1024)
     if res.error is not None:
-        why = f"the engine's sandbox could not be reached ({res.error})"
+        why = f"the engine's sandbox did not run it ({res.error})"
         return Outcome("failed", f"Not run: {why}. Commands planned: "
                        + "; ".join(f"`{' '.join(a)}`" for a in plan) + ".", why)
     stopped = ("the sandbox stopped the run at its time limit" if res.timed_out else
