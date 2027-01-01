@@ -1,0 +1,44 @@
+# Inference by Binary Collapse — Final Deliverable
+
+This package contains the approved design document, the self-contained program, the benchmark harness, and the plain-language run instructions. The document sections and program files are the finished versions produced by the upstream steps; each marker below stands for that step's full content, inserted verbatim by the engine.
+
+## 1. Design Document
+
+### 1.1 Algorithm, Collapse Rule, and Rule Base (Part 1)
+
+`<<step T2>>`
+
+### 1.2 Limits and Failure Modes
+
+`<<step T3>>`
+
+### 1.3 Benchmark Protocol (Part 2)
+
+`<<step T4>>`
+
+### 1.4 Smoke-Test Record (Part 3)
+
+`<<step T13>>`
+
+## 2. The Program
+
+The program consists of five Python files, delivered together in one directory. The benchmark harness embeds the 20-question task set (T5) and writes `task_set.jsonl` when that file is absent; the scoring step writes `scores.json`; a benchmark run writes `benchmark_comparison.json`. All settings are as fixed in the design document: 5-second reasoning budget, 512 MB peak-memory ceiling, cut-offs 0 / 0.05 / 0.10 / 0.25, seed 0, 20 questions, scoring by qwen3:4b via local Ollama.
+
+- `engine.py` — the binary collapse inference engine: rule base R1–R11 and the SAT-only inference path (T7).  
+  `<<file engine.py>>`
+
+- `baseline.py` — the conventional probability-scored baseline (argmax of the score vector) (T8).  
+  `<<file baseline.py>>`
+
+- `harness.py` — the benchmark harness: embeds the task set, scores via local Ollama, runs both methods in one process, measures accuracy, refusal rate, wall-clock time, and peak memory, and writes the comparison (T9).  
+  `<<file harness.py>>`
+
+- `reporter.py` — renders the side-by-side table, plain-language definitions, and the written verdict from the comparison JSON (T10).  
+  `<<file reporter.py>>`
+
+- `cli.py` — the command-line entry point with `run`, `score`, and `report` subcommands; no-argument default runs the benchmark (T11).  
+  `<<file cli.py>>`
+
+## 3. Run Instructions
+
+`<<step T14>>`
