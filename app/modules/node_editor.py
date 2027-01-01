@@ -825,7 +825,7 @@ async def _give_back_rounds(db: AsyncSession, job_id: str, node_key: str, edited
 
 async def reset_node(
     job_id: str, node_key: str, *, edited_by: str | None = None, db: AsyncSession,
-    cascade: bool = False, base_edit: int | None = None,
+    cascade: bool = False, base_edit: int | None = None, commit: bool = True,
 ) -> dict:
     """Reset ANY-status node to pending; with ``cascade=True`` also its
     transitive downstream. Generalizes retry_failed_node beyond FAILED; does
@@ -843,7 +843,10 @@ async def reset_node(
     §17.1211's pre-image existed, the shape §17.1216 recorded as still open. A
     retry of a failed step is the common case and touches nothing else; work
     built on an answer that CHANGED is `revise_decision`'s job, and it cascades
-    on purpose. What was NOT touched is returned as ``downstream_kept``."""
+    on purpose. What was NOT touched is returned as ``downstream_kept``.
+
+    §17.4100 — ``commit=False``: the reset joins the caller's transaction (the engine's own reset of a stale importer,
+    inside the step's settle, under a savepoint)."""
     nodes = await _load_nodes(db, job_id)
     node = next((n for n in nodes if n["node_key"] == node_key), None)
     if not node:
@@ -874,7 +877,8 @@ async def reset_node(
         {"status": "pending", "cascade": sorted(downstream), **({"base_edit": base_edit} if base_edit else {})},
         edited_by,
     )
-    await db.commit()
+    if commit:
+        await db.commit()
     logger.info(
         "node_reset job=%s node=%s downstream=%s", job_id, node_key, sorted(downstream),
     )

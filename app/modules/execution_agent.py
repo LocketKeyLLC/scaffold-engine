@@ -1994,6 +1994,7 @@ def formats_what_came_before(node: dict) -> str:
 from app.modules.execution_retry import _format_reviewer_feedback
 from app.modules.package_files import with_finished_files   # §17.3820
 # §17.1039 — the evidence layer on the executor (need → dated sources → verified output).
+from app.modules.stale_importers import reopen_stale_importers
 from app.modules.execution_evidence import (
     evidence_summary, fetch_upstream_flagged, node_need, render_node_sources,
     verify_node_output, web_sources, node_task_text as node_task_text_for,
@@ -3849,6 +3850,7 @@ async def execute_next_node(
                 "message": "node no longer running — stale executor result discarded",
             }
         await _withdraw_stale_frame(db, job_id)              # §17.1989 — a step settled; is the parked one still asked?
+        await reopen_stale_importers(db, job_id, node_key, tool=tool, status=final_status)   # §17.4100
         await _log_execution(
             db, job_id, node_id, "info" if verified else "warning",
             f"Node '{title}' -> {final_status}",
