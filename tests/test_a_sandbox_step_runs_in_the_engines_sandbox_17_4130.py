@@ -120,8 +120,16 @@ async def test_a_run_is_recorded_from_the_sandbox_and_nothing_else():
         out = await sb.run_sandbox_step(_db(), "j", T12)
     assert out.status == "done" and "run ok" in out.output and "report ok" in out.output
     sent = run.await_args.args[0]
-    assert set(FILES) <= set(sent) and json.loads(sent["_sandbox_plan.json"]) == [["python", "cli.py", "run"],
-                                                                                   ["python", "cli.py", "report"]]
+    assert set(FILES) <= set(sent) and json.loads(sent["_sandbox_plan.json"])["plan"] == [
+        ["python", "cli.py", "run"], ["python", "cli.py", "report"]]
+    # §17.4131 — within the sandbox's bounds (le=300): live, three commands asked for 390 s and were refused (422)
+    assert run.await_args.kwargs["timeout_s"] <= 300 and run.await_args.kwargs["cpu_seconds"] <= 300
+
+
+def test_every_plan_size_fits_the_sandbox():
+    for n in range(1, 9):
+        spec = sb.sandbox_spec([["python", "cli.py"]] * n)
+        assert spec["each_s"] * n <= 300 - 20 and spec["each_s"] >= 10
 
 
 @pytest.mark.asyncio
@@ -135,7 +143,7 @@ async def test_no_plan_or_no_sandbox_fails_the_step_honestly():
          patch("app.model_router.chat", _reply("python cli.py report")), \
          patch("app.sandbox.client.run_code", AsyncMock(return_value=CodeRunResult(ok=False, error="coderunner disabled"))):
         out = await sb.run_sandbox_step(_db(), "j", T12)
-    assert out.status == "failed" and "could not be reached" in out.reason and "`python cli.py report`" in out.output
+    assert out.status == "failed" and "did not run it" in out.reason and "`python cli.py report`" in out.output
 
 
 @pytest.mark.asyncio
