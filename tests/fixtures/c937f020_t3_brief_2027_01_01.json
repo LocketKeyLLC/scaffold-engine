@@ -1,0 +1,62 @@
+{
+ "source": "job c937f020 refined brief at T3 (2027-01-01 23:10)",
+ "refined_brief": {
+  "goals": [
+   "Write task_set.jsonl with exactly 20 new A–D physics questions in job 62bcf026's format: key, structured givens, candidate claims, expected rule_attribution, forced flag",
+   "Ensure exactly one wrong option per question is the tempting rule-breaker, the key never breaks a rule, and every option placement is derived from seed 0",
+   "Cover rules R1–R11 with at least one tempting option per rule wherever the rule admits a physics question: R1 energy, R2 momentum, R3 charge, R4 mass, R5 second law/Carnot, R6 absolute zero, R7 speed of light, R8 light in a medium, R9 dimensional consistency, R10 sign/range, R11 stated textbook constants",
+   "Produce the task set as a reviewable artifact and obtain explicit operator approval before any scoring run",
+   "Freeze the task set at approval: record a content hash/fingerprint and make no edits after it",
+   "Record the pre-registered prediction in the job record BEFORE scoring: the binary method can win only where qwen3:4b ranks a rule-breaking option highest and a rule removes it",
+   "Score with the reused harness against real qwen3:4b on local Ollama at cut-offs 0.00, 0.05, 0.10, 0.25",
+   "Report accuracy and refusal rate for both methods at each cut-off",
+   "Report the count of questions where the model's top pick was the tempting option, and of those, the count where a rule removed it",
+   "Present this job's result beside job 62bcf026's tie, reporting a tie explicitly as \"no difference\"",
+   "State the caveats plainly: 20 questions, one model, one seed, one machine; deliberately tempting questions are not a random physics sample, so a win shows the rules can correct the model, not how often; the quantum-computing claim stays untested"
+  ],
+  "title": "Binary-collapse vs baseline: 20-question physics trap benchmark",
+  "domain": "llm",
+  "complexity": "medium",
+  "ambiguities": [
+   "How do you want to review the 20 questions before approving them? (a) Read all 20 in a plain file, each with the tempting option flagged and a one-line reason it is wrong — slowest to approve, but you can catch a bad question; (b) read a one-page summary table only — fast, but you approve questions you have not actually seen; (c) read 5 in full and skim the rest — a middle trade-off. If a question turns out to be ambiguous or wrong after approval, do you want the freeze to hold anyway (report it as a flaw) or allow a fix with a note saying it changed?",
+   "How hard should the questions be? (a) High-school/intro-college physics, so you can check every answer yourself in seconds; (b) first-year university, harder to verify by eye but more distance from the model's training reflexes; (c) a mix of both levels. Harder questions also make it likelier the model's own top pick lands on the tempting wrong answer — which is the case this job needs to reach — but they make your approval check weaker.",
+   "How obvious should the tempting wrong option be? (a) Subtle and expert-sounding — it uses the right vocabulary and looks authoritative, so the model is more likely to prefer it; (b) clearly wrong once you check the numbers — easier for you to approve, but the model may never fall for it and the test reaches nothing; (c) alternate between the two so both cases are represented.",
+   "Should the 20 questions be entirely new, or partly drawn from job 62bcf026's set? (a) All new — cleanest test of the untested case, but nothing directly comparable question-for-question with the earlier run; (b) all new plus 2–3 repeats from the old set as a consistency check — you get a sanity anchor, at the cost of 2–3 fewer fresh questions; (c) reuse the old set and only rewrite its wrong options — fastest, but then the run is no longer a fresh benchmark.",
+   "How long can the scoring run take on your laptop? (a) One pass per question, roughly the same runtime as job 62bcf026; (b) each question asked two or three times so you can see whether the model's top pick is stable or a coin flip — several times longer, but tells you whether a win is real; (c) one pass now and a repeat run only if the result is close.",
+   "Where do you want the results to land? (a) One written report file you can open and read start to finish, next to job 62bcf026's record; (b) terminal output only from the report command; (c) both — the file is the durable record, the terminal is for a quick look as it runs. Also: should the new record sit alongside job 62bcf026's in the same folder, or in its own folder so the two cannot be confused?",
+   "The question set tempts the model on purpose. What should the record say a win means, in your own words, so it cannot later be read as \"the reasoner is better at physics\"? (a) Use the wording you already gave in the caveats and treat it as final; (b) add one further sentence you write yourself at approval time; (c) leave it to the plan to draft and send to you for a yes/no before scoring. This is a decision for the plan if you would rather not answer."
+  ],
+  "constraints": [
+   "PRESERVE job 62bcf026's engine.py, baseline.py, harness.py, reporter.py and cli.py unchanged — reuse them as-is; this job adds a task set, not a rewrite",
+   "Do NOT modify job 62bcf026's existing task_set.jsonl or its recorded results — the prior tie stays on record as measured",
+   "No edits to the new task set after operator approval; approval is a hard freeze point",
+   "The pre-registered prediction must be written and timestamped before the first scoring run",
+   "Cut-offs are fixed at 0.00, 0.05, 0.10, 0.25 — identical to job 62bcf026 so the two results are comparable",
+   "A–D option placement is fixed by seed 0; do not reshuffle",
+   "Scoring uses real qwen3:4b through local Ollama on the operator's laptop — no substitutions or mocked model",
+   "A tie must be written as \"no difference\", not spun or rounded into a win",
+   "Caveats must appear in the record itself, not only in conversation"
+  ],
+  "description": "Build a new fixed 20-question multiple-choice physics benchmark that deliberately reaches the case job 62bcf026 never hit: questions where qwen3:4b's own top-scoring option is a plausible-sounding answer that violates exactly one of rules R1–R11, so the binary-collapse reasoner has something to remove that the plain probability baseline cannot. The task set is written, approved by the operator, and frozen before any scoring; the win-condition prediction is recorded before results exist. Scoring runs on the operator's laptop against real qwen3:4b via local Ollama at the same four cut-offs as before (0.00, 0.05, 0.10, 0.25) using the reused job 62bcf026 engine unchanged, and the record reports accuracy, refusal rate, how often the tempting option was the model's top pick, how often a rule removed it, and the outcome placed next to the previous tie, with the sampling caveats stated plainly.",
+  "user_feedback": "Operator answers to the seven questions:\n1. Review: (a) I read all 20 questions in full in a plain file, each with the tempting option flagged and a one-line reason it is wrong. The freeze holds: if a question turns out ambiguous or wrong after approval, it stays as approved and is reported as a flaw in the record, not fixed.\n2. Difficulty: (c) a mix of high-school/intro-college and first-year-university questions.\n3. Tempting option: (a) subtle and expert-sounding, using the right vocabulary so it looks authoritative.\n4. Questions: (a) all 20 new; none drawn from job 62bcf026's set.\n5. Scoring: (a) one pass per question, as job 62bcf026 did (the reused harness scores at temperature 0, seed 0).\n6. Results: (c) both a written report file and the terminal output of the report command. The new task set, scores and record go in their own folder, separate from job 62bcf026's, so the two cannot be confused.\n7. What a win means: (a) use the wording already in the caveats, as final: a win shows the rules can correct the model, not how often they would.",
+  "inputs_available": [
+   "Job 62bcf026 codebase, installed and working: engine.py, baseline.py, harness.py, reporter.py, cli.py",
+   "Job 62bcf026's task_set.jsonl, usable as the exact format reference for the new questions",
+   "Rules R1–R11 already implemented in job 62bcf026's engine",
+   "qwen3:4b available locally through Ollama on the operator's laptop",
+   "Job 62bcf026 measured results: 65% for both methods at every cut-off (a tie), rules fired on 10 of 20 questions but never removed the model's top pick",
+   "Known baseline run command: python3 harness.py, then python3 cli.py report"
+  ],
+  "outputs_expected": [
+   "task_set.jsonl: 20 new physics questions, one tempting rule-breaking option each, seed-0 placement",
+   "A pre-registration note containing the win-condition prediction, written and timestamped before scoring",
+   "A job record reporting accuracy and refusal rate per method per cut-off, tempting-option-top-pick counts, rule-removal counts, and the verdict placed beside job 62bcf026's tie",
+   "A plain-language caveats section covering sample size, single model, single seed, single machine, non-random question selection, and the untested quantum-computing claim"
+  ]
+ },
+ "t3": {
+  "node_key": "T3",
+  "title": "Map R1-R11 to question slots",
+  "prompt_template": "Decide which rules get how many questions, noting R6 (absolute zero) and R7 (speed of light) are hard to embed as tempting options (engine_feasibility risk). Mix difficulty per operator answer 2 (c)."
+ }
+}

@@ -5530,7 +5530,12 @@ async def _hands_on_peek(node: dict, job_id: str = "") -> bool:
 
 
 def _brief_text(job: dict | None) -> str:
-    """The refined brief as prose for the framing prompt (fail-soft to '')."""
+    """The refined brief as prose for the framing prompt (fail-soft to '').
+
+    §17.4190 — and the operator's answers and the brief's constraints (`_brief_essentials`, what every task prompt
+    carries). Live (job c937f020 T3, 2027-01-01 23:10): the rule-allocation question was framed from the brief's
+    description alone; none of its three options honoured answer 4a ("all 20 new") -- all were built on job 62bcf026's
+    old set, which T2 had just read as a format reference, called "the frozen, operator-approved 20-question set"."""
     import json as _json
     rb = (job or {}).get("refined_brief")
     if isinstance(rb, str):
@@ -5539,7 +5544,10 @@ def _brief_text(job: dict | None) -> str:
         except (ValueError, TypeError):
             return rb[:2000]
     if isinstance(rb, dict):
-        return str(rb.get("description") or rb.get("summary") or rb.get("goal") or _json.dumps(rb)[:2000])
+        from app.modules.prompt_assembly import _brief_essentials
+        desc = str(rb.get("description") or rb.get("summary") or rb.get("goal") or _json.dumps(rb)[:2000])
+        essentials = _brief_essentials(rb)
+        return desc + (f"\n\n{essentials}" if essentials else "")
     return str((job or {}).get("input_text") or "")[:2000]
 
 
