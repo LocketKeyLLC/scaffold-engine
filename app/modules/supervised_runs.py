@@ -290,6 +290,7 @@ _SHAPE_REFUSALS = ("substitution/heredoc", "redirect", "empty", "cannot report a
                    "elevates only the first command of a line",    # §17.1283
                    "runs in the runner's own shell on the Proxmox HOST",   # §17.1285
                    "this step says it is READ ONLY",                # §17.1637
+                   "is the work of a later step",                   # §17.4170
                    "a field this endpoint's objects do not have",   # §17.1694
                    "lines for every item",                          # §17.1745
                    "inside single quotes is left alone by the shell",   # §17.1638
@@ -495,6 +496,7 @@ _WHOSE_GAP: dict[str, str] = {
     "does not parse on its own": "drafter",                       # §17.1616 — one line per command, or a file
     "sed rejects this program": "drafter",                        # §17.1617 — a program sed can compile
     "this step says it is READ ONLY": "drafter",                  # §17.1637 — reads only, with what the machine has
+    "is the work of a later step": "drafter",                     # §17.4170 — this step's own part only
     "a field this endpoint's objects do not have": "drafter",     # §17.1694 — the shape names the real field
     "lines for every item": "drafter",                             # §17.1745 — a cut read redrafted to one line an item
     "inside single quotes is left alone by the shell": "drafter",   # §17.1638 — no `$` before an uppercase letter
@@ -1034,13 +1036,87 @@ async def pending_hands_on(db: AsyncSession, job_id: str) -> Optional[dict]:
             node["hands_on_reason"] = ("mcp:runner-write" if is_mcp_write(node)
                                        else "mcp:spliced-read" if mcp_splices_an_upstream(node)
                                        else "mcp:needs-root" if _mcp_cfg(node).get("needs_root") else "mcp:capability")
+            node = await with_plan_scope(db, job_id, node)                  # §17.4170 — its place in the plan
             return await inherit_referenced_step_text(db, job_id, node)     # §17.1573b
         _dc = str(node.get("tool") or "").strip().lower() == "codegen" and bool(_deploy_target)
         on, why = step_is_hands_on(node, develops_codegen=_dc)
         if on and not why.startswith("tool:human"):
             node["hands_on_reason"] = why
+            node = await with_plan_scope(db, job_id, node)                  # §17.4170 — its place in the plan
             return await inherit_referenced_step_text(db, job_id, node)     # §17.1570c
     return None
+
+
+async def with_plan_scope(db: AsyncSession, job_id: str, node: dict) -> dict:
+    """§17.4170 — the step's place in the plan: ``plan_later`` the steps after it (``[(key, title, text)]``) and
+    ``plan_before`` the whole text of the steps before it, for the draft's scope block and `a_later_steps_files`.
+
+    Live (job c937f020 T1, 2027-01-01 19:58): "Create isolated job folder" -- its text "Create folder only" -- was
+    drafted from that line and the job's whole brief as context, and nothing else of the plan. The block ran the job:
+    it copied a question file no step had written yet into the frozen task set, hashed it, wrote the prediction (in
+    words the operator had not approved), and scored with the harness -- T8, T9, T10, T12 and T13's work, before T3-T7
+    (the questions and the operator's approval) existed. Fail-soft: an unreadable plan leaves the node as it was."""
+    me = node.get("execution_order")
+    if not isinstance(me, int):
+        return node
+    try:
+        async with savepoint(db):                  # optional read on the caller's session (§17.1132)
+            rows = (await db.execute(text(
+                "SELECT node_key, title, description, prompt_template, execution_order FROM dag_nodes "
+                "WHERE job_id = :jid ORDER BY execution_order, node_key"), {"jid": job_id})).mappings().all()
+        rows = [dict(r) for r in rows if r["node_key"] != node.get("node_key")]
+        later = [(str(r["node_key"]), str(r["title"] or ""), _node_text(r)) for r in rows
+                 if int(r["execution_order"] or 0) > me]
+        before = "\n".join(_node_text(r) for r in rows if int(r["execution_order"] or 0) < me)
+    except Exception as exc:                       # noqa: BLE001 — the step drafts as before without it
+        logger.warning("plan_scope_unreadable job=%s node=%s err=%r", job_id, node.get("node_key"), exc)
+        return node
+    node["plan_later"], node["plan_before"] = later, before
+    return node
+
+
+def plan_scope_block(node: Optional[dict]) -> str:
+    """§17.4170 — the draft's view of `with_plan_scope` ('' when the plan is unknown or nothing comes after)."""
+    later = (node or {}).get("plan_later") or []
+    if not later:
+        return ""
+    shown = "\n".join(f"- {k} \"{t}\"" for k, t, _ in later[:40])
+    return (f"\n\nTHIS STEP ONLY: {node.get('node_key')} \"{node.get('title') or ''}\". The project goal above is the "
+            "whole job's, and other steps of the plan do the rest of it. These come AFTER this step, each run on its own "
+            "once the steps before it are done -- some only after the operator has reviewed and approved what came "
+            "before:\n" + shown + "\nWrite only the commands this step itself needs. Do not do a later step's work "
+            "(do not create, copy, hash or run the files a later step makes or runs): a block that does is refused.")
+
+
+#: §17.4170 — a file named in a command: a basename with an extension a step writes or runs
+_STEP_FILE_RE = re.compile(r"(?<![\w.-])([\w-]+(?:\.[\w-]+)*\.(?:py|jsonl|json|csv|md|txt|sha256|sh|ya?ml|toml|log|tsv))(?![\w-]|\.\w)")
+
+
+def a_later_steps_files(commands: list[str], node: Optional[dict], files: Optional[list[dict]] = None) -> list[dict]:
+    """§17.4170 — a block that works on files only LATER steps of the plan name: a file a later step's text names,
+    and neither this step's text nor any step before it does, is that step's to make or run. One refusal for the
+    block, naming the files and the steps they belong to. [] when the plan is unknown (`with_plan_scope` not run)."""
+    later = (node or {}).get("plan_later") or []
+    if not later:
+        return []
+    own = _node_text(node) + "\n" + str((node or {}).get("plan_before") or "")
+    have = set(_STEP_FILE_RE.findall(own))
+    block = "\n".join(str(c) for c in commands or []) + "\n" + "\n".join(str(f.get("path") or "") for f in files or [])
+    hits: dict[str, list[str]] = {}
+    for name in dict.fromkeys(_STEP_FILE_RE.findall(block)):
+        if name in have:
+            continue
+        owners = [k for k, _, t in later if name in set(_STEP_FILE_RE.findall(t))]
+        if owners:
+            hits[name] = owners
+    if not hits:
+        return []
+    named = "; ".join(f"`{n}` ({', '.join(o[:3])})" for n, o in hits.items())
+    first = next((str(c) for c in commands or [] if any(n in str(c) for n in hits)), "")
+    return [{"command": first[:200], "why": (
+        f"is the work of a later step: this block works on {named}, which only later steps of the plan name. "
+        f"{(node or {}).get('node_key')} does only its own part -- leave those files to the steps that make and run "
+        "them, which run after the steps between (and any approval) are done.")}]
 
 
 #: §17.1570c — a step that defines itself by another step: "Same contents as T2", "as in T3", "like T5".
@@ -4669,6 +4745,7 @@ async def draft_runbook(node: dict, brief: dict | str, upstream: str = "", *,
     # project." Names only — a value never enters a prompt.
     # §17.1247 — what the last attempt at this step did, and why it stopped.
     prompt += attempt_feedback(node)
+    prompt += plan_scope_block(node)                     # §17.4170 — this step only, the plan's later steps named
     # §17.1262 — what the machine lists is what EXISTS; whether it still works
     # today is a web question, and research was only ever wired into diagnosing
     # a failure rather than drafting the step.
@@ -8666,6 +8743,7 @@ def frame_run(node: dict, runbook: str, spec, policy: dict, env: Optional[dict] 
     # §17.1285 — a step about a guest whose commands never leave the host.
     refused = refused + commands_never_reach_the_guest(cmds, node, shape_files, inventory)   # §17.1344
     refused = refused + writes_in_a_read_only_step(cmds, node, runbook, shape_files)   # §17.1637, §17.1699
+    refused = refused + a_later_steps_files(cmds, node, shape_files)   # §17.4170
     # §17.1270 — repair the one quoting mistake that is provably a mistake, and
     # prove the repair by compiling it, before anything is refused for it.
     cmds, _repairs = repair_shell_quoted_payloads(cmds)
