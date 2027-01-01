@@ -95,7 +95,8 @@ async def test_the_grounding_is_the_block_for_a_sent_back_step_and_nothing_other
     with patch("app.database.async_session", factory), \
          patch.object(dp, "named_version", AsyncMock(return_value="")), \
          patch.object(dp, "cited_outline_grounding", AsyncMock(return_value="")), \
-         patch.object(dp, "changed_since_draft", AsyncMock(return_value=([], 0))):   # §17.3930/§17.3990 — own queries
+         patch.object(dp, "changed_since_draft", AsyncMock(return_value=([], 0))), \
+         patch.object(dp, "review_changed_lines", AsyncMock(return_value=[])):   # §17.3930/§17.3990/§17.4120 — own queries
         block = await dp.reviewed_draft_grounding("62bcf026-0bc2-4ade-817f-f0765c48930a", "T2", T2["prompt_template"])
         plain = await dp.reviewed_draft_grounding("62bcf026-0bc2-4ade-817f-f0765c48930a", "T2", "Write Part 1.")
     assert "# Part 1 — round 7" in block and "Revise THIS draft" in block
