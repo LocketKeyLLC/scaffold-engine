@@ -1055,6 +1055,7 @@ async def _draft_grounding(job_id: str, node_key: str, step_text: str, *, supers
             draft = named or await reviewed_draft(db, job_id, node_key)
             drawn_on = await reviewed_draft_inputs(db, job_id, node_key) if (draft and inputs and not named) else ""
             changed, read = await _changed_or_unknown(db, job_id, node_key, named=bool(named)) if draft else ([], 0)
+            shown = await _input_lines_or_none(db, job_id, node_key, changed, named=bool(named))
     except Exception as exc:                       # noqa: BLE001 — the step still runs, on its brief and notes
         logger.warning("reviewed_draft_unreadable job=%s node=%s err=%r", job_id, node_key, exc)
         return ""
@@ -1071,7 +1072,7 @@ async def _draft_grounding(job_id: str, node_key: str, step_text: str, *, supers
     logger.info("reviewed_draft_attached job=%s node=%s chars=%d", job_id, node_key, len(draft))
     # the note only where the inputs differ (a re-finish with the same output changed nothing), or for a named version
     noted = changed if (named or (drawn_on and drawn_on != inputs)) else []
-    return reviewed_draft_block(draft) + changed_since_block(noted)
+    return reviewed_draft_block(draft) + changed_since_block(noted, shown if noted else [])
 
 
 def _built_on(rows, node_key: str) -> set[str]:
@@ -1087,6 +1088,19 @@ def _built_on(rows, node_key: str) -> set[str]:
     return built
 
 
+async def _draft_written(db: AsyncSession, job_id: str, node_key: str, *, named: bool) -> str:
+    """§17.3990 — when the draft a rerun revises finished (the named version's, else the newest finished pre-image's
+    ``completed_at``; '' when not recorded)."""
+    base_clause = ("id = (SELECT CAST(after->>'base_edit' AS BIGINT) FROM dag_node_edits WHERE job_id = :jid AND "
+                   "node_key = :nk AND op = 'reset' AND after ? 'cascade' ORDER BY id DESC LIMIT 1)") if named else (
+        "id = (SELECT max(id) FROM dag_node_edits WHERE job_id = :jid AND node_key = :nk AND op = 'reset' "
+        "AND before->>'status' = 'done' AND COALESCE(before->>'output_text', '') <> '')")
+    written = (await db.execute(text(
+        "SELECT before->>'completed_at' FROM dag_node_edits WHERE job_id = :jid AND node_key = :nk AND "  # noqa: S608 — constant clauses
+        + base_clause), {"jid": job_id, "nk": node_key})).scalar()
+    return str(written or "")
+
+
 async def changed_since_draft(db: AsyncSession, job_id: str, node_key: str, *, named: bool) -> tuple[list, int]:
     """§17.3990 — the steps this step builds on that finished again after the draft it revises was written, as
     ``[(key, title)]``, and how many finished steps it could build on (every finished step not built on it).
@@ -1097,13 +1111,7 @@ async def changed_since_draft(db: AsyncSession, job_id: str, node_key: str, *, n
     nothing: T13 lost a flagged discrepancy and its flag totals, T14 called Q11–Q20 "the rule-bearing half" and
     printed another machine's timings as "exactly" what the report shows. One of the eleven steps T13 reads had
     changed, by one function."""
-    base_clause = ("id = (SELECT CAST(after->>'base_edit' AS BIGINT) FROM dag_node_edits WHERE job_id = :jid AND "
-                   "node_key = :nk AND op = 'reset' AND after ? 'cascade' ORDER BY id DESC LIMIT 1)") if named else (
-        "id = (SELECT max(id) FROM dag_node_edits WHERE job_id = :jid AND node_key = :nk AND op = 'reset' "
-        "AND before->>'status' = 'done' AND COALESCE(before->>'output_text', '') <> '')")
-    written = (await db.execute(text(
-        "SELECT before->>'completed_at' FROM dag_node_edits WHERE job_id = :jid AND node_key = :nk AND "  # noqa: S608 — constant clauses
-        + base_clause), {"jid": job_id, "nk": node_key})).scalar()
+    written = await _draft_written(db, job_id, node_key, named=named)
     if not written:
         return [], 0
     rows = (await db.execute(text(
@@ -1127,14 +1135,117 @@ async def _changed_or_unknown(db: AsyncSession, job_id: str, node_key: str, *, n
         return [], 0
 
 
-def changed_since_block(changed: list) -> str:
-    """§17.3990 — what finished again since the draft was written ('' when nothing did)."""
+def changed_since_block(changed: list, shown: list | None = None) -> str:
+    """§17.3990 — what finished again since the draft was written ('' when nothing did); §17.4160 — then the lines of
+    their results that are new since the draft read them (``shown``, from `changed_input_lines`)."""
     if not changed:
         return ""
     names = "; ".join(f"{k} \"{title}\"" for k, title in changed)
     return ("\n\nSINCE THAT DRAFT WAS WRITTEN, these steps it builds on finished again: " + names + ". Their current "
             "results are in the upstream block. Keep everything in the draft they do not affect, word for word; where "
-            "the draft states something they now say differently, follow them.")
+            "the draft states something they now say differently, follow them." + _input_lines_block(shown or []))
+
+
+#: §17.4160 — a changed input's new lines shown: the first ones, and the last ones (a run's record ends in its result)
+_INPUT_HEAD, _INPUT_TAIL = 15, 5
+
+
+def new_input_lines(old: str, new: str) -> list[str]:
+    """§17.4160 — the lines of an input's result ``new`` that ``old`` (the result the draft was written on) does not
+    have, whitespace aside; past ``_INPUT_HEAD + _INPUT_TAIL`` the first and the last, the count between them said.
+    [] when either is unknown."""
+    if not (old or "").strip() or not (new or "").strip():
+        return []
+    have = {" ".join(ln.split()) for ln in old.splitlines()}
+    fresh = [ln.strip()[:_CHANGED_KEEP] for ln in new.splitlines() if ln.strip() and " ".join(ln.split()) not in have]
+    if len(fresh) > _INPUT_HEAD + _INPUT_TAIL:
+        cut = len(fresh) - _INPUT_HEAD - _INPUT_TAIL
+        fresh = fresh[:_INPUT_HEAD] + [f"… ({cut} more new lines not shown)"] + fresh[-_INPUT_TAIL:]
+    return fresh
+
+
+async def changed_input_lines(db: AsyncSession, job_id: str, node_key: str, changed: list, *,
+                              named: bool) -> list[tuple[str, str, list[str]]]:
+    """§17.4160 — for each ``(key, title)`` of `changed_since_draft`, the lines of its current result new since the
+    result the draft read: the input's newest finished version that had finished when the draft did. Inputs with
+    no earlier finished version, or nothing new, are left out.
+
+    Live (job 62bcf026 T13, 2027-01-01 15:17): T12 ran in the engine's sandbox again -- its record now dated
+    "2027-01-01 at 15:16 UTC", three commands, "Result: all 3 commands exited 0." T13 was handed its draft ("### 3.1
+    Smoke test, 2026-12-27", "Both commands exited 0") and told T12 had finished again and to follow it where the
+    draft said something differently. It came back byte for byte: nothing said what in T12 had changed, and
+    "keep everything in the draft ... word for word" won -- as the reworded review had for T9 (§17.4120)."""
+    if not changed:
+        return []
+    written = await _draft_written(db, job_id, node_key, named=named)
+    if not written:
+        return []
+    at = datetime.fromisoformat(written)
+    out = []
+    for key, title in changed:
+        old = (await db.execute(text(
+            "SELECT before->>'output_text' FROM dag_node_edits WHERE job_id = :jid AND node_key = :k AND op = 'reset' "
+            "AND before->>'status' = 'done' AND COALESCE(before->>'output_text', '') <> '' "
+            "AND COALESCE(before->>'completed_at', '') <> '' AND CAST(before->>'completed_at' AS timestamptz) <= :at "
+            "ORDER BY CAST(before->>'completed_at' AS timestamptz) DESC, id DESC LIMIT 1"),
+            {"jid": job_id, "k": key, "at": at})).scalar()
+        new = (await db.execute(text(
+            "SELECT output_text FROM dag_nodes WHERE job_id = :jid AND node_key = :k"),
+            {"jid": job_id, "k": key})).scalar()
+        lines = new_input_lines(str(old or ""), str(new or ""))
+        if lines:
+            out.append((key, title, lines))
+    if out:
+        logger.info("changed_input_lines job=%s node=%s inputs=%s", job_id, node_key,
+                    {k: len(ls) for k, _, ls in out})
+    return out
+
+
+async def _input_lines_or_none(db: AsyncSession, job_id: str, node_key: str, changed: list, *,
+                               named: bool) -> list:
+    """`changed_input_lines`, or none when it cannot be read (the last read on the session: the note stands without
+    it, as before §17.4160)."""
+    try:
+        return await changed_input_lines(db, job_id, node_key, changed, named=named)
+    except Exception as exc:                       # noqa: BLE001 — optional detail of an optional note
+        logger.warning("changed_input_lines_unreadable job=%s node=%s err=%r", job_id, node_key, exc)
+        return []
+
+
+def _input_lines_block(shown: list) -> str:
+    """§17.4160 — the writer's view of `changed_input_lines` ('' when none)."""
+    if not shown:
+        return ""
+    parts = [f"{k} \"{title}\":\n" + "\n".join(f"> {ln}" for ln in lines) for k, title, lines in shown]
+    return ("\nThese lines of their results are new or changed since the draft was written. The draft was written "
+            "before them and does not reflect them yet: where it states the same thing differently -- a date, a "
+            "count, a command, a result, a heading that names them -- it is wrong there now; change it to agree with "
+            "these lines:\n" + "\n\n".join(parts))
+
+
+async def changed_inputs_since_version(job_id: str, node_key: str) -> list[tuple[str, str, list[str]]]:
+    """§17.4160 — `changed_input_lines` for the version a rerun revises, on its own session (for the reviewer).
+    Never raises ([] when unknown or nothing changed)."""
+    try:
+        from app.database import async_session
+        async with async_session() as db:
+            named = bool(await named_version(db, job_id, node_key))
+            changed, _ = await changed_since_draft(db, job_id, node_key, named=named)
+            return await changed_input_lines(db, job_id, node_key, changed, named=named)
+    except Exception as exc:                       # noqa: BLE001 — the reviewer still reviews without it
+        logger.warning("changed_inputs_unreadable job=%s node=%s err=%r", job_id, node_key, exc)
+        return []
+
+
+def changed_inputs_check(shown: list) -> str:
+    """§17.4160 — the reviewer's view of `changed_input_lines` ('' when none)."""
+    if not shown:
+        return ""
+    parts = [f"{k} \"{title}\":\n" + "\n".join(f"- {ln}" for ln in lines) for k, title, lines in shown]
+    return ("\nSTEPS THIS ONE BUILDS ON FINISHED AGAIN SINCE ITS PREVIOUS VERSION -- these lines of their results are "
+            "new or changed. Where the output states the same thing (a date, a count, a command, a result), check it "
+            "agrees with these lines; an output that still gives the earlier value has not followed them:\n"
+            + "\n\n".join(parts))
 
 
 async def named_version(db: AsyncSession, job_id: str, node_key: str) -> str:
