@@ -435,6 +435,7 @@ async def _verify_output(
     role: str = "model_verifier",
     overrides: dict | None = None,
     files: list | None = None,
+    changed: str = "",
 ) -> tuple[Literal["pass", "fail"], str, float]:
     """Generic verifier — the lenient presence-checker for all node types.
 
@@ -445,18 +446,21 @@ async def _verify_output(
     ``_run_verification`` so behavior (and the cache key) is byte-identical
     to the pre-refactor implementation. CodeGen nodes route through
     ``_verify_codegen_output`` instead when ``codegen_verifier_strict``.
+
+    §17.4120 — ``changed``: what of the step's text is new since its previous version (`review_changed_check`),
+    appended only when there is some, so every other message stays byte-identical.
     """
     if files:
         from app.modules.operator_files import render
         messages = [
             {"role": "system", "content": VERIFY_SYSTEM + FILE_CHECK_RULES},
-            {"role": "user", "content": f"TASK: {task_title}\n\nOUTPUT:\n{output}{render(files)}{_absolute_block(output)}"},
+            {"role": "user", "content": f"TASK: {task_title}{changed}\n\nOUTPUT:\n{output}{render(files)}{_absolute_block(output)}"},
         ]
         return await _run_verification(messages, role=settings.operator_file_check_role or role, overrides=overrides,
                                        tool=FILE_VERIFY_TOOL)
     messages = [
         {"role": "system", "content": VERIFY_SYSTEM},
-        {"role": "user", "content": f"TASK: {task_title}\n\nOUTPUT:\n{output}"},
+        {"role": "user", "content": f"TASK: {task_title}{changed}\n\nOUTPUT:\n{output}"},
     ]
     return await _run_verification(messages, role=role, overrides=overrides)
 
@@ -650,6 +654,7 @@ async def _verify_codegen_output(
     ran: Any = "",
     upstream_work: list[tuple[str, str]] | None = None,
     refused: list[str] | None = None,
+    changed: str = "",
 ) -> tuple[Literal["pass", "fail"], str, float]:
     """Stricter verifier for CodeGen nodes (§17.429).
 
@@ -692,6 +697,8 @@ async def _verify_codegen_output(
                          "work, it has not done it:\n```\n" + printed + "\n```")
     if refused:                                           # §17.3840 — what the last attempts were refused for
         parts.append(refused_block(refused))
+    if changed:                                           # §17.4120 — what of the step's text is new
+        parts.append(changed)
     if upstream_work:                                     # §17.3760 — the design and data it must follow
         parts.append("\nUPSTREAM WORK THIS STEP BUILDS ON (the design, data and decisions earlier steps produced -- "
                      "what the code copies from it must match it exactly, and it adds nothing it does not have):\n"

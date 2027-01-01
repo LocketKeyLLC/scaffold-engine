@@ -2288,6 +2288,12 @@ async def _give_back_preclaimed(job_id: str, node: dict | None, why: str) -> Non
 
 
 @_beats_while_it_works
+async def _review_changed_check(job_id: str, node_key: str) -> str:
+    """§17.4120 — the reviewer's note of what of the step's text is new since its previous version ('' when none)."""
+    from app.modules.decision_pause import review_changed_check, review_changed_lines
+    return review_changed_check(await review_changed_lines(job_id, node_key))
+
+
 async def execute_next_node(
     job_id: str,
     skip_optimize: bool = False,
@@ -3699,6 +3705,7 @@ async def execute_next_node(
                 ran=_exec_ran,                                  # §17.3710 — what the sandbox just saw
                 upstream_work=collect_upstream_work(upstream_outputs, _up_budget),        # §17.3760
                 refused=node_snapshot.get("prior_refusals"),                              # §17.3840
+                changed=await _review_changed_check(job_id, node_key),                    # §17.4120
             )
             verify_status = vstatus
             if verify_status == "fail":
@@ -3707,6 +3714,7 @@ async def execute_next_node(
             vstatus, reason, confidence = await _verify_output(
                 title, output, overrides=model_overrides,
                 files=node_snapshot.get("operator_files"),            # §17.4000 — checked against them
+                changed=await _review_changed_check(job_id, node_key),  # §17.4120
             )
             verify_status = vstatus
             if verify_status == "fail":

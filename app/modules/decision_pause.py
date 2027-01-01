@@ -933,10 +933,97 @@ async def reviewed_draft_inputs(db: AsyncSession, job_id: str, node_key: str) ->
 
 async def reviewed_draft_grounding(job_id: str, node_key: str, step_text: str, *, superseded: bool = False,
                                    inputs: str = "", tool: str = "") -> str:
-    """The draft the step revises (`_draft_grounding`), then the headings its kept later steps cite (§17.3930,
+    """The draft the step revises (`_draft_grounding`), then what of the step's text is new since that draft
+    (§17.4120, `review_changed_block`), then the headings its kept later steps cite (§17.3930,
     `cited_outline_grounding`). One call from the executor: `execute_next_node` sits at pyright's complexity limit."""
     draft = await _draft_grounding(job_id, node_key, step_text, superseded=superseded, inputs=inputs, tool=tool)
-    return draft + await cited_outline_grounding(job_id, node_key)
+    fresh = review_changed_block(await review_changed_lines(job_id, node_key)) if draft else ""
+    return draft + fresh + await cited_outline_grounding(job_id, node_key)
+
+
+#: §17.4120 — the new lines shown, each cut to this many characters
+_CHANGED_SHOWN, _CHANGED_KEEP = 20, 1_500
+
+
+def new_review_lines(old: str, new: str) -> list[str]:
+    """§17.4120 — the lines of the step's text ``new`` that ``old`` (the text its previous version was written on)
+    does not have, whitespace aside; [] when either is unknown."""
+    if not (old or "").strip() or not (new or "").strip():
+        return []
+    have = {" ".join(ln.split()) for ln in old.splitlines()}
+    fresh = [ln.strip() for ln in new.splitlines() if ln.strip() and " ".join(ln.split()) not in have]
+    return [ln[:_CHANGED_KEEP] for ln in fresh[:_CHANGED_SHOWN]]
+
+
+async def review_changed_lines(job_id: str, node_key: str) -> list[str]:
+    """§17.4120 — what of the step's text is new since its previous finished version (the one a rerun revises: the
+    version the operator named, else the newest finished pre-image) was written. The text that version answered is
+    the `before` of the first edit made after it finished; a rerun that returned it byte for byte is the same version,
+    first written where the identical copies begin. Never raises ([] when unknown or unchanged).
+
+    Live (job 62bcf026 T9, 2027-01-01 11:31): the operator reworded item 2 of a review the draft already carried out
+    the old way ("the cut-off that removes nothing (τ = 0)" -> "from the rules alone"). The step was handed the draft
+    with "make the changes the Operator review above asks for, keep everything else as it is"; the review's three
+    rounds all read as done -- the draft's own comment quoted the old item 2 -- and it came back byte for byte, passed
+    by the reviewer as "implements every review item". Over the 48 reruns after a review edit, the one unchanged."""
+    try:
+        from app.database import async_session
+        async with async_session() as db:
+            base = (await db.execute(text(
+                "SELECT after->>'base_edit' FROM dag_node_edits WHERE job_id = :jid AND node_key = :nk AND op = 'reset' "
+                "AND after ? 'cascade' ORDER BY id DESC LIMIT 1"), {"jid": job_id, "nk": node_key})).scalar()
+            named = int(base) if base and str(base).isdigit() else None
+            versions = (await db.execute(text(
+                "SELECT id, md5(before->>'output_text') AS h FROM dag_node_edits WHERE job_id = :jid AND node_key = :nk "
+                "AND op = 'reset' AND before->>'status' = 'done' AND COALESCE(before->>'output_text', '') <> '' "
+                "AND COALESCE(before->>'completed_at', '') <> '' AND (CAST(:named AS bigint) IS NULL OR id <= :named) "
+                "ORDER BY id DESC LIMIT 50"), {"jid": job_id, "nk": node_key, "named": named})).all()
+            if not versions:
+                return []
+            # a rerun that came back byte for byte is the same version: it was first written where the run of
+            # identical copies begins (live, T9 11:34 repeated 12-28 21:32 word for word)
+            first = versions[0]
+            for v in versions[1:]:
+                if v.h != first.h:
+                    break
+                first = v
+            # the first edit after it finished (the time compared in SQL: a bound string is no timestamp to asyncpg)
+            old = (await db.execute(text(
+                "SELECT e.before->>'prompt_template' FROM dag_node_edits e, dag_node_edits v WHERE v.id = :vid "
+                "AND e.job_id = :jid AND e.node_key = :nk AND e.op = 'edit' AND e.before ? 'prompt_template' "
+                "AND e.created_at > CAST(v.before->>'completed_at' AS timestamptz) ORDER BY e.id LIMIT 1"),
+                {"jid": job_id, "nk": node_key, "vid": first.id})).scalar()
+            if old is None:
+                return []
+            new = (await db.execute(text(
+                "SELECT prompt_template FROM dag_nodes WHERE job_id = :jid AND node_key = :nk"),
+                {"jid": job_id, "nk": node_key})).scalar()
+    except Exception as exc:                       # noqa: BLE001 — the step still runs without it
+        logger.warning("review_changed_unreadable job=%s node=%s err=%r", job_id, node_key, exc)
+        return []
+    fresh = new_review_lines(str(old or ""), str(new or ""))
+    if fresh:
+        logger.info("review_changed_since_draft job=%s node=%s lines=%d", job_id, node_key, len(fresh))
+    return fresh
+
+
+def review_changed_block(lines: list[str]) -> str:
+    """§17.4120 — the writer's view of `review_changed_lines` ('' when none)."""
+    if not lines:
+        return ""
+    return ("\n\nTHE STEP'S TEXT CHANGED SINCE THAT DRAFT WAS WRITTEN. These lines are new or reworded, and the draft "
+            "was written before them: it does not do them yet, even where it does an earlier wording of the same item "
+            "(its own comments may still quote that wording). Make these changes; keep everything else as it is:\n"
+            + "\n".join(f"> {ln}" for ln in lines))
+
+
+def review_changed_check(lines: list[str]) -> str:
+    """§17.4120 — the reviewer's view of `review_changed_lines` ('' when none)."""
+    if not lines:
+        return ""
+    return ("\nTHE STEP'S TEXT CHANGED SINCE ITS PREVIOUS VERSION -- these lines are new or reworded. Check the output "
+            "against each: an output that still does an earlier wording of the same item has not done it:\n"
+            + "\n".join(f"- {ln}" for ln in lines))
 
 
 async def _draft_grounding(job_id: str, node_key: str, step_text: str, *, superseded: bool = False,
