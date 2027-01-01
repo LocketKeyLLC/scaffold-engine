@@ -1,0 +1,1 @@
+{"node_key" : "T12", "title" : "Smoke-test in sandbox", "tool" : "Shell", "node_type" : "checkpoint", "prompt_template" : "Run the program and harness inside the engine's sandbox on a small sample so the operator's later run cannot fail for trivial reasons. No shell execution on the operator's machine — this is the engine's own sandbox.", "description" : null}

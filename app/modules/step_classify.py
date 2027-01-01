@@ -289,7 +289,9 @@ def step_is_hands_on(node: dict, *, shell_backend: bool | None = None, mcp_enabl
     if tool in ("human", "human_review"):
         return True, f"tool:{tool}"
     if tool == "shell" and not shell_backend:
-        return True, "tool:shell"
+        # §17.4130 — unless it runs the job's own program in the engine's sandbox: the engine carries that out itself
+        from app.modules.sandbox_step import wants_sandbox
+        return (False, "") if wants_sandbox(node or {}) else (True, "tool:shell")
     if tool == "mcp" and not mcp_enabled:
         return True, "tool:mcp"
     # §17.1539 — a CodeGen node in a deploy job develops (and deploys) rather than running in the

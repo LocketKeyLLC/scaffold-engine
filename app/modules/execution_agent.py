@@ -2658,7 +2658,7 @@ async def execute_next_node(
         # is open is NOT written up as a runbook: it is handed back (pending)
         # for the operator's approval, which the loop collects once drained.
         if tool_lower == "shell" and not settings.shell_tool_enabled and settings.execution_supervised_runs_enabled:
-            _held = await _hand_back_for_approval(db, job_id, node, tool)
+            _held = await _sandbox_or_hand_back(db, job_id, node, tool)        # §17.4130
             if _held is not None:
                 return _held
         # §17.1558 — the same hand-back for an MCP machine node the frontier must HOLD (a runner write,
@@ -5329,6 +5329,29 @@ async def _decision_is_stale(db: AsyncSession, job_id: str, node_key: str, entry
     """
     from app.modules.supervised_runs import decision_is_stale
     return await decision_is_stale(db, job_id, node_key, entry)
+
+
+async def _sandbox_or_hand_back(db: AsyncSession, job_id: str, node: dict, tool: str) -> dict | None:
+    """§17.4130 — a Shell step that runs the job's own program in the engine's sandbox is run there and settled here;
+    any other goes back for the operator's approval (§17.1186)."""
+    from app.modules.sandbox_step import run_sandbox_step
+    try:
+        ran = await run_sandbox_step(db, job_id, node)
+    except Exception as exc:                       # noqa: BLE001 — the step is handed back as before
+        logger.warning("sandbox_step_failed job=%s node=%s err=%r", job_id, node.get("node_key"), exc)
+        ran = None
+    if ran is None:
+        return await _hand_back_for_approval(db, job_id, node, tool)
+    node_id = str(node.get("id"))
+    await _set_node_status(db, node_id, ran.status, output=ran.output, verification_reason=ran.reason,
+                           expected_status="running")
+    await db.commit()
+    await _log_execution(db, job_id, node_id, "info" if ran.status == "done" else "warning",
+                         f"Sandbox run: {ran.reason} -> {ran.status}")
+    ok = ran.status == "done"
+    return {"status": ran.status, "node_key": node.get("node_key"), "title": node.get("title"), "output": ran.output,
+            "passed": ok, "verified": ok, "reason": ran.reason, "confidence": 1.0 if ok else 0.0,
+            "model_used": "none (engine sandbox)", "tool": tool}
 
 
 async def _hand_back_for_approval(db: AsyncSession, job_id: str, node: dict, tool: str) -> dict | None:
