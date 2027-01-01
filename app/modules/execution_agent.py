@@ -2287,13 +2287,13 @@ async def _give_back_preclaimed(job_id: str, node: dict | None, why: str) -> Non
             logger.warning("preclaimed_step_given_back job=%s node=%s why=%s", job_id, node["node_key"], why)
 
 
-@_beats_while_it_works
 async def _review_changed_check(job_id: str, node_key: str) -> str:
     """§17.4120 — the reviewer's note of what of the step's text is new since its previous version ('' when none)."""
     from app.modules.decision_pause import review_changed_check, review_changed_lines
     return review_changed_check(await review_changed_lines(job_id, node_key))
 
 
+@_beats_while_it_works
 async def execute_next_node(
     job_id: str,
     skip_optimize: bool = False,
