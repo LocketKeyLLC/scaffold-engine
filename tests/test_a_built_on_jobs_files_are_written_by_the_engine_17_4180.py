@@ -85,3 +85,13 @@ def test_copying_a_held_file_is_not_a_later_steps_work():
             "plan_later": [("T13", "Generate report", "Reuse reporter.py/cli.py unchanged.")], "plan_before": ""}
     assert sr.a_later_steps_files(["cp /tmp/scaffold-62bcf026-cli.py /tmp/trap_bench/cli.py"], node) == []
     assert sr.a_later_steps_files(["python3 /tmp/trap_bench/report.md"], {**node, "held_files": []}) == []
+
+
+def test_the_draft_sees_what_each_held_file_defines_17_4181():
+    """Live (T2, 22:40): told names and digests only, T2 asked the operator for the task set harness.py embeds."""
+    block = hf.held_block(HELD)
+    assert "def ensure_task_set(" in block and "Write the embedded task set to `path` when it is missing" in block
+    assert "'--task-set-path'" in block and "'--report-path'" in block and "add_parser('score'" in block
+    assert "never from the operator" in block and "an option not listed here does not exist" in block
+    assert all(len(hf.outline(h)) <= hf.OUTLINE_CHARS + 8 for h in HELD)
+    assert hf.outline(hf.HeldFile("62bcf026", "task_set.jsonl", '{"id": "Q1"}\n')) == ""
