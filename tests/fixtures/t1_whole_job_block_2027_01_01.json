@@ -1,0 +1,145 @@
+{
+ "commands": [
+  "mkdir -p <NEW_JOB_DIR>",
+  "ls -l <JOB_62BCF026_DIR>/engine.py <JOB_62BCF026_DIR>/baseline.py <JOB_62BCF026_DIR>/harness.py <JOB_62BCF026_DIR>/reporter.py <JOB_62BCF026_DIR>/cli.py <JOB_62BCF026_DIR>/task_set.jsonl",
+  "sha256sum <JOB_62BCF026_DIR>/engine.py <JOB_62BCF026_DIR>/baseline.py <JOB_62BCF026_DIR>/harness.py <JOB_62BCF026_DIR>/reporter.py <JOB_62BCF026_DIR>/cli.py <JOB_62BCF026_DIR>/task_set.jsonl | tee <NEW_JOB_DIR>/job_62bcf026_hashes_before.txt",
+  "cp <APPROVED_QUESTIONS_FILE> <NEW_JOB_DIR>/task_set.jsonl",
+  "sha256sum <NEW_JOB_DIR>/task_set.jsonl | tee <NEW_JOB_DIR>/FREEZE.sha256",
+  "printf '%s\\n' 'job: <NEW_JOB_ID>' 'frozen_task_set_sha256: see FREEZE.sha256' 'cutoffs: 0.00 0.05 0.10 0.25' 'model: qwen3:4b via local Ollama, temperature 0, seed 0, one pass per question' 'prior (job 62bcf026): 65% both methods at every cutoff, tie; rules fired on 10/20 but never removed the top pick' 'prediction: the rules will remove the model top pick on at least one question at at least one cutoff, producing a non-tie at that cutoff' 'win_condition_wording: a win shows the rules can correct the model, not how often they would' 'caveats: single 20-question sample; one pass per question at temperature 0; questions deliberately tempt the model; a tie is reported as no difference' | tee <NEW_JOB_DIR>/PREDICTION.txt",
+  "stat -c '%y %n' <NEW_JOB_DIR>/PREDICTION.txt | tee <NEW_JOB_DIR>/PREDICTION.timestamp",
+  "python3 <JOB_62BCF026_DIR>/harness.py --help",
+  "python3 <JOB_62BCF026_DIR>/harness.py --task-set <NEW_JOB_DIR>/task_set.jsonl --out <NEW_JOB_DIR>/results.jsonl --cutoffs 0.00,0.05,0.10,0.25 --model qwen3:4b --ollama <OLLAMA_HOST>",
+  "python3 <JOB_62BCF026_DIR>/cli.py report --results <NEW_JOB_DIR>/results.jsonl --out <NEW_JOB_DIR>/REPORT.md",
+  "sha256sum <JOB_62BCF026_DIR>/engine.py <JOB_62BCF026_DIR>/baseline.py <JOB_62BCF026_DIR>/harness.py <JOB_62BCF026_DIR>/reporter.py <JOB_62BCF026_DIR>/cli.py <JOB_62BCF026_DIR>/task_set.jsonl | tee <NEW_JOB_DIR>/job_62bcf026_hashes_after.txt",
+  "diff <NEW_JOB_DIR>/job_62bcf026_hashes_before.txt <NEW_JOB_DIR>/job_62bcf026_hashes_after.txt"
+ ],
+ "plan": [
+  {
+   "node_key": "T1",
+   "title": "Create isolated job folder",
+   "description": null,
+   "prompt_template": "Operator answer 6: new task set, scores and record go in their own folder, separate from job 62bcf026's. Create folder only; do NOT copy or modify 62bcf026's engine/baseline/harness/reporter/cli or its task_set.jsonl.",
+   "execution_order": 0
+  },
+  {
+   "node_key": "T2",
+   "title": "Inspect 62bcf026 task_set format",
+   "description": null,
+   "prompt_template": "Read-only inspection of the format reference. Do NOT edit 62bcf026's file. Output is the field-by-field schema the new questions must match.",
+   "execution_order": 1
+  },
+  {
+   "node_key": "T3",
+   "title": "Map R1-R11 to question slots",
+   "description": null,
+   "prompt_template": "Decide which rules get how many questions, noting R6 (absolute zero) and R7 (speed of light) are hard to embed as tempting options (engine_feasibility risk). Mix difficulty per operator answer 2 (c).",
+   "execution_order": 2
+  },
+  {
+   "node_key": "T4",
+   "title": "Author 20 physics questions",
+   "description": null,
+   "prompt_template": "All 20 new (operator answer 4a). Mix high-school/intro-college and first-year-university (answer 2c). Tempting option subtle and expert-sounding (answer 3a). Exactly one wrong option per question is the tempting rule-breaker; key never breaks a rule.",
+   "execution_order": 3
+  },
+  {
+   "node_key": "T5",
+   "title": "Apply seed-0 option placement",
+   "description": null,
+   "prompt_template": "Placement fixed by seed 0; do not reshuffle. Deterministic assignment of key and distractors to A-D slots.",
+   "execution_order": 4
+  },
+  {
+   "node_key": "T6",
+   "title": "Write reviewable plain file",
+   "description": null,
+   "prompt_template": "Operator answer 1a: read all 20 in full in a plain file, tempting option flagged with one-line reason. This is the review artifact, not the final task_set.jsonl.",
+   "execution_order": 5
+  },
+  {
+   "node_key": "T7",
+   "title": "Obtain operator approval",
+   "description": null,
+   "prompt_template": "Hard freeze point. Operator reads all 20 in full. Freeze holds: if a question is later found flawed it stays as approved and is reported as a flaw, not fixed (answer 1a).",
+   "execution_order": 6
+  },
+  {
+   "node_key": "T8",
+   "title": "Emit frozen task_set.jsonl",
+   "description": null,
+   "prompt_template": "Write the approved set to task_set.jsonl in the new folder. No edits after this point.",
+   "execution_order": 7
+  },
+  {
+   "node_key": "T9",
+   "title": "Record content hash fingerprint",
+   "description": null,
+   "prompt_template": "Freeze record: hash the task_set.jsonl so any later edit is detectable. Store hash alongside the job record.",
+   "execution_order": 8
+  },
+  {
+   "node_key": "T10",
+   "title": "Write pre-registered prediction",
+   "description": null,
+   "prompt_template": "Must be written and timestamped BEFORE first scoring run. Prediction: binary method can win only where qwen3:4b ranks a rule-breaking option highest and a rule removes it. Win-meaning wording per operator answer 7a: a win shows the rules can correct the model, not how often they would.",
+   "execution_order": 9
+  },
+  {
+   "node_key": "T11",
+   "title": "Confirm Ollama qwen3:4b reachable",
+   "description": null,
+   "prompt_template": "Real qwen3:4b only, no substitutions or mocks. Also confirm thinking mode / temperature / seed pinning matches 62bcf026 so numbers are comparable (engine_feasibility risk).",
+   "execution_order": 10
+  },
+  {
+   "node_key": "T12",
+   "title": "Run harness scoring",
+   "description": null,
+   "prompt_template": "Reuse 62bcf026 harness.py unchanged. One pass per question, temperature 0, seed 0 (operator answer 5a). Cut-offs identical to 62bcf026.",
+   "execution_order": 11
+  },
+  {
+   "node_key": "T13",
+   "title": "Generate report file and terminal",
+   "description": null,
+   "prompt_template": "Operator answer 6c: both a written report file and terminal output of the report command. Reuse 62bcf026 reporter.py/cli.py unchanged.",
+   "execution_order": 12
+  },
+  {
+   "node_key": "T14",
+   "title": "Report accuracy and refusal",
+   "description": null,
+   "prompt_template": "Both methods at each of the four cut-offs.",
+   "execution_order": 13
+  },
+  {
+   "node_key": "T15",
+   "title": "Count tempting top-picks",
+   "description": null,
+   "prompt_template": "State the tie-breaking convention for 'rule removed the top pick' if multiple rules fire or tempting ties with key (engine_feasibility risk).",
+   "execution_order": 14
+  },
+  {
+   "node_key": "T16",
+   "title": "Place verdict beside 62bcf026",
+   "description": null,
+   "prompt_template": "A tie must be written as 'no difference', not spun or rounded into a win.",
+   "execution_order": 15
+  },
+  {
+   "node_key": "T17",
+   "title": "Write caveats section",
+   "description": null,
+   "prompt_template": "Cover: 20 questions, one model, one seed, one machine; deliberately tempting questions are not a random physics sample so a win shows rules can correct the model not how often; quantum-computing claim stays untested. Caveats must appear in the record itself, not only in conversation.",
+   "execution_order": 16
+  },
+  {
+   "node_key": "T18",
+   "title": "Validate record completeness",
+   "description": null,
+   "prompt_template": "Check: hash matches frozen set, pre-registration timestamp precedes scoring, accuracy/refusal per cut-off present, tempting/removal counts present, verdict beside 62bcf026, caveats in record. No installs, no edits.",
+   "execution_order": 17
+  }
+ ],
+ "source": "job c937f020 T1 frame (2027-01-01 19:58) and its 18-step plan"
+}
