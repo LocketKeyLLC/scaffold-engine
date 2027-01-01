@@ -37,7 +37,9 @@ INSTRUCTION = (
     "a marker for any other step is removed with its heading. Never "
     "say a document is \"in the upstream outputs above\" -- the reader of this deliverable sees only this deliverable."
 )
-_MARK_RE = re.compile(r"^[ \t]*<<\s*file\s+([\w./-]+?)\s*>>[ \t]*$", re.M)
+#: §17.4110 — a marker may sit in a pair of backticks, as the instruction above itself shows it (live, job 62bcf026 T16,
+#: 2027-01-01 10:43: all ten markers written `<<step T2>>` / `<<file cli.py>>`, placed=[] for both, ten left raw)
+_MARK_RE = re.compile(r"^[ \t]*(?P<tick>`?)<<\s*file\s+(?P<name>[\w./-]+?)\s*>>(?P=tick)[ \t]*$", re.M)
 #: §17.3860 — a planned output that is a document the reader is meant to have
 _DOCUMENT_RE = re.compile(r"\b(?:doc(?:ument(?:ation)?)?s?|section|instructions|readme|guide|manual|runbook|"
                           r"write-?up)\b", re.I)
@@ -74,7 +76,7 @@ def is_document(row: dict) -> bool:
 #: §17.4030 — a `<<step …>>` line with the heading the deliverable wrote right above it (blank lines between)
 _HEADED_STEP_MARK_RE = re.compile(
     r"^(?:(?P<head>[ \t]*#{1,6}[ \t]+(?P<htext>[^\n]+?)[ \t]*\n(?:[ \t]*\n)*))?"
-    r"[ \t]*<<\s*step\s+(?P<key>T\d+[A-Za-z0-9]*)\s*>>[ \t]*$", re.M | re.I)
+    r"[ \t]*(?P<tick>`?)<<\s*step\s+(?P<key>T\d+[A-Za-z0-9]*)\s*>>(?P=tick)[ \t]*$", re.M | re.I)   # §17.4110
 _FIRST_HEADING_RE = re.compile(r"(?P<hashes>#{1,6})[ \t]+([^\n]+)")
 _HEADING_WORD_RE = re.compile(r"[a-z0-9]+")
 #: words that number or join a heading, not name it: "Part 2" and "Part 3" are not the same section
@@ -207,7 +209,7 @@ def assemble(output: str, files: dict[str, str]) -> tuple[str, dict]:
         return output, done
 
     def place(m: re.Match) -> str:
-        name = m.group(1)
+        name = m.group("name")
         if name in files:
             done["placed"].append(name)
             return _block(files[name])
