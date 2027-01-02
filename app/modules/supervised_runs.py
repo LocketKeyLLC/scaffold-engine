@@ -5323,6 +5323,10 @@ def verify_not_runnable(runbook: str) -> str:
         "accepted, and only the checks are being redrawn.")
 
 
+#: §17.4260 — a whole literal that is one quoted string: `"id"`, `'x'`
+_ONE_QUOTED_RE = re.compile(r'"[^"]*"|\'[^\']*\'')
+
+
 def verify_commands(text_out: str) -> list[str]:
     """The read-only checks under ``## Verify`` — fenced lines and inline
     `…` literals that parse as commands."""
@@ -5336,7 +5340,11 @@ def verify_commands(text_out: str) -> list[str]:
     # §17.1696 — a check that reads its key in the guest and greps one field is ~200 characters by itself; §17.1702 —
     # 800: live (job e5e22b92 RC3), a Sonarr queue check for one series was 451, dropped twice. The runner's read
     # classification, not the length, decides what a check may be.
-    cands.extend(m.group(1).strip() for m in re.finditer(r"`([^`\n]{2,800})`", prose))
+    # §17.4260 — a literal that is ONE quoted string is a value the prose names, never a check. Live (job c937f020 T8,
+    # 2027-01-02 13:17): "each a single JSON object with `"id"`, `"kind": "rule-bearing"`, …" -- `"id"` parses as the
+    # `id` command, read-only, and became a check that printed the runner's user.
+    cands.extend(c for m in re.finditer(r"`([^`\n]{2,800})`", prose)
+                 if not _ONE_QUOTED_RE.fullmatch(c := m.group(1).strip()))
     out: list[str] = []
     for c in cands:
         # §17.1187 — a <PLACEHOLDER> reads as a redirect to the shell gate; judge

@@ -31,30 +31,62 @@ def _flags(flags: str) -> str | None:
     return " ".join(["-E", *out])
 
 
-def _tolerant(pat: str) -> str:
-    key, _, val = pat.partition(":")
-    return re.escape(key.strip()).replace('\\"', '"') + ": *" + re.escape(val.strip()).replace('\\"', '"')
+def _mode(flags: str) -> str:
+    """§17.4260 — how the drafted grep read its pattern: ``F`` fixed text, ``E`` extended, ``G`` basic (the default)."""
+    letters = "".join(w[1:] for w in (flags or "").split() if w.startswith("-") and not w.startswith("--"))
+    return "F" if "F" in letters else "E" if "E" in letters else "G"
 
 
-def _tolerant_dq(pat: str) -> str:
+#: a bracket expression (`[A-D]`, `[^"]`, `[]x]`): its characters are never escaped
+_BRACKET_RE = re.compile(r"\[\^?\]?[^\]]*\]")
+
+
+def _as_ere(part: str, mode: str) -> str:
+    """§17.4260 — ``part`` of the drafted pattern, meaning what it meant in ``mode``, written for `grep -E`.
+
+    Live (job c937f020 T8, 2027-01-02 13:17): `grep -o '"key_letter": "[A-D]"'` became `grep -E -o '"key_letter":
+    *"\\[A\\-D\\]"'` -- the value was escaped as fixed text, so the character class matched only the literal `[A-D]`,
+    grep exited 1 and the block would stop there. Fixed text escapes every ERE operator; a basic pattern keeps its
+    `.`, `*`, `[…]`, `^`, `$` and escapes only what is an operator in ERE alone (`+ ? | ( ) { }`); an extended one
+    is kept as drafted."""
+    if mode == "E":
+        return part
+    if mode == "F":
+        return re.sub(r"([.\[\]()*+?{}|^$\\])", r"\\\1", part)
+    out, at = [], 0
+    for m in _BRACKET_RE.finditer(part):
+        out.append(re.sub(r"([+?|(){}])", r"\\\1", part[at:m.start()]) + m.group(0))
+        at = m.end()
+    return "".join(out) + re.sub(r"([+?|(){}])", r"\\\1", part[at:])
+
+
+def _tolerant(pat: str, mode: str = "F") -> str:
     key, _, val = pat.partition(":")
-    k, v = key.strip(), val.strip()
-    esc = lambda s: re.sub(r"([.\[\]()*+?{}|^$])", r"\\\\\1", s)     # inside "…": a backslash must be doubled
-    return esc(k) + ": *" + esc(v)
+    return _as_ere(key.strip(), mode) + ": *" + _as_ere(val.strip(), mode)
+
+
+def _tolerant_dq(pat: str, mode: str = "F") -> str:
+    key, _, val = pat.partition(":")
+
+    def conv(part: str) -> str:               # the text itself, converted, then written back inside "…"
+        ere = _as_ere(part.strip().replace('\\"', '"'), mode)
+        return ere.replace("\\", "\\\\").replace('"', '\\"')
+    return conv(key) + ": *" + conv(val)
 
 
 def tolerate_json_spacing(lines: list[str]) -> tuple[list[str], int]:
     out, n = [], 0
     for ln in lines or []:
         s = str(ln)
-        for rx, conv in ((_SQ_RE, lambda p: "'" + _tolerant(p) + "'"), (_DQ_RE, lambda p: '"' + _tolerant_dq(p) + '"')):
+        for rx, conv in ((_SQ_RE, lambda p, md: "'" + _tolerant(p, md) + "'"),
+                         (_DQ_RE, lambda p, md: '"' + _tolerant_dq(p, md) + '"')):
             def rep(m, conv=conv):
                 nonlocal n
                 f = _flags(m.group("flags"))
                 if f is None:
                     return m.group(0)
                 n += 1
-                return f"grep {f} " + conv(m.group("pat"))
+                return f"grep {f} " + conv(m.group("pat"), _mode(m.group("flags")))   # §17.4260 — its own mode
             s = rx.sub(rep, s)
         out.append(s)
     return out, n
