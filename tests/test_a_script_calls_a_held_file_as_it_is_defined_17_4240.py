@@ -56,7 +56,7 @@ def test_each_wrong_shape_is_refused_and_each_right_one_is_not():
         "from engine import collapse_candidates as cc\ncc({})\n": "required arguments `candidates`, `tau`",
     }
     for body, want in bad.items():
-        refused = hf.calls_against_held(_script(body), [ENGINE])
+        refused = sr.calls_a_held_function_wrongly(_script(body), {"held_files": [ENGINE]})
         assert len(refused) == 1 and want in refused[0]["why"], (body, refused)
     good = [
         "import engine\nengine.infer({}, [])\nengine.collapse_candidates(givens={}, candidates=[], tau=0)\n",

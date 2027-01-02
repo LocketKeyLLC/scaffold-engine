@@ -236,7 +236,9 @@ def _bind_problem(args, call) -> str:
 def calls_against_held(files: list[dict], held: list[HeldFile] | None) -> list[dict]:
     """§17.4240 — a Python file the block writes that imports a held module and calls one of its functions in a way
     its signature refuses (a required argument left out, one it does not take, too many) or calls a name the module
-    does not define: the script would stop with a TypeError / AttributeError on the machine. One refusal a call.
+    does not define: the script would stop with a TypeError / AttributeError on the machine. One finding a call
+    (``path``, ``call``, ``problem``, ``held``, ``defines``; ``missing`` for a name the module lacks) -- the refusal's
+    wording is `supervised_runs.calls_a_held_function_wrongly`'s.
 
     Live (job c937f020 T8, 2027-01-02 11:27): shown `def collapse_candidates(givens, candidates, tau)` in the held
     engine.py's outline, the script called `engine.collapse_candidates(givens, cands)`; every other part of it ran."""
@@ -281,14 +283,9 @@ def calls_against_held(files: list[dict], held: list[HeldFile] | None) -> list[d
             if fn in funcs:
                 problem = _bind_problem(funcs[fn], n)
                 if problem:
-                    sig = f"def {fn}({ast.unparse(funcs[fn])})"
-                    out.append({"command": path, "why": (
-                        f"calls a held file's function against its signature: {path} calls `{shown}` {problem}, but "
-                        f"the held `{mods[mod].name}` defines `{sig}` -- on the machine it stops with a TypeError. "
-                        "Pass every argument it requires, and only the ones it takes.")})
+                    out.append({"path": path, "call": shown, "problem": problem, "held": mods[mod].name,
+                                "defines": f"def {fn}({ast.unparse(funcs[fn])})"})
             elif fn not in names and not star:
-                out.append({"command": path, "why": (
-                    f"calls a held file's function against its signature: {path} calls `{shown}`, but the held "
-                    f"`{mods[mod].name}` defines no `{fn}` -- on the machine it stops with an AttributeError. Use a "
-                    "function its outline lists.")})
+                out.append({"path": path, "call": shown, "problem": "", "held": mods[mod].name, "defines": "",
+                            "missing": fn})
     return out

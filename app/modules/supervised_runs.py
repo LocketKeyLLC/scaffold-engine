@@ -1176,7 +1176,18 @@ def calls_a_held_function_wrongly(files: Optional[list[dict]], node: Optional[di
     """§17.4240 — a script the block writes that calls a held module's function against its signature
     (`held_files.calls_against_held`): refused as a shape, so the step is redrafted."""
     from app.modules.held_files import calls_against_held
-    return calls_against_held(list(files or []), (node or {}).get("held_files"))
+    out: list[dict] = []
+    for c in calls_against_held(list(files or []), (node or {}).get("held_files")):
+        if c.get("missing"):
+            why = (f"calls a held file's function against its signature: {c['path']} calls `{c['call']}`, but the held "
+                   f"`{c['held']}` defines no `{c['missing']}` -- on the machine it stops with an AttributeError. Use a "
+                   "function its outline lists.")
+        else:
+            why = (f"calls a held file's function against its signature: {c['path']} calls `{c['call']}` "
+                   f"{c['problem']}, but the held `{c['held']}` defines `{c['defines']}` -- on the machine it stops "
+                   "with a TypeError. Pass every argument it requires, and only the ones it takes.")
+        out.append({"command": c["path"], "why": why})
+    return out
 
 
 def a_later_steps_files(commands: list[str], node: Optional[dict], files: Optional[list[dict]] = None) -> list[dict]:
