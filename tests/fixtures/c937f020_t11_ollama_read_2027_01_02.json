@@ -1,0 +1,21 @@
+{
+ "source": "job c937f020 T11 frame cf0fc4a916acb2d0, 2027-01-02 15:33",
+ "title": "Confirm Ollama qwen3:4b reachable",
+ "commands": [
+  "sha256sum /home/operator/bench/trap-benchmark/harness.py",
+  "sha256sum /home/operator/bench/trap-benchmark/task_set.jsonl",
+  "curl -s --fail-with-body --max-time 15 http://172.18.0.1:11434/api/tags",
+  "curl -s --fail-with-body --max-time 15 http://172.18.0.1:11434/api/show -d '{\"model\":\"qwen3:4b\"}'",
+  "grep -n -E 'temperature|seed|SEED|MAX_SCORE_ATTEMPTS|OLLAMA_TIMEOUT_S' /home/operator/bench/trap-benchmark/harness.py",
+  "grep -n -E 'CUTOFFS|0\\.0, 0\\.05' /home/operator/bench/trap-benchmark/harness.py",
+  "grep -n -E 'think|reasoning|_score_schema|_score_prompt|format' /home/operator/bench/trap-benchmark/harness.py",
+  "cd /home/operator/bench/trap-benchmark && OLLAMA_HOST=http://172.18.0.1:11434 python3 -c \"import json,sys; sys.path.insert(0,'.'); import harness; qs=harness.load_task_set('task_set.jsonl'); print(json.dumps(harness._request_scores_once(qs[0], temperature=0, seed=0)))\""
+ ],
+ "refused": [
+  {
+   "why": "\"Confirm Ollama qwen3:4b reachable\" is a CHECK, and this command CHANGES what it checks (it sends curl -s --fail-with-body --max-time 15 h): a pass would only prove the step's own write, and a wrong value would land on the machine (live, T18's verify POSTed qBittorrent's setPreferences). Read the setting back instead -- the config file, or the API's GET (§17.1659).",
+   "code": "unclassified",
+   "command": "curl -s --fail-with-body --max-time 15 http://172.18.0.1:11434/api/show -d '{\"model\":\"qwen3:4b\"}'"
+  }
+ ]
+}

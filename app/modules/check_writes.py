@@ -7,10 +7,11 @@ been written to the download client behind the VPN kill-switch.
 
 A step whose title leads with verify / check / confirm / test / validate is refused when a command sends a changing
 request (POST/PUT/PATCH/DELETE, a request body). Requests that only ask the service to test itself or open a session
-are not changes: `…/test`, `…/testall`, `…/auth/login`, `…/login`.
+are not changes: `…/test`, `…/testall`, `…/auth/login`, `…/login`; nor are Ollama's reads (§17.4290).
 """
 from __future__ import annotations
 
+import logging
 import re
 from typing import Optional
 
@@ -22,6 +23,35 @@ _EXEMPT_URL_RE = re.compile(r"/(?:test|testall|auth/login|login|Users/Authentica
 _ARR_COMMAND_RE = re.compile(r"/api/v\d+/command\b", re.I)
 _READ_ONLY_ARR_COMMANDS = frozenset({"checkhealth"})
 _COMMAND_NAME_RE = re.compile(r"""\\?["']name\\?["']\s*:\s*\\?["'](\w+)""")
+#: §17.4290 — Ollama's READS are POSTs with a body: a model's details, a generation, a chat, an embedding change no
+#: setting and no model. Its writes (`/api/pull`, `/push`, `/create`, `/copy`, `/delete`) are not here.
+_OLLAMA_READ_RE = re.compile(r"/api/(?:show|generate|chat|embed|embeddings)/?$", re.I)
+_OLLAMA_PORT = 11434
+
+
+def _an_ollama_read(url: str) -> bool:
+    """§17.4290 — a POST to one of Ollama's read endpoints, on Ollama: the engine's own model server or Ollama's port.
+
+    Live (job c937f020 T11 "Confirm Ollama qwen3:4b reachable", 2027-01-02 15:33): `curl … http://172.18.0.1:11434/api/show
+    -d '{"model":"qwen3:4b"}'` was refused as a check that changes what it checks, so Run was off."""
+    from urllib.parse import urlparse
+    u = urlparse(url)
+    if not _OLLAMA_READ_RE.search(u.path or ""):
+        return False
+    try:
+        port = u.port
+    except ValueError:
+        return False
+    if port == _OLLAMA_PORT:
+        return True
+    try:
+        from app.config import settings
+        own = urlparse(str(settings.ollama_base_url or ""))
+        return bool(own.hostname) and (u.hostname, port) == (own.hostname, own.port)
+    except Exception as exc:                        # settings unreadable: only Ollama's own port vouches
+        from app.utils.best_effort import note_swallowed
+        note_swallowed("model_server_unreadable", exc, log=logging.getLogger("scaffold"))
+        return False
 
 
 def a_check_that_writes(commands: list[str], node: Optional[dict]) -> list[dict]:
@@ -44,6 +74,8 @@ def a_check_that_writes(commands: list[str], node: Optional[dict]) -> list[dict]
                 # target as the quoted path in the call itself (live, T16's Prowlarr test was refused as a write)
                 urls = urls or re.findall(r"[\"'](/[\w./-]+)[\"']", m.group(0))
                 if urls and _EXEMPT_URL_RE.search(urls[-1]):
+                    continue
+                if urls and _an_ollama_read(urls[-1]):                     # §17.4290
                     continue
                 if urls and _ARR_COMMAND_RE.search(urls[-1]) and all(
                         n.lower() in _READ_ONLY_ARR_COMMANDS for n in (_COMMAND_NAME_RE.findall(code) or ["?"])):
