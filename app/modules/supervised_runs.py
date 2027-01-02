@@ -9551,8 +9551,9 @@ async def resolve_run(db: AsyncSession, job_id: str, node_key: str, choice: str,
     refuted: list[dict] = []
     if verify_cmds and (ok or indeterminate):
         try:
-            pasted, ran = await run_verify(spec, verify_cmds, secret_env)      # §17.1281
-            verify_out = _probe_report(pasted, ran)
+            pasted, ran = await run_verify(spec, verify_cmds, secret_env,      # §17.1281
+                                           approved_policy=policy)             # §17.4250 — after the approval only
+            verify_out = elevated_note(ran) + _probe_report(pasted, ran)
             if indeterminate:
                 # §17.1239 — the runner was still recovering from the dropped
                 # stream, so the check that would settle it came back EMPTY.
@@ -9563,10 +9564,11 @@ async def resolve_run(db: AsyncSession, job_id: str, node_key: str, choice: str,
                 # give the channel one more moment and ask again.
                 if not _has_evidence(pasted, ran):
                     await asyncio.sleep(_RECHECK_DELAY_S)
-                    pasted2, ran2 = await run_verify(spec, verify_cmds, secret_env)   # §17.1281
+                    pasted2, ran2 = await run_verify(spec, verify_cmds, secret_env,   # §17.1281
+                                                     approved_policy=policy)          # §17.4250
                     if _has_evidence(pasted2, ran2):
                         pasted, ran = pasted2, ran2
-                        verify_out = _probe_report(pasted, ran)
+                        verify_out = elevated_note(ran) + _probe_report(pasted, ran)
                         logger.warning("verify_recheck_got_evidence job=%s node=%s", job_id, node_key)
                     else:
                         unreadable = True
@@ -11001,7 +11003,8 @@ def blank_checks(pasted: str, ran: list[dict]) -> list[dict]:
     return out
 
 
-async def run_verify(spec, verify_cmds: list[str], env: Optional[dict[str, str]]) -> tuple[str, list[dict]]:
+async def run_verify(spec, verify_cmds: list[str], env: Optional[dict[str, str]], *,
+                     approved_policy: Optional[dict] = None) -> tuple[str, list[dict]]:
     """§17.1281 — run a step's verify checks and return ``(pasted, ran)`` in the
     ``== V1 ==`` marker form `_probe_report`, `_has_evidence` and the judge read.
 
@@ -11012,6 +11015,13 @@ async def run_verify(spec, verify_cmds: list[str], env: Optional[dict[str, str]]
     A check that references a stored value goes through the supervised path with
     the same `env` the block had (the runner expands `$NAME` there, and redacts
     it); a plain check keeps the read-only path.
+
+    §17.4250 — ``approved_policy``: the policy of a runner whose approved block just ran (only the checks right after
+    an approval pass it). A plain check the read-only channel refused for PRIVILEGE is read once more on the approved
+    channel when that runner elevates (``sudo``), the check is read-only and its allow-list takes it; its entry says
+    ``elevated``. Live (job c937f020 T8, 2027-01-02 12:35): the approved block wrote task_set.jsonl into a folder
+    under the operator's home (mode 750) as root; both checks, read as the unprivileged runner user, were refused,
+    and the step failed on "nothing confirmed the work" although the file had landed.
     """
     from app.modules import assist_local_runner as _lr
     from app.modules import assist_supervised as _sw
@@ -11021,6 +11031,8 @@ async def run_verify(spec, verify_cmds: list[str], env: Optional[dict[str, str]]
     pasted, ran = "", []
     if plain:
         pasted, ran = await _lr.run_probes(spec, plain)
+        if approved_policy and approved_policy.get("sudo"):
+            pasted, ran = await _read_refused_checks_as_approved(spec, pasted, ran, approved_policy)
     if with_ref:
         done = await _sw.run_block(spec, [p["command"] for p in with_ref], env=env or {})
         chunks = []
@@ -11035,6 +11047,38 @@ async def run_verify(spec, verify_cmds: list[str], env: Optional[dict[str, str]]
         pasted += "".join(chunks)
     ran.sort(key=lambda r: int(str(r["id"])[1:]))
     return pasted, ran
+
+
+async def _read_refused_checks_as_approved(spec, pasted: str, ran: list[dict], policy: dict) -> tuple[str, list[dict]]:
+    """§17.4250 — `run_verify`'s second read: each plain check refused for privilege, read-only and taken by the
+    allow-list, run alone on the approved channel (`run_block`); one that still does not answer keeps its refusal."""
+    from app.modules import assist_local_runner as _lr
+    from app.modules import assist_supervised as _sw
+    from app.modules.assist_state_check import read_only_command
+    out = list(ran)
+    for i, e in enumerate(ran):
+        cmd = str(e.get("command") or "")
+        if e.get("ran") is not False or e.get("why") != _lr.PRIVILEGE_REFUSED or not read_only_command(cmd):
+            continue
+        ok_cmds, _refused = _sw.gate_block([cmd], policy.get("allow") or [])
+        if not ok_cmds:
+            continue
+        rec = (await _sw.run_block(spec, ok_cmds, env={}) or [{}])[0]
+        if rec.get("refused") or rec.get("unreachable"):
+            continue
+        body = _lr.unwrap_guest_exec(cmd, scrub_run_output(str(rec.get("output") or ""), None))
+        pasted += f'== {e["id"]} ==\n{body.rstrip()}\n'
+        out[i] = {**e, "ok": True, "ran": True, "why": "", "elevated": True, "output": body.rstrip()}
+        logger.info("verify_read_on_the_approved_channel id=%s cmd=%r", e["id"], cmd[:80])
+    return pasted, out
+
+
+def elevated_note(ran: list[dict]) -> str:
+    """§17.4250 — the record's line for checks read on the approved channel ('' when none). Written above the first
+    `$` line, where `keep_checking.checks_in` reads nothing."""
+    ids = [str(r["id"]) for r in ran or [] if r.get("elevated")]
+    return (f"({', '.join(ids)} read as root on the approved channel: the read-only channel was not allowed to read "
+            "there -- §17.4250)\n") if ids else ""
 
 
 async def run_checks_with_their_values(db, spec, verify_cmds: list[str]) -> tuple[str, list[dict], list[str]]:
