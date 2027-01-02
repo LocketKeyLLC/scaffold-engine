@@ -174,3 +174,118 @@ def attach(files: list[dict], texts: list[str], held: list[HeldFile] | None) -> 
     logger.info("held_files_attached files=%s", [h.path for h in named])
     return kept + [{"path": h.path, "content": h.content, "verbatim": True} for h in named]
 
+
+
+def _signatures(source: str) -> tuple[dict, set[str], bool] | None:
+    """§17.4240 — a held module's top-level functions as ``{name: ast.arguments}``, every top-level name it defines,
+    and whether a star import makes that list incomplete (None when it does not parse)."""
+    import ast
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return None
+    funcs: dict = {}
+    names: set[str] = set()
+    star = False
+    for n in tree.body:
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            funcs[n.name] = n.args
+            names.add(n.name)
+        elif isinstance(n, ast.ClassDef):
+            names.add(n.name)
+        elif isinstance(n, (ast.Import, ast.ImportFrom)):
+            for a in n.names:
+                star = star or a.name == "*"
+                names.add((a.asname or a.name).split(".")[0])
+        elif isinstance(n, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
+            for t in (n.targets if isinstance(n, ast.Assign) else [n.target]):
+                names.update(x.id for x in ast.walk(t) if isinstance(x, ast.Name))
+        else:                                          # if/try at top level: names defined inside count too
+            names.update(x.name for x in ast.walk(n) if isinstance(x, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)))
+            names.update(x.id for x in ast.walk(n) if isinstance(x, ast.Name) and isinstance(x.ctx, ast.Store))
+            star = star or any(a.name == "*" for x in ast.walk(n) if isinstance(x, ast.ImportFrom) for a in x.names)
+    return funcs, names, star
+
+
+def _bind_problem(args, call) -> str:
+    """§17.4240 — why ``call`` does not bind to ``args`` (a function's ast.arguments), or '' when it does or cannot be
+    told (a ``*x`` / ``**x`` in the call)."""
+    import ast
+    if any(isinstance(a, ast.Starred) for a in call.args) or any(k.arg is None for k in call.keywords):
+        return ""
+    pos = [a.arg for a in args.posonlyargs + args.args]
+    posonly = {a.arg for a in args.posonlyargs}
+    pos_required = pos[:len(pos) - len(args.defaults)]
+    kwonly = [a.arg for a in args.kwonlyargs]
+    kw_required = [a.arg for a, d in zip(args.kwonlyargs, args.kw_defaults, strict=True) if d is None]
+    if len(call.args) > len(pos) and args.vararg is None:
+        return f"with {len(call.args)} positional arguments where it takes {len(pos)}"
+    given = set(pos[:len(call.args)])
+    for k in call.keywords:
+        if k.arg in given:
+            return f"with `{k.arg}` given twice"
+        if (k.arg not in pos and k.arg not in kwonly) or k.arg in posonly:
+            if args.kwarg is None:
+                return f"with an argument `{k.arg}` it does not take"
+        given.add(k.arg)
+    missing = [p for p in pos_required + kw_required if p not in given]
+    return f"without its required argument{'s' if len(missing) > 1 else ''} " + ", ".join(f"`{m}`" for m in missing) \
+        if missing else ""
+
+
+def calls_against_held(files: list[dict], held: list[HeldFile] | None) -> list[dict]:
+    """§17.4240 — a Python file the block writes that imports a held module and calls one of its functions in a way
+    its signature refuses (a required argument left out, one it does not take, too many) or calls a name the module
+    does not define: the script would stop with a TypeError / AttributeError on the machine. One finding a call
+    (``path``, ``call``, ``problem``, ``held``, ``defines``; ``missing`` for a name the module lacks) -- the refusal's
+    wording is `supervised_runs.calls_a_held_function_wrongly`'s.
+
+    Live (job c937f020 T8, 2027-01-02 11:27): shown `def collapse_candidates(givens, candidates, tau)` in the held
+    engine.py's outline, the script called `engine.collapse_candidates(givens, cands)`; every other part of it ran."""
+    import ast
+    mods = {h.name[:-3]: h for h in held or [] if h.kind != "output" and h.name.endswith(".py")}
+    if not mods:
+        return []
+    sigs = {m: s for m, h in mods.items() if (s := _signatures(h.content)) is not None}
+    out: list[dict] = []
+    for f in files or []:
+        path = str((f or {}).get("path") or "")
+        if not path.endswith(".py") or (f or {}).get("verbatim"):
+            continue
+        try:
+            tree = ast.parse(str(f.get("content") or ""))
+        except SyntaxError:
+            continue                                   # the compile gate says so
+        mod_alias: dict[str, str] = {}
+        fn_alias: dict[str, tuple[str, str]] = {}
+        for n in ast.walk(tree):
+            if isinstance(n, ast.Import):
+                for a in n.names:
+                    if a.name in sigs:
+                        mod_alias[a.asname or a.name] = a.name
+            elif isinstance(n, ast.ImportFrom) and n.module in sigs and not n.level:
+                for a in n.names:
+                    if a.name != "*":
+                        fn_alias[a.asname or a.name] = (n.module, a.name)
+        for n in ast.walk(tree):
+            if not isinstance(n, ast.Call):
+                continue
+            target = None
+            if isinstance(n.func, ast.Attribute) and isinstance(n.func.value, ast.Name) and n.func.value.id in mod_alias:
+                target = (mod_alias[n.func.value.id], n.func.attr)
+            elif isinstance(n.func, ast.Name) and n.func.id in fn_alias:
+                target = fn_alias[n.func.id]
+            if target is None:
+                continue
+            mod, fn = target
+            funcs, names, star = sigs[mod]
+            shown = ast.unparse(n)[:120]
+            if fn in funcs:
+                problem = _bind_problem(funcs[fn], n)
+                if problem:
+                    out.append({"path": path, "call": shown, "problem": problem, "held": mods[mod].name,
+                                "defines": f"def {fn}({ast.unparse(funcs[fn])})"})
+            elif fn not in names and not star:
+                out.append({"path": path, "call": shown, "problem": "", "held": mods[mod].name, "defines": "",
+                            "missing": fn})
+    return out
