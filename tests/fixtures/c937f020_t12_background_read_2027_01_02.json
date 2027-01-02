@@ -1,0 +1,17 @@
+{
+  "source": "job c937f020 T12 'Run harness scoring', 2027-01-02 \u2014 the drafted block, home masked",
+  "commands": [
+    "mv -n /home/operator/bench/trap-benchmark/scores.json /home/operator/bench/trap-benchmark/scores.json.pre-t12 2>/dev/null; true",
+    "sha256sum /home/operator/bench/trap-benchmark/task_set.jsonl",
+    "cd /home/operator/bench/trap-benchmark && OLLAMA_HOST=http://172.18.0.1:11434 nohup python3 harness.py > /tmp/t12_run.log 2>&1 &",
+    "test -f /home/operator/bench/trap-benchmark/benchmark_comparison.json && echo DONE || echo RUNNING",
+    "tail -n 20 /tmp/t12_run.log",
+    "python3 -c \"import json; r=json.load(open('/home/operator/bench/trap-benchmark/benchmark_comparison.json')); print('baseline accuracy:', r['baseline']['accuracy']); print('baseline correct/total:', r['baseline']['correct'], '/', r['baseline']['total']); [print('tau', e['tau'], '| engine acc', e['accuracy'], '| refusal_rate', e['refusal_rate'], '| correct', e['correct'], '/', e['total']) for e in r['engine_by_tau']]\""
+  ],
+  "verify": [
+    "sha256sum /home/operator/bench/trap-benchmark/task_set.jsonl",
+    "test -f /home/operator/bench/trap-benchmark/benchmark_comparison.json && echo DONE",
+    "ls -l /home/operator/bench/trap-benchmark/scores.json",
+    "ls -l /home/operator/bench/62bcf026/benchmark_comparison.json"
+  ]
+}
