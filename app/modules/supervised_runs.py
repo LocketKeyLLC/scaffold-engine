@@ -296,6 +296,7 @@ _SHAPE_REFUSALS = ("substitution/heredoc", "redirect", "empty", "cannot report a
                    "reads what it started in the background before it can have ended",   # §17.4310
                    "reads a file before the command that writes it",   # §17.4320
                    "says was written:",                              # §17.4330
+                   "reads the JSON a held program writes against its shape",   # §17.4340
                    "holds a Markdown fence line",                  # §17.4220
                    "a field this endpoint's objects do not have",   # §17.1694
                    "lines for every item",                          # §17.1745
@@ -508,6 +509,7 @@ _WHOSE_GAP: dict[str, str] = {
     "reads what it started in the background before it can have ended": "drafter",   # §17.4310 — wait, then read
     "reads a file before the command that writes it": "drafter",   # §17.4320 — write it, then read it
     "says was written:": "drafter",                                # §17.4330 — copy the held output into place
+    "reads the JSON a held program writes against its shape": "drafter",   # §17.4340 — follow the shape shown
     "holds a Markdown fence line": "drafter",                     # §17.4220 — the code alone in the fence
     "a field this endpoint's objects do not have": "drafter",     # §17.1694 — the shape names the real field
     "lines for every item": "drafter",                             # §17.1745 — a cut read redrafted to one line an item
@@ -1371,6 +1373,39 @@ def a_file_only_a_step_that_ran_nothing_wrote(commands: list[str], verify: Optio
                 f"{step}'s output, which the engine holds and writes when a command names it: "
                 f"`cp {claimer.path} <folder>/{name}`.")}]
     return []
+
+
+def reads_a_written_json_against_its_shape(commands: list[str], files: Optional[list[dict]],
+                                           verify: Optional[list[str]], node: Optional[dict]) -> list[dict]:
+    """§17.4340 — Python in the block (a `-c` payload, a written script, a check) that reads the JSON a held program
+    writes against the shape the program writes it in (`json_shapes.reads_against`): a keyed map looped over as a
+    list of records, or a key the object does not have. It would stop on the machine after the work it reports on.
+
+    Live (job c937f020 T12, 2027-01-02): `[print('tau', e['tau'], …) for e in r['engine_by_tau']]` over
+    benchmark_comparison.json, which harness.py writes `engine_results[tau] = {…}` -- keyed by cut-off."""
+    from app.modules.json_shapes import reads_against, written_shapes
+    shapes: dict[str, tuple[str, dict]] = {}
+    for h in (node or {}).get("held_files") or []:
+        if getattr(h, "kind", "") == "code" and str(getattr(h, "name", "")).endswith(".py"):
+            for w in written_shapes(h.content):
+                if w["file"]:
+                    shapes.setdefault(w["file"], (h.name, w["shape"]))
+    if not shapes:
+        return []
+    out: list[dict] = []
+    for _what, source, label in _py_sources(list(commands or []) + list(verify or []), files):
+        for f in reads_against(source or "", shapes)[:1]:          # one refusal a program: its first misread
+            if f["problem"] == "loops over keys":
+                why = (f"reads the JSON a held program writes against its shape: `{f['code']}` treats each item of a "
+                       f"loop as a record, but {f['program']} writes that part of `{f['file']}` keyed by `{f['by']}` "
+                       f"-- a loop over it gives the keys (strings), so it stops with a TypeError. Loop over "
+                       f"`.items()`: the key is the `{f['by']}`, the value holds {', '.join(f['keys'][:6])}.")
+            else:
+                why = (f"reads the JSON a held program writes against its shape: `{f['code']}` reads `{f['key']}`, "
+                       f"but {f['program']} writes that object of `{f['file']}` with {', '.join(f['keys'][:10])} -- "
+                       "no such key, so it stops with a KeyError.")
+            out.append({"command": label[:200], "why": why})
+    return out
 
 
 def a_later_steps_files(commands: list[str], node: Optional[dict], files: Optional[list[dict]] = None) -> list[dict]:
@@ -9114,6 +9149,7 @@ def frame_run(node: dict, runbook: str, spec, policy: dict, env: Optional[dict] 
     refused = refused + reads_before_the_background_work_ends(cmds, verify)   # §17.4310
     refused = refused + reads_a_file_a_later_command_writes(cmds, node)   # §17.4320
     refused = refused + a_file_only_a_step_that_ran_nothing_wrote(cmds, verify, node)   # §17.4330
+    refused = refused + reads_a_written_json_against_its_shape(cmds, files, verify, node)   # §17.4340
     # §17.1270 — repair the one quoting mistake that is provably a mistake, and
     # prove the repair by compiling it, before anything is refused for it.
     cmds, _repairs = repair_shell_quoted_payloads(cmds)
@@ -14966,6 +15002,9 @@ def long_work_rule() -> str:
             "longer (a model scoring many items, a build, a large download) is started detached, logging to a file: "
             "`cd <folder> && nohup <command> > /tmp/<name>.log 2>&1 &`. Then wait in commands of their own, each one "
             f"done the moment the work is: `timeout {wait} sh -c 'until test -f <what it writes last>; do sleep 10; "
-            "done' || true`, repeated enough times to cover how long the work takes. Only then read what it wrote -- "
+            "done' || true`, repeated to cover at least TWICE how long you expect the work to take -- a wait ends the "
+            "moment the work is done, so an extra one costs nothing, and one too few fails the step (a model on a CPU "
+            "takes tens of seconds a call: count 30 s a call unless a step measured it). "
+            "Only then read what it wrote -- "
             "and let the last check fail when it is still missing. Never read it right after starting it, and never "
             "write \"re-run this as needed\": the runner runs each command once.")
