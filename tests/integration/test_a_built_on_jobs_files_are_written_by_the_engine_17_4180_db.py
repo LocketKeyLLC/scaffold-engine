@@ -72,3 +72,21 @@ async def test_a_step_carries_its_inputs_outputs_and_what_ran_before_17_4200(ins
     assert [(h.name, h.kind) for h in node["held_files"]] == [("T4.md", "output")]
     assert node["held_files"][0].path == f"/tmp/scaffold-{jid[:8]}-T4.md"
     assert node["plan_ran"] == ["T1: mkdir -p /srv/job"]
+
+
+@pytest.mark.asyncio
+async def test_a_step_gets_every_output_it_builds_on_not_only_direct_17_4210(insert_job):
+    """Live (T8, 02:40): T8 depends on T7 (the approval) only, and asked where T6's approved review file was."""
+    jid = await insert_job(status="running")
+    async with async_session() as db:
+        for key, order, tool, status, deps, out in (
+                ("T6", 5, "LLM", "done", [], "## Q1 review file"), ("T7", 6, "LLM", "done", ["T6"], "Approved"),
+                ("T9", 7, "LLM", "done", [], "not built on"), ("T8", 8, "Shell", "pending", ["T7"], None)):
+            await db.execute(text(
+                "INSERT INTO dag_nodes (job_id, node_key, title, node_type, status, depends_on, execution_order, tool, "
+                "prompt_template, output_text) VALUES (:j, :k, :k, 'task', :s, :d, :o, :t, 'p', :out)"),
+                {"j": jid, "k": key, "s": status, "d": deps, "o": order, "t": tool, "out": out})
+        await db.commit()
+        from app.modules.held_files import upstream_outputs
+        held = await upstream_outputs(db, jid, {"node_key": "T8", "depends_on": ["T7"]})
+    assert [h.name for h in held] == ["T6.md", "T7.md"]
