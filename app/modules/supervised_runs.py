@@ -297,6 +297,7 @@ _SHAPE_REFUSALS = ("substitution/heredoc", "redirect", "empty", "cannot report a
                    "reads a file before the command that writes it",   # §17.4320
                    "says was written:",                              # §17.4330
                    "reads the JSON a held program writes against its shape",   # §17.4340
+                   "waits for a file, and nothing after the waits fails when it is still missing",   # §17.4360
                    "holds a Markdown fence line",                  # §17.4220
                    "a field this endpoint's objects do not have",   # §17.1694
                    "lines for every item",                          # §17.1745
@@ -510,6 +511,7 @@ _WHOSE_GAP: dict[str, str] = {
     "reads a file before the command that writes it": "drafter",   # §17.4320 — write it, then read it
     "says was written:": "drafter",                                # §17.4330 — copy the held output into place
     "reads the JSON a held program writes against its shape": "drafter",   # §17.4340 — follow the shape shown
+    "waits for a file, and nothing after the waits fails when it is still missing": "drafter",   # §17.4360
     "holds a Markdown fence line": "drafter",                     # §17.4220 — the code alone in the fence
     "a field this endpoint's objects do not have": "drafter",     # §17.1694 — the shape names the real field
     "lines for every item": "drafter",                             # §17.1745 — a cut read redrafted to one line an item
@@ -1254,6 +1256,51 @@ def _reads_what_it_writes(line: str, targets: set[str], folder: str) -> str:
         if p in targets or (folder and p.startswith(folder + "/")):
             return p
     return ""
+
+
+#: §17.4360 — the file a wait waits for: `until test -f X; …`, `while ! [ -s X ]; …`
+_WAIT_TARGET_RE = re.compile(r"(?:test|\[)\s+-[fse]\s+([^\s;'\"\]]+)")
+#: a line that passes whatever it found: `|| true`, `|| echo …`, `|| :`, a trailing `; true`
+_PASSES_ANYWAY_RE = re.compile(r"\|\|\s*(?:true|:|echo)\b|;\s*(?:true|:)\s*$")
+
+
+def waits_with_nothing_failing_after(commands: list[str], verify: Optional[list[str]] = None) -> list[dict]:
+    """§17.4360 — a block that waits for a file (`timeout 170 sh -c 'until test -f X; do sleep 10; done' || true`)
+    and then goes on whether or not it came: the first line after the waits does not read X in a way that fails
+    when X is missing (or, when the waits end the block, no check reads X). A wait that ran out then passes
+    silently: the next work starts on nothing, and the step is recorded done before its work is.
+
+    Live (job c937f020 T12 "Run harness scoring", fourth draft, 2027-01-02): two waits (340 s) for a scores.json that
+    20 scoring calls at ~22 s take ~440 s to write, then `cat /tmp/t12_score.log`, then `harness.run(use_ollama=True)`
+    started -- which, with no scores.json yet, scores everything again alongside the first run; one more wait, `cat`
+    of its log, and the checks (the task set's hash, prediction.txt) pass either way."""
+    cmds = [str(c) for c in (commands or [])]
+    i = 0
+    while i < len(cmds):
+        m = _WAIT_TARGET_RE.search(cmds[i]) if _A_WAIT_RE.search(cmds[i]) else None
+        if not m:
+            i += 1
+            continue
+        target = m.group(1)
+        j = i + 1
+        while j < len(cmds) and _A_WAIT_RE.search(cmds[j]) and target in cmds[j]:
+            j += 1
+        named = re.compile(r"(?<![\w./-])" + re.escape(target) + r"(?![\w./-])")
+        if j < len(cmds):
+            nxt = cmds[j]
+            if not (named.search(nxt) and not _PASSES_ANYWAY_RE.search(nxt)):
+                return [{"command": nxt[:200], "why": (
+                    f"waits for a file, and nothing after the waits fails when it is still missing: the waits for "
+                    f"`{target}` end with `|| true`, and line {j + 1} (`{nxt[:120]}`) runs whether or not it came -- a "
+                    "wait that ran out passes silently, the next work starts on nothing, and the step is recorded "
+                    f"done before its work is. Follow the waits with a line that fails without it: `test -s {target}`.")}]
+        elif not any(named.search(str(v)) for v in verify or []):
+            return [{"command": cmds[i][:200], "why": (
+                f"waits for a file, and nothing after the waits fails when it is still missing: the block ends with "
+                f"the waits for `{target}` and no check reads it -- a wait that ran out passes silently and the step "
+                f"is recorded done before its work is. End with a line that fails without it: `test -s {target}`.")}]
+        i = j
+    return []
 
 
 def _background_read_refusal(start: str, read: str, path: str) -> dict:
@@ -9150,6 +9197,7 @@ def frame_run(node: dict, runbook: str, spec, policy: dict, env: Optional[dict] 
     refused = refused + reads_a_file_a_later_command_writes(cmds, node)   # §17.4320
     refused = refused + a_file_only_a_step_that_ran_nothing_wrote(cmds, verify, node)   # §17.4330
     refused = refused + reads_a_written_json_against_its_shape(cmds, files, verify, node)   # §17.4340
+    refused = refused + waits_with_nothing_failing_after(cmds, verify)   # §17.4360
     # §17.1270 — repair the one quoting mistake that is provably a mistake, and
     # prove the repair by compiling it, before anything is refused for it.
     cmds, _repairs = repair_shell_quoted_payloads(cmds)

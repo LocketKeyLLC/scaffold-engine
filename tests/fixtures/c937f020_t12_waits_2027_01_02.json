@@ -1,0 +1,19 @@
+{
+  "source": "job c937f020 T12 'Run harness scoring' fourth draft, 2027-01-02 -- the drafted block; home masked",
+  "commands": [
+    "cp /tmp/scaffold-c937f020-T10.md /home/operator/bench/trap-benchmark/prediction.txt",
+    "sha256sum -c /home/operator/bench/trap-benchmark/task_set.sha256",
+    "rm -f /home/operator/bench/trap-benchmark/scores.json",
+    "cd /home/operator/bench/trap-benchmark && OLLAMA_HOST=http://172.18.0.1:11434 nohup python3 /tmp/t12_score.py > /tmp/t12_score.log 2>&1 &",
+    "timeout 170 sh -c 'until test -f /home/operator/bench/trap-benchmark/scores.json; do sleep 10; done' || true",
+    "timeout 170 sh -c 'until test -f /home/operator/bench/trap-benchmark/scores.json; do sleep 10; done' || true",
+    "cat /tmp/t12_score.log",
+    "cd /home/operator/bench/trap-benchmark && OLLAMA_HOST=http://172.18.0.1:11434 nohup python3 /tmp/t12_run.py > /tmp/t12_run.log 2>&1 &",
+    "timeout 170 sh -c 'until test -f /home/operator/bench/trap-benchmark/benchmark_comparison.json; do sleep 10; done' || true",
+    "cat /tmp/t12_run.log"
+  ],
+  "verify": [
+    "sha256sum -c /home/operator/bench/trap-benchmark/task_set.sha256",
+    "ls -l /home/operator/bench/trap-benchmark/prediction.txt"
+  ]
+}
