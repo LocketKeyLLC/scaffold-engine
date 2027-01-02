@@ -270,13 +270,13 @@ _FRAME_SYSTEM = (
     "line and the plan continues on their answer. Use ONLY the step text, the brief and "
     "the completed steps below — no options from outside them. Never decide for them. "
     # §17.4190 — the operator's answers bound the options
-    "The brief's 'Operator answers' and 'Constraints' are already decided: every option must "
-    "honour all of them, and an option that contradicts one is not offered. Nothing in the "
+    "The brief's 'Goals', 'Operator answers' and 'Constraints' are already decided: every option "
+    "must honour all of them, and an option that contradicts one is not offered (§17.4191). Nothing in the "
     "completed steps is approved by the operator unless an answer or an approval step says so: "
     "a file or data set a step read from another job is a reference, not this job's work."
 )
 #: §17.4190 — the brief in the framing prompt: its description, then the operator's answers and constraints
-FRAME_BRIEF_CHARS = 6_000
+FRAME_BRIEF_CHARS = 10_000   # §17.4191 — goals too: the live brief is 6,377
 
 
 def fallback_frame(node: dict) -> dict:
