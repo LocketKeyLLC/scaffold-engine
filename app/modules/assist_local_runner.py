@@ -74,6 +74,8 @@ _NOT_EVIDENCE = (
     ("(timed out after", "it timed out on the machine"),
     ("(the runner is UNPRIVILEGED", "the runner is not allowed to read this"),
 )
+#: §17.4250 — the reason a read-only read was refused for privilege (the runner's own words, mapped above)
+PRIVILEGE_REFUSED = "the runner is not allowed to read this"
 
 
 def not_evidence(text_out: str, is_error: bool = False, *, command: str) -> str:
