@@ -43,3 +43,13 @@ async def test_the_framer_is_told_the_answers_bound_the_options(monkeypatch):
     assert "all 20 new; none drawn from job 62bcf026's set" in seen["user"]
     assert "an option that contradicts one is not offered" in seen["system"]
     assert "a reference, not this job's work" in seen["system"]
+
+
+def test_the_framing_brief_carries_the_goals_too_17_4191():
+    """Live (T3 rerun, 2027-01-02 00:09): two of three options added 9 'no-rule' questions against the goal that every
+    question carries one tempting rule-breaker -- a goal, which the framer was not told binds the options."""
+    b = _brief_text({"refined_brief": F["refined_brief"]})
+    assert "Goals (what the job must achieve — bind every option)" in b
+    assert "exactly one wrong option per question is the tempting rule-breaker" in b
+    assert len(b) <= dp.FRAME_BRIEF_CHARS, len(b)
+    assert "'Goals', 'Operator answers' and 'Constraints' are already decided" in dp._FRAME_SYSTEM

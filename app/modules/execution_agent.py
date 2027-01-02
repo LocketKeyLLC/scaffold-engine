@@ -5544,10 +5544,14 @@ def _brief_text(job: dict | None) -> str:
         except (ValueError, TypeError):
             return rb[:2000]
     if isinstance(rb, dict):
-        from app.modules.prompt_assembly import _brief_essentials
+        from app.modules.prompt_assembly import _brief_essentials, brief_items
         desc = str(rb.get("description") or rb.get("summary") or rb.get("goal") or _json.dumps(rb)[:2000])
         essentials = _brief_essentials(rb)
-        return desc + (f"\n\n{essentials}" if essentials else "")
+        # §17.4191 — and the goals: T3's rerun framed two of three options with 9 "no-rule" questions, against the goal
+        # "exactly one wrong option per question is the tempting rule-breaker" -- a goal, not an answer
+        goals = brief_items(rb.get("goals"))
+        return (desc + (f"\n\nGoals (what the job must achieve — bind every option):\n{goals}" if goals else "")
+                + (f"\n\n{essentials}" if essentials else ""))
     return str((job or {}).get("input_text") or "")[:2000]
 
 
