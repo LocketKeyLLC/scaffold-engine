@@ -268,8 +268,15 @@ def _frame_tool():
 _FRAME_SYSTEM = (
     "You frame a decision for the person whose system this is. They will answer in one "
     "line and the plan continues on their answer. Use ONLY the step text, the brief and "
-    "the completed steps below — no options from outside them. Never decide for them."
+    "the completed steps below — no options from outside them. Never decide for them. "
+    # §17.4190 — the operator's answers bound the options
+    "The brief's 'Operator answers' and 'Constraints' are already decided: every option must "
+    "honour all of them, and an option that contradicts one is not offered. Nothing in the "
+    "completed steps is approved by the operator unless an answer or an approval step says so: "
+    "a file or data set a step read from another job is a reference, not this job's work."
 )
+#: §17.4190 — the brief in the framing prompt: its description, then the operator's answers and constraints
+FRAME_BRIEF_CHARS = 6_000
 
 
 def fallback_frame(node: dict) -> dict:
@@ -304,7 +311,7 @@ async def frame_decision(node: dict, *, brief: str = "", upstream: str = "") -> 
     prompt = (
         f"Step: {node.get('title') or ''}\n"
         f"Step text: {str(node.get('prompt_template') or node.get('description') or '')[:2000]}\n\n"
-        + (f"Brief: {brief[:1200]}\n\n" if brief else "")
+        + (f"Brief: {brief[:FRAME_BRIEF_CHARS]}\n\n" if brief else "")   # §17.4190 — was 1,200: the answers fell off
         # §17.3570 — the whole upstream block (already budgeted by `_format_upstream_block`), not its first 3000
         # characters: live (job 62bcf026 T6) four design steps of ~6,400 words were framed from the first page of
         # one, so the approval question called that part "cut off" and the other three "not written"
