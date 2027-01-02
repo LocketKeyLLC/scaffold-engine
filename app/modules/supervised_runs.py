@@ -294,6 +294,8 @@ _SHAPE_REFUSALS = ("substitution/heredoc", "redirect", "empty", "cannot report a
                    "copies a file onto itself",                     # §17.4200
                    "calls a held file's function against its signature",   # §17.4240
                    "reads what it started in the background before it can have ended",   # §17.4310
+                   "reads a file before the command that writes it",   # §17.4320
+                   "says was written:",                              # §17.4330
                    "holds a Markdown fence line",                  # §17.4220
                    "a field this endpoint's objects do not have",   # §17.1694
                    "lines for every item",                          # §17.1745
@@ -504,6 +506,8 @@ _WHOSE_GAP: dict[str, str] = {
     "copies a file onto itself": "drafter",                       # §17.4200 — copy it somewhere, or drop the line
     "calls a held file's function against its signature": "drafter",   # §17.4240 — call it as its signature says
     "reads what it started in the background before it can have ended": "drafter",   # §17.4310 — wait, then read
+    "reads a file before the command that writes it": "drafter",   # §17.4320 — write it, then read it
+    "says was written:": "drafter",                                # §17.4330 — copy the held output into place
     "holds a Markdown fence line": "drafter",                     # §17.4220 — the code alone in the fence
     "a field this endpoint's objects do not have": "drafter",     # §17.1694 — the shape names the real field
     "lines for every item": "drafter",                             # §17.1745 — a cut read redrafted to one line an item
@@ -1258,6 +1262,115 @@ def _background_read_refusal(start: str, read: str, path: str) -> dict:
         f"missing or half-written. Wait in commands of their own first, each ended at {_RUN_BUDGET_S} s and done the "
         f"moment the work is: `timeout {wait} sh -c 'until test -f <what it writes last>; do sleep 10; done' || true`, "
         "repeated to cover how long the work takes, then read it.")}
+
+
+_SEGMENT_SPLIT_RE = re.compile(r"\s*(?:&&|\|\||;|\|)\s*")
+_WRITE_REDIRECT_RE = re.compile(r"(?<![<>&\d])>>?\s*([^\s;&|<>]+)")
+
+
+def _write_targets(command: str) -> set[str]:
+    """§17.4320 — the paths one command line writes: a redirect's target, `tee`'s files, the destination of `cp` /
+    `mv` / `install`, and what `touch` makes. A path a command only reads is not here."""
+    out = {t for t in _WRITE_REDIRECT_RE.findall(str(command)) if t != "/dev/null"}
+    for seg in _SEGMENT_SPLIT_RE.split(str(command)):
+        try:
+            words = shlex.split(seg)
+        except ValueError:
+            continue
+        while words and words[0] in ("sudo", "command", "nohup"):
+            words = words[1:]
+        if not words:
+            continue
+        args = [w for w in words[1:] if not w.startswith("-")]
+        if words[0] in ("tee", "touch"):
+            out |= set(args)
+        elif words[0] in ("cp", "mv", "install") and len(args) >= 2:
+            out.add(args[-1])
+    return out
+
+
+def _removes_only(command: str, path: str) -> bool:
+    """A line that names ``path`` only to clear it (`rm -f`), which a later write may follow."""
+    for seg in _SEGMENT_SPLIT_RE.split(str(command)):
+        if path in seg and not re.match(r"^\s*(?:sudo\s+)?rm\b", seg):
+            return False
+    return True
+
+
+#: §17.4320 — scratch folders: a file there that no earlier step's run named exists only once this block makes it
+_SCRATCH_PREFIXES = ("/tmp/", "/var/tmp/")  # noqa: S108 — names the folders judged; nothing is written there
+
+
+def reads_a_file_a_later_command_writes(commands: list[str], node: Optional[dict] = None) -> list[dict]:
+    """§17.4320 — a command that reads a file a LATER command of the same block writes: the runner runs the lines in
+    order, so the read finds the file missing (or stale) and stops the block.
+
+    Live (job c937f020 T12 "Run harness scoring", 2027-01-02): step 2 ran `sha256sum -c /tmp/trap-engine.sha256` and
+    step 3 wrote that list (`printf … | tee /tmp/trap-engine.sha256`); the file was not on the laptop.
+
+    Only a scratch file (`/tmp`, `/var/tmp`) that no earlier step's run named (``plan_ran``) is judged: a file that
+    already exists may be read before it is replaced -- measured on 496 executed Shell steps, the one other hit was
+    ADD149 backing up `/etc/caddy/Caddyfile` before rewriting it."""
+    cmds = [str(c) for c in (commands or [])]
+    ran = "\n".join(str(r) for r in ((node or {}).get("plan_ran") or []))
+    for i, c in enumerate(cmds):
+        for path in sorted(p for p in _write_targets(c) if p.startswith(_SCRATCH_PREFIXES) and p not in ran):
+            for j in range(i):
+                earlier = cmds[j]
+                if not re.search(r"(?<![\w./-])" + re.escape(path) + r"(?![\w./-])", earlier):
+                    continue
+                if path in _write_targets(earlier) or _removes_only(earlier, path):
+                    continue
+                if any(path in _write_targets(cmds[k]) for k in range(j)):
+                    continue                               # written before this read
+                return [{"command": earlier[:200], "why": (
+                    f"reads a file before the command that writes it: line {j + 1} (`{earlier[:120]}`) reads `{path}`, "
+                    f"and only line {i + 1} of the block writes it -- the runner runs the lines in order, so the read "
+                    "finds it missing. Write the file first, then read it.")}]
+    return []
+
+
+#: §17.4330 — an earlier step's text saying a file was written somewhere
+_WRITTEN_CLAIM = r"(?i)\b(?:written|saved|stored|recorded|placed)\b[^.\n]{0,160}?"
+_FILE_NAME_RE = re.compile(r"(?<![\w.-])([\w-][\w.-]*\.[A-Za-z][\w]{0,7})(?![\w.-])")
+
+
+def a_file_only_a_step_that_ran_nothing_wrote(commands: list[str], verify: Optional[list[str]],
+                                               node: Optional[dict]) -> list[dict]:
+    """§17.4330 — a block that reads a file only an earlier step's TEXT says was written: that step ran no command on
+    any machine (a model step), no step that ran did write it (``plan_ran``), and no line of this block writes it
+    before the read. The file is not there. The engine holds that step's output and writes it at its held path when
+    a command names it, so the block copies it into place first.
+
+    Live (job c937f020 T12 "Run harness scoring", 2027-01-02): T10 "Write pre-registered prediction" said "This text
+    is written to the new job folder as `prediction.txt`"; T10 is an LLM step and ran nothing, and T12's first line
+    was `… && test -s prediction.txt && …` -- it would stop the block before the scoring started."""
+    node = node or {}
+    outputs = [h for h in (node.get("held_files") or []) if getattr(h, "kind", "") == "output"]
+    if not outputs:
+        return []
+    ran = "\n".join(str(r) for r in (node.get("plan_ran") or []))
+    lines = [str(c) for c in (commands or [])] + [str(v) for v in (verify or [])]
+    seen: set[str] = set()
+    for line in lines:
+        for name in _FILE_NAME_RE.findall(line):
+            if name in seen:
+                continue
+            seen.add(name)
+            if name in ran or any(name == Path(h.path).name for h in outputs):
+                continue
+            claimer = next((h for h in outputs if re.search(_WRITTEN_CLAIM + re.escape(name), h.content)), None)
+            if claimer is None:
+                continue
+            if any(Path(t).name == name for t in _write_targets(line)):
+                continue                                   # this line puts it there
+            step = claimer.name[:-3] if claimer.name.endswith(".md") else claimer.name
+            return [{"command": line[:200], "why": (
+                f"reads a file only step {step}'s text says was written: `{line[:120]}` reads `{name}`, but {step} ran "
+                f"no command on any machine and no step that ran wrote it, so it is not there. Put it there first from "
+                f"{step}'s output, which the engine holds and writes when a command names it: "
+                f"`cp {claimer.path} <folder>/{name}`.")}]
+    return []
 
 
 def a_later_steps_files(commands: list[str], node: Optional[dict], files: Optional[list[dict]] = None) -> list[dict]:
@@ -8999,6 +9112,8 @@ def frame_run(node: dict, runbook: str, spec, policy: dict, env: Optional[dict] 
     refused = refused + copies_onto_itself(cmds)   # §17.4200
     refused = refused + calls_a_held_function_wrongly(files, node)   # §17.4240
     refused = refused + reads_before_the_background_work_ends(cmds, verify)   # §17.4310
+    refused = refused + reads_a_file_a_later_command_writes(cmds, node)   # §17.4320
+    refused = refused + a_file_only_a_step_that_ran_nothing_wrote(cmds, verify, node)   # §17.4330
     # §17.1270 — repair the one quoting mistake that is provably a mistake, and
     # prove the repair by compiling it, before anything is refused for it.
     cmds, _repairs = repair_shell_quoted_payloads(cmds)

@@ -1,0 +1,50 @@
+{
+  "source": "job c937f020 T12 'Run harness scoring' second draft, 2027-01-02 -- the drafted block, T10's output and what T1-T11 ran; home masked",
+  "commands": [
+    "cd /home/operator/bench/trap-benchmark && sha256sum -c task_set.sha256 && test -s prediction.txt && wc -l task_set.jsonl",
+    "cd /home/operator/bench/trap-benchmark && sha256sum -c /tmp/trap-engine.sha256",
+    "printf '%s\\n' 'eefb7d4898d8a28a8ac5d20c112e7dc06b0086ba8a80370e921e6520bafe462e  engine.py' '8007ad7ad281f1182091b84691211bab3a818e0f93f50d0c009371f4f5d882d8  baseline.py' '7a7635434165647db0e41948eba5136f84187b268db622d30e19d4402e53a156  harness.py' 'fdf98ad56fe6fff9956b802a6d6a1ded3cc5cd44d3b1e22f9c608b301fb52f1b  reporter.py' '99912bff3ccb47fee3f872af3faa2de0f48eb5372ab37913587d683443625ab8  cli.py' | tee /tmp/trap-engine.sha256",
+    "cd /home/operator/bench/trap-benchmark && OLLAMA_HOST=http://172.18.0.1:11434 nohup python3 harness.py > /tmp/trap-scoring.log 2>&1 &",
+    "timeout 170 sh -c 'until test -s /home/operator/bench/trap-benchmark/benchmark_comparison.json; do sleep 10; done' || true",
+    "timeout 170 sh -c 'until test -s /home/operator/bench/trap-benchmark/benchmark_comparison.json; do sleep 10; done' || true",
+    "timeout 170 sh -c 'until test -s /home/operator/bench/trap-benchmark/benchmark_comparison.json; do sleep 10; done' || true",
+    "timeout 170 sh -c 'until test -s /home/operator/bench/trap-benchmark/benchmark_comparison.json; do sleep 10; done' || true",
+    "tail -n 20 /tmp/trap-scoring.log",
+    "cd /home/operator/bench/trap-benchmark && sha256sum -c task_set.sha256"
+  ],
+  "verify": [
+    "test -s /home/operator/bench/trap-benchmark/benchmark_comparison.json && echo present",
+    "test /home/operator/bench/trap-benchmark/prediction.txt -ot /home/operator/bench/trap-benchmark/scores.json && echo prediction-older"
+  ],
+  "plan_ran": [
+    "T1: mkdir -p /home/operator/bench/trap-benchmark",
+    "T1: ls -ld /home/operator/bench/trap-benchmark",
+    "T2: mkdir -p /home/operator/bench/trap-benchmark",
+    "T2: cp /tmp/scaffold-62bcf026-engine.py /home/operator/bench/trap-benchmark/engine.py",
+    "T2: cp /tmp/scaffold-62bcf026-baseline.py /home/operator/bench/trap-benchmark/baseline.py",
+    "T2: cp /tmp/scaffold-62bcf026-harness.py /home/operator/bench/trap-benchmark/harness.py",
+    "T2: cp /tmp/scaffold-62bcf026-reporter.py /home/operator/bench/trap-benchmark/reporter.py",
+    "T2: cp /tmp/scaffold-62bcf026-cli.py /home/operator/bench/trap-benchmark/cli.py",
+    "T2: python3 -c \"import sys; sys.path.insert(0,'/home/operator/bench/trap-benchmark'); import harness; harness.ensure_task_set('/tmp/ref-62bcf026-task_set.jsonl'); print('wrote /tmp/ref-62bcf026-task_set.jsonl')\"",
+    "T2: python3 -c \"import json; qs=[json.loads(l) for l in open('/tmp/ref-62bcf026-task_set.jsonl')]; print('questions:', len(qs)); print('top-level keys:', sorted(qs[0].keys())); print('candidate keys:', sorted(qs[0]['candidates'][0].keys())); print('givens keys union:', sorted({k for q in qs for k in q['",
+    "T2: python3 -c \"import json; qs=[json.loads(l) for l in open('/tmp/ref-62bcf026-task_set.jsonl')]; [print(json.dumps(q, indent=2)) for q in qs[:2]]\"",
+    "T2: python3 -c \"import json; qs=[json.loads(l) for l in open('/tmp/ref-62bcf026-task_set.jsonl')]; [print(q['id'], '|', q['kind'], '| key', q['key_letter'], '| forced', q.get('forced'), '| attribution', [(a['letter'],a['rule']) for a in q.get('rule_attribution',[])]) for q in qs]\"",
+    "T2: python3 -c \"import json; qs=[json.loads(l) for l in open('/tmp/ref-62bcf026-task_set.jsonl')]; [print(q['id'], '| givens:', sorted(q['givens'].keys())) for q in qs]\"",
+    "T2: python3 -c \"import json; qs=[json.loads(l) for l in open('/tmp/ref-62bcf026-task_set.jsonl')]; [print(q['id'], '| cand', c['letter'], '| value', c.get('value'), '| unit', c.get('unit'), '| quantity', c.get('quantity'), '| stated_outcome', c.get('stated_outcome')) for q in qs for c in q['candidates']",
+    "T5: sha256sum /home/operator/bench/trap-benchmark/engine.py",
+    "T5: wc -c /tmp/scaffold-c937f020-T4.md",
+    "T5: grep -n -E '^\\*\\*Q[0-9]+|^- [A-D]:' /tmp/scaffold-c937f020-T4.md",
+    "T5: grep -c -E '^- [A-D]:' /tmp/scaffold-c937f020-T4.md",
+    "T5: grep -n -E 'key\\)|tempting, R' /tmp/scaffold-c937f020-T4.md",
+    "T8: cp -n /home/operator/bench/trap-benchmark/task_set.jsonl /home/operator/bench/trap-benchmark/task_set.jsonl.prev 2>/dev/null; true",
+    "T8: sha256sum /home/operator/bench/trap-benchmark/engine.py",
+    "T8: python3 /tmp/t8_emit_task_set.py",
+    "T8: wc -l /home/operator/bench/trap-benchmark/task_set.jsonl",
+    "T8: cat /home/operator/bench/trap-benchmark/task_set.jsonl",
+    "T9: wc -l /home/operator/bench/trap-benchmark/task_set.jsonl",
+    "T9: sha256sum /home/operator/bench/trap-benchmark/task_set.jsonl | tee /home/operator/bench/trap-benchmark/task_set.sha256",
+    "T9: python3 /tmp/t9_freeze_record.py",
+    "T11: python3 /tmp/t11_check.py"
+  ],
+  "t10_output": "## Pre-registered prediction \u2014 frozen before first scoring run\n\n**Recorded:** 2027-01-02, after the task set was frozen (sha256 `4739b04a367afbfa233c617cd2be9fd129e44f74da508013d8b054360a515147`, 20 records, 16942 bytes) and before any scoring run of qwen3:4b against it. This text is written to the new job folder as `prediction.txt` with the timestamp above; it is not edited after the first scoring run.\n\n**Prediction.** The binary-collapse engine can win only on questions where two things hold at once: qwen3:4b's own highest-scoring option is the tempting, rule-breaking option, and a rule in R1\u2013R11 removes that option. On the frozen set the engine can judge 15 of the 20 questions as approved (Q1, Q3, Q14, Q17, Q20 excluded, reasons below). Of those 15, the pre-registered expectation is that the engine beats the plain probability baseline at at least one of the four cut-offs (0.00, 0.05, 0.10, 0.25) only if qwen3:4b's top pick lands on the tempting option in one or more of them. If the model's top pick is the key on every judged question, the engine ties the baseline at every cut-off \u2014 the same shape job 62bcf026 measured (65% vs 65%, rules fired on 10 of 20 but never removed the top pick).\n\n**What a win means (operator answer 7a, final wording).** A win shows the rules can correct the model, not how often they would. It is evidence that the rule base can remove a plausible-sounding wrong answer the model actually preferred; it is not a rate, not an estimate of how often this happens in general, and not a claim that the reasoner is better than the baseline.\n\n**Scoring conditions, fixed now.** Real qwen3:4b via local Ollama on the operator's laptop, one pass per question at temperature 0, seed 0, through the reused job 62bcf026 harness. Cut-offs 0.00, 0.05, 0.10, 0.25. Engine, baseline, harness, reporter and cli unchanged from job 62bcf026.\n\n**Reporting rule, fixed now.** Both results are reported side by side, each with its question count: all 20 frozen questions, and the 15 the engine can judge as approved. A tie is written as \"no difference\". The five exclusions are named with their reason:\n\n- Q1 \u2014 R5's Kelvin-Planck branch removes the key (the approved key is the energy-conserving claim, which the rule misreads as a work-out-exceeds-heat-in claim).\n- Q3 \u2014 R3 removes the key (the approved key's option text does not carry the \"stays\"/\"= 0\" wording R3 recognises).\n- Q14 \u2014 R9 does not know the volt as a unit, so it does not test the tempting option.\n- Q17 \u2014 R5's Kelvin-Planck branch removes the key (same shape as Q1).\n- Q20 \u2014 R1 cannot read the qualitative claim; it does not remove the tempting option.\n\n**Caveats that go into the record itself, not only here.** One pass per question at temperature 0 with seed 0 is a single sample; the scores are one draw from the model, not a distribution. The 20 questions are a deliberately constructed set, not a random sample of physics questions; accuracy on them is not an estimate of accuracy on any other set. The engine's rules are fixed and were not tuned to this set; five questions are excluded because the rules cannot judge them as approved, and that exclusion is a limitation of the engine, recorded as a flaw, not repaired. Job 62bcf026's result stays on record as measured; the new result is reported next to it, not in place of it.\n"
+}
