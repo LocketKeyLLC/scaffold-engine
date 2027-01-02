@@ -5343,8 +5343,13 @@ def verify_commands(text_out: str) -> list[str]:
     # §17.4260 — a literal that is ONE quoted string is a value the prose names, never a check. Live (job c937f020 T8,
     # 2027-01-02 13:17): "each a single JSON object with `"id"`, `"kind": "rule-bearing"`, …" -- `"id"` parses as the
     # `id` command, read-only, and became a check that printed the runner's user.
-    cands.extend(c for m in re.finditer(r"`([^`\n]{2,800})`", prose)
-                 if not _ONE_QUOTED_RE.fullmatch(c := m.group(1).strip()))
+    inline = [c for m in re.finditer(r"`([^`\n]{2,800})`", prose)
+              if not _ONE_QUOTED_RE.fullmatch(c := m.group(1).strip())]
+    # §17.4270 — an inline literal that only BEGINS another check in the same Verify names the tool ("`wc -l` prints 20
+    # — run `wc -l …/task_set.jsonl`"), never a check. Live (job c937f020 T8, 2027-01-02 13:53): bare `ls -l`, `wc -l`,
+    # `cat` and `sha256sum` became checks that read the runner's empty stdin or working folder.
+    whole = cands + inline
+    cands.extend(c for c in inline if not any(o != c and o.startswith(c + " ") for o in whole))
     out: list[str] = []
     for c in cands:
         # §17.1187 — a <PLACEHOLDER> reads as a redirect to the shell gate; judge
