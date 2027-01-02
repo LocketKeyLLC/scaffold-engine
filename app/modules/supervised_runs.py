@@ -292,6 +292,7 @@ _SHAPE_REFUSALS = ("substitution/heredoc", "redirect", "empty", "cannot report a
                    "this step says it is READ ONLY",                # §17.1637
                    "is the work of a later step",                   # §17.4170
                    "copies a file onto itself",                     # §17.4200
+                   "holds a Markdown fence line",                  # §17.4220
                    "a field this endpoint's objects do not have",   # §17.1694
                    "lines for every item",                          # §17.1745
                    "inside single quotes is left alone by the shell",   # §17.1638
@@ -499,6 +500,7 @@ _WHOSE_GAP: dict[str, str] = {
     "this step says it is READ ONLY": "drafter",                  # §17.1637 — reads only, with what the machine has
     "is the work of a later step": "drafter",                     # §17.4170 — this step's own part only
     "copies a file onto itself": "drafter",                       # §17.4200 — copy it somewhere, or drop the line
+    "holds a Markdown fence line": "drafter",                     # §17.4220 — the code alone in the fence
     "a field this endpoint's objects do not have": "drafter",     # §17.1694 — the shape names the real field
     "lines for every item": "drafter",                             # §17.1745 — a cut read redrafted to one line an item
     "inside single quotes is left alone by the shell": "drafter",   # §17.1638 — no `$` before an uppercase letter
@@ -1490,6 +1492,8 @@ print(f"added: {entry["name"]}")
 python3 /tmp/add_indexers.py
 ```
 
+A file ends at a line holding only its fence's backticks, so backticks inside the code are fine; a file that
+itself holds a line of only ``` (a Markdown document) goes in a longer fence, ```` … ```` (§17.4220).
 Quotes inside quotes are fine there, because there is no shell to confuse. That is the whole reason this
 exists: a script built with `printf '%s\n' '…'` has to escape its own quotes, and an escaped quote inside a
 single-quoted shell word is a literal backslash the interpreter then refuses. Use the section, and the
@@ -4952,26 +4956,63 @@ FILE_MAX_BYTES = 256 * 1024
 _COMPILED_SUFFIXES = (".py",)
 
 
+#: §17.4220 — a fence line: three or more backticks opening a line (an info string may follow)
+_FENCE_LINE_RE = re.compile(r"^[ \t]{0,3}(`{3,})[^`\n]*$", re.M)
+
+
+def fence_spans(text_value: str) -> list[tuple[int, int, int, int]]:
+    """§17.4220 — each CLOSED fenced block as ``(open, content_start, content_end, close_end)``, the CommonMark way:
+    a fence opens on a line of its own, and only a line of at least as many backticks (and nothing else) closes it --
+    so backticks INSIDE the content (a `startswith("```")`, a shorter fence in a longer one) are content."""
+    spans: list[tuple[int, int, int, int]] = []
+    pos = 0
+    while True:
+        m = _FENCE_LINE_RE.search(text_value, pos)
+        if not m:
+            return spans
+        ticks = len(m.group(1))
+        close = re.compile(rf"^[ \t]{{0,3}}`{{{ticks},}}[ \t]*$", re.M).search(text_value, m.end() + 1)
+        if not close:
+            return spans                           # an unclosed fence holds no file (as before)
+        spans.append((m.start(), m.end() + 1, close.start(), close.end()))
+        pos = close.end()
+
+
 def file_writes(text_out: str) -> list[dict]:
     """``[{path, content}]`` the runbook asks to be written, in order.
 
     Deliberately strict about the shape: a path heading must be followed by a
     fence, because a path with prose under it is not a file and guessing would
     write whatever the drafter was thinking out loud.
-    """
-    body = _section(text_out, "Write these files") or _section(text_out, "Write this file")
-    if not body.strip():
+
+    §17.4220 — the content runs to the fence's own closing line (`fence_spans`), and a heading inside a fence is
+    content. Live (job c937f020 T8, 2027-01-02 03:27): a script that finds T19's ```jsonl block holds the line
+    `if ln.strip().startswith("```jsonl"):`; the first ``` anywhere ended the file there, and the engine's own compile
+    gate refused the cut file ("unterminated string literal"), so the step fell to "I'll do it myself"."""
+    text_value = text_out or ""
+    spans = fence_spans(text_value)
+
+    def inside(i: int) -> bool:
+        return any(a <= i < d for a, _, _, d in spans)
+
+    heads = [h for h in _SECTION_RE.finditer(text_value) if not inside(h.start())]
+    at = next((i for i, h in enumerate(heads)
+               if h.group(1).lower().startswith(("write these files", "write this file"))), None)
+    if at is None:
         return []
+    start = heads[at].end()
+    end = heads[at + 1].start() if at + 1 < len(heads) else len(text_value)
     out: list[dict] = []
-    heads = list(_FILE_HEAD_RE.finditer(body))
-    bounds = [m.start() for m in _ANY_HEAD3_RE.finditer(body)]      # §17.1288k — any `###` ends a file
-    for h in heads:
-        end = next((b for b in bounds if b > h.start()), len(body))
-        fences = _FENCE_RE.findall(body[h.end():end])
-        if not fences:
+    bounds = [m.start() for m in _ANY_HEAD3_RE.finditer(text_value, start, end) if not inside(m.start())]   # §17.1288k
+    for h in _FILE_HEAD_RE.finditer(text_value, start, end):
+        if inside(h.start()):
+            continue
+        stop = next((b for b in bounds if b > h.start()), end)
+        sp = next((x for x in spans if h.end() <= x[0] < stop), None)
+        if sp is None:
             logger.warning("file_write_without_fence path=%r", h.group(1))
             continue
-        out.append({"path": h.group(1).strip(), "content": fences[0]})
+        out.append({"path": h.group(1).strip(), "content": text_value[sp[1]:sp[2]]})
     return out
 
 
@@ -5064,6 +5105,16 @@ def file_writes_will_not_work(files: list[dict]) -> list[dict]:
             continue
         if ".." in path.split("/"):
             out.append({"command": what, "why": f"{path!r} contains '..', which the runner refuses."})
+            continue
+        # §17.4220 — a file now runs to its own closing fence, so a model's stray fence line is no longer a cut (the
+        # heredoc refusal above) but a line of the file: in code it is formatting, never a statement
+        stray = None if path.lower().endswith((".md", ".markdown", ".txt")) else _FENCE_LINE_RE.search(body)
+        if stray:
+            out.append({"command": what, "why": (
+                f"the file {path} holds a Markdown fence line (`{stray.group(0).strip()[:40]}`) -- the model's "
+                "formatting, not code: the interpreter would choke on it, or carry it as text into what it runs. "
+                "Write the code alone in the file's fence; a file that is itself Markdown goes in a longer fence "
+                "(````).")})
             continue
         size = len(body.encode())
         if not body.strip():

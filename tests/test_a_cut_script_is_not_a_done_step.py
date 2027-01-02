@@ -25,16 +25,22 @@ NODE = {"node_key": "ADD100", "title": "Rebuild the control panel to do what was
 
 
 def test_the_live_record_shows_the_cut():
+    """§17.4220 — the model's stray "```bash" line no longer cuts the file (it closes only at its own fence line), so
+    the whole script arrives -- with that stray line inside it, which is what is refused now."""
     files = sr.file_writes(RUNBOOK)
-    assert len(files) == 1 and files[0]["content"].count("\n") <= 9, "the file block closed at the model's fence marker"
-    assert sr.unterminated_heredoc(files[0]["content"]) == "REMOTE"
+    assert len(files) == 1 and files[0]["content"].count("\n") > 9, "the file runs to its own closing fence"
+    assert sr.unterminated_heredoc(files[0]["content"]) is None
+    assert sr._FENCE_LINE_RE.search(files[0]["content"]), "the model's fence line is inside it"
+    assert sr.unterminated_heredoc(files[0]["content"].split("```bash")[0]) == "REMOTE", "the old cut, for the record"
 
 
 def test_a_file_cut_inside_a_heredoc_is_refused_before_it_is_sent():
     spec = type("S", (), {"name": "pve-runner", "headers": {}})()
     frame = sr.frame_run(NODE, RUNBOOK, spec, POLICY, env={"profile": "root@pve"})
-    hits = [r for r in frame["refused"] if "ends inside a heredoc" in r["why"]]
-    assert len(hits) == 1 and "REMOTE" in hits[0]["why"] and "/tmp/in_ct_111.sh" in hits[0]["command"], [r["why"][:90] for r in frame["refused"]]
+    hits = [r for r in frame["refused"] if "holds a Markdown fence line" in r["why"]]          # §17.4220
+    assert len(hits) == 1 and "/tmp/in_ct_111.sh" in hits[0]["command"], [r["why"][:90] for r in frame["refused"]]
+    assert sr.file_writes_will_not_work([{"path": "/tmp/x.sh", "content": "cat <<'R'\nset -e\n"}])[0]["why"].find(
+        "ends inside a heredoc") > 0, "a file that really ends inside a heredoc is still refused for it"
     assert "run" not in {o["id"] for o in frame["options"]}
     assert sr.shape_retry_note({"refused": hits, "commands": frame["commands"]}), "registered: the chain redrafts"
 

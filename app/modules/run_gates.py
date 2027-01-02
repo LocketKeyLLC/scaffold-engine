@@ -80,6 +80,7 @@ REFUSAL_CODES: dict[str, str] = {
     'this step says it is READ ONLY': 'step_says_read_only',
     'is the work of a later step': 'later_steps_work',
     'copies a file onto itself': 'copies_onto_itself',
+    'holds a Markdown fence line': 'markdown_fence_line_in_file',
     "a field this endpoint's objects do not have": 'field_endpoint_objects_do_not_have',
     'lines for every item': 'lines_for_every_item',
     'inside single quotes is left alone by the shell': 'inside_single_quotes_left_alone_shell',
