@@ -1,0 +1,25 @@
+{
+  "source": "job c937f020 T12 'Run harness scoring' fifth draft, 2027-01-02 -- the drafted block and its written script; home masked",
+  "commands": [
+    "mv -f /home/operator/bench/trap-benchmark/scores.json /home/operator/bench/trap-benchmark/scores.json.stale 2>/dev/null; true",
+    "cd /home/operator/bench/trap-benchmark && sha256sum -c task_set.sha256 && wc -l task_set.jsonl",
+    "cp /tmp/scaffold-c937f020-T10.md /home/operator/bench/trap-benchmark/prediction.txt",
+    "cd /home/operator/bench/trap-benchmark && OLLAMA_HOST=http://172.18.0.1:11434 python3 /tmp/t12_score.py 0 10",
+    "cd /home/operator/bench/trap-benchmark && OLLAMA_HOST=http://172.18.0.1:11434 python3 /tmp/t12_score.py 10 20",
+    "cd /home/operator/bench/trap-benchmark && nohup python3 harness.py > /tmp/t12_harness.log 2>&1 &",
+    "timeout 170 sh -c 'until test -s /home/operator/bench/trap-benchmark/benchmark_comparison.json; do sleep 10; done' || true",
+    "timeout 170 sh -c 'until test -s /home/operator/bench/trap-benchmark/benchmark_comparison.json; do sleep 10; done' || true",
+    "test -s /home/operator/bench/trap-benchmark/benchmark_comparison.json",
+    "tail -n 20 /tmp/t12_harness.log"
+  ],
+  "verify": [
+    "test -s /home/operator/bench/trap-benchmark/benchmark_comparison.json && echo present",
+    "ls -l /home/operator/bench/trap-benchmark/prediction.txt"
+  ],
+  "files": [
+    {
+      "path": "/tmp/t12_score.py",
+      "content": "\"\"\"Score the frozen 20-question set with qwen3:4b via local Ollama, one batch at a time.\n\nUsage: python3 /tmp/t12_score.py <start> <end>\n\nReads /home/operator/bench/trap-benchmark/task_set.jsonl, scores questions\n[start:end] with harness._score_one_question (the reused 62bcf026 engine, unchanged),\nand merges the result into /home/operator/bench/trap-benchmark/scores.json.\nA question already present in scores.json is treated as success and skipped, so\nre-running a batch costs nothing.\n\"\"\"\nimport json\nimport os\nimport sys\nimport urllib.error\n\nFOLDER = \"/home/operator/bench/trap-benchmark\"\nTASK_SET = os.path.join(FOLDER, \"task_set.jsonl\")\nSCORES = os.path.join(FOLDER, \"scores.json\")\n\nos.environ.setdefault(\"OLLAMA_HOST\", \"http://172.18.0.1:11434\")\nsys.path.insert(0, FOLDER)\n\nimport harness  # noqa: E402  (reused 62bcf026 engine, unchanged)\n\n\ndef load_scores():\n    if not os.path.exists(SCORES):\n        return {\"scores\": {}, \"no_preference\": []}\n    with open(SCORES) as fh:\n        data = json.load(fh)\n    data.setdefault(\"scores\", {})\n    data.setdefault(\"no_preference\", [])\n    return data\n\n\ndef save_scores(data):\n    tmp = SCORES + \".tmp\"\n    with open(tmp, \"w\") as fh:\n        json.dump(data, fh, indent=2)\n    os.replace(tmp, SCORES)\n\n\ndef main():\n    start, end = int(sys.argv[1]), int(sys.argv[2])\n    with open(TASK_SET) as fh:\n        questions = [json.loads(line) for line in fh if line.strip()]\n    data = load_scores()\n    done = 0\n    skipped = 0\n    failed = []\n    for q in questions[start:end]:\n        qid = q[\"id\"]\n        if qid in data[\"scores\"]:\n            skipped += 1\n            continue\n        try:\n            probs, no_pref = harness._score_one_question(q)\n        except (urllib.error.URLError, TimeoutError, OSError) as exc:\n            failed.append((qid, repr(exc)))\n            continue\n        letters = [c[\"letter\"] for c in q[\"candidates\"]]\n        data[\"scores\"][qid] = {letters[i]: probs[i] for i in range(len(letters))}\n        if no_pref:\n            data[\"no_preference\"].append(qid)\n        save_scores(data)\n        done += 1\n    print(\"batch %d..%d: scored %d, skipped %d, failed %d\"\n          % (start, end, done, skipped, len(failed)))\n    for qid, err in failed:\n        print(\"  unreachable: %s %s\" % (qid, err))\n    if failed:\n        sys.exit(1)\n\n\nif __name__ == \"__main__\":\n    main()\n"
+    }
+  ]
+}

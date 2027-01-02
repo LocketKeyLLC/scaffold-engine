@@ -298,6 +298,7 @@ _SHAPE_REFUSALS = ("substitution/heredoc", "redirect", "empty", "cannot report a
                    "says was written:",                              # §17.4330
                    "reads the JSON a held program writes against its shape",   # §17.4340
                    "waits for a file, and nothing after the waits fails when it is still missing",   # §17.4360
+                   "writes a file a held program writes",             # §17.4380
                    "holds a Markdown fence line",                  # §17.4220
                    "a field this endpoint's objects do not have",   # §17.1694
                    "lines for every item",                          # §17.1745
@@ -512,6 +513,7 @@ _WHOSE_GAP: dict[str, str] = {
     "says was written:": "drafter",                                # §17.4330 — copy the held output into place
     "reads the JSON a held program writes against its shape": "drafter",   # §17.4340 — follow the shape shown
     "waits for a file, and nothing after the waits fails when it is still missing": "drafter",   # §17.4360
+    "writes a file a held program writes": "drafter",              # §17.4380 — call the program's own function
     "holds a Markdown fence line": "drafter",                     # §17.4220 — the code alone in the fence
     "a field this endpoint's objects do not have": "drafter",     # §17.1694 — the shape names the real field
     "lines for every item": "drafter",                             # §17.1745 — a cut read redrafted to one line an item
@@ -1452,6 +1454,41 @@ def reads_a_written_json_against_its_shape(commands: list[str], files: Optional[
                        f"but {f['program']} writes that object of `{f['file']}` with {', '.join(f['keys'][:10])} -- "
                        "no such key, so it stops with a KeyError.")
             out.append({"command": label[:200], "why": why})
+    return out
+
+
+def writes_a_file_a_held_program_writes(commands: list[str], files: Optional[list[dict]],
+                                        node: Optional[dict]) -> list[dict]:
+    """§17.4380 — Python in the block that writes, itself, a file a held program writes (`json_shapes.files_written`
+    against `json_shapes.written_shapes`): the block has re-implemented part of the program, and the file holds what
+    the re-implementation computed, not what the program would -- a step that says "reuse it unchanged" then reports
+    numbers the program never made.
+
+    Live (job c937f020 T12, fifth draft, 2027-01-02): `/tmp/t12_score.py` called `harness._score_one_question` and
+    wrote scores.json with the raw replies; harness.py's `load_or_score` writes each question's scores normalised to
+    sum to 1 (`norm = _normalise(nums)`), and `harness.run` reads the file back as complete."""
+    from app.modules.json_shapes import files_written, written_shapes
+    writers: dict[str, tuple[str, str]] = {}
+    for h in (node or {}).get("held_files") or []:
+        if getattr(h, "kind", "") == "code" and str(getattr(h, "name", "")).endswith(".py"):
+            for w in written_shapes(h.content):
+                if w["file"]:
+                    writers.setdefault(w["file"], (h.name, w.get("function") or ""))
+    if not writers:
+        return []
+    held_paths = {getattr(h, "path", "") for h in (node or {}).get("held_files") or []}
+    out: list[dict] = []
+    for what, source, label in _py_sources(list(commands or []), files):
+        if label.startswith("the file ") and label[len("the file "):] in held_paths:
+            continue                                   # the held program itself, written by the engine
+        for name in sorted(files_written(source or "") & set(writers)):
+            prog, fn = writers[name]
+            out.append({"command": label[:200], "why": (
+                f"writes a file a held program writes: {what} writes `{name}` itself, and {prog} writes it"
+                + (f" in `{fn}`" if fn else "") + " -- the file would hold what this code computed, not what the "
+                f"program does, and the program reads it back as its own. Call {prog}'s own function"
+                + (f" (`{fn}`)" if fn else "") + " to make it, or let the program make it when it runs.")})
+            break
     return out
 
 
@@ -3795,7 +3832,78 @@ def classifies_by_key_presence(commands: list[str], files: Optional[list[dict]] 
     return out
 
 
-def loops_the_network_without_a_budget(commands: list[str], files: Optional[list[dict]] = None) -> list[dict]:
+def _held_network_functions(held) -> dict[str, tuple[set[str], float]]:
+    """§17.4370 — for each held Python module (by its import name): the functions that reach the network, directly or
+    through another of its functions, and the longest request timeout its source sets (a literal, or a module
+    constant: ``urlopen(req, timeout=OLLAMA_TIMEOUT_S)`` with ``OLLAMA_TIMEOUT_S = 180``; 0 when it sets none)."""
+    import ast
+    out: dict[str, tuple[set[str], float]] = {}
+    for h in held or []:
+        name = str(getattr(h, "name", ""))
+        if getattr(h, "kind", "code") != "code" or not name.endswith(".py"):
+            continue
+        try:
+            tree = ast.parse(h.content)
+        except (SyntaxError, ValueError, RecursionError):
+            continue
+        fns = _network_wrappers(tree)
+        if not fns:
+            continue
+        consts = {t.id: n.value.value for n in tree.body if isinstance(n, ast.Assign)
+                  for t in n.targets if isinstance(t, ast.Name)
+                  and isinstance(n.value, ast.Constant) and isinstance(n.value.value, (int, float))}
+        ctx = _net_context(tree)
+        tos = [0.0]
+        for c in ast.walk(tree):
+            if isinstance(c, ast.Call) and _is_network_call(c, ctx):
+                for kw in c.keywords:
+                    if kw.arg != "timeout":
+                        continue
+                    v = kw.value
+                    if isinstance(v, ast.Constant) and isinstance(v.value, (int, float)):
+                        tos.append(float(v.value))
+                    elif isinstance(v, ast.Name) and v.id in consts:
+                        tos.append(float(consts[v.id]))
+        out[name[:-3]] = (fns, max(tos))
+    return out
+
+
+def _held_calls(tree, held_net: dict[str, tuple[set[str], float]]) -> tuple[set[str], set[str], dict[str, float]]:
+    """§17.4370 — what a script imports from held modules that reaches the network: ``(module aliases, bare names,
+    timeout by alias or bare name)``."""
+    import ast
+    aliases: set[str] = set()
+    bare: set[str] = set()
+    timeout: dict[str, float] = {}
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Import):
+            for a in n.names:
+                if a.name in held_net:
+                    aliases.add(a.asname or a.name)
+                    timeout[a.asname or a.name] = held_net[a.name][1]
+        elif isinstance(n, ast.ImportFrom) and n.module in held_net:
+            fns, to = held_net[n.module]
+            for a in n.names:
+                if a.name in fns:
+                    bare.add(a.asname or a.name)
+                    timeout[a.asname or a.name] = to
+    return aliases, bare, timeout
+
+
+def _a_held_network_call(call, aliases: set[str], bare: set[str], held_net: dict, module_of: dict) -> Optional[str]:
+    """The alias (or bare name) when ``call`` is a held module's function that reaches the network."""
+    import ast
+    f = call.func
+    if isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name) and f.value.id in aliases:
+        mod = module_of.get(f.value.id, f.value.id)
+        return f.value.id if f.attr in held_net.get(mod, (set(), 0))[0] else None
+    if isinstance(f, ast.Name) and f.id in bare:
+        return f.id
+    return None
+
+
+def loops_the_network_without_a_budget(commands: list[str], files: Optional[list[dict]] = None,
+                                       held: Optional[list] = None) -> list[dict]:
     """§17.1268 — a block that cannot finish in the time it is given.
 
     §17.1267 told the drafter a command gets 180 seconds and asked for batches.
@@ -3821,6 +3929,7 @@ def loops_the_network_without_a_budget(commands: list[str], files: Optional[list
     """
     import ast
     out: list[dict] = []
+    held_net = _held_network_functions(held)       # §17.4370 — a held module's function that reaches the network
     for what, source, label in _py_sources(commands, files):
         if not source:
             continue
@@ -3831,13 +3940,31 @@ def loops_the_network_without_a_budget(commands: list[str], files: Optional[list
         names = _bounded_names(tree)            # §17.1277b — bounded through assignment, not merely literal
         ctx = _net_context(tree)
         wrappers = _network_wrappers(tree)
+        aliases, bare, held_to = _held_calls(tree, held_net)
+        module_of = {a.asname or a.name: a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
         parents = {child: parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)}
         for node in ast.walk(tree):
             if not isinstance(node, (ast.For, ast.AsyncFor)):
                 continue
-            calls = [c for c in ast.walk(node) if isinstance(c, ast.Call) and _is_network_call(c, ctx, wrappers)]
+            held_hits = [h for c in ast.walk(node) if isinstance(c, ast.Call)
+                         and (h := _a_held_network_call(c, aliases, bare, held_net, module_of))]
+            calls = [c for c in ast.walk(node) if isinstance(c, ast.Call) and (
+                _is_network_call(c, ctx, wrappers) or _a_held_network_call(c, aliases, bare, held_net, module_of))]
             if not calls:
                 continue
+            # §17.4370 — one call into held code may wait a whole command's budget: no slice of it fits a command
+            worst = max((held_to.get(h, 0.0) for h in held_hits), default=0.0)
+            if worst >= _RUN_BUDGET_S:
+                call_src = next(ast.unparse(c.func) for c in calls
+                                if _a_held_network_call(c, aliases, bare, held_net, module_of))
+                out.append({"command": label, "why": (
+                    f"{what} loops over `{ast.unparse(node.iter)[:60]}` calling `{call_src}`, which waits on something "
+                    f"off this machine with a timeout of {worst:g} seconds -- one call can spend a whole command's "
+                    f"{_RUN_BUDGET_S}-second budget, so no batch of them fits one command and the runner KILLS it. "
+                    "Start the work detached and wait for it (the TIME LIMIT rule): `cd <folder> && nohup python3 "
+                    "<script> > /tmp/<name>.log 2>&1 &`, then bounded waits for the file it writes last, then a line "
+                    "that fails without it.")})
+                break
             # §17.1277b — the budget is spent by the OUTERMOST loop: `for i in
             # range(0, len(public), 10): for e in public[i:i+10]: …` runs the
             # whole list in one command however bounded the inner slice looks.
@@ -3894,7 +4021,9 @@ def loops_the_network_without_a_budget(commands: list[str], files: Optional[list
                 f"several commands, each one resumable -- treat a thing that is already there as "
                 f"success and move on. Pick the size so a batch finishes well inside the budget: if "
                 f"every item waits on a remote service that may answer slowly or not at all, ten is "
-                f"safer than twenty. Then a batch that runs out of time loses only itself." + batching)})
+                f"safer than twenty. Then a batch that runs out of time loses only itself. When one item takes "
+                f"tens of seconds (a model scoring a prompt), no batch is safe: start the work detached and wait for "
+                f"it instead (the TIME LIMIT rule)." + batching)})
             break                             # one finding per payload is enough
     if out:
         logger.warning("network_loop_without_budget count=%d first=%r", len(out), out[0]["why"][:120])
@@ -9198,6 +9327,7 @@ def frame_run(node: dict, runbook: str, spec, policy: dict, env: Optional[dict] 
     refused = refused + a_file_only_a_step_that_ran_nothing_wrote(cmds, verify, node)   # §17.4330
     refused = refused + reads_a_written_json_against_its_shape(cmds, files, verify, node)   # §17.4340
     refused = refused + waits_with_nothing_failing_after(cmds, verify)   # §17.4360
+    refused = refused + writes_a_file_a_held_program_writes(cmds, files, node)   # §17.4380
     # §17.1270 — repair the one quoting mistake that is provably a mistake, and
     # prove the repair by compiling it, before anything is refused for it.
     cmds, _repairs = repair_shell_quoted_payloads(cmds)
@@ -9380,7 +9510,7 @@ def frame_run(node: dict, runbook: str, spec, policy: dict, env: Optional[dict] 
     # §17.1268 — work that cannot finish in the time one command is given. A
     # refusal rather than a rule, because §17.1267 put the budget in the prompt
     # and the next draft looped over all 89 again with a sleep added.
-    refused = refused + loops_the_network_without_a_budget(cmds, shape_files)
+    refused = refused + loops_the_network_without_a_budget(cmds, shape_files, node.get("held_files"))   # §17.4370 — through held code
     # §17.1274 — a loop over third parties must survive one of them hanging; the
     # live script died at indexer 40 of 89 on a TimeoutError its `except HTTPError`
     # never saw. Prose since §17.1263; a gate now.
