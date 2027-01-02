@@ -82,21 +82,32 @@ def outline(h: HeldFile) -> str:
 
 
 async def upstream_outputs(db, job_id: str, node: dict) -> list[HeldFile]:
-    """§17.4200 — the outputs of the finished steps this step depends on (not Shell: a Shell step's output is its run
-    record), each as the file ``<KEY>.md``, so a step that needs one on the machine names its path instead of asking
-    the operator to type it out.
+    """§17.4200 — the outputs of the finished steps this step builds on (§17.4210: directly or through others; not
+    Shell: a Shell step's output is its run record), each as the file ``<KEY>.md``, so a step that needs one on the
+    machine names its path instead of asking the operator to type it out.
 
     Live (job c937f020 T5, 2027-01-02 01:20): the seed-0 placement script read `<BENCH_DIR>/source.json`, "the T4
     question content ... from a JSON file the operator supplies" -- T4's 20 questions, held in the engine, which no
     step would ever put on the laptop."""
-    deps = [str(d) for d in (node.get("depends_on") or []) if d]
-    if not deps:
+    if not node.get("depends_on"):
         return []
     rows = (await db.execute(text(
-        "SELECT node_key, output_text FROM dag_nodes WHERE job_id = :j AND node_key = ANY(:k) AND status = 'done' "
-        "AND lower(coalesce(tool, '')) <> 'shell' AND coalesce(output_text, '') <> '' ORDER BY execution_order"),
-        {"j": job_id, "k": deps})).mappings().all()
-    return [HeldFile(str(job_id)[:8], f"{r['node_key']}.md", str(r["output_text"]), kind="output") for r in rows]
+        "SELECT node_key, depends_on, status, tool, output_text FROM dag_nodes WHERE job_id = :j "
+        "ORDER BY execution_order"), {"j": job_id})).mappings().all()
+    # §17.4210 — every step this one builds on, not only its direct ones. Live (job c937f020 T8, 2027-01-02 02:40):
+    # T8 depends on T7 (the approval) alone, so it was given T7's decision and asked the operator where the approved
+    # questions were -- T6's review file, two steps up, which the engine held.
+    deps = {r["node_key"]: [str(d) for d in (r["depends_on"] or [])] for r in rows}
+    seen: set[str] = set()
+    todo = [str(d) for d in node.get("depends_on") or []]
+    while todo:
+        k = todo.pop()
+        if k not in seen:
+            seen.add(k)
+            todo += deps.get(k, [])
+    return [HeldFile(str(job_id)[:8], f"{r['node_key']}.md", str(r["output_text"]), kind="output") for r in rows
+            if r["node_key"] in seen and r["status"] == "done" and str(r["tool"] or "").lower() != "shell"
+            and str(r["output_text"] or "").strip()]
 
 
 def held_block(held: list[HeldFile]) -> str:
