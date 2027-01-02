@@ -327,6 +327,7 @@ RUN_GATES: tuple[Gate, ...] = (
     _g('reads_a_value_and_asks_for_it', 'supervised_runs', '§17.1968b', 'a ``<NAME>`` whose value another command of the SAME block reads off the machine.'),
     _g('still_asked', 'machine_values', '§17.1332', 'an input the frame would still ask the operator for although a machine holds it'),
     _g('engine_still_asked', 'machine_values', '§17.1333', "an input the frame would still ask for although the engine itself holds it (its own address)"),
+    _g('model_server_still_asked', 'machine_values', '§17.4280', "an input the frame would still ask for although the engine knows where its own model server answers the runner's machine"),
     _g('secrets_in_files', 'supervised_runs', '§17.1589', 'a secret written into a file the block writes, resolved or not, is still in a file'),
     _g('verify_needs_a_value_the_run_never_used', 'supervised_runs', '§17.1288d', 'a check that needs a value the run never uses (dropped when another check is left; refused when none would be)'),
     _g('variables_nothing_sets', 'supervised_runs', '§17.1348', 'a command that reads a variable nothing provides.'),
