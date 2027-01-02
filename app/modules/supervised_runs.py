@@ -292,6 +292,7 @@ _SHAPE_REFUSALS = ("substitution/heredoc", "redirect", "empty", "cannot report a
                    "this step says it is READ ONLY",                # §17.1637
                    "is the work of a later step",                   # §17.4170
                    "copies a file onto itself",                     # §17.4200
+                   "calls a held file's function against its signature",   # §17.4240
                    "holds a Markdown fence line",                  # §17.4220
                    "a field this endpoint's objects do not have",   # §17.1694
                    "lines for every item",                          # §17.1745
@@ -500,6 +501,7 @@ _WHOSE_GAP: dict[str, str] = {
     "this step says it is READ ONLY": "drafter",                  # §17.1637 — reads only, with what the machine has
     "is the work of a later step": "drafter",                     # §17.4170 — this step's own part only
     "copies a file onto itself": "drafter",                       # §17.4200 — copy it somewhere, or drop the line
+    "calls a held file's function against its signature": "drafter",   # §17.4240 — call it as its signature says
     "holds a Markdown fence line": "drafter",                     # §17.4220 — the code alone in the fence
     "a field this endpoint's objects do not have": "drafter",     # §17.1694 — the shape names the real field
     "lines for every item": "drafter",                             # §17.1745 — a cut read redrafted to one line an item
@@ -1168,6 +1170,13 @@ def copies_onto_itself(commands: list[str]) -> list[dict]:
                     "fails the step and does nothing. Copy it where the step needs it, or leave the line out -- a held "
                     "file is written by the engine when any command names its path.")})
     return out
+
+
+def calls_a_held_function_wrongly(files: Optional[list[dict]], node: Optional[dict]) -> list[dict]:
+    """§17.4240 — a script the block writes that calls a held module's function against its signature
+    (`held_files.calls_against_held`): refused as a shape, so the step is redrafted."""
+    from app.modules.held_files import calls_against_held
+    return calls_against_held(list(files or []), (node or {}).get("held_files"))
 
 
 def a_later_steps_files(commands: list[str], node: Optional[dict], files: Optional[list[dict]] = None) -> list[dict]:
@@ -8885,6 +8894,7 @@ def frame_run(node: dict, runbook: str, spec, policy: dict, env: Optional[dict] 
     refused = refused + writes_in_a_read_only_step(cmds, node, runbook, shape_files)   # §17.1637, §17.1699
     refused = refused + a_later_steps_files(cmds, node, shape_files)   # §17.4170
     refused = refused + copies_onto_itself(cmds)   # §17.4200
+    refused = refused + calls_a_held_function_wrongly(files, node)   # §17.4240
     # §17.1270 — repair the one quoting mistake that is provably a mistake, and
     # prove the repair by compiling it, before anything is refused for it.
     cmds, _repairs = repair_shell_quoted_payloads(cmds)
