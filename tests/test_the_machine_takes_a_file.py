@@ -444,7 +444,8 @@ def test_every_payload_gate_in_frame_run_sees_the_files():
     for c in ast.walk(fn):
         if isinstance(c, ast.Call) and getattr(c.func, "id", None) in gates:
             seen.add(c.func.id)
-            assert len(c.args) == 2 and ast.unparse(c.args[1]) in ("files", "shape_files"), f"{c.func.id} does not see the files"
+            # §17.4370 — a third argument (the held files) is allowed; the files must still be the second
+            assert len(c.args) >= 2 and ast.unparse(c.args[1]) in ("files", "shape_files"), f"{c.func.id} does not see the files"
     assert seen == gates, f"frame_run does not call {gates - seen}"
 
 
@@ -1028,7 +1029,7 @@ def test_every_payload_gate_in_frame_run_judges_the_filled_files():
     i = src.index("def frame_run("); body = src[i:src.index("\ndef ", i + 10)]
     for g in ("file_writes_will_not_work", "script_secret_not_passed", "loops_the_network_without_a_budget",
               "loop_dies_on_one_dead_party", "classifies_by_key_presence"):
-        assert f"{g}(cmds, shape_files)" in body or f"{g}(shape_files)" in body, g
+        assert f"{g}(cmds, shape_files)" in body or f"{g}(cmds, shape_files, " in body or f"{g}(shape_files)" in body, g
     assert "secrets_in_files(files, inputs, secrets_resolved)" in body   # §17.1589
 
 

@@ -133,7 +133,7 @@ def _module_consts(tree) -> dict[str, str]:
 
 
 def written_shapes(source: str) -> list[dict]:
-    """``[{"file": <basename or "">, "shape": shape}]`` for each ``json.dump(X, f)`` in ``source`` whose X is a shape
+    """``[{"file": <basename or "">, "shape": shape, "function": <the function that writes it>}]`` for each ``json.dump(X, f)`` in ``source`` whose X is a shape
     worth knowing (an object, a keyed map or a list); [] when it does not parse."""
     try:
         tree = ast.parse(source)
@@ -155,7 +155,7 @@ def written_shapes(source: str) -> list[dict]:
             path = scope.dump_paths.get(id(call))
             name = PurePosixPath(scope.file_name(path)).name if path is not None else ""
             if not any(o["file"] == name and o["shape"] == shape for o in out):
-                out.append({"file": name, "shape": shape})
+                out.append({"file": name, "shape": shape, "function": fn.name})
     return out
 
 
@@ -295,4 +295,63 @@ def reads_against(source: str, shapes: dict[str, tuple[str, dict]]) -> list[dict
             visit(child, local)
 
     visit(tree, {})
+    return out
+
+
+# ── the files a program writes ─────────────────────────────────────────────────────────────────────────────────────
+
+_WRITE_MODES = ("w", "a", "x")
+
+
+def files_written(source: str) -> set[str]:
+    """§17.4380 — the basenames a program writes: ``open(X, "w"/"a"/"x")``, ``Path(X).write_text/write_bytes``,
+    ``os.replace/os.rename/shutil.copy*/shutil.move(_, X)``. X is followed through names (their first assignment),
+    ``os.path.join(…, "name")``, ``Path(…) / "name"`` and ``X + ".tmp"`` (the file it stands in for)."""
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return set()
+    values: dict[str, ast.AST] = {}
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Assign) and len(n.targets) == 1 and isinstance(n.targets[0], ast.Name):
+            values.setdefault(n.targets[0].id, n.value)
+
+    def name_of(expr, seen=frozenset()) -> str:
+        s = _const_str(expr)
+        if s is not None:
+            return PurePosixPath(s).name
+        if isinstance(expr, ast.Name) and expr.id in values and expr.id not in seen:
+            return name_of(values[expr.id], seen | {expr.id})
+        if isinstance(expr, ast.Call):
+            fn = ast.unparse(expr.func)
+            if fn in ("os.path.join", "join", "Path", "PurePath", "pathlib.Path", "str") and expr.args:
+                return name_of(expr.args[-1], seen)
+        if isinstance(expr, ast.BinOp):
+            if isinstance(expr.op, ast.Div):
+                return name_of(expr.right, seen)
+            if isinstance(expr.op, ast.Add) and _const_str(expr.right) is not None:
+                return name_of(expr.left, seen)        # `SCORES + ".tmp"` stands in for SCORES
+        if isinstance(expr, ast.JoinedStr) and expr.values:
+            return name_of(expr.values[-1], seen) if _const_str(expr.values[-1]) is not None else ""
+        return ""
+
+    out: set[str] = set()
+    for c in ast.walk(tree):
+        if not isinstance(c, ast.Call):
+            continue
+        fn = ast.unparse(c.func)
+        if fn in ("open", "io.open") and c.args:
+            mode = _const_str(c.args[1]) if len(c.args) > 1 else next(
+                (_const_str(k.value) for k in c.keywords if k.arg == "mode"), None)
+            if mode and mode[0] in _WRITE_MODES:
+                out.add(name_of(c.args[0]))
+        elif isinstance(c.func, ast.Attribute) and c.func.attr in ("write_text", "write_bytes"):
+            out.add(name_of(c.func.value))
+        elif isinstance(c.func, ast.Attribute) and c.func.attr == "open" and c.args and (
+                (_const_str(c.args[0]) or " ")[0] in _WRITE_MODES):
+            out.add(name_of(c.func.value))
+        elif fn in ("os.replace", "os.rename", "shutil.copy", "shutil.copy2", "shutil.copyfile", "shutil.move") \
+                and len(c.args) >= 2:
+            out.add(name_of(c.args[1]))
+    out.discard("")
     return out
