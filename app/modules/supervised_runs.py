@@ -293,6 +293,7 @@ _SHAPE_REFUSALS = ("substitution/heredoc", "redirect", "empty", "cannot report a
                    "is the work of a later step",                   # §17.4170
                    "copies a file onto itself",                     # §17.4200
                    "calls a held file's function against its signature",   # §17.4240
+                   "reads what it started in the background before it can have ended",   # §17.4310
                    "holds a Markdown fence line",                  # §17.4220
                    "a field this endpoint's objects do not have",   # §17.1694
                    "lines for every item",                          # §17.1745
@@ -502,6 +503,7 @@ _WHOSE_GAP: dict[str, str] = {
     "is the work of a later step": "drafter",                     # §17.4170 — this step's own part only
     "copies a file onto itself": "drafter",                       # §17.4200 — copy it somewhere, or drop the line
     "calls a held file's function against its signature": "drafter",   # §17.4240 — call it as its signature says
+    "reads what it started in the background before it can have ended": "drafter",   # §17.4310 — wait, then read
     "holds a Markdown fence line": "drafter",                     # §17.4220 — the code alone in the fence
     "a field this endpoint's objects do not have": "drafter",     # §17.1694 — the shape names the real field
     "lines for every item": "drafter",                             # §17.1745 — a cut read redrafted to one line an item
@@ -1188,6 +1190,74 @@ def calls_a_held_function_wrongly(files: Optional[list[dict]], node: Optional[di
                    "with a TypeError. Pass every argument it requires, and only the ones it takes.")
         out.append({"command": c["path"], "why": why})
     return out
+
+
+#: §17.4310 — a command that starts work detached: a lone `&` ends it (not `&&`, `>&`, `&>` or `2>&1`).
+_BACKGROUNDED_RE = re.compile(r"(?<![&>|])&(?![&>\d])\s*(?:;\s*)?$")
+_REDIRECT_TARGET_RE = re.compile(r"(?<![<>&\d])>>?\s*(/[^\s;&|]+)")
+_CD_DIR_RE = re.compile(r"^\s*(?:sudo\s+)?cd\s+(/[^\s;&|]+)\s*&&")
+#: folders every step shares: work started in one is judged by its own redirect targets alone
+_SHARED_SCRATCH = ("", "/tmp", "/var/tmp")  # noqa: S108 — names the shared folders to EXCLUDE; nothing is written there
+_A_WAIT_RE = re.compile(r"\b(?:until|while|for)\b[^\n]*\bsleep\b")
+_ABS_PATH_RE = re.compile(r"(?<![\w.:/])(/[\w.@%+=:,/-]+)")
+
+
+def reads_before_the_background_work_ends(commands: list[str], verify: Optional[list[str]] = None) -> list[dict]:
+    """§17.4310 — a block that starts work in the background (`nohup … &`) and then reads what that work writes, with
+    no wait between: the runner runs each command once, so the read finds the file missing or half-written and the
+    step fails (or, read with `|| echo RUNNING`, records nothing). What the work writes: its redirect targets, and
+    any path under the folder it was started in. A wait is a loop that sleeps (`until test -f …; do sleep 10; done`);
+    once one follows the start, the reads and checks after it are fine.
+
+    Live (job c937f020 T12 "Run harness scoring", 2027-01-02): `cd …/trap-benchmark && … nohup python3 harness.py >
+    /tmp/t12_run.log 2>&1 &`, then at once `test -f …/trap-benchmark/benchmark_comparison.json && echo DONE || echo
+    RUNNING` ("re-run step 4 as needed"), then a `python3 -c` over that same file. The drafter was never told a
+    command is ended at 180 s, so it backgrounded the work and had no way to wait across the limit."""
+    from app.modules.assist_supervised import mask_quoted
+    cmds = [str(c) for c in (commands or [])]
+    for i, c in enumerate(cmds):
+        masked = mask_quoted(c)
+        if not _BACKGROUNDED_RE.search(masked.rstrip()):
+            continue
+        targets = {t for t in _REDIRECT_TARGET_RE.findall(c) if t != "/dev/null"}
+        m = _CD_DIR_RE.match(c)
+        folder = m.group(1).rstrip("/") if m else ""
+        if folder in _SHARED_SCRATCH:
+            folder = ""
+        later = cmds[i + 1:]
+        waited = False
+        for line in later:
+            if _A_WAIT_RE.search(line):
+                waited = True
+                break
+            hit = _reads_what_it_writes(line, targets, folder)
+            if hit:
+                return [_background_read_refusal(c, line, hit)]
+        if not waited:
+            for line in verify or []:
+                hit = _reads_what_it_writes(str(line), targets, folder)
+                if hit:
+                    return [_background_read_refusal(c, str(line), hit)]
+    return []
+
+
+def _reads_what_it_writes(line: str, targets: set[str], folder: str) -> str:
+    """The first path `line` names that the backgrounded work writes: a redirect target, or a path under its folder."""
+    for p in _ABS_PATH_RE.findall(line):
+        p = p.rstrip(",.")
+        if p in targets or (folder and p.startswith(folder + "/")):
+            return p
+    return ""
+
+
+def _background_read_refusal(start: str, read: str, path: str) -> dict:
+    wait = _RUN_BUDGET_S - 10
+    return {"command": read[:200], "why": (
+        f"reads what it started in the background before it can have ended: `{start[:120]}` runs detached, and "
+        f"`{read[:120]}` reads `{path}` with no wait between -- the runner runs each command once, so it finds the file "
+        f"missing or half-written. Wait in commands of their own first, each ended at {_RUN_BUDGET_S} s and done the "
+        f"moment the work is: `timeout {wait} sh -c 'until test -f <what it writes last>; do sleep 10; done' || true`, "
+        "repeated to cover how long the work takes, then read it.")}
 
 
 def a_later_steps_files(commands: list[str], node: Optional[dict], files: Optional[list[dict]] = None) -> list[dict]:
@@ -4852,6 +4922,7 @@ async def draft_runbook(node: dict, brief: dict | str, upstream: str = "", *,
     prompt += model_server_block(model_server_for(getattr(spec, "endpoint", None)))   # §17.4280 — its own Ollama
     if for_channel:
         prompt += output_cap_rule()                      # §17.4300 — the cut a read fails on, told before drafting
+        prompt += long_work_rule()                       # §17.4310 — the time a command gets, and how to wait past it
     # §17.1262 — what the machine lists is what EXISTS; whether it still works
     # today is a web question, and research was only ever wired into diagnosing
     # a failure rather than drafting the step.
@@ -8927,6 +8998,7 @@ def frame_run(node: dict, runbook: str, spec, policy: dict, env: Optional[dict] 
     refused = refused + a_later_steps_files(cmds, node, shape_files)   # §17.4170
     refused = refused + copies_onto_itself(cmds)   # §17.4200
     refused = refused + calls_a_held_function_wrongly(files, node)   # §17.4240
+    refused = refused + reads_before_the_background_work_ends(cmds, verify)   # §17.4310
     # §17.1270 — repair the one quoting mistake that is provably a mistake, and
     # prove the repair by compiling it, before anything is refused for it.
     cmds, _repairs = repair_shell_quoted_payloads(cmds)
@@ -14765,3 +14837,20 @@ async def settle_interrupted(job_id: str, node_key: str, exc: BaseException) -> 
         return False
     logger.error("supervised_run_interrupted job=%s node=%s moved=%s why=%s", job_id, node_key, moved, reason)
     return moved
+
+
+def long_work_rule() -> str:
+    """§17.4310 — the draft's line about the time each command gets, BEFORE it drafts, and the one shape that waits
+    past it: start the work detached, then wait in commands of their own, each bounded under the limit and done the
+    moment the work is. `reads_before_the_background_work_ends` refuses the shape this replaces.
+
+    Live (job c937f020 T12 "Run harness scoring", 2027-01-02): scoring 20 questions with qwen3:4b on CPU takes
+    minutes; the drafter backgrounded the harness and read its output file at once, with "re-run step 4 as needed"."""
+    wait = _RUN_BUDGET_S - 10
+    return (f"\n\nTIME LIMIT — the runner ends each command after {_RUN_BUDGET_S} s and the step fails. Work that runs "
+            "longer (a model scoring many items, a build, a large download) is started detached, logging to a file: "
+            "`cd <folder> && nohup <command> > /tmp/<name>.log 2>&1 &`. Then wait in commands of their own, each one "
+            f"done the moment the work is: `timeout {wait} sh -c 'until test -f <what it writes last>; do sleep 10; "
+            "done' || true`, repeated enough times to cover how long the work takes. Only then read what it wrote -- "
+            "and let the last check fail when it is still missing. Never read it right after starting it, and never "
+            "write \"re-run this as needed\": the runner runs each command once.")
