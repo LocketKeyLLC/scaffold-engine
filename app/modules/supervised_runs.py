@@ -4850,6 +4850,8 @@ async def draft_runbook(node: dict, brief: dict | str, upstream: str = "", *,
     prompt += held_block(node.get("held_files") or [])    # §17.4180 — what the engine writes onto the machine itself
     from app.modules.machine_values import model_server_block, model_server_for
     prompt += model_server_block(model_server_for(getattr(spec, "endpoint", None)))   # §17.4280 — its own Ollama
+    if for_channel:
+        prompt += output_cap_rule()                      # §17.4300 — the cut a read fails on, told before drafting
     # §17.1262 — what the machine lists is what EXISTS; whether it still works
     # today is a web question, and research was only ever wired into diagnosing
     # a failure rather than drafting the step.
@@ -9929,6 +9931,22 @@ def may_be_already_met(node: Optional[dict], frame: Optional[dict], developed: b
 
 #: §17.1691 — the line the in-guest templates print when the step's log is longer than the tail they keep
 TEMPLATE_CUT_MARK = "[CUT: the step printed"
+
+
+def output_cap_rule() -> str:
+    """§17.4300 — the draft's line about the runner's output limit, BEFORE it drafts: the same cap `a_read_was_cut`
+    fails a read on, so a read of a large reply prints the fields it needs instead of the whole reply.
+
+    Live (job c937f020 T11 "Confirm Ollama qwen3:4b reachable", 2027-01-02 16:11): `curl … /api/show -d
+    '{"model":"qwen3:4b"}'` printed Ollama's whole model description (license, Modelfile, template) -- over 20,000
+    characters -- so the `details` block the check needed was past the cut and the step failed. The drafter had never
+    been told the limit; only the failure said it."""
+    from app.modules.rehearsal import RUNNER_OUTPUT_CAP
+    return (f"\n\nOUTPUT LIMIT — the runner returns at most the first {RUNNER_OUTPUT_CAP:,} characters of each command's "
+            "output, cut silently, and a read whose output was cut is not evidence: the step fails. A command that reads "
+            "a large reply (an API's JSON -- a model's details, a list of items --, a long file, a log) prints only what "
+            "the step needs: the fields or the counts, never the raw reply (`python3 -c` over the reply in a command; "
+            "`grep -o` in a check).")
 
 
 def a_read_was_cut(waiting: Optional[dict], executed: list[dict]) -> str:
