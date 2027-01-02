@@ -1,0 +1,27 @@
+{
+ "source": "job c937f020 T11 frame bafd2f37ed89bc2c, 2027-01-02: commands, checks, inputs and the script",
+ "commands": [
+  "curl -s --fail-with-body <OLLAMA_HOST_URL>/api/tags",
+  "curl -s --fail-with-body <OLLAMA_HOST_URL>/api/show -d '{\"model\":\"qwen3:4b\"}'",
+  "curl -s --fail-with-body <OLLAMA_HOST_URL>/api/generate -d '{\"model\":\"qwen3:4b\",\"prompt\":\"Reply with the single word: ready\",\"stream\":false,\"think\":false,\"options\":{\"temperature\":0,\"seed\":0}}'",
+  "python3 /tmp/t11_confirm_ollama.py"
+ ],
+ "verify": [
+  "curl -s --fail-with-body <OLLAMA_HOST_URL>/api/tags"
+ ],
+ "inputs": [
+  {
+   "hint": "the base URL of the local Ollama on the operator's laptop (default `http://127.0.0.1:11434` if Ollama runs on the same machine the commands are pasted into; if the commands run on a different host tha",
+   "name": "OLLAMA_HOST_URL",
+   "value": "",
+   "secret": false,
+   "suggestions": []
+  }
+ ],
+ "files": [
+  {
+   "path": "/tmp/t11_confirm_ollama.py",
+   "content": "import json\nimport os\nimport sys\nimport urllib.error\nimport urllib.request\n\nHOST = os.environ.get(\"OLLAMA_HOST_URL\", \"http://127.0.0.1:11434\").rstrip(\"/\")\nMODEL = \"qwen3:4b\"\nTASK_SET = \"/home/operator/bench/trap-benchmark/task_set.jsonl\"\n\n\ndef get_json(path, body=None, timeout=30):\n    url = HOST + path\n    data = None\n    headers = {}\n    if body is not None:\n        data = json.dumps(body).encode()\n        headers[\"Content-Type\"] = \"application/json\"\n    req = urllib.request.Request(url, data=data, headers=headers, method=\"POST\" if data else \"GET\")\n    try:\n        with urllib.request.urlopen(req, timeout=timeout) as r:\n            return r.status, json.loads(r.read().decode())\n    except urllib.error.HTTPError as e:\n        return e.code, e.read().decode(errors=\"replace\")\n    except (urllib.error.URLError, TimeoutError, OSError) as e:\n        return None, str(e)\n\n\nprint(\"Ollama host:\", HOST)\n\nstatus, tags = get_json(\"/api/tags\")\nif status != 200:\n    print(\"FAIL /api/tags:\", status, tags)\n    sys.exit(1)\nnames = [m.get(\"name\", \"\") for m in tags.get(\"models\", [])]\nprint(\"models visible:\", len(names))\nhit = [n for n in names if n == MODEL or n.startswith(MODEL + \":\")]\nif not hit:\n    print(\"FAIL: model\", MODEL, \"not present in /api/tags\")\n    print(\"names:\", names)\n    sys.exit(1)\nprint(\"model present:\", hit[0])\n\nstatus, show = get_json(\"/api/show\", {\"model\": MODEL})\nif status != 200:\n    print(\"FAIL /api/show:\", status, show)\n    sys.exit(1)\ndetails = show.get(\"details\", {})\nprint(\"family:\", details.get(\"family\"))\nprint(\"parameter_size:\", details.get(\"parameter_size\"))\nprint(\"quantization_level:\", details.get(\"quantization_level\"))\n\nstatus, gen = get_json(\n    \"/api/generate\",\n    {\n        \"model\": MODEL,\n        \"prompt\": \"Reply with the single word: ready\",\n        \"stream\": False,\n        \"think\": False,\n        \"options\": {\"temperature\": 0, \"seed\": 0},\n    },\n    timeout=120,\n)\nif status != 200:\n    print(\"FAIL /api/generate:\", status, gen)\n    sys.exit(1)\nprint(\"generate response (first 200 chars):\", str(gen.get(\"response\", \"\"))[:200].replace(\"\\n\", \" \"))\nprint(\"done_reason:\", gen.get(\"done_reason\"))\n\ntry:\n    with open(TASK_SET, \"r\", encoding=\"utf-8\") as f:\n        n = sum(1 for line in f if line.strip())\n    print(\"task_set.jsonl records:\", n)\nexcept OSError as e:\n    print(\"task_set.jsonl not readable:\", e)\n    sys.exit(1)\n\nprint(\"SUMMARY: ollama reachable, model\", MODEL, \"present, generate call returned 200, task_set has\", n, \"records\")\n"
+  }
+ ]
+}

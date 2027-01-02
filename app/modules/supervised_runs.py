@@ -4848,6 +4848,8 @@ async def draft_runbook(node: dict, brief: dict | str, upstream: str = "", *,
     prompt += plan_scope_block(node)                     # §17.4170 — this step only, the plan's later steps named
     from app.modules.held_files import held_block
     prompt += held_block(node.get("held_files") or [])    # §17.4180 — what the engine writes onto the machine itself
+    from app.modules.machine_values import model_server_block, model_server_for
+    prompt += model_server_block(model_server_for(getattr(spec, "endpoint", None)))   # §17.4280 — its own Ollama
     # §17.1262 — what the machine lists is what EXISTS; whether it still works
     # today is a web question, and research was only ever wired into diagnosing
     # a failure rather than drafting the step.
@@ -8781,6 +8783,9 @@ def frame_run(node: dict, runbook: str, spec, policy: dict, env: Optional[dict] 
     # §17.1333 — and a value the ENGINE holds about ITSELF. A literal address is
     # safe in a written file too, so files are filled here.
     cmds, verify, files, _ea_notes = _mv.read_from_the_engine(cmds, verify, files, engine_address)
+    _model_url = _mv.model_server_for(getattr(spec, "endpoint", None))               # §17.4280
+    cmds, verify, files, _ms_notes = _mv.read_the_model_server(cmds, verify, files, _model_url)
+    _ea_notes = list(_ea_notes) + list(_ms_notes)
     cmds, verify, _net_notes = _mv.read_the_host_network(cmds, verify)          # §17.1740
     _ea_notes = list(_ea_notes) + list(_net_notes)
     _mv_notes = list(_mv_notes) + _ea_notes
@@ -8843,7 +8848,8 @@ def frame_run(node: dict, runbook: str, spec, policy: dict, env: Optional[dict] 
                                 logins=(policy or {}).get("held_logins"),  # §17.1971 — and the logins it holds
                                 held=sorted(_stored_names))
     _mv_asked = (_mv.still_asked(inputs, inventory)          # §17.1332 — the other end of the fix
-                 + _mv.engine_still_asked(inputs, engine_address))   # §17.1333
+                 + _mv.engine_still_asked(inputs, engine_address)   # §17.1333
+                 + _mv.model_server_still_asked(inputs, _model_url))   # §17.4280
     # §17.1187 — with placeholders the SHAPE is gated now (dummy values in
     # place); the real commands are gated again at resolve, once the operator
     # has supplied the values.

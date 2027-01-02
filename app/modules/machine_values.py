@@ -593,6 +593,101 @@ def engine_still_asked(inputs: Optional[list[dict]], address: Optional[str]) -> 
     return out
 
 
+# ── §17.4280: the ENGINE's model server, as the runner's machine reaches it ─────────────────────────────────────────
+#: `<OLLAMA_HOST_URL>`, `<OLLAMA_URL>`, `<OLLAMA_HOST>`, `<LLM_BASE_URL>`, `<MODEL_SERVER_URL>` — where the model server
+#: answers. Never a name holding a credential (`secret_name` decides).
+_MODEL_SERVER_RE = re.compile(
+    r"^(?:OLLAMA|LLM|MODEL|INFERENCE)(?:_SERVER)?_(?:HOST|URL|BASE_URL|ENDPOINT|ADDR|ADDRESS|API)(?:_URL)?$")
+#: Docker's default bridge pools: an address there is the engine's own view of its host, not one a remote runner has
+_DOCKER_NET = "172.16.0.0/12"
+
+
+def model_server_for(runner_endpoint: Optional[str]) -> Optional[str]:
+    """§17.4280 — the URL at which the runner's machine reaches this engine's model server (Ollama), or None.
+
+    From the engine's OWN configuration (`settings.ollama_base_url`): when the runner is registered on that same
+    host, the host owns the address, so it is the runner's too; when the model server sits at a private LAN address,
+    any runner on the LAN reaches it there. A Docker-bridge or loopback address seen from another host is no one's
+    answer -- None, and the step may ask.
+
+    Live (job c937f020 T11, 2027-01-02 14:2x): "Confirm Ollama qwen3:4b reachable" on laptop-runner asked the
+    operator for `<OLLAMA_HOST_URL>` -- the engine's own Ollama (`http://172.18.0.1:11434`), on the host the runner is
+    registered at (`http://172.18.0.1:8790/mcp/`) -- and its script read the value from an environment variable no one
+    set, so Run was off."""
+    import ipaddress
+    from urllib.parse import urlparse
+    try:
+        from app.config import settings
+        base = str(settings.ollama_base_url or "").strip().rstrip("/")
+    except Exception as exc:                            # settings unreadable: nothing the engine can vouch for
+        from app.utils.best_effort import note_swallowed
+        note_swallowed("model_server_unreadable", exc, log=logger)
+        return None
+    o, r = urlparse(base), urlparse(str(runner_endpoint or ""))
+    if not o.hostname or not r.hostname:
+        return None
+    if o.hostname == r.hostname:
+        return base
+    try:
+        ip = ipaddress.ip_address(o.hostname)
+    except ValueError:
+        return None
+    if ip.is_private and not ip.is_loopback and ip not in ipaddress.ip_network(_DOCKER_NET):
+        return base
+    return None
+
+
+def model_server_value(name: str, url: Optional[str]) -> Optional[str]:
+    """What `<name>` is worth given the model server's URL, or None."""
+    if not url or not _MODEL_SERVER_RE.match(str(name or "").strip().upper()):
+        return None
+    from app.modules.runbook_inputs import secret_name
+    return None if secret_name(name) else url
+
+
+def model_server_block(url: Optional[str]) -> str:
+    """§17.4280 — the draft's line: where the model server answers from this machine ('' when the engine cannot say)."""
+    if not url:
+        return ""
+    return ("\n\nTHE ENGINE'S MODEL SERVER — Ollama answers this machine at " + url + " (the engine's own model "
+            "server, reached from the runner's host). Write that URL literally wherever a command or a script needs "
+            "the Ollama address (a program that reads OLLAMA_HOST: set it on the same line, `OLLAMA_HOST=" + url +
+            " python3 …`). Never ask the operator for it and never read it from an environment variable nothing sets.")
+
+
+def read_the_model_server(commands: list[str], verify: list[str], files: Optional[list[dict]],
+                          url: Optional[str]) -> tuple[list[str], list[str], Optional[list[dict]], list[dict]]:
+    """§17.4280 — fill every placeholder that names the model server with the URL the runner's machine reaches it at
+    (files too: a literal URL is safe in a written file)."""
+    if not url:
+        return list(commands or []), list(verify or []), files, []
+    texts = list(commands or []) + list(verify or []) + [str((f or {}).get("content") or "") for f in files or []]
+    names = sorted({n for t in texts for n in re.findall(r"<([A-Z][A-Z0-9_]{2,40})>", str(t))
+                    if model_server_value(n, url)})
+    if not names:
+        return list(commands or []), list(verify or []), files, []
+    out_cmds, out_verify = list(commands or []), list(verify or [])
+    out_files = [dict(f) for f in files or []] if files is not None else files
+    for name in names:
+        ph = f"<{name}>"
+        out_cmds = [c.replace(ph, url) for c in out_cmds]
+        out_verify = [v.replace(ph, url) for v in out_verify]
+        for f in out_files or []:
+            if ph in str(f.get("content") or ""):
+                f["content"] = str(f["content"]).replace(ph, url)
+    return out_cmds, out_verify, out_files, [{"why": (
+        f"filled {', '.join(names)} with {url}: that is this engine's own model server, and the runner is registered "
+        "on a host that reaches it there (§17.4280). It is not a question for the operator.")}]
+
+
+def model_server_still_asked(inputs: Optional[list[dict]], url: Optional[str]) -> list[dict]:
+    """The other end: an input naming the model server while the engine knows where it answers."""
+    return [{"command": f"the value <{i.get('name')}>", "why": (
+        f"<{i.get('name')}> is not a question for the operator: this engine's own model server answers the runner's "
+        f"machine at {url}. Write it literally (§17.4280).")}
+        for i in inputs or [] if model_server_value(str((i or {}).get("name") or ""), url)]
+
+
 #: `pct exec 103 -- …`, `qm guest exec 106 -- …`: a command that runs INSIDE a guest
 _ADDRESSES_RE = re.compile(r"\b(?:pct\s+exec|qm\s+guest\s+exec)\s+(\d{3,5})\b", re.I)
 
