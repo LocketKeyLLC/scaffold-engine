@@ -291,6 +291,7 @@ _SHAPE_REFUSALS = ("substitution/heredoc", "redirect", "empty", "cannot report a
                    "runs in the runner's own shell on the Proxmox HOST",   # §17.1285
                    "this step says it is READ ONLY",                # §17.1637
                    "is the work of a later step",                   # §17.4170
+                   "copies a file onto itself",                     # §17.4200
                    "a field this endpoint's objects do not have",   # §17.1694
                    "lines for every item",                          # §17.1745
                    "inside single quotes is left alone by the shell",   # §17.1638
@@ -497,6 +498,7 @@ _WHOSE_GAP: dict[str, str] = {
     "sed rejects this program": "drafter",                        # §17.1617 — a program sed can compile
     "this step says it is READ ONLY": "drafter",                  # §17.1637 — reads only, with what the machine has
     "is the work of a later step": "drafter",                     # §17.4170 — this step's own part only
+    "copies a file onto itself": "drafter",                       # §17.4200 — copy it somewhere, or drop the line
     "a field this endpoint's objects do not have": "drafter",     # §17.1694 — the shape names the real field
     "lines for every item": "drafter",                             # §17.1745 — a cut read redrafted to one line an item
     "inside single quotes is left alone by the shell": "drafter",   # §17.1638 — no `$` before an uppercase letter
@@ -1064,8 +1066,13 @@ async def with_plan_scope(db: AsyncSession, job_id: str, node: dict) -> dict:
             rows = (await db.execute(text(
                 "SELECT node_key, title, description, prompt_template, execution_order FROM dag_nodes "
                 "WHERE job_id = :jid ORDER BY execution_order, node_key"), {"jid": job_id})).mappings().all()
-            from app.modules.held_files import builds_on_files
+            from app.modules.held_files import builds_on_files, upstream_outputs
             held = await builds_on_files(db, job_id)       # §17.4180 — the files the job builds on, the engine's to write
+            held += await upstream_outputs(db, job_id, node)   # §17.4200 — and the outputs of the steps it builds on
+            done_rows = (await db.execute(text(
+                "SELECT node_key, output_text FROM dag_nodes WHERE job_id = :jid AND status = 'done' "
+                "AND lower(coalesce(tool, '')) = 'shell' AND execution_order < :me ORDER BY execution_order"),
+                {"jid": job_id, "me": me})).mappings().all()
         rows = [dict(r) for r in rows if r["node_key"] != node.get("node_key")]
         later = [(str(r["node_key"]), str(r["title"] or ""), _node_text(r)) for r in rows
                  if int(r["execution_order"] or 0) > me]
@@ -1076,7 +1083,36 @@ async def with_plan_scope(db: AsyncSession, job_id: str, node: dict) -> dict:
     node["plan_later"], node["plan_before"] = later, before
     if held:
         node["held_files"] = held
+    ran = machine_record(done_rows)
+    if ran:
+        node["plan_ran"] = ran
     return node
+
+
+#: §17.4200 — how many of the earlier steps' executed commands the draft is shown
+RAN_SHOWN = 40
+
+
+def machine_record(rows) -> list[str]:
+    """§17.4200 — what this job's finished Shell steps ran on the machine, ``"<KEY>: <command>"``, from the run record
+    each one's output carries (the lines after ``## Executed on``, as the runner ran them -- values filled in). The
+    folders and files they made are this job's; a later draft uses them rather than asking for them again.
+
+    Live (job c937f020 T5, 2027-01-02 01:20): T5 asked for `<BENCH_DIR>`, "e.g. `~/bench-62bcf026b`" -- the operator
+    had given T1 and T2 `/home/aedefruscio/bench/trap-benchmark`, and T1 had made it. Only the names of given values
+    are kept (a value may be a secret); the run record is the fact."""
+    out: list[str] = []
+    for r in rows or []:
+        body = str(r["output_text"] or "")
+        at = body.find("## Executed on")
+        if at < 0:
+            continue
+        for ln in body[at:].splitlines()[1:]:
+            if ln.startswith("## "):
+                break
+            if ln.startswith("$ ") and not ln.startswith("$ write "):
+                out.append(f"{r['node_key']}: {ln[2:].strip()[:300]}")
+    return out[-RAN_SHOWN:]
 
 
 def plan_scope_block(node: Optional[dict]) -> str:
@@ -1089,11 +1125,47 @@ def plan_scope_block(node: Optional[dict]) -> str:
             "whole job's, and other steps of the plan do the rest of it. These come AFTER this step, each run on its own "
             "once the steps before it are done -- some only after the operator has reviewed and approved what came "
             "before:\n" + shown + "\nWrite only the commands this step itself needs. Do not do a later step's work "
-            "(do not create, copy, hash or run the files a later step makes or runs): a block that does is refused.")
+            "(do not create, copy, hash or run the files a later step makes or runs): a block that does is refused."
+            + ran_block(node))
+
+
+def ran_block(node: Optional[dict]) -> str:
+    """§17.4200 — the draft's view of `machine_record` ('' when no earlier Shell step ran)."""
+    ran = (node or {}).get("plan_ran") or []
+    if not ran:
+        return ""
+    return ("\n\nWHAT THIS JOB'S EARLIER STEPS ALREADY RAN ON THIS MACHINE (values filled in, as they ran). The "
+            "folders and files these made are this job's: use them by these exact paths, and never ask the operator "
+            "for a folder or file that is here (no <PLACEHOLDER> for it):\n" + "\n".join(f"- {x}" for x in ran))
 
 
 #: §17.4170 — a file named in a command: a basename with an extension a step writes or runs
 _STEP_FILE_RE = re.compile(r"(?<![\w.-])([\w-]+(?:\.[\w-]+)*\.(?:py|jsonl|json|csv|md|txt|sha256|sh|ya?ml|toml|log|tsv))(?![\w-]|\.\w)")
+
+
+def copies_onto_itself(commands: list[str]) -> list[dict]:
+    """§17.4200 — a `cp` / `mv` / `install` whose source and destination are the same path: `cp` exits 1 ("are the same
+    file") and fails the step for nothing. Live (job c937f020 T5, 2027-01-02 01:20): `cp
+    /tmp/scaffold-62bcf026-engine.py /tmp/scaffold-62bcf026-engine.py`, written only to make the engine write the file."""
+    import shlex
+    out: list[dict] = []
+    for c in commands or []:
+        for seg in re.split(r"\s*(?:&&|\|\||;)\s*", str(c)):
+            try:
+                words = shlex.split(seg)
+            except ValueError:
+                continue
+            while words and words[0] in ("sudo", "command"):
+                words = words[1:]
+            if not words or words[0] not in ("cp", "mv", "install"):
+                continue
+            paths = [w for w in words[1:] if not w.startswith("-")]
+            if len(paths) == 2 and paths[0].rstrip("/") == paths[1].rstrip("/"):
+                out.append({"command": str(c)[:200], "why": (
+                    f"copies a file onto itself: `{paths[0]}` is both the source and the destination, so `{words[0]}` "
+                    "fails the step and does nothing. Copy it where the step needs it, or leave the line out -- a held "
+                    "file is written by the engine when any command names its path.")})
+    return out
 
 
 def a_later_steps_files(commands: list[str], node: Optional[dict], files: Optional[list[dict]] = None) -> list[dict]:
@@ -8760,6 +8832,7 @@ def frame_run(node: dict, runbook: str, spec, policy: dict, env: Optional[dict] 
     refused = refused + commands_never_reach_the_guest(cmds, node, shape_files, inventory)   # §17.1344
     refused = refused + writes_in_a_read_only_step(cmds, node, runbook, shape_files)   # §17.1637, §17.1699
     refused = refused + a_later_steps_files(cmds, node, shape_files)   # §17.4170
+    refused = refused + copies_onto_itself(cmds)   # §17.4200
     # §17.1270 — repair the one quoting mistake that is provably a mistake, and
     # prove the repair by compiling it, before anything is refused for it.
     cmds, _repairs = repair_shell_quoted_payloads(cmds)

@@ -57,3 +57,18 @@ async def test_a_job_that_builds_on_nothing_holds_nothing(insert_job):
         assert await builds_on_files(db, jid) == []
         node = await with_plan_scope(db, jid, {"node_key": "T1", "execution_order": 0})
     assert "held_files" not in node
+
+
+@pytest.mark.asyncio
+async def test_a_step_carries_its_inputs_outputs_and_what_ran_before_17_4200(insert_job):
+    jid = await insert_job(status="running")
+    ran = "## Run this\n...\n## Executed on laptop-runner (supervised, operator-approved)\n$ mkdir -p /srv/job\n\n## Verify\n"
+    await _node(jid, "T1", 0, "Shell", "done", ran, "Create folder")
+    await _node(jid, "T4", 3, "LLM", "done", "## The 20 questions\nQ1 ...", "Author questions")
+    await _node(jid, "T3", 2, "LLM", "done", "not a dependency", "Map rules")
+    await _node(jid, "T5", 4, "Shell", "pending", title="Place options")
+    async with async_session() as db:
+        node = await with_plan_scope(db, jid, {"node_key": "T5", "execution_order": 4, "depends_on": ["T4"]})
+    assert [(h.name, h.kind) for h in node["held_files"]] == [("T4.md", "output")]
+    assert node["held_files"][0].path == f"/tmp/scaffold-{jid[:8]}-T4.md"
+    assert node["plan_ran"] == ["T1: mkdir -p /srv/job"]

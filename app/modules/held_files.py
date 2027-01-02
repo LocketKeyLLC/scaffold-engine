@@ -29,6 +29,8 @@ class HeldFile:
     job8: str
     name: str
     content: str
+    #: §17.4200 — "code" (a file of a job this one builds on) or "output" (an earlier step of this job, as written)
+    kind: str = "code"
 
     @property
     def path(self) -> str:
@@ -79,11 +81,38 @@ def outline(h: HeldFile) -> str:
     return text_out[:OUTLINE_CHARS] + (" …(cut)" if len(text_out) > OUTLINE_CHARS else "")
 
 
+async def upstream_outputs(db, job_id: str, node: dict) -> list[HeldFile]:
+    """§17.4200 — the outputs of the finished steps this step depends on (not Shell: a Shell step's output is its run
+    record), each as the file ``<KEY>.md``, so a step that needs one on the machine names its path instead of asking
+    the operator to type it out.
+
+    Live (job c937f020 T5, 2027-01-02 01:20): the seed-0 placement script read `<BENCH_DIR>/source.json`, "the T4
+    question content ... from a JSON file the operator supplies" -- T4's 20 questions, held in the engine, which no
+    step would ever put on the laptop."""
+    deps = [str(d) for d in (node.get("depends_on") or []) if d]
+    if not deps:
+        return []
+    rows = (await db.execute(text(
+        "SELECT node_key, output_text FROM dag_nodes WHERE job_id = :j AND node_key = ANY(:k) AND status = 'done' "
+        "AND lower(coalesce(tool, '')) <> 'shell' AND coalesce(output_text, '') <> '' ORDER BY execution_order"),
+        {"j": job_id, "k": deps})).mappings().all()
+    return [HeldFile(str(job_id)[:8], f"{r['node_key']}.md", str(r["output_text"]), kind="output") for r in rows]
+
+
 def held_block(held: list[HeldFile]) -> str:
     """The draft's view: what the engine holds, what each file defines (§17.4181), and how a step gets it on the
     machine ('' when nothing)."""
+    outputs = [h for h in held if h.kind == "output"]
+    held = [h for h in held if h.kind != "output"]
+    tail = ""
+    if outputs:                                    # §17.4200 — this job's earlier steps, as they were written
+        tail = ("\n\nEARLIER STEPS' OUTPUTS ON THE MACHINE — the engine holds each output this step builds on "
+                "(the same text as in the upstream block above) and writes it to its path, exactly, when a command "
+                "names that path. Read it there (a script parses it); never ask the operator to supply or retype it:\n"
+                + "\n".join(f"- step {h.name[:-3]}'s output: `{h.path}` ({len(h.content.encode())} bytes)"
+                             for h in outputs))
     if not held:
-        return ""
+        return tail
     jobs = ", ".join(dict.fromkeys(f"job {h.job8}" for h in held))
     lines = "\n".join(f"- `{h.name}` (from job {h.job8}): `{h.path}`, sha256 `{h.sha256}`" for h in held)
     shapes = "\n\n".join(f"`{h.name}` defines:\n{o}" for h in held if (o := outline(h)))
@@ -96,7 +125,7 @@ def held_block(held: list[HeldFile]) -> str:
             + lines
             + ("\n\nWhat they define — use these functions, commands and options as they are; a file or value one "
                "of them writes or holds (an embedded data set, a default path) comes from it, never from the operator, "
-               "and an option not listed here does not exist:\n" + shapes if shapes else ""))
+               "and an option not listed here does not exist:\n" + shapes if shapes else "")) + tail
 
 
 def attach(files: list[dict], texts: list[str], held: list[HeldFile] | None) -> list[dict]:
