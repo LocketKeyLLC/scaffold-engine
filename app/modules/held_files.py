@@ -75,9 +75,13 @@ def outline(h: HeldFile) -> str:
         return ""
     from app.modules.code_interface import python_interface
     from app.modules.sandbox_step import _cli_lines
+    from app.modules.json_shapes import render, written_shapes
     iface = (python_interface(f"```python\n{h.content}\n```") or "").strip()
     cli = _cli_lines(h.content)
-    text_out = iface + ("\nIts command line:\n" + "\n".join(cli) if cli else "")
+    # §17.4340 — the JSON it writes, shape first (ahead of the cut): a reader parses what the program writes
+    writes = [f"- `{w['file'] or '(a file)'}`: {render(w['shape'])}" for w in written_shapes(h.content)]
+    text_out = (("The JSON it writes (a reader follows this shape exactly):\n" + "\n".join(writes) + "\n") if writes
+                else "") + iface + ("\nIts command line:\n" + "\n".join(cli) if cli else "")
     return text_out[:OUTLINE_CHARS] + (" …(cut)" if len(text_out) > OUTLINE_CHARS else "")
 
 

@@ -1,0 +1,18 @@
+{
+  "source": "job c937f020 T12 'Run harness scoring' third draft, 2027-01-02 -- the drafted block; home masked",
+  "commands": [
+    "cd /home/operator/bench/trap-benchmark && sha256sum -c task_set.sha256 && sha256sum engine.py baseline.py harness.py reporter.py cli.py",
+    "cd /home/operator/bench/trap-benchmark && mv -n scores.json scores.json.pre-t12 2>/dev/null; ls -l scores.json 2>/dev/null; true",
+    "cd /home/operator/bench/trap-benchmark && OLLAMA_HOST=http://172.18.0.1:11434 nohup python3 harness.py > /tmp/t12_harness.log 2>&1 &",
+    "timeout 170 sh -c 'until test -f /home/operator/bench/trap-benchmark/benchmark_comparison.json; do sleep 10; done' || true",
+    "timeout 170 sh -c 'until test -f /home/operator/bench/trap-benchmark/benchmark_comparison.json; do sleep 10; done' || true",
+    "tail -n 40 /tmp/t12_harness.log",
+    "cd /home/operator/bench/trap-benchmark && python3 -c \"import json; r=json.load(open('benchmark_comparison.json')); print('baseline accuracy:', r['baseline']['accuracy'], '(', r['baseline']['correct'], '/', r['baseline']['total'], ')'); [print('tau', e['tau'], '| accuracy', e['accuracy'], '| correct', e['correct'], '/', e['total'], '| refusal_rate', e['refusal_rate'], '| refusals', e['refusals']) for e in r['engine_by_tau']]\""
+  ],
+  "verify": [
+    "sha256sum /home/operator/bench/trap-benchmark/engine.py",
+    "ls -l /home/operator/bench/trap-benchmark/scores.json",
+    "ls -l /home/operator/bench/trap-benchmark/scores.json.pre-t12",
+    "grep -c Traceback /tmp/t12_harness.log"
+  ]
+}
