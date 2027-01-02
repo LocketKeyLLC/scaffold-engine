@@ -8469,7 +8469,8 @@ def frame_run(node: dict, runbook: str, spec, policy: dict, env: Optional[dict] 
     _held_files: list[dict] = []
     if (policy or {}).get("can_write_files"):
         from app.modules import held_files as _held
-        _held_files = _held.attach([], list(cmds) + list(verify), node.get("held_files") if node else None)
+        _held_files = _held.attach([], list(cmds) + list(verify)   # §17.4230 — and the draft's own files' text
+                                   + [str(f.get("content") or "") for f in files], node.get("held_files") if node else None)
         files = [f for f in files if str(f.get("path") or "") not in {h["path"] for h in _held_files}]
     _noop_repairs = list(_noop_repairs) + _stop_repairs
     _lookup_repairs = list(_lookup_repairs) + _noop_repairs

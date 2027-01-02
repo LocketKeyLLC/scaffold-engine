@@ -110,6 +110,21 @@ async def upstream_outputs(db, job_id: str, node: dict) -> list[HeldFile]:
             and str(r["output_text"] or "").strip()]
 
 
+#: §17.4230 — how much of each earlier output's opening the draft is shown
+HEAD_CHARS = 1_500
+
+
+def head(h: HeldFile) -> str:
+    """§17.4230 — the opening of an earlier step's output, indented under its path, so a script that parses it
+    matches the real format.
+
+    Live (job c937f020 T8, 2027-01-02 04:25): told only T6's path and size, T8's script looked for `**Q1**` lines;
+    T6 heads each question `## Q1 — …` and flags `- A: … — **TEMPTING (R1)**: …`, so it found no tempting option
+    and stopped."""
+    body = h.content[:HEAD_CHARS] + ("\n…(cut)" if len(h.content) > HEAD_CHARS else "")
+    return "\n  Its opening:\n" + "\n".join("    " + ln for ln in body.splitlines())
+
+
 def held_block(held: list[HeldFile]) -> str:
     """The draft's view: what the engine holds, what each file defines (§17.4181), and how a step gets it on the
     machine ('' when nothing)."""
@@ -118,10 +133,11 @@ def held_block(held: list[HeldFile]) -> str:
     tail = ""
     if outputs:                                    # §17.4200 — this job's earlier steps, as they were written
         tail = ("\n\nEARLIER STEPS' OUTPUTS ON THE MACHINE — the engine holds each output this step builds on "
-                "(the same text as in the upstream block above) and writes it to its path, exactly, when a command "
-                "names that path. Read it there (a script parses it); never ask the operator to supply or retype it:\n"
+                "and writes it to its path, exactly, when a command, a check or a file this block writes names that "
+                "path. Read it there (a script parses it); never ask the operator to supply or retype it. A parser "
+                "matches the format of the opening shown under each path (§17.4230), never a guessed one:\n"
                 + "\n".join(f"- step {h.name[:-3]}'s output: `{h.path}` ({len(h.content.encode())} bytes)"
-                             for h in outputs))
+                             + head(h) for h in outputs))
     if not held:
         return tail
     jobs = ", ".join(dict.fromkeys(f"job {h.job8}" for h in held))
@@ -129,7 +145,7 @@ def held_block(held: list[HeldFile]) -> str:
     shapes = "\n\n".join(f"`{h.name}` defines:\n{o}" for h in held if (o := outline(h)))
     return ("\n\nFILES THIS JOB BUILDS ON — " + jobs + "'s finished files are held by the ENGINE, not on this machine: "
             "there is no folder of " + jobs + " to find or ask for, so never ask the operator for one. If this step "
-            "needs one of them on the machine, name its path below in a command: the engine writes that exact file "
+            "needs one of them on the machine, name its path below in a command (or in a file this block writes): the engine writes that exact file "
             "there before your commands run, in the block the operator approves. Copy it where the step needs it "
             "(`cp <held path> <folder>/<name>`) and check the copy (`sha256sum <folder>/<name>`, against the value "
             "below). Never retype, edit or write these files yourself, and do not copy one a step does not need:\n"
@@ -140,9 +156,13 @@ def held_block(held: list[HeldFile]) -> str:
 
 
 def attach(files: list[dict], texts: list[str], held: list[HeldFile] | None) -> list[dict]:
-    """``files`` plus each held file whose path the block's commands or checks name, with the engine's exact bytes
-    (``verbatim``: never filled or scanned for placeholders). A file the draft wrote at a held path is replaced by
-    the held bytes."""
+    """``files`` plus each held file whose path the block's commands, checks or written files name, with the
+    engine's exact bytes (``verbatim``: never filled or scanned for placeholders). A file the draft wrote at a held
+    path is replaced by the held bytes.
+
+    §17.4230 — a path named only inside a file the draft writes counts too (``frame_run`` passes those files'
+    text in ``texts``). Live (job c937f020 T8, 2027-01-02 04:25): the block ran `python3 /tmp/t8_emit.py`, and that script opened T19's and T6's outputs at their held
+    paths; no command named them, so neither was written and the script would stop on a missing file."""
     if not held:
         return files
     block = "\n".join(str(t) for t in texts or [])
